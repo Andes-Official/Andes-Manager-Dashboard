@@ -78,7 +78,7 @@ export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, subsc
         <SectionHead icon={<Users size={18} />} title="B2C Overview" />
         <Totals kg={b2c.kg} clothes={b2c.clothes} revenue={b2cTotalRevenue} />
         <div className="overview-widgets-grid ops-grid-3" style={{ marginTop: 12 }}>
-          <Tile tone="amber" icon={<IndianRupee size={16} />} label="B2C order revenue" value={rupees(b2c.totalRevenue)} sub="Orders in these dates" />
+          <Tile tone="amber" icon={<IndianRupee size={16} />} label="B2C order revenue" value={rupees(b2c.totalRevenue)} sub="Delivered regular orders in these dates" />
           <Tile tone="purple" icon={<IndianRupee size={16} />} label="Subscriptions bought"
             value={subscriptions.loaded ? rupees(subRevenue) : '…'}
             sub={subscriptions.loaded ? `${subscriptions.count} plan${subscriptions.count === 1 ? '' : 's'} started in these dates` : 'Loading…'} />

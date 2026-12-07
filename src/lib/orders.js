@@ -409,13 +409,22 @@ export function getPaymentInfo(order, verification) {
   const vPay = verification?.payment;
 
   const rawStatus = String(vPay?.status || order?.paymentStatus || (order?.paymentDoneOnDelivery ? 'completed' : '') || 'pending').toLowerCase().trim();
-  const rawMethod = String(vPay?.method || order?.paymentMethodOnDelivery || order?.paymentMethod || order?.payment_method || 'cod').toLowerCase().trim();
+  const validMethod = (m) => {
+    const s = String(m || '').toLowerCase().trim();
+    return s && s !== 'pending' && s !== 'unpaid' && s !== 'none' ? s : '';
+  };
+  const rawMethod =
+    validMethod(vPay?.method) ||
+    validMethod(order?.paymentMethodOnDelivery) ||
+    validMethod(order?.paymentMethod) ||
+    validMethod(order?.payment_method) ||
+    'cod';
   const amount = num(vPay?.amount !== undefined ? vPay.amount : (order?.totalCost !== undefined ? order.totalCost : order?.totalAmount));
 
   const isPaid = rawStatus === 'paid' || rawStatus === 'completed' || rawStatus === 'success' || rawStatus === 'captured' || order?.paymentDoneOnDelivery === true;
   const status = isPaid ? 'paid' : (rawStatus === 'failed' ? 'failed' : 'unpaid');
 
-  let methodLabel = 'Cash on Delivery';
+  let methodLabel = 'Cash (COD)';
   if (rawMethod === 'upi') methodLabel = 'UPI';
   else if (rawMethod.includes('online') || rawMethod.includes('razorpay')) methodLabel = 'Online';
   else if (rawMethod.includes('card')) methodLabel = 'Card';
@@ -1037,10 +1046,21 @@ export function calculateB2bBatchRevenue(entry, countOnDate = 1, { ignoreManual 
   return Math.round(total);
 }
 
+/** An order that belongs to a subscription customer's plan (not a regular paid order). */
+export function isSubscriptionRow(r) {
+  const o = r?.order || {};
+  return (
+    o.subscriptionOrder === true ||
+    o.usesSubscription === true ||
+    o.source === 'subscription_form' ||
+    String(o.type || '').toLowerCase() === 'subscription'
+  );
+}
+
 /** Totals for live (non-cancelled) rows plus per-group breakdown. */
 export function b2cTotals(rows) {
   // A rewash re-handles clothes already counted on its original order.
-  const live = rows.filter((r) => r.status !== 'cancelled' && !r.rewash?.isRewash);
+  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash);
   const delayed = rows.filter((r) => r.isDelayed && r.status !== 'cancelled');
   const groups = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, { orders: new Set(), kg: 0, clothes: 0, rows: [] }]));
   live.forEach((r) => r.lines.forEach((l) => {
@@ -1050,8 +1070,11 @@ export function b2cTotals(rows) {
     g.clothes += num(l.qty);
   }));
 
+  // Overview B2C order revenue only counts Regular orders in the Delivered column
+  // (includes delivered, completed, delivered_at_next_door, archived; excludes pending/processing/subscription).
+  const deliveredRegular = live.filter((r) => !isSubscriptionRow(r) && r.isDelivered);
   const totalRevenue = Math.round(
-    live.reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)), 0)
+    deliveredRegular.reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)), 0)
   );
 
   return {

@@ -4,7 +4,8 @@ import {
   Copy, Check, Phone, Calendar, Clock, Sparkles, Bike, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel } from '../../firebase';
-import { SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf } from '../../lib/orders';
+import { SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow } from '../../lib/orders';
+export { isSubscriptionRow };
 import {
   fmtKg, fmtDay, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
@@ -22,8 +23,11 @@ const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label])
 const isKgLine = (l) => l.group === 'wash_fold' || l.group === 'wash_iron';
 
 function EditPaymentSheet({ row, onClose }) {
+  const initialMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
+    ? row.payment.method
+    : 'cod';
   const [status, setStatus] = useState(row.payment?.status === 'paid' ? 'paid' : 'unpaid');
-  const [method, setMethod] = useState(row.payment?.method || 'cod');
+  const [method, setMethod] = useState(initialMethod);
   const [amount, setAmount] = useState(row.payment?.amount ?? 0);
   const [notes, setNotes] = useState(row.payment?.notes || '');
   const [saving, setSaving] = useState(false);
@@ -50,13 +54,13 @@ function EditPaymentSheet({ row, onClose }) {
 
   // Only two methods can be chosen. An old order that was paid another way
   // (wallet, card...) keeps its own method in the list so saving doesn't relabel it.
+  // Placeholder values like "pending" are never shown as a payment method.
   const METHODS = [
     { id: 'cod', label: 'Cash on Delivery' },
     { id: 'online', label: 'Pay Online' },
   ];
-  const currentMethod = row.payment?.method;
-  if (currentMethod && !METHODS.some((m) => m.id === currentMethod)) {
-    METHODS.push({ id: currentMethod, label: row.payment?.methodLabel || String(currentMethod) });
+  if (initialMethod && !METHODS.some((m) => m.id === initialMethod)) {
+    METHODS.push({ id: initialMethod, label: row.payment?.methodLabel || String(initialMethod) });
   }
 
   return (
@@ -202,10 +206,21 @@ function StatusSheet({ row, onClose }) {
   const save = async () => {
     if (!status) { setError('Pick the new status.'); return; }
     if (/cancel/.test(current) && !window.confirm('This order is cancelled. Changing the status will not undo any refund. Continue?')) return;
-    if (status === 'delivered' && !window.confirm('Mark this order as delivered? It will be finished and the rider is told it was completed.')) return;
+    if (status === 'delivered' && !window.confirm('Mark this order as delivered? It will be finished, payment will be marked as paid, and the rider is told it was completed.')) return;
     setSaving(true); setError('');
     try {
       await changeOrderStatus(row.id, status, reason.trim());
+      if (status === 'delivered' && !row.payment?.isPaid) {
+        const safeMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
+          ? row.payment.method
+          : 'cod';
+        await updateB2cPayment(row.id, {
+          status: 'paid',
+          method: safeMethod,
+          amount: row.payment?.amount ?? 0,
+          notes: row.payment?.notes || 'Auto-marked paid on delivery',
+        });
+      }
       onClose();
     } catch (err) {
       console.error(err);
@@ -829,13 +844,6 @@ function UpgradeList({ row, onUpgrade }) {
 }
 
 /** Which tab a B2C order sits in: only a pending order is "placed"; delivered ones have their own tab. */
-/** An order that belongs to a subscription customer's plan (not a regular paid order). */
-export const isSubscriptionRow = (r) => {
-  const o = r.order || {};
-  return o.subscriptionOrder === true || o.usesSubscription === true ||
-    o.source === 'subscription_form' || String(o.type || '').toLowerCase() === 'subscription';
-};
-
 export const stageOf = (r) => {
   const s = String(r.orderStatus || '').toLowerCase().trim().replace(/_/g, ' ');
   if (/cancel/.test(s) || r.status === 'cancelled') return 'cancelled';

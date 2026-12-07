@@ -78,13 +78,24 @@ export const rangeLabel = ({ from, to }) => (from === to ? fmtDay(from) : `${fmt
 
 /** From–to range for the whole dashboard, with quick presets. */
 export function RangeBar({ range, onChange, hideDates = false }) {
-  const active = PRESETS.find((p) => { const r = p.range(); return r.from === range.from && r.to === range.to; });
-  const set = (from, to) => onChange(from <= to ? { from, to } : { from: to, to: from });
+  const [pickedId, setPickedId] = useState(null);
+  const matching = PRESETS.filter((p) => { const r = p.range(); return r.from === range.from && r.to === range.to; });
+  const active = matching.find((p) => p.id === pickedId) || matching[0];
+  const set = (from, to) => {
+    setPickedId(null);
+    onChange(from <= to ? { from, to } : { from: to, to: from });
+  };
   return (
     <div className="range-bar">
       <div className="chip-row scroll range-presets">
         {PRESETS.map((p) => (
-          <button key={p.id} className={`chip ${active?.id === p.id ? 'chip-active' : ''}`} onClick={() => onChange(p.range())}>{p.label}</button>
+          <button
+            key={p.id}
+            className={`chip ${active?.id === p.id ? 'chip-active' : ''}`}
+            onClick={() => { setPickedId(p.id); onChange(p.range()); }}
+          >
+            {p.label}
+          </button>
         ))}
       </div>
       {!hideDates && <div className="range-inputs">
