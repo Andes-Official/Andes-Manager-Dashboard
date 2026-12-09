@@ -1,0 +1,554 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  X, Phone, MapPin, RefreshCw, Loader2, ShoppingBag, Wallet,
+  ChevronDown, ChevronUp, CreditCard, Bike, Calendar, Clock, Sparkles, ArrowUpRight, ArrowDownLeft,
+} from 'lucide-react';
+import {
+  fetchCustomerOrders,
+  fetchCustomerWalletSummary,
+  fetchCustomerWalletTransactions,
+} from '../../firebase';
+import { buildB2cRow, SERVICE_GROUPS, num, isCancelledOrder } from '../../lib/orders';
+import { fmtDay, fmtKg } from './shared';
+
+const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
+const isKgLine = (l) => l.group === 'wash_fold' || l.group === 'wash_iron';
+
+// In-memory session caches so reopening the same customer costs 0 Firestore reads.
+const ordersCache = new Map(); // cacheKey -> { orders, hasMore, limit }
+const walletCache = new Map(); // uid -> { wallet, error }
+const txCache = new Map();     // uid -> { transactions, error }
+
+function fmtTimestamp(ts) {
+  if (!ts) return '—';
+  let d = null;
+  if (typeof ts.toDate === 'function') {
+    try { d = ts.toDate(); } catch { d = null; }
+  } else if (ts instanceof Date) {
+    d = ts;
+  } else if (typeof ts === 'number') {
+    d = new Date(ts < 1e11 ? ts * 1000 : ts);
+  } else if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    if (!isNaN(parsed)) d = new Date(parsed);
+  }
+  if (!d || isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function extractCustomerAddress(orders) {
+  for (const o of orders || []) {
+    const candidates = [
+      o.formattedAddress,
+      o.pickupAddress,
+      o.address,
+      o.customerAddress,
+      o.location?.address,
+      o.location?.formattedAddress,
+      o.addressDetails?.fullAddress,
+      o.addressDetails?.address,
+    ];
+    for (const c of candidates) {
+      if (typeof c === 'string' && c.trim()) return c.trim();
+    }
+  }
+  return '';
+}
+
+function DrawerOrderItem({ order, categories }) {
+  const [open, setOpen] = useState(false);
+  const row = useMemo(() => buildB2cRow(order, null, categories || {}), [order, categories]);
+  const orderNumber = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
+  const cancelled = isCancelledOrder(order);
+  const walletUsed = num(order.walletAmountUsed);
+  const cashbackAmt = num(order.cashback?.amount);
+  const couponDisc = num(order.couponDiscount ?? order.discountAmount ?? order.discount);
+  const upgrades = Array.isArray(order.upgrades) ? order.upgrades : [];
+  const rider = typeof row.pickupRider === 'string' && row.pickupRider
+    ? row.pickupRider
+    : typeof row.riderName === 'string' ? row.riderName : '';
+
+  return (
+    <div className={`cd-order-card ${cancelled ? 'cd-order-cancelled' : ''}`}>
+      <button type="button" className="cd-order-head" onClick={() => setOpen((v) => !v)}>
+        <div className="cd-order-left">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span className="b2c-id-pill" style={{ cursor: 'pointer' }}>{orderNumber}</span>
+            {row.orderStatus && (
+              <span className={`b2c-order-status-badge ${cancelled ? 'badge-red' : ''}`}>
+                {row.orderStatus}
+              </span>
+            )}
+            {row.rewash?.isRewash && <span className="badge badge-rewash">REWASH</span>}
+          </div>
+          <div className="ops-muted" style={{ marginTop: 4 }}>
+            Pickup {fmtDay(row.pickupDay)}
+            {row.dropDay ? ` · Drop ${fmtDay(row.dropDay)}` : ''}
+          </div>
+          <div className="cd-order-quick">
+            <span>{row.kg > 0 ? fmtKg(row.kg) : '—'}</span>
+            <span>·</span>
+            <span>{row.clothes} pcs</span>
+            <span>·</span>
+            <span className={`badge ${row.payment.status === 'paid' ? 'badge-green' : row.payment.status === 'failed' ? 'badge-red' : 'badge-amber'}`} style={{ padding: '1px 7px', fontSize: 10 }}>
+              {row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Unpaid'} · {row.payment.methodLabel}
+            </span>
+          </div>
+        </div>
+
+        <div className="cd-order-right">
+          <span className="cd-order-amt">₹{(row.payment.amount || 0).toLocaleString('en-IN')}</span>
+          <span className="cd-order-chevron">{open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</span>
+        </div>
+      </button>
+
+      {open && (
+        <div className="cd-order-body">
+          {/* Services breakdown */}
+          {row.lines.length > 0 ? (
+            <table className="ops-lines" style={{ margin: '0 0 8px' }}>
+              <tbody>
+                {row.lines.map((l) => (
+                  <tr key={l.name}>
+                    <td>
+                      <strong>{l.name}</strong>
+                      <span className="ops-muted"> · {groupLabel[l.group] || l.group}</span>
+                    </td>
+                    <td className="ops-num">
+                      {isKgLine(l) && <span style={{ fontWeight: 700 }}>{fmtKg(l.kg)} · </span>}
+                      <span>{l.qty} pcs</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div className="ops-muted" style={{ marginBottom: 8 }}>No service line items recorded.</div>
+          )}
+
+          {/* Meta pills: rider, slots, wallet used, cashback, coupon */}
+          <div className="cd-order-meta">
+            {rider && (
+              <span className="b2c-schedule-item">
+                <Bike size={12} style={{ color: '#7c3aed' }} /> Rider: <strong>{rider}</strong>
+              </span>
+            )}
+            {typeof row.pickupSlot === 'string' && row.pickupSlot && (
+              <span className="b2c-schedule-item">
+                <Calendar size={12} style={{ color: '#2563eb' }} /> Pickup: {row.pickupSlot}
+              </span>
+            )}
+            {typeof row.dropSlot === 'string' && row.dropSlot && (
+              <span className="b2c-schedule-item">
+                <Clock size={12} style={{ color: '#059669' }} /> Drop: {row.dropSlot}
+              </span>
+            )}
+            {walletUsed > 0 && (
+              <span className="badge badge-purple">
+                <Wallet size={11} style={{ marginRight: 3, verticalAlign: -1 }} /> Wallet used: ₹{walletUsed}
+              </span>
+            )}
+            {cashbackAmt > 0 && (
+              <span className="badge badge-amber">
+                <Sparkles size={11} style={{ marginRight: 3, verticalAlign: -1 }} /> Cashback: +₹{cashbackAmt}
+              </span>
+            )}
+            {couponDisc > 0 && (
+              <span className="badge badge-green">
+                Discount: -₹{couponDisc}{order.couponCode ? ` (${order.couponCode})` : ''}
+              </span>
+            )}
+          </div>
+
+          {row.removedServices.length > 0 && (
+            <div className="ops-muted" style={{ marginTop: 6 }}>
+              Removed services: {row.removedServices.join(', ')}
+            </div>
+          )}
+
+          {upgrades.length > 0 && (
+            <div className="ops-muted" style={{ marginTop: 6 }}>
+              Free upgrades: {upgrades.map((u) => `${u.count} ${u.itemType || 'pcs'} (${u.fromService} → ${u.toService})`).join(', ')}
+            </div>
+          )}
+
+          {row.payment.notes && (
+            <div className="ops-muted" style={{ marginTop: 6 }}>
+              <CreditCard size={11} style={{ marginRight: 4, verticalAlign: -1 }} /> Note: {row.payment.notes}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function CustomerDrawer({ customer, categories = {}, onClose }) {
+  const uid = String(customer?.userId || '').trim();
+  const phone = String(customer?.phone || '').trim();
+  const cacheKey = uid || phone || customer?.name || '';
+
+  const [tab, setTab] = useState('orders'); // 'orders' | 'wallet'
+  const [ordersState, setOrdersState] = useState({ loading: true, orders: [], hasMore: false, limit: 30, error: '' });
+  const [walletState, setWalletState] = useState({ loading: !!uid, wallet: null, error: null });
+  const [txState, setTxState] = useState({ loaded: false, loading: false, transactions: [], error: null });
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Close on Escape
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  // 1. Load customer orders + 1-doc wallet balance summary on open (cached per session).
+  useEffect(() => {
+    if (!customer) return undefined;
+    let alive = true;
+
+    const cachedOrders = ordersCache.get(cacheKey);
+    if (cachedOrders) {
+      setOrdersState({ loading: false, ...cachedOrders, error: '' });
+    } else {
+      setOrdersState((s) => ({ ...s, loading: true, error: '' }));
+      fetchCustomerOrders({ userId: uid, phone, max: 30 })
+        .then((res) => {
+          if (!alive) return;
+          const entry = { orders: res.orders, hasMore: res.hasMore, limit: 30 };
+          ordersCache.set(cacheKey, entry);
+          setOrdersState({ loading: false, ...entry, error: '' });
+        })
+        .catch((err) => {
+          if (!alive) return;
+          setOrdersState({ loading: false, orders: [], hasMore: false, limit: 30, error: err?.message || 'Could not load customer orders.' });
+        });
+    }
+
+    if (uid) {
+      const cachedWallet = walletCache.get(uid);
+      if (cachedWallet) {
+        setWalletState({ loading: false, ...cachedWallet });
+      } else {
+        setWalletState({ loading: true, wallet: null, error: null });
+        fetchCustomerWalletSummary(uid).then((res) => {
+          if (!alive) return;
+          walletCache.set(uid, res);
+          setWalletState({ loading: false, ...res });
+        });
+      }
+    } else {
+      setWalletState({ loading: false, wallet: null, error: null });
+    }
+
+    return () => { alive = false; };
+  }, [customer, uid, phone, cacheKey, refreshTick]);
+
+  // 2. Lazy-load wallet transactions ONLY when the Wallet tab is opened (cached per session).
+  useEffect(() => {
+    if (tab !== 'wallet' || !uid) return undefined;
+    let alive = true;
+
+    const cachedTx = txCache.get(uid);
+    if (cachedTx) {
+      setTxState({ loaded: true, loading: false, ...cachedTx });
+      return undefined;
+    }
+
+    setTxState((s) => ({ ...s, loading: true, error: null }));
+    fetchCustomerWalletTransactions(uid, 30).then((res) => {
+      if (!alive) return;
+      txCache.set(uid, res);
+      setTxState({ loaded: true, loading: false, ...res });
+    });
+
+    return () => { alive = false; };
+  }, [tab, uid, refreshTick]);
+
+  const loadOlderOrders = async () => {
+    const nextLimit = (ordersState.limit || 30) + 30;
+    setOrdersState((s) => ({ ...s, loading: true }));
+    try {
+      const res = await fetchCustomerOrders({ userId: uid, phone, max: nextLimit });
+      const entry = { orders: res.orders, hasMore: res.hasMore, limit: nextLimit };
+      ordersCache.set(cacheKey, entry);
+      setOrdersState({ loading: false, ...entry, error: '' });
+    } catch (err) {
+      setOrdersState((s) => ({ ...s, loading: false, error: err?.message || 'Could not load older orders.' }));
+    }
+  };
+
+  const handleRefresh = () => {
+    ordersCache.delete(cacheKey);
+    if (uid) {
+      walletCache.delete(uid);
+      txCache.delete(uid);
+    }
+    setRefreshTick((t) => t + 1);
+  };
+
+  const stats = useMemo(() => {
+    const live = ordersState.orders.filter((o) => !isCancelledOrder(o) && o.isRewash !== true);
+    const totalSpent = Math.round(
+      live.reduce((sum, o) => sum + num(o.totalCost ?? o.payableAmount ?? o.totalAmount ?? o.amount ?? 0), 0),
+    );
+    return {
+      totalOrders: live.length,
+      allCount: ordersState.orders.length,
+      totalSpent,
+    };
+  }, [ordersState.orders]);
+
+  // Order-level wallet activity (always available from already-fetched orders, even if wallet rules aren't updated yet).
+  const orderWalletActivity = useMemo(() => {
+    const items = [];
+    for (const o of ordersState.orders) {
+      const orderNum = o.globalOrderNumber ? `#${o.globalOrderNumber}` : `#${o.id.slice(-6).toUpperCase()}`;
+      const used = num(o.walletAmountUsed);
+      const cb = num(o.cashback?.amount);
+      if (used > 0) {
+        items.push({ id: `${o.id}-used`, type: 'debit', amount: used, description: `Wallet used on order ${orderNum}`, timestamp: o.createdAt || o.orderTimestamp });
+      }
+      if (cb > 0) {
+        items.push({ id: `${o.id}-cb`, type: 'credit', amount: cb, description: `Cashback credited for order ${orderNum}`, timestamp: o.cashback?.creditedAt || o.updatedAt || o.createdAt });
+      }
+    }
+    return items;
+  }, [ordersState.orders]);
+
+  const address = useMemo(() => extractCustomerAddress(ordersState.orders), [ordersState.orders]);
+  const displayPhone = phone || walletState.wallet?.mobile || '';
+
+  if (!customer) return null;
+
+  return (
+    <div className="cd-backdrop" onClick={onClose}>
+      <aside className="cd-drawer" onClick={(e) => e.stopPropagation()} aria-label="Customer details">
+        {/* Header */}
+        <div className="cd-header">
+          <div style={{ minWidth: 0 }}>
+            <h2 className="cd-name">{customer.name || walletState.wallet?.userName || 'Customer'}</h2>
+            <div className="cd-sub">
+              {displayPhone && (
+                <a href={`tel:${displayPhone}`} className="b2c-cust-phone">
+                  <Phone size={12} /> {displayPhone}
+                </a>
+              )}
+              {uid && <span className="ops-muted" title={uid}>UID: {uid.slice(0, 8)}…</span>}
+            </div>
+            {address && (
+              <div className="cd-address">
+                <MapPin size={12} style={{ flexShrink: 0, marginTop: 2, color: '#2563eb' }} />
+                <span>{address}</span>
+              </div>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={handleRefresh}
+              disabled={ordersState.loading || walletState.loading || txState.loading}
+              title="Refresh from Firestore"
+            >
+              <RefreshCw size={16} className={ordersState.loading || txState.loading ? 'spin' : ''} />
+            </button>
+            <button type="button" className="icon-btn" onClick={onClose} title="Close (Esc)">
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Summary Pill */}
+        <div className="cd-summary-wrap">
+          <div className="b2c-metrics-grid">
+            <div className="b2c-metric-cell">
+              <span className="b2c-metric-val">{ordersState.loading && !ordersState.orders.length ? '…' : stats.totalOrders}</span>
+              <span className="b2c-metric-lbl">Total Orders</span>
+            </div>
+            <div className="b2c-metric-cell">
+              <span className="b2c-metric-val b2c-price-highlight">
+                {ordersState.loading && !ordersState.orders.length ? '…' : `₹${stats.totalSpent.toLocaleString('en-IN')}`}
+              </span>
+              <span className="b2c-metric-lbl">Total Spent</span>
+            </div>
+            <div className="b2c-metric-cell">
+              <span className="b2c-metric-val" style={{ color: '#7c3aed' }}>
+                {walletState.loading
+                  ? '…'
+                  : walletState.wallet
+                    ? `₹${num(walletState.wallet.balance).toLocaleString('en-IN')}`
+                    : '—'}
+              </span>
+              <span className="b2c-metric-lbl">Wallet Balance</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div className="cd-tabs">
+          <button
+            type="button"
+            className={`cd-tab ${tab === 'orders' ? 'active' : ''}`}
+            onClick={() => setTab('orders')}
+          >
+            <ShoppingBag size={14} /> Orders ({stats.allCount})
+          </button>
+          <button
+            type="button"
+            className={`cd-tab ${tab === 'wallet' ? 'active' : ''}`}
+            onClick={() => setTab('wallet')}
+          >
+            <Wallet size={14} /> Wallet
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="cd-body">
+          {tab === 'orders' ? (
+            <>
+              {ordersState.error && <div className="form-error">{ordersState.error}</div>}
+              {ordersState.loading && ordersState.orders.length === 0 ? (
+                <div className="loading-state" style={{ padding: '48px 0' }}>
+                  <Loader2 size={20} className="spin" />
+                  <span>Loading customer orders…</span>
+                </div>
+              ) : ordersState.orders.length === 0 ? (
+                <div className="ops-muted" style={{ textAlign: 'center', padding: '36px 12px' }}>
+                  No orders found for this customer.
+                </div>
+              ) : (
+                <div className="cd-order-list">
+                  {ordersState.orders.map((o) => (
+                    <DrawerOrderItem key={o.id} order={o} categories={categories} />
+                  ))}
+                  {ordersState.hasMore && (
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={ordersState.loading}
+                      onClick={loadOlderOrders}
+                      style={{ width: '100%', justifyContent: 'center' }}
+                    >
+                      {ordersState.loading ? <Loader2 size={14} className="spin" /> : null} Load older orders
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="cd-wallet-tab">
+              {!uid ? (
+                <div className="ops-muted" style={{ textAlign: 'center', padding: '28px 12px' }}>
+                  This customer has no app account UID (walk-in order), so there is no wallet linked.
+                </div>
+              ) : (
+                <>
+                  {/* Wallet Balance Card */}
+                  <div className="cd-wallet-card">
+                    <div>
+                      <div className="cd-wallet-lbl">Current Wallet Balance</div>
+                      <div className="cd-wallet-bal">
+                        {walletState.loading
+                          ? 'Loading…'
+                          : walletState.wallet
+                            ? `₹${num(walletState.wallet.balance).toLocaleString('en-IN')}`
+                            : walletState.error
+                              ? 'Unavailable'
+                              : '₹0'}
+                      </div>
+                      {walletState.wallet?.updatedAt && (
+                        <div className="ops-muted" style={{ marginTop: 4 }}>
+                          Updated {fmtTimestamp(walletState.wallet.updatedAt)}
+                        </div>
+                      )}
+                    </div>
+                    {walletState.wallet?.firstOrderBonusCredited && (
+                      <span className="badge badge-green">First-order bonus credited</span>
+                    )}
+                  </div>
+
+                  {(walletState.error || txState.error) && (
+                    <div className="cd-perm-note">
+                      <strong>Wallet read permission needed:</strong>{' '}
+                      {String(txState.error || walletState.error).includes('permission')
+                        ? 'Update Firestore Rules on wallets/{userId} and wallets/{userId}/transactions to allow isOps() || isManagerPortal() read access.'
+                        : String(txState.error || walletState.error)}
+                    </div>
+                  )}
+
+                  {/* Wallet Transactions Ledger */}
+                  <div className="cd-section-title">Wallet Transactions</div>
+                  {txState.loading ? (
+                    <div className="loading-state" style={{ padding: '32px 0' }}>
+                      <Loader2 size={18} className="spin" />
+                      <span>Loading wallet transactions…</span>
+                    </div>
+                  ) : txState.transactions.length > 0 ? (
+                    <div className="cd-tx-list">
+                      {txState.transactions.map((tx) => {
+                        const isCredit = String(tx.type || '').toLowerCase() === 'credit';
+                        return (
+                          <div key={tx.id} className="cd-tx-row">
+                            <div className={`cd-tx-icon ${isCredit ? 'credit' : 'debit'}`}>
+                              {isCredit ? <ArrowDownLeft size={14} /> : <ArrowUpRight size={14} />}
+                            </div>
+                            <div className="cd-tx-info">
+                              <div className="cd-tx-desc">{tx.description || (isCredit ? 'Wallet credit' : 'Wallet debit')}</div>
+                              <div className="ops-muted">{fmtTimestamp(tx.timestamp || tx.createdAt)}</div>
+                            </div>
+                            <div className={`cd-tx-amt ${isCredit ? 'credit' : 'debit'}`}>
+                              {isCredit ? '+' : '-'}₹{num(tx.amount).toLocaleString('en-IN')}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : !txState.error ? (
+                    <div className="ops-muted" style={{ padding: '12px 0' }}>
+                      No wallet transactions recorded yet.
+                    </div>
+                  ) : null}
+
+                  {/* Order-derived wallet activity fallback */}
+                  {orderWalletActivity.length > 0 && txState.transactions.length === 0 && (
+                    <>
+                      <div className="cd-section-title" style={{ marginTop: 16 }}>
+                        From Order Records (Wallet Used / Cashback)
+                      </div>
+                      <div className="cd-tx-list">
+                        {orderWalletActivity.map((tx) => {
+                          const isCredit = tx.type === 'credit';
+                          return (
+                            <div key={tx.id} className="cd-tx-row">
+                              <div className={`cd-tx-icon ${isCredit ? 'credit' : 'debit'}`}>
+                                {isCredit ? <ArrowDownLeft size={14} /> : <ArrowUpRight size={14} />}
+                              </div>
+                              <div className="cd-tx-info">
+                                <div className="cd-tx-desc">{tx.description}</div>
+                                <div className="ops-muted">{fmtTimestamp(tx.timestamp)}</div>
+                              </div>
+                              <div className={`cd-tx-amt ${isCredit ? 'credit' : 'debit'}`}>
+                                {isCredit ? '+' : '-'}₹{tx.amount.toLocaleString('en-IN')}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

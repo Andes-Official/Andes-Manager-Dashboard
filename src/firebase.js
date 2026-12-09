@@ -111,43 +111,61 @@ export const subscribeB2cArchive = (cb, onError) => subscribeArchive('b2cOrders'
 
 /* ---- service categories (names only — no prices reach the manager site) ---- */
 
+let _serviceCategoriesPromise = null;
+let _pricesCatalogPromise = null;
+
 // { 'kurta/kurti': 'Dry Cleaning', ... } keyed by lower-case service name.
+// Cached per session so switching date filters doesn't re-read the `prices` collection.
 export async function fetchServiceCategories() {
-  const snap = await getDocs(collection(db, 'prices'));
-  const map = {};
-  snap.docs.forEach((d) => {
-    const data = d.data();
-    const name = String(data.serviceName || '').trim().toLowerCase();
-    if (name) map[name] = data.category || '';
-  });
-  return map;
+  if (!_serviceCategoriesPromise) {
+    _serviceCategoriesPromise = getDocs(collection(db, 'prices')).then((snap) => {
+      const map = {};
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const name = String(data.serviceName || '').trim().toLowerCase();
+        if (name) map[name] = data.category || '';
+      });
+      return map;
+    }).catch((err) => {
+      _serviceCategoriesPromise = null;
+      throw err;
+    });
+  }
+  return _serviceCategoriesPromise;
 }
 
-/** Full price catalog with rates, categories and units for client-side price calculation. */
+/** Full price catalog with rates, categories and units for client-side price calculation (cached per session). */
 export async function fetchPricesCatalog() {
-  const snap = await getDocs(collection(db, 'prices'));
-  const map = {};
-  snap.docs.forEach((d) => {
-    const data = d.data();
-    const name = String(data.serviceName || '').trim().toLowerCase();
-    if (name) {
-      // Same field names the server reads when it prices an order: the price list stores the
-      // regular rate as rateByPiece / rateByPair (per piece) and rateByKg (per kg).
-      const status = String(data.status || '').toLowerCase();
-      const active = data.isActive !== false && status !== 'hidden' && status !== 'archived';
-      // An active entry is never replaced by an old hidden/archived one with the same name.
-      if (map[name]?.active && !active) return;
-      map[name] = {
-        name: data.serviceName,
-        category: data.category || '',
-        price: Number(data.rateByPiece ?? data.rateByPair ?? data.pricePerPiece ?? data.price ?? data.rate ?? 0),
-        pricePerKg: Number(data.rateByKg ?? data.originalRateByKg ?? data.pricePerKg ?? data.perKg ?? data.rate ?? data.price ?? 0),
-        unit: data.unit || data.unitName || '',
-        active,
-      };
-    }
-  });
-  return map;
+  if (!_pricesCatalogPromise) {
+    _pricesCatalogPromise = getDocs(collection(db, 'prices')).then((snap) => {
+      const map = {};
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const name = String(data.serviceName || '').trim().toLowerCase();
+        if (name) {
+          // Same field names the server reads when it prices an order: the price list stores the
+          // regular rate as rateByPiece / rateByPair (per piece) and rateByKg (per kg).
+          const status = String(data.status || '').toLowerCase();
+          const active = data.isActive !== false && status !== 'hidden' && status !== 'archived';
+          // An active entry is never replaced by an old hidden/archived one with the same name.
+          if (map[name]?.active && !active) return;
+          map[name] = {
+            name: data.serviceName,
+            category: data.category || '',
+            price: Number(data.rateByPiece ?? data.rateByPair ?? data.pricePerPiece ?? data.price ?? data.rate ?? 0),
+            pricePerKg: Number(data.rateByKg ?? data.originalRateByKg ?? data.pricePerKg ?? data.perKg ?? data.rate ?? data.price ?? 0),
+            unit: data.unit || data.unitName || '',
+            active,
+          };
+        }
+      });
+      return map;
+    }).catch((err) => {
+      _pricesCatalogPromise = null;
+      throw err;
+    });
+  }
+  return _pricesCatalogPromise;
 }
 
 /* ---- date helpers: day = 'YYYY-MM-DD' in India time ---- */
@@ -1064,4 +1082,87 @@ export async function deleteManagerIssue(id) {
 /** Upload issue proof photo to Firebase Storage */
 export async function uploadIssuePhoto(file) {
   return uploadB2bPhoto(file, 'manager_issue_photos');
+}
+
+/* ---- Customer Profile Drawer (one-shot reads, zero persistent listeners) ---- */
+
+/**
+ * Fetches a customer's order history from `cartdetails` (one-shot getDocs).
+ * Prefers `userId` (uses the existing composite index on userId + createdAt desc),
+ * falling back to `userMobile` for walk-in orders without a userId.
+ */
+export async function fetchCustomerOrders({ userId = '', phone = '', max = 30 } = {}) {
+  const uid = String(userId || '').trim();
+  const mob = String(phone || '').trim();
+  const toMs = (o) => {
+    const t = o?.createdAt || o?.orderTimestamp || o?.updatedAt;
+    if (!t) return 0;
+    if (typeof t.toMillis === 'function') return t.toMillis();
+    if (typeof t.toDate === 'function') return t.toDate().getTime();
+    if (typeof t === 'number') return t;
+    const p = Date.parse(t);
+    return Number.isFinite(p) ? p : 0;
+  };
+
+  if (uid) {
+    try {
+      const q = query(
+        collection(db, 'cartdetails'),
+        where('userId', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(max + 1),
+      );
+      const snap = await getDocs(q);
+      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      return { orders: docs.slice(0, max), hasMore: docs.length > max };
+    } catch (err) {
+      // Fallback if composite index is unavailable in a dev environment
+      console.warn('fetchCustomerOrders indexed query failed, falling back:', err);
+      const q = query(collection(db, 'cartdetails'), where('userId', '==', uid), limit(max));
+      const snap = await getDocs(q);
+      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => toMs(b) - toMs(a));
+      return { orders: docs, hasMore: false };
+    }
+  }
+
+  if (mob) {
+    const q = query(collection(db, 'cartdetails'), where('userMobile', '==', mob), limit(max));
+    const snap = await getDocs(q);
+    const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => toMs(b) - toMs(a));
+    return { orders: docs, hasMore: false };
+  }
+
+  return { orders: [], hasMore: false };
+}
+
+/** One-shot read of `wallets/{userId}` (1 single Firestore read). */
+export async function fetchCustomerWalletSummary(userId) {
+  const uid = String(userId || '').trim();
+  if (!uid) return { wallet: null, error: null };
+  try {
+    const snap = await getDoc(doc(db, 'wallets', uid));
+    return { wallet: snap.exists() ? { id: snap.id, ...snap.data() } : null, error: null };
+  } catch (err) {
+    return { wallet: null, error: err?.code || err?.message || 'Could not load wallet.' };
+  }
+}
+
+/** One-shot read of `wallets/{userId}/transactions` (lazy-loaded when Wallet tab is opened). */
+export async function fetchCustomerWalletTransactions(userId, max = 30) {
+  const uid = String(userId || '').trim();
+  if (!uid) return { transactions: [], error: null };
+  try {
+    const q = query(
+      collection(db, 'wallets', uid, 'transactions'),
+      orderBy('timestamp', 'desc'),
+      limit(max),
+    );
+    const snap = await getDocs(q);
+    return {
+      transactions: snap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      error: null,
+    };
+  } catch (err) {
+    return { transactions: [], error: err?.code || err?.message || 'Could not load wallet transactions.' };
+  }
 }

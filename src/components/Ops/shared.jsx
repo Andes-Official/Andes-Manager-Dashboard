@@ -72,6 +72,7 @@ const PRESETS = [
   { id: 'week', label: 'Last 7 days', range: () => ({ from: shiftDay(todayStr(), -6), to: todayStr() }) },
   { id: 'month', label: 'This month', range: () => ({ from: `${todayStr().slice(0, 8)}01`, to: todayStr() }) },
   { id: 'lastMonth', label: 'Last month', range: lastMonthRange },
+  { id: 'upcoming', label: 'Upcoming', range: () => ({ from: shiftDay(todayStr(), 1), to: shiftDay(todayStr(), 60) }) },
 ];
 
 export const rangeLabel = ({ from, to }) => (from === to ? fmtDay(from) : `${fmtDay(from)} – ${fmtDay(to)}`);
@@ -100,10 +101,10 @@ export function RangeBar({ range, onChange, hideDates = false }) {
       </div>
       {!hideDates && <div className="range-inputs">
         <label><span>From</span>
-          <input className="form-input" type="date" value={range.from} max={todayStr()} onChange={(e) => e.target.value && set(e.target.value, range.to)} />
+          <input className="form-input" type="date" value={range.from} onChange={(e) => e.target.value && set(e.target.value, range.to)} />
         </label>
         <label><span>To</span>
-          <input className="form-input" type="date" value={range.to} max={todayStr()} onChange={(e) => e.target.value && set(range.from, e.target.value)} />
+          <input className="form-input" type="date" value={range.to} onChange={(e) => e.target.value && set(range.from, e.target.value)} />
         </label>
       </div>}
     </div>

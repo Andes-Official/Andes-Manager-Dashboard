@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle,
+  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X,
 } from 'lucide-react';
 import InventoryTab from './components/Inventory/InventoryTab';
 import OverviewTab from './components/Ops/OverviewTab';
@@ -43,6 +43,69 @@ const SUB_VIEWS = [
 ];
 const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 
+/** Persistent, top-level B2C search bar that stays mounted across date filter reloads. */
+function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = String(document.activeElement?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+          e.preventDefault();
+          inputRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div className={`b2c-search-bar ${value ? 'has-query' : ''}`}>
+      <Search size={17} className="b2c-search-icon" />
+      <input
+        ref={inputRef}
+        type="text"
+        className="b2c-search-input"
+        placeholder="Search everything in B2C — name, phone, #ID, rider, service, amount, payment, date, note…"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && value) {
+            e.preventDefault();
+            onChange('');
+          }
+        }}
+      />
+      <div className="b2c-search-right">
+        {loading ? (
+          <span className="b2c-search-pill">
+            <Loader2 size={12} className="spin" /> Loading…
+          </span>
+        ) : (
+          !value && totalLoaded > 0 && (
+            <span className="b2c-search-kbd" title="Press / to search">/</span>
+          )
+        )}
+        {value && (
+          <button
+            type="button"
+            className="b2c-search-clear"
+            onClick={() => {
+              onChange('');
+              inputRef.current?.focus();
+            }}
+            title="Clear search (Esc)"
+          >
+            <X size={14} /> Clear
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ---------------- main app ---------------- */
 
 export default function App() {
@@ -53,6 +116,7 @@ export default function App() {
   const [focusId, setFocusId] = useState(null);
   const [b2cFilter, setB2cFilter] = useState('all');
   const [b2cStage, setB2cStage] = useState('placed');
+  const [b2cSearch, setB2cSearch] = useState('');
   const [subsLight, setSubsLight] = useState(null); // everyone who bought a plan (amounts only)
   const [adding, setAdding] = useState(false);
   const [addingWalkIn, setAddingWalkIn] = useState(false);
@@ -279,6 +343,14 @@ export default function App() {
         {/* Active Tab Panel */}
         <div className="tab-content-panel">
           <ErrorBoundary key={tab}>
+            {tab === 'b2c' && b2cStage !== 'subscribers' && (
+              <B2cSearchBar
+                value={b2cSearch}
+                onChange={setB2cSearch}
+                loading={data.loading}
+                totalLoaded={data.b2cRows.length}
+              />
+            )}
             {isDayTab && <RangeBar range={range} hideDates={tab === 'overview'} onChange={(r) => { setRange(r); setFocusId(null); }} />}
             {isDayTab && data.error && <div className="form-error" style={{ marginBottom: 12 }}>{data.error}</div>}
             {isDayTab && data.loading ? (
@@ -292,6 +364,9 @@ export default function App() {
             ) : tab === 'b2c' ? (
               <B2CTab
                 rows={isSubOrdersView ? subRows : regularRows}
+                allRows={data.b2cRows}
+                search={b2cSearch}
+                onClearSearch={() => setB2cSearch('')}
                 focusId={focusId}
                 range={range}
                 initialFilter={b2cFilter}

@@ -1,16 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useDeferredValue } from 'react';
 import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X,
   Copy, Check, Phone, Calendar, Clock, Sparkles, Bike, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel } from '../../firebase';
 import { SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow } from '../../lib/orders';
+import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
 export { isSubscriptionRow };
 import {
   fmtKg, fmtDay, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
 } from './shared';
 import CreateWalkInOrderSheet from './CreateWalkInOrderSheet';
+import CustomerDrawer from './CustomerDrawer';
 
 // The red "N Active Orders Delayed" banner is hidden for now. Set to true to show it again.
 const SHOW_DELAYED_BANNER = false;
@@ -20,7 +22,15 @@ const B2C_FILTER_IDS = ['all', 'todo', 'verified', 'cancelled'];
 const B2C_STATUS_FILTERS = STATUS_FILTERS.filter((f) => B2C_FILTER_IDS.includes(f.id));
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
+const leadLabels = Object.fromEntries(LEAD_SOURCE_TYPES.map((l) => [l.id, l.label]));
 const isKgLine = (l) => l.group === 'wash_fold' || l.group === 'wash_iron';
+
+function Highlight({ text, tokens }) {
+  const str = String(text ?? '');
+  if (!tokens?.length) return str;
+  const parts = splitHighlightParts(str, tokens);
+  return parts.map((p, i) => (p.hit ? <mark key={i} className="search-hl">{p.text}</mark> : <React.Fragment key={i}>{p.text}</React.Fragment>));
+}
 
 function EditPaymentSheet({ row, onClose }) {
   const initialMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
@@ -937,7 +947,7 @@ function PriorityToggle({ row }) {
   );
 }
 
-function OrderRow({ row, highlight, isJustEdited, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus }) {
+function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -957,13 +967,29 @@ function OrderRow({ row, highlight, isJustEdited, onEdit, onCancel, onEditPaymen
   };
 
   return (
-    <div className={`card b2c-card ops-row ops-st-${row.status} ${row.isDelayed ? 'ops-row-delayed' : ''} ${highlight ? 'ops-row-hl' : ''}`} id={`b2c-${row.id}`}>
-      
+    <div className={`card b2c-card ops-row ops-st-${row.status} ${row.isDelayed ? 'ops-row-delayed' : ''} ${highlight ? 'ops-row-hl' : ''} ${searchMatch ? 'b2c-card-matched' : ''}`} id={`b2c-${row.id}`}>
+      {searchMatch && (
+        <div className="b2c-match-strip">
+          <span className="b2c-match-section">{searchMatch.sectionLabel}</span>
+          <div className="b2c-match-fields">
+            {searchMatch.matches.slice(0, 5).map((m, idx) => (
+              <span key={`${m.label}-${idx}`} className="b2c-match-chip">
+                <strong>{m.label}:</strong>{' '}
+                <Highlight text={m.value.length > 64 ? `${m.value.slice(0, 64)}…` : m.value} tokens={searchTokens} />
+              </span>
+            ))}
+            {searchMatch.matches.length > 5 && (
+              <span className="b2c-match-more">+{searchMatch.matches.length - 5} more</span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 1. Header Zone: Order ID, Status Badge, Just-Edited Flag */}
       <div className="b2c-card-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button type="button" className="b2c-id-pill" onClick={copyId} title="Click to copy full Order ID">
-            {orderNumber}
+            <Highlight text={orderNumber} tokens={searchTokens} />
             {copied ? <Check size={12} color="#16a34a" /> : <Copy size={12} style={{ opacity: 0.6 }} />}
           </button>
           <PriorityToggle row={row} />
@@ -1029,12 +1055,23 @@ function OrderRow({ row, highlight, isJustEdited, onEdit, onCancel, onEditPaymen
       {/* 2. Customer & Contact Info */}
       <div className="b2c-customer-row">
         <div>
-          <span className="b2c-cust-name">{row.customer}</span>
+          <button
+            type="button"
+            className="b2c-cust-name b2c-cust-name-btn"
+            onClick={() => onOpenCustomer && onOpenCustomer({
+              userId: row.order?.userId || row.order?.uid || '',
+              name: row.customer,
+              phone: row.phone,
+            })}
+            title="View all orders & wallet for this customer"
+          >
+            <Highlight text={row.customer} tokens={searchTokens} />
+          </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {row.phone && (
             <a href={`tel:${row.phone}`} className="b2c-cust-phone" title="Call customer">
-              <Phone size={12} /> {row.phone}
+              <Phone size={12} /> <Highlight text={row.phone} tokens={searchTokens} />
             </a>
           )}
           {row.leadSource && (
@@ -1080,7 +1117,7 @@ function OrderRow({ row, highlight, isJustEdited, onEdit, onCancel, onEditPaymen
         </span>
         <span className="b2c-schedule-item" title="Rider who picked up this order">
           <Bike size={13} style={{ color: '#7c3aed' }} />
-          <span>Rider: <strong style={{ color: '#1e293b' }}>{typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'}</strong></span>
+          <span>Rider: <strong style={{ color: '#1e293b' }}><Highlight text={typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'} tokens={searchTokens} /></strong></span>
           {!isClosedOrder(row.orderStatus) && (
             <button type="button" className="chip" style={{ marginLeft: 6 }} onClick={() => onAssign(row)} title="Assign or reassign the rider">
               {row.order?.riderId ? 'Reassign' : 'Assign rider'}
@@ -1121,8 +1158,8 @@ function OrderRow({ row, highlight, isJustEdited, onEdit, onCancel, onEditPaymen
             return (
               <tr key={l.name}>
                 <td>
-                  <strong>{l.name}</strong>
-                  <span className="ops-muted"> · {groupLabel[l.group] || l.group}</span>
+                  <strong><Highlight text={l.name} tokens={searchTokens} /></strong>
+                  <span className="ops-muted"> · <Highlight text={groupLabel[l.group] || l.group} tokens={searchTokens} /></span>
                 </td>
                 <td className="ops-num">
                   {isKgLine(l) && <span style={{ fontWeight: 700 }}>{fmtKg(l.kg)} · </span>}
@@ -1152,7 +1189,7 @@ function OrderRow({ row, highlight, isJustEdited, onEdit, onCancel, onEditPaymen
             <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
             {row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Unpaid'} · {row.payment.methodLabel}
           </span>
-          {row.payment.notes && <span className="ops-muted" title={row.payment.notes}>({row.payment.notes})</span>}
+          {row.payment.notes && <span className="ops-muted" title={row.payment.notes}>(<Highlight text={row.payment.notes} tokens={searchTokens} />)</span>}
           {Number(row.order?.cashback?.amount) > 0 && (
             <span className="badge badge-amber" title="5% wallet cashback credited to the customer on delivery">
               🎉 Cashback ₹{row.order.cashback.amount} credited
@@ -1186,8 +1223,7 @@ function OrderRow({ row, highlight, isJustEdited, onEdit, onCancel, onEditPaymen
   );
 }
 
-export default function B2CTab({ rows, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, addingWalkIn = false, onAddWalkInClose }) {
-  const [search, setSearch] = useState('');
+export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, addingWalkIn = false, onAddWalkInClose }) {
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
   const [editing, setEditing] = useState(null);
@@ -1198,6 +1234,7 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
   const [assigning, setAssigning] = useState(null); // order row
   const [changingStatus, setChangingStatus] = useState(null); // order row
   const [editingDetails, setEditingDetails] = useState(null); // order row
+  const [selectedCustomer, setSelectedCustomer] = useState(null); // { userId, name, phone }
   // The tab (Order placed / Picked up / Delivered) is chosen in the sidebar and passed in.
   // Cancelled orders live under the Cancelled chip, whichever tab is open.
   const setStage = (s) => onStageChange && onStageChange(s);
@@ -1205,6 +1242,14 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
   const [cancelling, setCancelling] = useState(null);
   const [lastEditedId, setLastEditedId] = useState(null);
   const [pricesCatalog, setPricesCatalog] = useState({});
+  const deferredSearch = useDeferredValue(search);
+  const searchTokens = useMemo(() => tokenizeQuery(deferredSearch), [deferredSearch]);
+  const isSearching = searchTokens.length > 0;
+
+  const searchIndex = useMemo(
+    () => buildB2cSearchIndex(allRows, { fmtDay, groupLabel, leadLabels, stageOf, isSubscriptionRow }),
+    [allRows],
+  );
   // The page header's "Create Walk-in Order" button opens the sheet.
   const isCreatingWalkIn = addingWalkIn;
   const handleCloseWalkIn = () => {
@@ -1234,10 +1279,33 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
 
   const delayedCount = useMemo(() => rows.filter((r) => r.isDelayed && !matchesFilter(r, 'cancelled')).length, [rows]);
 
+  const categoriesMap = useMemo(
+    () => Object.fromEntries(Object.entries(pricesCatalog).map(([k, v]) => [k, v?.category || ''])),
+    [pricesCatalog],
+  );
+
+  const searchMatchedRows = useMemo(() => {
+    if (!isSearching) return null;
+    const scored = [];
+    const matches = new Map();
+    for (let i = 0; i < allRows.length; i += 1) {
+      const r = allRows[i];
+      const m = matchB2cRow(searchIndex.get(r.id), searchTokens);
+      if (m) {
+        matches.set(r.id, m);
+        scored.push({ row: r, score: m.score, idx: i });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    return { rows: scored.map((x) => x.row), matches };
+  }, [isSearching, allRows, searchIndex, searchTokens]);
+
   const leadCounts = useMemo(() => {
-    const relevantRows = filter === 'cancelled'
-      ? rows.filter((r) => matchesFilter(r, 'cancelled'))
-      : rows.filter((r) => !matchesFilter(r, 'cancelled'));
+    const relevantRows = isSearching
+      ? (searchMatchedRows?.rows || [])
+      : filter === 'cancelled'
+        ? rows.filter((r) => matchesFilter(r, 'cancelled'))
+        : rows.filter((r) => !matchesFilter(r, 'cancelled'));
     const c = { all: relevantRows.length };
     LEAD_SOURCE_TYPES.forEach((l) => { if (l.id !== 'all') c[l.id] = 0; });
     relevantRows.forEach((r) => {
@@ -1245,13 +1313,21 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
       c[src] = (c[src] || 0) + 1;
     });
     return c;
-  }, [rows, filter]);
+  }, [isSearching, searchMatchedRows, rows, filter]);
 
-  const list = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
+  const { list, matchMap } = useMemo(() => {
+    if (isSearching && searchMatchedRows) {
+      const filtered = leadFilter === 'all'
+        ? searchMatchedRows.rows
+        : searchMatchedRows.rows.filter((r) => (r.leadSource || 'other') === leadFilter);
+      return { list: filtered, matchMap: searchMatchedRows.matches };
+    }
+
+    const matches = new Map();
+    const out = rows.filter((r) => {
       if (!inStage(r) && r.id !== lastEditedId) return false;
       if (!matchesFilter(r, filter, lastEditedId)) return false;
+      if (leadFilter !== 'all' && (r.leadSource || 'other') !== leadFilter) return false;
 
       // Filter by date range:
       // If user is explicitly viewing 'delayed', show delayed orders.
@@ -1263,30 +1339,33 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
         if (!inRange && r.id !== lastEditedId) return false;
       }
 
-      if (
-        q &&
-        !String(r.customer || '').toLowerCase().includes(q) &&
-        !String(r.phone || '').includes(q) &&
-        !String(r.id || '').toLowerCase().includes(q) &&
-        !(typeof r.pickupRider === 'string' && r.pickupRider.toLowerCase().includes(q))
-      )
-        return false;
       return true;
     });
-  }, [rows, search, filter, leadFilter, range, lastEditedId, stage]);
+    return { list: out, matchMap: matches };
+  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, range, lastEditedId, stage]);
 
-  // Keep the open sheets on live rows.
-  const liveEditing = editing && rows.find((r) => r.id === editing.id);
-  const liveEditingPayment = editingPayment && rows.find((r) => r.id === editingPayment.id);
+  // Keep the open sheets on live rows (across allRows so search matches can be edited too).
+  const liveEditing = editing && allRows.find((r) => r.id === editing.id);
+  const liveEditingPayment = editingPayment && allRows.find((r) => r.id === editingPayment.id);
 
   return (
     <div>
-      <div className="toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-        <div className="search-wrap" style={{ flex: 1 }}>
-          <Search size={16} className="search-icon" />
-          <input className="search-input" placeholder="Search name, phone, order ID, or rider" value={search} onChange={(e) => setSearch(e.target.value)} />
+      {isSearching && (
+        <div className="b2c-search-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Search size={14} style={{ color: '#2563eb' }} />
+            <span>
+              <strong>{list.length}</strong> {list.length === 1 ? 'match' : 'matches'} for{' '}
+              <span className="b2c-search-query-pill">“{deferredSearch.trim()}”</span> across all B2C orders in these dates
+            </span>
+          </div>
+          {onClearSearch && (
+            <button type="button" className="btn-ghost" style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }} onClick={onClearSearch}>
+              Clear search
+            </button>
+          )}
         </div>
-      </div>
+      )}
 
       {SHOW_DELAYED_BANNER && delayedCount > 0 && (
         <div className="delayed-banner">
@@ -1302,13 +1381,15 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
         </div>
       )}
 
-      <div className="chip-row scroll">
-        {B2C_STATUS_FILTERS.map((f) => (
-          <button key={f.id} className={`chip ${filter === f.id ? 'chip-active' : ''}`} onClick={() => setFilter(f.id)}>
-            {f.label} ({counts[f.id] ?? 0})
-          </button>
-        ))}
-      </div>
+      {!isSearching && (
+        <div className="chip-row scroll">
+          {B2C_STATUS_FILTERS.map((f) => (
+            <button key={f.id} className={`chip ${filter === f.id ? 'chip-active' : ''}`} onClick={() => setFilter(f.id)}>
+              {f.label} ({counts[f.id] ?? 0})
+            </button>
+          ))}
+        </div>
+      )}
       <div className="chip-row scroll" style={{ marginTop: 8 }}>
         <span className="ops-muted" style={{ alignSelf: 'center', fontSize: 12, marginRight: 4 }}>Channel:</span>
         {LEAD_SOURCE_TYPES.map((l) => (
@@ -1322,13 +1403,15 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
         ))}
       </div>
 
-      {rows.length === 0 ? (
-        <EmptyState title="No rider orders for these dates" sub="Orders show here by their pickup date." />
+      {allRows.length === 0 ? (
+        <EmptyState title="No rider orders for these dates" sub="Orders show here by their pickup or delivery date." />
       ) : list.length === 0 ? (
         <div style={{ textAlign: 'center' }}>
           <EmptyState
             title={
-              filter === 'todo'
+              isSearching
+                ? `No orders matched “${deferredSearch.trim()}”`
+                : filter === 'todo'
                 ? 'All orders verified 🎉'
                 : filter === 'delayed'
                 ? 'No delayed orders 🎉'
@@ -1336,9 +1419,15 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
                 ? 'No cancelled orders'
                 : 'No matches'
             }
-            sub={filter === 'cancelled' ? 'No cancelled orders for these dates.' : 'Try another filter or search.'}
+            sub={
+              isSearching
+                ? 'Try a different keyword or switch the date filter above (e.g. Last month or Upcoming).'
+                : filter === 'cancelled'
+                ? 'No cancelled orders for these dates.'
+                : 'Try another filter or search.'
+            }
           />
-          {filter === 'todo' && counts.all > 0 && (
+          {!isSearching && filter === 'todo' && counts.all > 0 && (
             <button
               type="button"
               className="btn-ghost"
@@ -1357,6 +1446,9 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
               row={r}
               highlight={r.id === focusId}
               isJustEdited={r.id === lastEditedId}
+              searchMatch={isSearching ? matchMap.get(r.id) : null}
+              searchTokens={isSearching ? searchTokens : null}
+              onOpenCustomer={setSelectedCustomer}
               onEdit={setEditing}
               onCancel={setCancelling}
               onEditPayment={setEditingPayment}
@@ -1379,29 +1471,29 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
           onClose={() => setEditing(null)}
         />
       )}
-      {upgrading && rows.find((r) => r.id === upgrading.id) && (
+      {upgrading && allRows.find((r) => r.id === upgrading.id) && (
         <UpgradeSheet
-          row={rows.find((r) => r.id === upgrading.id)}
+          row={allRows.find((r) => r.id === upgrading.id)}
           editing={upgrading.upgrade}
           pricesCatalog={pricesCatalog}
           onClose={() => setUpgrading(null)}
         />
       )}
       {liveEditingPayment && <EditPaymentSheet row={liveEditingPayment} onClose={() => setEditingPayment(null)} />}
-      {rescheduling && rows.find((r) => r.id === rescheduling.id) && (
-        <RescheduleSheet row={rows.find((r) => r.id === rescheduling.id)} onClose={() => setRescheduling(null)} />
+      {rescheduling && allRows.find((r) => r.id === rescheduling.id) && (
+        <RescheduleSheet row={allRows.find((r) => r.id === rescheduling.id)} onClose={() => setRescheduling(null)} />
       )}
-      {changingStatus && rows.find((r) => r.id === changingStatus.id) && (
-        <StatusSheet row={rows.find((r) => r.id === changingStatus.id)} onClose={() => setChangingStatus(null)} />
+      {changingStatus && allRows.find((r) => r.id === changingStatus.id) && (
+        <StatusSheet row={allRows.find((r) => r.id === changingStatus.id)} onClose={() => setChangingStatus(null)} />
       )}
-      {assigning && rows.find((r) => r.id === assigning.id) && (
-        <AssignRiderSheet row={rows.find((r) => r.id === assigning.id)} onClose={() => setAssigning(null)} />
+      {assigning && allRows.find((r) => r.id === assigning.id) && (
+        <AssignRiderSheet row={allRows.find((r) => r.id === assigning.id)} onClose={() => setAssigning(null)} />
       )}
-      {editingDetails && rows.find((r) => r.id === editingDetails.id) && (
-        <EditDetailsSheet row={rows.find((r) => r.id === editingDetails.id)} onClose={() => setEditingDetails(null)} />
+      {editingDetails && allRows.find((r) => r.id === editingDetails.id) && (
+        <EditDetailsSheet row={allRows.find((r) => r.id === editingDetails.id)} onClose={() => setEditingDetails(null)} />
       )}
-      {delaying && rows.find((r) => r.id === delaying.id) && (
-        <DelaySheet row={rows.find((r) => r.id === delaying.id)} onClose={() => setDelaying(null)} />
+      {delaying && allRows.find((r) => r.id === delaying.id) && (
+        <DelaySheet row={allRows.find((r) => r.id === delaying.id)} onClose={() => setDelaying(null)} />
       )}
       {cancelling && (
         <ReasonSheet
@@ -1409,6 +1501,13 @@ export default function B2CTab({ rows, focusId, range, initialFilter = 'all', st
           confirmLabel="Cancel record"
           onClose={() => setCancelling(null)}
           onConfirm={(reason) => saveB2cVerification(cancelling, 'cancel', { lines: cancelling.lines, reason })}
+        />
+      )}
+      {selectedCustomer && (
+        <CustomerDrawer
+          customer={selectedCustomer}
+          categories={categoriesMap}
+          onClose={() => setSelectedCustomer(null)}
         />
       )}
       {isCreatingWalkIn && (

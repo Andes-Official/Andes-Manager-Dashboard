@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   subscribeB2cOrders, subscribeVerifications, subscribeB2bEntries, fetchServiceCategories,
 } from '../firebase';
-import { buildB2cRow, b2cTotals, b2bTotals, isAalayClient, getAalayCycleRange } from '../lib/orders';
+import { buildB2cRow, b2cTotals, b2bTotals, isAalayClient, getAalayCycleRange, istDay } from '../lib/orders';
 
 /** Live B2C rows + B2B entries whose pickup/entry day is in [from, to], with totals. */
 export default function useRangeData({ from, to }, enabled) {
@@ -53,6 +53,8 @@ export default function useRangeData({ from, to }, enabled) {
 
   const b2cRows = useMemo(() => {
     if (!orders || !verifications) return [];
+    const today = istDay(new Date());
+    const isUpcomingRange = from > today;
     return orders
       .map((o) => buildB2cRow(o, verifications[o.id], categories))
       .filter((r) => {
@@ -60,8 +62,8 @@ export default function useRangeData({ from, to }, enabled) {
         if (r.pickupDay >= from && r.pickupDay <= to) return true;
         // 2. Orders with dropDay in the range
         if (r.dropDay && r.dropDay >= from && r.dropDay <= to) return true;
-        // 3. Active old orders that are not delivered yet (delayed)
-        if (r.isDelayed) return true;
+        // 3. Active old orders that are not delivered yet (delayed) — not for future-only ranges
+        if (!isUpcomingRange && r.isDelayed) return true;
         return false;
       })
       .sort((a, b) => {
