@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock,
+  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download,
 } from 'lucide-react';
 import InventoryTab from './components/Inventory/InventoryTab';
 import OverviewTab from './components/Ops/OverviewTab';
@@ -9,6 +9,8 @@ import SubscribersTab from './components/Ops/SubscribersTab';
 import B2BTab from './components/Ops/B2BTab';
 import IssuesTab from './components/Issues/IssuesTab';
 import ArchiveTab from './components/Ops/ArchiveTab';
+import DeletionReportsModal from './components/Ops/DeletionReportsModal';
+import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData from './hooks/useDayData';
@@ -264,6 +266,24 @@ export default function App() {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
+  const [deletionModalOpen, setDeletionModalOpen] = useState(false);
+  const [activeDeletionReport, setActiveDeletionReport] = useState(null);
+  const [deletionToast, setDeletionToast] = useState(null);
+
+  useEffect(() => {
+    const onReport = (e) => {
+      const report = e?.detail?.report;
+      if (!report) return;
+      if (e?.detail?.autoOpen) {
+        setActiveDeletionReport(report);
+        setDeletionModalOpen(true);
+      } else {
+        setDeletionToast(report);
+      }
+    };
+    window.addEventListener('andes:deletion-report', onReport);
+    return () => window.removeEventListener('andes:deletion-report', onReport);
+  }, []);
 
   const isAdmin = user && isAllowedUser(user);
   const canUseApp = !!(isAdmin || (user && isManagerUser(user)));
@@ -431,6 +451,14 @@ export default function App() {
         </div>
 
         <div className="sidebar-profile">
+          <button
+            className="menu-item"
+            onClick={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
+            title="View saved deletion audit reports"
+          >
+            <ShieldAlert size={18} />
+            <span>Deletion Reports</span>
+          </button>
           <button className="menu-item" onClick={handleSignOut} title="Sign out">
             <LogOut size={18} />
             <span>Sign out</span>
@@ -460,7 +488,16 @@ export default function App() {
           <div className="brand">
             <img className="sidebar-logo-img" src="/andes-logo.png" alt="Andes" style={{ width: 36, height: 36 }} />
           </div>
-          <button className="icon-btn" onClick={handleSignOut} title="Sign out"><LogOut size={16} /></button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              className="icon-btn"
+              onClick={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
+              title="Deletion Reports"
+            >
+              <ShieldAlert size={16} />
+            </button>
+            <button className="icon-btn" onClick={handleSignOut} title="Sign out"><LogOut size={16} /></button>
+          </div>
         </div>
 
         {/* Mobile Navigation Tabs (Hidden on Desktop) */}
@@ -531,6 +568,72 @@ export default function App() {
         <button className="fab" onClick={() => setAdding(true)}>
           <Plus size={20} /> <span>Add B2B entry</span>
         </button>
+      )}
+
+      {/* Post-deletion quick report banner */}
+      {deletionToast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 20,
+            right: 20,
+            zIndex: 9500,
+            background: '#0f172a',
+            color: '#fff',
+            borderRadius: 14,
+            padding: '12px 16px',
+            boxShadow: '0 18px 40px rgba(15, 23, 42, 0.35)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            maxWidth: 460,
+            flexWrap: 'wrap',
+          }}
+        >
+          <ShieldAlert size={18} style={{ color: '#34d399', flexShrink: 0 }} />
+          <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+            <div style={{ fontSize: 12, fontWeight: 800 }}>Deletion Report Saved</div>
+            <div style={{ fontSize: 11, color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {deletionToast.actionLabel}
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => downloadDeletionReportCsv(deletionToast)}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+            >
+              <Download size={12} /> CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveDeletionReport(deletionToast);
+                setDeletionModalOpen(true);
+                setDeletionToast(null);
+              }}
+              style={{ background: '#10b981', color: '#052e16', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+            >
+              View Report
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeletionToast(null)}
+              aria-label="Dismiss"
+              style={{ background: 'transparent', color: '#94a3b8', border: 'none', padding: 4, cursor: 'pointer' }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Deletion Reports Modal */}
+      {deletionModalOpen && (
+        <DeletionReportsModal
+          initialReport={activeDeletionReport}
+          onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
+        />
       )}
 
     </div>

@@ -1,0 +1,302 @@
+import { collection, doc, getDocs, limit, orderBy, query, setDoc } from 'firebase/firestore';
+
+const LOCAL_KEY = 'andes_deletion_reports_v1';
+const SESSION_CACHE_KEY = 'andes_mgr_deletion_reports_session_v1';
+const MAX_LOCAL_REPORTS = 80;
+const MAX_STORED_RECORDS = 500;
+
+export const DELETION_CATEGORIES = {
+  b2b_entry_delete: { label: 'B2B Entry Deleted', bg: '#eef2ff', fg: '#3730a3' },
+  inventory_delete: { label: 'Inventory Deleted', bg: '#ecfeff', fg: '#155e75' },
+  jute_bag_delete: { label: 'Jute Bag Deleted', bg: '#f0fdfa', fg: '#115e59' },
+  manager_issue_delete: { label: 'Ops Issue Deleted', bg: '#fdf2f8', fg: '#9d174d' },
+  wallet_clear: { label: 'Wallet Clear', bg: '#fef2f2', fg: '#b91c1c' },
+  wallet_deduct: { label: 'Wallet Deduct', bg: '#fffbeb', fg: '#92400e' },
+  order_delete: { label: 'Order Deleted', bg: '#fff7ed', fg: '#c2410c' },
+  issue_delete: { label: 'Issue Deleted', bg: '#fff1f2', fg: '#be123c' },
+  coupon_delete: { label: 'Coupon Deleted', bg: '#faf5ff', fg: '#6b21a8' },
+  manager_delete: { label: 'Manager Removed', bg: '#f1f5f9', fg: '#334155' },
+};
+
+export function getCategoryMeta(cat) {
+  return DELETION_CATEGORIES[cat] || {
+    label: String(cat || 'Deletion').replace(/_/g, ' '),
+    bg: '#f1f5f9',
+    fg: '#334155',
+  };
+}
+
+export function fmtIstDateTime(ms) {
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function fmtInr(n) {
+  if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—';
+  return `₹${(Math.round(Number(n) * 100) / 100).toLocaleString('en-IN')}`;
+}
+
+function sanitizeVal(v, depth = 0) {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') return v.length > 400 ? `${v.slice(0, 400)}…` : v;
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v?.toDate === 'function') {
+    try { return v.toDate().toISOString(); } catch { return ''; }
+  }
+  if (depth >= 2) return '';
+  if (Array.isArray(v)) return v.slice(0, 20).map((x) => sanitizeVal(x, depth + 1));
+  if (typeof v === 'object') {
+    const out = {};
+    for (const [k, val] of Object.entries(v).slice(0, 25)) {
+      if (val !== undefined && typeof val !== 'function') out[k] = sanitizeVal(val, depth + 1);
+    }
+    return out;
+  }
+  return String(v);
+}
+
+function sanitizeRecord(rec) {
+  const out = {};
+  for (const [k, v] of Object.entries(rec || {})) {
+    if (v !== undefined && typeof v !== 'function') out[k] = sanitizeVal(v, 0);
+  }
+  return out;
+}
+
+function readLocal() {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocal(list) {
+  try {
+    window.localStorage.setItem(LOCAL_KEY, JSON.stringify(list.slice(0, MAX_LOCAL_REPORTS)));
+  } catch {
+    // ignore quota
+  }
+}
+
+function readSession() {
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && Array.isArray(parsed.list) ? parsed.list : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(list) {
+  try {
+    window.sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify({ ts: Date.now(), list: list.slice(0, 120) }));
+  } catch {
+    // ignore
+  }
+}
+
+function mergeReports(cloudList, localList) {
+  const map = new Map();
+  for (const r of [...localList, ...cloudList]) {
+    if (!r || !r.id) continue;
+    const prev = map.get(r.id);
+    if (!prev || (r.synced && !prev.synced)) map.set(r.id, r);
+  }
+  return Array.from(map.values()).sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+}
+
+export async function recordManagerDeletionReport(db, auth, {
+  category,
+  actionLabel,
+  reason = '',
+  records = [],
+  totalAmount = null,
+  autoOpen = false,
+}) {
+  const now = Date.now();
+  const id = `del_${now}_${Math.random().toString(36).slice(2, 8)}`;
+  const user = auth?.currentUser;
+  const deletedBy = {
+    email: user?.email || 'manager',
+    name: user?.displayName || user?.email?.split('@')[0] || 'Manager',
+    uid: user?.uid || '',
+  };
+
+  const fullRecords = (Array.isArray(records) ? records : []).map(sanitizeRecord);
+  const storedRecords = fullRecords.slice(0, MAX_STORED_RECORDS);
+  const report = {
+    id,
+    createdAtMs: now,
+    app: 'manager_dashboard',
+    category: String(category || 'deletion'),
+    actionLabel: String(actionLabel || 'Deleted records'),
+    reason: String(reason || '').trim(),
+    deletedBy,
+    recordCount: fullRecords.length,
+    totalAmount: totalAmount === null || totalAmount === undefined ? null : Math.round(Number(totalAmount) * 100) / 100,
+    skippedCount: 0,
+    failedCount: 0,
+    truncatedRecordsCount: Math.max(0, fullRecords.length - storedRecords.length),
+    records: storedRecords,
+    synced: false,
+  };
+
+  writeLocal(mergeReports([report], readLocal()));
+
+  try {
+    const colRef = collection(db, 'b2b_admin_edits', '__deletion_reports', 'entries');
+    await setDoc(doc(colRef, id), { ...report, synced: true });
+    report.synced = true;
+    writeLocal(mergeReports([report], readLocal()));
+    const sess = readSession();
+    if (sess) writeSession(mergeReports([report], sess));
+  } catch (err) {
+    console.warn('Could not sync deletion report to Firestore (saved locally):', err?.message || err);
+  }
+
+  const fullReport = { ...report, records: fullRecords };
+  try {
+    window.dispatchEvent(new CustomEvent('andes:deletion-report', { detail: { report: fullReport, autoOpen } }));
+  } catch {
+    // ignore in non-browser env
+  }
+  return fullReport;
+}
+
+export async function fetchManagerDeletionReports(db, { force = false } = {}) {
+  const local = readLocal();
+  if (!force) {
+    const cached = readSession();
+    if (cached) return mergeReports(cached, local);
+  }
+  try {
+    const colRef = collection(db, 'b2b_admin_edits', '__deletion_reports', 'entries');
+    const snap = await getDocs(query(colRef, orderBy('createdAtMs', 'desc'), limit(100)));
+    const cloud = snap.docs.map((d) => ({ id: d.id, ...d.data(), synced: true }));
+    const merged = mergeReports(cloud, local);
+    writeSession(merged);
+    return merged;
+  } catch (err) {
+    console.warn('Could not fetch cloud deletion reports (using local cache):', err?.message || err);
+    return local;
+  }
+}
+
+export function buildReportTable(report) {
+  const recs = Array.isArray(report?.records) ? report.records : [];
+  const isWallet = report?.category === 'wallet_clear' || report?.category === 'wallet_deduct';
+  if (isWallet) {
+    const headers = ['Customer Name', 'Phone', 'Email', 'Wallet UID', 'Previous Balance (₹)', 'Amount Removed (₹)', 'New Balance (₹)', 'Status', 'Note'];
+    const rows = recs.map((r) => [
+      r.name || 'Unnamed',
+      r.mobile || '',
+      r.email || '',
+      r.uid || r.id || '',
+      Number(r.previousBalance ?? r.balance ?? 0),
+      Number(r.amountRemoved ?? r.amount ?? 0),
+      Number(r.newBalance ?? 0),
+      r.status || 'deleted',
+      r.error || r.note || report?.reason || '',
+    ]);
+    return { headers, rows };
+  }
+  const headers = ['Record ID', 'Title / Name', 'Contact / Date', 'Collection', 'Amount (₹)', 'Status', 'Details'];
+  const rows = recs.map((r) => [
+    r.id || r.uid || r.code || '',
+    r.title || r.name || r.client || r.customerName || r.code || 'Record',
+    r.date || r.mobile || r.phone || r.orderNumber || '',
+    r.collection || r.type || report?.category || '',
+    r.amount !== undefined && r.amount !== null && r.amount !== '' ? Number(r.amount) : '',
+    r.status || 'deleted',
+    r.details || r.description || r.note || r.reason || '',
+  ]);
+  return { headers, rows };
+}
+
+const csvCell = (v) => {
+  if (v === null || v === undefined) return '';
+  let s = String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function downloadDeletionReportCsv(report) {
+  const { headers, rows } = buildReportTable(report);
+  const stamp = new Date(report.createdAtMs || Date.now()).toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  const text = `\uFEFF${[headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')}`;
+  triggerDownload(new Blob([text], { type: 'text/csv;charset=utf-8' }), `andes_deletion_${report.category || 'report'}_${stamp}.csv`);
+}
+
+export function downloadDeletionReportJson(report) {
+  const stamp = new Date(report.createdAtMs || Date.now()).toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  const text = JSON.stringify(report, null, 2);
+  triggerDownload(new Blob([text], { type: 'application/json;charset=utf-8' }), `andes_deletion_${report.category || 'report'}_${stamp}.json`);
+}
+
+const escHtml = (s) => String(s ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;');
+
+export function printDeletionReportPdf(report) {
+  const { headers, rows } = buildReportTable(report);
+  const w = window.open('', '_blank', 'width=980,height=720');
+  if (!w) return;
+  const html = `<!doctype html><html><head><title>Deletion Report — ${escHtml(report.actionLabel)}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 24px; font-size: 12px; }
+    .hdr { background: #112d25; color: #fff; padding: 16px 20px; border-radius: 10px; margin-bottom: 16px; }
+    .hdr h1 { margin: 0; font-size: 17px; }
+    .hdr p { margin: 4px 0 0; opacity: 0.85; font-size: 11px; }
+    .meta { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 14px; font-size: 12px; }
+    .meta span b { color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; }
+    th { background: #f8fafc; font-weight: 700; text-transform: uppercase; font-size: 10px; color: #475569; }
+    tr:nth-child(even) { background: #f8fafc; }
+    @media print { body { margin: 10px; } }
+  </style></head><body>
+  <div class="hdr">
+    <h1>Andes Deletion Audit Report — ${escHtml(report.actionLabel)}</h1>
+    <p>${escHtml(fmtIstDateTime(report.createdAtMs))} | Report ID: ${escHtml(report.id)} | By: ${escHtml(report.deletedBy?.email || report.deletedBy?.name || 'Manager')}</p>
+  </div>
+  <div class="meta">
+    <span>Records Deleted: <b>${escHtml(report.recordCount ?? rows.length)}</b></span>
+    ${report.totalAmount !== null && report.totalAmount !== undefined ? `<span>Total Amount: <b>${escHtml(fmtInr(report.totalAmount))}</b></span>` : ''}
+    ${report.reason ? `<span>Reason: <b>${escHtml(report.reason)}</b></span>` : ''}
+  </div>
+  <table>
+    <thead><tr><th>#</th>${headers.map((h) => `<th>${escHtml(h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map((r, i) => `<tr><td>${i + 1}</td>${r.map((c) => `<td>${escHtml(c === '' ? '—' : c)}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table>
+  <script>window.onload = () => { window.print(); };</script>
+  </body></html>`;
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+}

@@ -35,6 +35,7 @@ import {
   uploadBytes,
   getDownloadURL,
 } from 'firebase/storage';
+import { recordManagerDeletionReport } from './lib/deletionReports';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -47,7 +48,7 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-const db = getFirestore(app);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 const functions = getFunctions(app, 'us-central1');
@@ -834,10 +835,27 @@ export async function updateB2bEntry(id, action, { patch = {}, reason = '', chan
   });
 }
 
-/** Permanently deletes a B2B entry. */
+/** Permanently deletes a B2B entry and archives a deletion report. */
 export async function deleteB2bEntry(id) {
   const ref = doc(b2bEntryCol, id);
+  const snap = await getDoc(ref).catch(() => null);
+  const data = snap?.exists() ? snap.data() : {};
   await deleteDoc(ref);
+  const amt = Number(data.amount ?? data.totalAmount ?? data.price);
+  await recordManagerDeletionReport(db, auth, {
+    category: 'b2b_entry_delete',
+    actionLabel: `Deleted B2B entry — ${data.client || data.hostelName || id}`,
+    totalAmount: Number.isFinite(amt) && amt > 0 ? amt : null,
+    records: [{
+      id,
+      title: data.client || data.hostelName || id,
+      date: data.date || '',
+      collection: 'managerB2bEntries',
+      amount: Number.isFinite(amt) ? amt : '',
+      status: data.status || 'deleted',
+      details: `${data.clothesCount ?? data.clothes ?? 0} clothes · ${data.kg ?? data.weight ?? 0} kg${data.notes ? ` · ${data.notes}` : ''}`,
+    }],
+  }).catch(() => {});
 }
 
 /* ---- store-app B2B orders for the same day (reference only, never totalled) ---- */
@@ -913,14 +931,48 @@ export async function saveInventoryLog(date, data) {
 }
 
 export async function deleteInventoryLog(date) {
-  return deleteDoc(doc(db, 'inventoryLogs', date));
+  const ref = doc(db, 'inventoryLogs', date);
+  const snap = await getDoc(ref).catch(() => null);
+  const data = snap?.exists() ? snap.data() : {};
+  await deleteDoc(ref);
+  await recordManagerDeletionReport(db, auth, {
+    category: 'inventory_delete',
+    actionLabel: `Deleted inventory log (${date})`,
+    records: [{
+      id: date,
+      title: `Inventory Log ${date}`,
+      date,
+      collection: 'inventoryLogs',
+      status: 'deleted',
+      details: data.notes || `Updated by ${data.updatedBy || 'manager'}`,
+    }],
+  }).catch(() => {});
 }
 
 export async function clearAllInventoryLogs() {
   const snap = await getDocs(inventoryCol);
+  const records = snap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      title: `Inventory Log ${data.date || d.id}`,
+      date: data.date || d.id,
+      collection: 'inventoryLogs',
+      status: 'deleted',
+      details: data.notes || `Updated by ${data.updatedBy || 'manager'}`,
+    };
+  });
   const batch = writeBatch(db);
   snap.docs.forEach((d) => batch.delete(d.ref));
   await batch.commit();
+  if (records.length > 0) {
+    await recordManagerDeletionReport(db, auth, {
+      category: 'inventory_delete',
+      actionLabel: `Cleared all ${records.length} inventory log${records.length === 1 ? '' : 's'}`,
+      records,
+      autoOpen: true,
+    }).catch(() => {});
+  }
 }
 
 
@@ -1003,13 +1055,28 @@ export async function unassignJuteBag(bagId) {
 /** Deletes a bag. Only unassigned bags can be deleted. */
 export async function deleteJuteBag(bagId) {
     const ref = doc(db, 'jute_bags', bagId);
+    let bagData = null;
     await runTransaction(db, async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists()) return;
-        if (bagInUse(snap.data())) throw new Error(`Bag "${bagId}" is in use. Unassign it first.`);
+        bagData = snap.data();
+        if (bagInUse(bagData)) throw new Error(`Bag "${bagId}" is in use. Unassign it first.`);
         tx.delete(ref);
         bagHistory(tx, bagId, 'deleted');
     });
+    if (bagData) {
+        await recordManagerDeletionReport(db, auth, {
+            category: 'jute_bag_delete',
+            actionLabel: `Deleted jute bag ${bagId}`,
+            records: [{
+                id: bagId,
+                title: `Jute Bag ${bagId}`,
+                collection: 'jute_bags',
+                status: bagData.status || 'unassigned',
+                details: 'Deleted from manager dashboard',
+            }],
+        }).catch(() => {});
+    }
 }
 
 /* ---- Manager Issues: Operations issue tracking for B2B and B2C ---- */
@@ -1073,10 +1140,24 @@ export async function updateManagerIssue(id, patch = {}) {
   }, { merge: true });
 }
 
-/** Delete a manager issue */
+/** Delete a manager issue and archive a deletion report */
 export async function deleteManagerIssue(id) {
   const ref = doc(managerIssuesCol, id);
+  const snap = await getDoc(ref).catch(() => null);
+  const data = snap?.exists() ? snap.data() : {};
   await deleteDoc(ref);
+  await recordManagerDeletionReport(db, auth, {
+    category: 'manager_issue_delete',
+    actionLabel: `Deleted Ops Issue — ${data.title || data.subject || id}`,
+    records: [{
+      id,
+      title: data.title || data.subject || id,
+      date: data.date || '',
+      collection: 'manager_issues',
+      status: data.status || 'deleted',
+      details: `${data.scope || 'b2c'} · ${data.severity || 'normal'}${data.description ? ` · ${data.description}` : ''}`,
+    }],
+  }).catch(() => {});
 }
 
 /** Upload issue proof photo to Firebase Storage */
