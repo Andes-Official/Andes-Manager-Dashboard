@@ -100,6 +100,46 @@ export function isManagerUser(user) {
   return user && MANAGER_EMAILS.includes(user.email);
 }
 
+/**
+ * Resolves access for both legacy hardcoded emails AND individual staff accounts
+ * created via B2B Portal -> Staff Accounts (custom claims + b2b_managers/{uid}).
+ */
+export async function resolveManagerAccess(user) {
+  if (!user) return { allowed: false, isAdmin: false, role: '' };
+  if (ALLOWED_EMAILS.includes(user.email)) {
+    return { allowed: true, isAdmin: true, role: 'admin' };
+  }
+  if (MANAGER_EMAILS.includes(user.email)) {
+    return { allowed: true, isAdmin: false, role: 'manager' };
+  }
+  try {
+    const tokenRes = await user.getIdTokenResult();
+    const claims = tokenRes?.claims || {};
+    const claimRole = String(claims.role || '');
+    const claimPortals = Array.isArray(claims.portals) ? claims.portals : [];
+    if (['dashboardAdmin', 'admin'].includes(claimRole) || claimPortals.includes('manager') || ['riderManager', 'manager', 'ops'].includes(claimRole)) {
+      return { allowed: true, isAdmin: ['dashboardAdmin', 'admin'].includes(claimRole), role: String(claims.staffRole || claimRole) };
+    }
+  } catch {
+    // fall through to Firestore check
+  }
+  try {
+    const snap = await getDoc(doc(db, 'b2b_managers', user.uid));
+    if (snap.exists()) {
+      const d = snap.data() || {};
+      if (d.disabled) return { allowed: false, isAdmin: false, role: 'disabled' };
+      const role = String(d.role || '').trim();
+      const portals = Array.isArray(d.portals) ? d.portals : [];
+      if (['admin', 'manager', 'ops'].includes(role) || portals.includes('manager')) {
+        return { allowed: true, isAdmin: role === 'admin', role };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { allowed: false, isAdmin: false, role: '' };
+}
+
 /* ---- archived hand-typed records (read-only, kept for history) ---- */
 
 function subscribeArchive(name, callback, onError) {
@@ -1312,22 +1352,45 @@ export async function searchOrdersInDatabase(rawQuery) {
   return { orders, verifications };
 }
 
-/** One-shot read of `wallets/{userId}/transactions` (lazy-loaded when Wallet tab is opened). */
-export async function fetchCustomerWalletTransactions(userId, max = 30) {
+/** Full wallet audit (normalized legacy + current transactions, ledger mismatch check, and top-level gateway payments). */
+export async function fetchCustomerWalletTransactions(userId, max = 100) {
   const uid = String(userId || '').trim();
-  if (!uid) return { transactions: [], error: null };
+  if (!uid) return { transactions: [], ledgerAudit: null, paymentRecords: [], error: null };
   try {
-    const q = query(
-      collection(db, 'wallets', uid, 'transactions'),
-      orderBy('timestamp', 'desc'),
-      limit(max),
-    );
-    const snap = await getDocs(q);
+    const res = await httpsCallable(functions, 'adminWalletHistory', { timeout: 60000 })({ uid });
+    const data = res?.data || {};
     return {
-      transactions: snap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      transactions: (data.transactions || []).slice(0, max),
+      ledgerAudit: data.ledgerAudit || null,
+      paymentRecords: data.paymentRecords || [],
       error: null,
     };
-  } catch (err) {
-    return { transactions: [], error: err?.code || err?.message || 'Could not load wallet transactions.' };
+  } catch (cfErr) {
+    // Fallback to direct Firestore read (without orderBy so legacy docs without timestamp aren't dropped)
+    try {
+      const snap = await getDocs(query(collection(db, 'wallets', uid, 'transactions'), limit(max)));
+      const list = snap.docs.map((d) => {
+        const t = d.data() || {};
+        const rawAmt = Number(t.amount) || 0;
+        const type = String(t.type || '').toLowerCase();
+        return {
+          id: d.id,
+          ...t,
+          amount: Math.abs(rawAmt),
+          rawAmount: rawAmt,
+          hadNegativeAmountBug: type === 'debit' && rawAmt < 0,
+          timestampMs: t.timestamp?.toMillis ? t.timestamp.toMillis() : (t.createdAt?.toMillis ? t.createdAt.toMillis() : null),
+        };
+      });
+      list.sort((a, b) => (Number(b.timestampMs) || 0) - (Number(a.timestampMs) || 0));
+      return { transactions: list, ledgerAudit: null, paymentRecords: [], error: null };
+    } catch (err) {
+      return {
+        transactions: [],
+        ledgerAudit: null,
+        paymentRecords: [],
+        error: err?.code || cfErr?.message || 'Could not load wallet transactions.',
+      };
+    }
   }
 }

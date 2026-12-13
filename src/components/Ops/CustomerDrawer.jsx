@@ -235,7 +235,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
   const [ordersState, setOrdersState] = useState({ loading: true, orders: [], hasMore: false, limit: 30, error: '' });
   const [walletState, setWalletState] = useState({ loading: !!uid, wallet: null, error: null });
   const [profileState, setProfileState] = useState({ loading: !!uid, profile: null });
-  const [txState, setTxState] = useState({ loaded: false, loading: false, transactions: [], error: null });
+  const [txState, setTxState] = useState({ loaded: false, loading: false, transactions: [], ledgerAudit: null, paymentRecords: [], error: null });
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Close on Escape
@@ -642,8 +642,33 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                     </div>
                   )}
 
+                  {/* Ledger Integrity / Fraud Check Banner */}
+                  {txState.ledgerAudit && (txState.ledgerAudit.hasLedgerMismatch || txState.ledgerAudit.hasNegativeAmountBug) && (
+                    <div
+                      style={{
+                        marginTop: 10,
+                        marginBottom: 10,
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        border: `1px solid ${txState.ledgerAudit.hasLedgerMismatch ? '#fecaca' : '#fde68a'}`,
+                        background: txState.ledgerAudit.hasLedgerMismatch ? '#fef2f2' : '#fffbeb',
+                        color: txState.ledgerAudit.hasLedgerMismatch ? '#991b1b' : '#92400e',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ fontWeight: 800 }}>
+                        {txState.ledgerAudit.hasLedgerMismatch
+                          ? `Ledger Mismatch: ${txState.ledgerAudit.unloggedDelta > 0 ? `+₹${txState.ledgerAudit.unloggedDelta} unlogged credits` : `₹${txState.ledgerAudit.unloggedDelta} unlogged debits`}`
+                          : `Legacy negative-debit entry normalized (${txState.ledgerAudit.negativeAmountBugCount})`}
+                      </div>
+                      <div style={{ fontSize: 11, marginTop: 3 }}>
+                        Actual balance: <b>₹{num(txState.ledgerAudit.actualBalance).toLocaleString('en-IN')}</b> · Logged net: <b>₹{num(txState.ledgerAudit.ledgerNet).toLocaleString('en-IN')}</b> (Credited +₹{num(txState.ledgerAudit.ledgerCredited).toLocaleString('en-IN')}, Debited −₹{num(txState.ledgerAudit.ledgerDebited).toLocaleString('en-IN')})
+                      </div>
+                    </div>
+                  )}
+
                   {/* Wallet Transactions Ledger */}
-                  <div className="cd-section-title">Wallet Transactions</div>
+                  <div className="cd-section-title">Wallet Transactions ({txState.transactions.length})</div>
                   {txState.loading ? (
                     <div className="loading-state" style={{ padding: '32px 0' }}>
                       <Loader2 size={18} className="spin" />
@@ -653,17 +678,25 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                     <div className="cd-tx-list">
                       {txState.transactions.map((tx) => {
                         const isCredit = String(tx.type || '').toLowerCase() === 'credit';
+                        const absAmt = Math.abs(num(tx.amount));
                         return (
                           <div key={tx.id} className="cd-tx-row">
                             <div className={`cd-tx-icon ${isCredit ? 'credit' : 'debit'}`}>
                               {isCredit ? <ArrowDownLeft size={14} /> : <ArrowUpRight size={14} />}
                             </div>
                             <div className="cd-tx-info">
-                              <div className="cd-tx-desc">{tx.description || (isCredit ? 'Wallet credit' : 'Wallet debit')}</div>
-                              <div className="ops-muted">{fmtTimestamp(tx.timestamp || tx.createdAt)}</div>
+                              <div className="cd-tx-desc">
+                                {tx.description || (isCredit ? 'Wallet credit' : 'Wallet debit')}
+                                {tx.hadNegativeAmountBug && (
+                                  <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, background: '#fef3c7', color: '#92400e' }}>
+                                    Legacy −ve raw ({tx.rawAmount})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="ops-muted">{fmtTimestamp(tx.timestampMs || tx.timestamp || tx.createdAt)}</div>
                             </div>
                             <div className={`cd-tx-amt ${isCredit ? 'credit' : 'debit'}`}>
-                              {isCredit ? '+' : '-'}₹{num(tx.amount).toLocaleString('en-IN')}
+                              {isCredit ? '+' : '−'}₹{absAmt.toLocaleString('en-IN')}
                             </div>
                           </div>
                         );
@@ -674,6 +707,29 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                       No wallet transactions recorded yet.
                     </div>
                   ) : null}
+
+                  {/* Gateway Top-ups & Pre-CF Payment Records */}
+                  {Array.isArray(txState.paymentRecords) && txState.paymentRecords.length > 0 && (
+                    <>
+                      <div className="cd-section-title" style={{ marginTop: 16 }}>
+                        Gateway Top-ups &amp; Payments ({txState.paymentRecords.length})
+                      </div>
+                      <div className="cd-tx-list">
+                        {txState.paymentRecords.map((p) => (
+                          <div key={p.id} className="cd-tx-row">
+                            <div className="cd-tx-icon credit">
+                              <CreditCard size={14} />
+                            </div>
+                            <div className="cd-tx-info">
+                              <div className="cd-tx-desc">{p.gateway} · {p.purpose || 'Payment'} ({p.state || '—'})</div>
+                              <div className="ops-muted">{fmtTimestamp(p.createdAtMs)} · {p.merchantTransactionId}</div>
+                            </div>
+                            <div className="cd-tx-amt credit">₹{num(p.amount).toLocaleString('en-IN')}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
 
                   {/* Order-derived wallet activity fallback */}
                   {orderWalletActivity.length > 0 && txState.transactions.length === 0 && (

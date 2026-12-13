@@ -15,7 +15,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData from './hooks/useDayData';
 import {
-  fetchSubscribers, subscribeHostels, subscribeB2bProperties, subscribeAuth, signIn, signOut, isAllowedUser, isManagerUser,
+  fetchSubscribers, subscribeHostels, subscribeB2bProperties, subscribeAuth, signIn, signOut, isAllowedUser, isManagerUser, resolveManagerAccess,
 } from './firebase';
 
 const TABS = [
@@ -285,19 +285,28 @@ export default function App() {
     return () => window.removeEventListener('andes:deletion-report', onReport);
   }, []);
 
-  const isAdmin = user && isAllowedUser(user);
-  const canUseApp = !!(isAdmin || (user && isManagerUser(user)));
+  const [accessState, setAccessState] = useState({ checked: false, allowed: false, isAdmin: false, role: '' });
+  const isAdmin = Boolean(user && (isAllowedUser(user) || accessState.isAdmin));
+  const canUseApp = Boolean(user && (isAllowedUser(user) || isManagerUser(user) || accessState.allowed));
   const data = useRangeData(range, canUseApp);
 
   /* auth listener */
   useEffect(() => subscribeAuth((u) => {
     setUser(u);
-    if (u && !isAllowedUser(u) && !isManagerUser(u)) {
-      setAuthError('This account does not have access. Sign in with an Andes manager or admin account.');
-      signOut();
-    } else {
+    if (!u) {
+      setAccessState({ checked: true, allowed: false, isAdmin: false, role: '' });
       setAuthError('');
+      return;
     }
+    resolveManagerAccess(u).then((res) => {
+      setAccessState({ checked: true, ...res });
+      if (!res.allowed) {
+        setAuthError('This account does not have access. Sign in with an Andes manager or admin account.');
+        signOut();
+      } else {
+        setAuthError('');
+      }
+    });
   }), []);
 
   /* B2B client names */
