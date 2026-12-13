@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  X, Phone, MapPin, RefreshCw, Loader2, ShoppingBag, Wallet,
+  X, Phone, MapPin, RefreshCw, Loader2, ShoppingBag, Wallet, AlertTriangle, Copy, Check,
   ChevronDown, ChevronUp, CreditCard, Bike, Calendar, Clock, Sparkles, ArrowUpRight, ArrowDownLeft,
 } from 'lucide-react';
 import {
   fetchCustomerOrders,
   fetchCustomerWalletSummary,
   fetchCustomerWalletTransactions,
+  fetchUserProfile,
 } from '../../firebase';
 import { buildB2cRow, SERVICE_GROUPS, num, isCancelledOrder } from '../../lib/orders';
 import { fmtDay, fmtKg } from './shared';
@@ -15,9 +16,10 @@ const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label])
 const isKgLine = (l) => l.group === 'wash_fold' || l.group === 'wash_iron';
 
 // In-memory session caches so reopening the same customer costs 0 Firestore reads.
-const ordersCache = new Map(); // cacheKey -> { orders, hasMore, limit }
-const walletCache = new Map(); // uid -> { wallet, error }
-const txCache = new Map();     // uid -> { transactions, error }
+const ordersCache = new Map();  // cacheKey -> { orders, hasMore, limit }
+const walletCache = new Map();  // uid -> { wallet, error }
+const profileCache = new Map(); // uid -> { profile, error }
+const txCache = new Map();      // uid -> { transactions, error }
 
 function fmtTimestamp(ts) {
   if (!ts) return '—';
@@ -62,8 +64,9 @@ function extractCustomerAddress(orders) {
   return '';
 }
 
-function DrawerOrderItem({ order, categories }) {
+function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
   const [open, setOpen] = useState(false);
+  const [copiedPayId, setCopiedPayId] = useState(false);
   const row = useMemo(() => buildB2cRow(order, null, categories || {}), [order, categories]);
   const orderNumber = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
   const cancelled = isCancelledOrder(order);
@@ -74,6 +77,14 @@ function DrawerOrderItem({ order, categories }) {
   const rider = typeof row.pickupRider === 'string' && row.pickupRider
     ? row.pickupRider
     : typeof row.riderName === 'string' ? row.riderName : '';
+
+  const copyPayId = (e) => {
+    e.stopPropagation();
+    if (!row.payment?.paymentId) return;
+    navigator.clipboard?.writeText(row.payment.paymentId);
+    setCopiedPayId(true);
+    setTimeout(() => setCopiedPayId(false), 1800);
+  };
 
   return (
     <div className={`cd-order-card ${cancelled ? 'cd-order-cancelled' : ''}`}>
@@ -86,13 +97,18 @@ function DrawerOrderItem({ order, categories }) {
                 {row.orderStatus}
               </span>
             )}
+            {showOrderCustomer && row.customer && (
+              <span className="badge badge-gray" style={{ padding: '1px 7px', fontSize: 10 }}>
+                {row.customer}{row.phone ? ` · ${row.phone}` : ''}
+              </span>
+            )}
             {row.rewash?.isRewash && <span className="badge badge-rewash">REWASH</span>}
           </div>
           <div className="ops-muted" style={{ marginTop: 4 }}>
             Pickup {fmtDay(row.pickupDay)}
             {row.dropDay ? ` · Drop ${fmtDay(row.dropDay)}` : ''}
           </div>
-          <div className="cd-order-quick">
+          <div className="cd-order-quick" style={{ flexWrap: 'wrap' }}>
             <span>{row.kg > 0 ? fmtKg(row.kg) : '—'}</span>
             <span>·</span>
             <span>{row.clothes} pcs</span>
@@ -101,6 +117,25 @@ function DrawerOrderItem({ order, categories }) {
               {row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Unpaid'} · {row.payment.methodLabel}
             </span>
           </div>
+          {row.payment.paymentId && (
+            <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={copyPayId}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') copyPayId(e); }}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  background: '#f1f5f9', color: '#334155', padding: '2px 7px', borderRadius: 6,
+                }}
+                title={`Copy Payment ID: ${row.payment.paymentId}`}
+              >
+                Pay ID: {row.payment.paymentId}
+                {copiedPayId ? <Check size={10} color="#16a34a" /> : <Copy size={10} style={{ opacity: 0.6 }} />}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="cd-order-right">
@@ -196,8 +231,10 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
   const cacheKey = uid || phone || customer?.name || '';
 
   const [tab, setTab] = useState('orders'); // 'orders' | 'wallet'
+  const [onlyThisPerson, setOnlyThisPerson] = useState(false);
   const [ordersState, setOrdersState] = useState({ loading: true, orders: [], hasMore: false, limit: 30, error: '' });
   const [walletState, setWalletState] = useState({ loading: !!uid, wallet: null, error: null });
+  const [profileState, setProfileState] = useState({ loading: !!uid, profile: null });
   const [txState, setTxState] = useState({ loaded: false, loading: false, transactions: [], error: null });
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -243,8 +280,21 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
           setWalletState({ loading: false, ...res });
         });
       }
+
+      const cachedProfile = profileCache.get(uid);
+      if (cachedProfile) {
+        setProfileState({ loading: false, ...cachedProfile });
+      } else {
+        setProfileState({ loading: true, profile: null });
+        fetchUserProfile(uid).then((res) => {
+          if (!alive) return;
+          profileCache.set(uid, res);
+          setProfileState({ loading: false, ...res });
+        });
+      }
     } else {
       setWalletState({ loading: false, wallet: null, error: null });
+      setProfileState({ loading: false, profile: null });
     }
 
     return () => { alive = false; };
@@ -288,22 +338,71 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     ordersCache.delete(cacheKey);
     if (uid) {
       walletCache.delete(uid);
+      profileCache.delete(uid);
       txCache.delete(uid);
     }
     setRefreshTick((t) => t + 1);
   };
 
+  // Detect if this UID has multiple distinct names (e.g. shared Rider/WhatsApp account vs order customer name).
+  const identityInfo = useMemo(() => {
+    const profileName = String(profileState.profile?.name || walletState.wallet?.userName || '').trim();
+    const profileEmail = String(profileState.profile?.email || '').trim();
+    const seen = new Map();
+    const addName = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s || s.toLowerCase() === 'customer') return;
+      const k = s.toLowerCase().replace(/\s+/g, ' ');
+      if (!seen.has(k)) seen.set(k, s);
+    };
+    addName(customer?.name);
+    addName(profileName);
+    (profileState.profile?.altNames || []).forEach(addName);
+    const orderNameCounts = new Map();
+    for (const o of ordersState.orders) {
+      const n = String(o.customerName || o.userName || o.name || '').trim();
+      if (!n || n.toLowerCase() === 'customer') continue;
+      addName(n);
+      const k = n.toLowerCase().replace(/\s+/g, ' ');
+      orderNameCounts.set(k, { name: n, count: (orderNameCounts.get(k)?.count || 0) + 1 });
+    }
+    const allNames = [...seen.values()];
+    const hasMultipleNames = allNames.length > 1;
+    const isSharedRider = /^(andes)?rider/i.test(profileName) || /rider\d*@/i.test(profileEmail) || orderNameCounts.size > 1;
+    return {
+      profileName,
+      profileEmail,
+      allNames,
+      hasMultipleNames,
+      isSharedRider,
+      orderNameCount: orderNameCounts.size,
+    };
+  }, [customer?.name, profileState.profile, walletState.wallet, ordersState.orders]);
+
+  const visibleOrders = useMemo(() => {
+    if (!onlyThisPerson || !identityInfo.hasMultipleNames) return ordersState.orders;
+    const targetPhone = phone.replace(/\D/g, '').slice(-10);
+    const targetName = String(customer?.name || '').trim().toLowerCase();
+    return ordersState.orders.filter((o) => {
+      const oPhone = String(o.userMobile || o.customerNumber || o.phoneNumber || '').replace(/\D/g, '').slice(-10);
+      const oName = String(o.customerName || o.userName || o.name || '').trim().toLowerCase();
+      if (targetPhone && oPhone && oPhone === targetPhone) return true;
+      if (targetName && oName && oName === targetName) return true;
+      return false;
+    });
+  }, [ordersState.orders, onlyThisPerson, identityInfo.hasMultipleNames, phone, customer?.name]);
+
   const stats = useMemo(() => {
-    const live = ordersState.orders.filter((o) => !isCancelledOrder(o) && o.isRewash !== true);
+    const live = visibleOrders.filter((o) => !isCancelledOrder(o) && o.isRewash !== true);
     const totalSpent = Math.round(
       live.reduce((sum, o) => sum + num(o.totalCost ?? o.payableAmount ?? o.totalAmount ?? o.amount ?? 0), 0),
     );
     return {
       totalOrders: live.length,
-      allCount: ordersState.orders.length,
+      allCount: visibleOrders.length,
       totalSpent,
     };
-  }, [ordersState.orders]);
+  }, [visibleOrders]);
 
   // Order-level wallet activity (always available from already-fetched orders, even if wallet rules aren't updated yet).
   const orderWalletActivity = useMemo(() => {
@@ -365,6 +464,35 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
           </div>
         </div>
 
+        {/* Multi-name / Shared Account Warning */}
+        {identityInfo.hasMultipleNames && (
+          <div style={{
+            margin: '0 16px 10px', padding: '10px 12px', borderRadius: 12,
+            background: '#fffbeb', border: '1px solid #fcd34d', fontSize: 12, color: '#92400e',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, marginBottom: 4 }}>
+              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+              <span>
+                {identityInfo.isSharedRider
+                  ? `Multiple names on this account (${identityInfo.allNames.length} names · Shared/Rider UID)`
+                  : `Account has ${identityInfo.allNames.length} different names`}
+              </span>
+            </div>
+            <div style={{ lineHeight: 1.45 }}>
+              {identityInfo.profileName && (
+                <div>
+                  Account profile: <strong>{identityInfo.profileName}</strong>
+                  {identityInfo.profileEmail ? ` (${identityInfo.profileEmail})` : ''}
+                </div>
+              )}
+              <div>
+                Names seen: <strong>{identityInfo.allNames.slice(0, 6).join(', ')}</strong>
+                {identityInfo.allNames.length > 6 ? ` +${identityInfo.allNames.length - 6} more` : ''}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Summary Pill */}
         <div className="cd-summary-wrap">
           <div className="b2c-metrics-grid">
@@ -425,8 +553,31 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                 </div>
               ) : (
                 <div className="cd-order-list">
-                  {ordersState.orders.map((o) => (
-                    <DrawerOrderItem key={o.id} order={o} categories={categories} />
+                  {identityInfo.hasMultipleNames && (
+                    <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+                      <button
+                        type="button"
+                        className={`chip ${!onlyThisPerson ? 'chip-active' : ''}`}
+                        onClick={() => setOnlyThisPerson(false)}
+                      >
+                        All under UID ({ordersState.orders.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={`chip ${onlyThisPerson ? 'chip-active' : ''}`}
+                        onClick={() => setOnlyThisPerson(true)}
+                      >
+                        Only {customer.name || 'this customer'}
+                      </button>
+                    </div>
+                  )}
+                  {visibleOrders.map((o) => (
+                    <DrawerOrderItem
+                      key={o.id}
+                      order={o}
+                      categories={categories}
+                      showOrderCustomer={identityInfo.hasMultipleNames && !onlyThisPerson}
+                    />
                   ))}
                   {ordersState.hasMore && (
                     <button
@@ -451,6 +602,14 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
               ) : (
                 <>
                   {/* Wallet Balance Card */}
+                  {identityInfo.isSharedRider && (
+                    <div style={{
+                      marginBottom: 10, padding: '8px 10px', borderRadius: 10,
+                      background: '#fef3c7', border: '1px solid #f59e0b', fontSize: 11, color: '#78350f',
+                    }}>
+                      Shared UID wallet ({identityInfo.profileName || uid.slice(0, 8)}): this balance includes cashback/credits from all orders placed under this account.
+                    </div>
+                  )}
                   <div className="cd-wallet-card">
                     <div>
                       <div className="cd-wallet-lbl">Current Wallet Balance</div>

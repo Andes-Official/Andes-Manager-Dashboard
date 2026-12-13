@@ -950,6 +950,7 @@ function PriorityToggle({ row }) {
 function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedPayId, setCopiedPayId] = useState(false);
 
   const run = async (action) => {
     setBusy(true);
@@ -964,6 +965,14 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
     navigator.clipboard?.writeText(row.id);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const copyPayId = (e) => {
+    e.stopPropagation();
+    if (!row.payment?.paymentId) return;
+    navigator.clipboard?.writeText(row.payment.paymentId);
+    setCopiedPayId(true);
+    setTimeout(() => setCopiedPayId(false), 2000);
   };
 
   return (
@@ -1179,9 +1188,9 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
       {/* 5b. Free service upgrades */}
       <UpgradeList row={row} onUpgrade={onUpgrade} />
 
-      {/* 6. Payment Status and Edit Action */}
+      {/* 6. Payment Status, Payment ID and Edit Action */}
       <div className="ops-payment-wrap">
-        <div className="ops-payment-info">
+        <div className="ops-payment-info" style={{ flexWrap: 'wrap', gap: 6 }}>
           <span className={`badge ${
             row.payment.status === 'paid' ? 'badge-green' :
             row.payment.status === 'failed' ? 'badge-red' : 'badge-amber'
@@ -1189,6 +1198,23 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
             <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
             {row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Unpaid'} · {row.payment.methodLabel}
           </span>
+          {row.payment.paymentId && (
+            <button
+              type="button"
+              onClick={copyPayId}
+              className="chip"
+              style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, padding: '2px 8px' }}
+              title={`Click to copy Payment ID: ${row.payment.paymentId}`}
+            >
+              <span>Pay ID: <Highlight text={row.payment.paymentId} tokens={searchTokens} /></span>
+              {copiedPayId ? <Check size={11} color="#16a34a" /> : <Copy size={11} style={{ opacity: 0.6 }} />}
+            </button>
+          )}
+          {row.payment.walletUsed > 0 && (
+            <span className="badge badge-purple" title="Amount deducted from customer wallet">
+              Wallet: ₹{row.payment.walletUsed}
+            </span>
+          )}
           {row.payment.notes && <span className="ops-muted" title={row.payment.notes}>(<Highlight text={row.payment.notes} tokens={searchTokens} />)</span>}
           {Number(row.order?.cashback?.amount) > 0 && (
             <span className="badge badge-amber" title="5% wallet cashback credited to the customer on delivery">

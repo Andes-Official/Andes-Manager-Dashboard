@@ -404,9 +404,47 @@ function pickedBagCount(order) {
   return Array.isArray(order.bags) ? order.bags.length : 0;
 }
 
+/** Extracts the best online payment / transaction reference ID from an order. */
+export function extractPaymentId(order, verification) {
+  const vPay = verification?.payment || {};
+  const pd = (order && typeof order.paymentData === 'object' && order.paymentData) || {};
+  const candidates = [
+    vPay.paymentId,
+    vPay.transactionId,
+    order?.paymentId,
+    order?.zohoPaymentId,
+    order?.phonepeTransactionId,
+    order?.phonePeTransactionId,
+    order?.razorpayPaymentId,
+    order?.razorpay_payment_id,
+    order?.merchantTransactionId,
+    order?.merchantOrderId,
+    order?.transactionId,
+    order?.txnId,
+    order?.utr,
+    order?.upiRef,
+    order?.paymentRef,
+    pd.paymentId,
+    pd.zohoPaymentId,
+    pd.phonePeTransactionId,
+    pd.phonepeTransactionId,
+    pd.merchantTransactionId,
+    pd.merchantOrderId,
+    pd.transactionId,
+    pd.txnId,
+    pd.utr,
+    order?.zohoPaymentSessionId,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+  }
+  return '';
+}
+
 /** Normalizes payment info from cartdetails + manager overrides */
 export function getPaymentInfo(order, verification) {
   const vPay = verification?.payment;
+  const pd = (order && typeof order.paymentData === 'object' && order.paymentData) || {};
 
   const rawStatus = String(vPay?.status || order?.paymentStatus || (order?.paymentDoneOnDelivery ? 'completed' : '') || 'pending').toLowerCase().trim();
   const validMethod = (m) => {
@@ -420,23 +458,50 @@ export function getPaymentInfo(order, verification) {
     validMethod(order?.payment_method) ||
     'cod';
   const amount = num(vPay?.amount !== undefined ? vPay.amount : (order?.totalCost !== undefined ? order.totalCost : order?.totalAmount));
+  const walletUsed = num(order?.walletAmountUsed);
+  const paymentId = extractPaymentId(order, verification);
+  const rawGateway = String(order?.paymentGateway || pd.gateway || '').toLowerCase().trim();
 
   const isPaid = rawStatus === 'paid' || rawStatus === 'completed' || rawStatus === 'success' || rawStatus === 'captured' || order?.paymentDoneOnDelivery === true;
   const status = isPaid ? 'paid' : (rawStatus === 'failed' ? 'failed' : 'unpaid');
 
+  // Identify exact gateway / payment method
+  let gateway = '';
+  if (rawGateway.includes('zoho') || rawMethod.includes('zoho') || /^zoho/i.test(paymentId) || order?.zohoPaymentId) {
+    gateway = 'Zoho';
+  } else if (rawGateway.includes('phonepe') || rawMethod.includes('phonepe') || order?.phonepeTransactionId || order?.phonePeTransactionId || /^(MT|OM|ANDES_|TXN)/i.test(paymentId)) {
+    gateway = 'PhonePe';
+  } else if (rawGateway.includes('razorpay') || rawMethod.includes('razorpay') || /^pay_/i.test(paymentId)) {
+    gateway = 'Razorpay';
+  }
+
   let methodLabel = 'Cash (COD)';
-  if (rawMethod === 'upi') methodLabel = 'UPI';
-  else if (rawMethod.includes('online') || rawMethod.includes('razorpay')) methodLabel = 'Online';
-  else if (rawMethod.includes('card')) methodLabel = 'Card';
-  else if (rawMethod.includes('wallet')) methodLabel = 'Wallet';
-  else if (rawMethod === 'cod' || rawMethod.includes('cash')) methodLabel = 'Cash (COD)';
-  else if (rawMethod) methodLabel = rawMethod.toUpperCase();
+  if (rawMethod === 'wallet' || (walletUsed > 0 && amount === 0 && isPaid)) {
+    methodLabel = 'Wallet';
+  } else if (gateway) {
+    methodLabel = walletUsed > 0 ? `Wallet + ${gateway}` : gateway;
+  } else if (rawMethod === 'upi' || rawMethod.includes('qr')) {
+    methodLabel = walletUsed > 0 ? 'Wallet + UPI' : 'UPI';
+  } else if (rawMethod.includes('online')) {
+    methodLabel = walletUsed > 0 ? 'Wallet + Online' : 'Online';
+  } else if (rawMethod.includes('card')) {
+    methodLabel = walletUsed > 0 ? 'Wallet + Card' : 'Card';
+  } else if (rawMethod.includes('wallet')) {
+    methodLabel = 'Wallet';
+  } else if (rawMethod === 'cod' || rawMethod.includes('cash')) {
+    methodLabel = walletUsed > 0 ? 'Wallet + Cash (COD)' : (order?.paymentMethodOnDelivery ? 'Cash (Rider)' : 'Cash (COD)');
+  } else if (rawMethod) {
+    methodLabel = rawMethod.toUpperCase();
+  }
 
   return {
     status, // 'paid' | 'unpaid' | 'failed'
     rawStatus,
     method: rawMethod,
     methodLabel,
+    gateway,
+    paymentId,
+    walletUsed,
     amount,
     isPaid,
     notes: vPay?.notes || '',

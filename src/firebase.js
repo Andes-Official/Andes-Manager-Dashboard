@@ -1135,6 +1135,37 @@ export async function fetchCustomerOrders({ userId = '', phone = '', max = 30 } 
   return { orders: [], hasMore: false };
 }
 
+/** One-shot read of `users/{userId}` (1 single Firestore read) to compare profile identity vs order names. */
+export async function fetchUserProfile(userId) {
+  const uid = String(userId || '').trim();
+  if (!uid) return { profile: null, error: null };
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return { profile: null, error: null };
+    const u = snap.data() || {};
+    const names = [...new Set(
+      [u.name, u.fullName, u.userName, u.displayName]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean),
+    )];
+    const rawEmail = String(u.primaryEmail || u.email || '').trim();
+    const email = rawEmail.toLowerCase().endsWith('@laundry.app') ? '' : rawEmail;
+    return {
+      profile: {
+        uid,
+        name: names[0] || '',
+        altNames: names.slice(1),
+        mobile: String(u.mobile || u.phone || u.phoneNumber || u.mobileNumber || '').trim(),
+        email,
+        studentEmail: String(u.studentEmail || '').trim(),
+      },
+      error: null,
+    };
+  } catch (err) {
+    return { profile: null, error: err?.code || err?.message || 'Could not load profile.' };
+  }
+}
+
 /** One-shot read of `wallets/{userId}` (1 single Firestore read). */
 export async function fetchCustomerWalletSummary(userId) {
   const uid = String(userId || '').trim();

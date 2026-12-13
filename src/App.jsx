@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X,
+  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock,
 } from 'lucide-react';
 import InventoryTab from './components/Inventory/InventoryTab';
 import OverviewTab from './components/Ops/OverviewTab';
@@ -43,9 +43,51 @@ const SUB_VIEWS = [
 ];
 const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 
-/** Persistent, top-level B2C search bar that stays mounted across date filter reloads. */
+const SEARCH_HISTORY_KEY = 'andes_mgr_b2c_search_history_v1';
+const MAX_SEARCH_HISTORY = 12;
+
+function readSearchHistory() {
+  try {
+    const raw = window.localStorage.getItem(SEARCH_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((s) => typeof s === 'string' && s.trim()).slice(0, MAX_SEARCH_HISTORY) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSearchHistory(list) {
+  try {
+    window.localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(list.slice(0, MAX_SEARCH_HISTORY)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Persistent, top-level B2C search bar with per-device search history. */
 function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
   const inputRef = useRef(null);
+  const wrapRef = useRef(null);
+  const [history, setHistory] = useState(() => readSearchHistory());
+  const [openHistory, setOpenHistory] = useState(false);
+
+  const saveQuery = (raw) => {
+    const q = String(raw || '').trim();
+    if (q.length < 2) return;
+    setHistory((prev) => {
+      const next = [q, ...prev.filter((item) => item.toLowerCase() !== q.toLowerCase())].slice(0, MAX_SEARCH_HISTORY);
+      writeSearchHistory(next);
+      return next;
+    });
+  };
+
+  // Auto-save settled queries (after 1.2s pause) so normal typing builds device history automatically.
+  useEffect(() => {
+    const q = String(value || '').trim();
+    if (q.length < 2) return undefined;
+    const t = setTimeout(() => saveQuery(q), 1200);
+    return () => clearTimeout(t);
+  }, [value]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -57,51 +99,148 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
         }
       }
     };
+    const onDocMouseDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpenHistory(false);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onDocMouseDown);
+    };
   }, []);
 
+  const filteredHistory = history.filter((item) => {
+    const q = String(value || '').trim().toLowerCase();
+    return !q || item.toLowerCase().includes(q);
+  });
+
+  const removeHistoryItem = (item, e) => {
+    e.stopPropagation();
+    setHistory((prev) => {
+      const next = prev.filter((x) => x !== item);
+      writeSearchHistory(next);
+      return next;
+    });
+  };
+
+  const clearHistory = () => {
+    setHistory([]);
+    writeSearchHistory([]);
+  };
+
   return (
-    <div className={`b2c-search-bar ${value ? 'has-query' : ''}`}>
-      <Search size={17} className="b2c-search-icon" />
-      <input
-        ref={inputRef}
-        type="text"
-        className="b2c-search-input"
-        placeholder="Search everything in B2C — name, phone, #ID, rider, service, amount, payment, date, note…"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && value) {
-            e.preventDefault();
-            onChange('');
-          }
-        }}
-      />
-      <div className="b2c-search-right">
-        {loading ? (
-          <span className="b2c-search-pill">
-            <Loader2 size={12} className="spin" /> Loading…
-          </span>
-        ) : (
-          !value && totalLoaded > 0 && (
-            <span className="b2c-search-kbd" title="Press / to search">/</span>
-          )
-        )}
-        {value && (
-          <button
-            type="button"
-            className="b2c-search-clear"
-            onClick={() => {
-              onChange('');
-              inputRef.current?.focus();
-            }}
-            title="Clear search (Esc)"
-          >
-            <X size={14} /> Clear
-          </button>
-        )}
+    <div ref={wrapRef} style={{ position: 'relative' }}>
+      <div className={`b2c-search-bar ${value ? 'has-query' : ''}`}>
+        <Search size={17} className="b2c-search-icon" />
+        <input
+          ref={inputRef}
+          type="text"
+          className="b2c-search-input"
+          placeholder="Search everything in B2C — name, phone, #ID, payment ID, rider, service, amount…"
+          value={value}
+          onFocus={() => setOpenHistory(true)}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && value.trim()) {
+              saveQuery(value);
+              setOpenHistory(false);
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              if (value) onChange('');
+              setOpenHistory(false);
+            }
+          }}
+        />
+        <div className="b2c-search-right">
+          {loading ? (
+            <span className="b2c-search-pill">
+              <Loader2 size={12} className="spin" /> Loading…
+            </span>
+          ) : (
+            !value && totalLoaded > 0 && (
+              <span className="b2c-search-kbd" title="Press / to search">/</span>
+            )
+          )}
+          {value && (
+            <button
+              type="button"
+              className="b2c-search-clear"
+              onClick={() => {
+                onChange('');
+                inputRef.current?.focus();
+              }}
+              title="Clear search (Esc)"
+            >
+              <X size={14} /> Clear
+            </button>
+          )}
+        </div>
       </div>
+
+      {openHistory && filteredHistory.length > 0 && (
+        <div
+          style={{
+            position: 'absolute', left: 0, right: 0, top: 'calc(100% + 6px)', zIndex: 40,
+            background: '#fff', border: '1px solid #e2e8f0', borderRadius: 12,
+            boxShadow: '0 10px 25px rgba(15,23,42,0.12)', overflow: 'hidden',
+          }}
+        >
+          <div style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '6px 12px', borderBottom: '1px solid #f1f5f9', fontSize: 11, color: '#64748b', fontWeight: 700,
+          }}>
+            <span>Recent searches (this device)</span>
+            <button
+              type="button"
+              onClick={clearHistory}
+              style={{ border: 'none', background: 'transparent', color: '#dc2626', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+            >
+              Clear
+            </button>
+          </div>
+          <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+            {filteredHistory.map((item) => (
+              <div
+                key={item}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  onChange(item);
+                  saveQuery(item);
+                  setOpenHistory(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    onChange(item);
+                    saveQuery(item);
+                    setOpenHistory(false);
+                  }
+                }}
+                style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                  padding: '8px 12px', cursor: 'pointer', fontSize: 13, color: '#0f172a',
+                  borderBottom: '1px solid #f8fafc',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <Clock size={13} style={{ color: '#94a3b8', flexShrink: 0 }} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => removeHistoryItem(item, e)}
+                  title="Remove from history"
+                  style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer', padding: 2 }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -246,9 +246,11 @@ export function buildB2cSearchIndex(rows, { fmtDay, groupLabel, leadLabels, stag
     if (r.payment) {
       const paySt = r.payment.status === 'paid' ? 'Paid' : r.payment.status === 'failed' ? 'Failed' : 'Unpaid';
       add('Payment', `${paySt} · ${r.payment.methodLabel || ''}`.trim());
+      if (r.payment.paymentId) add('Payment ID', r.payment.paymentId);
       if (r.payment.amount != null) add('Amount', `₹${r.payment.amount}`);
       if (r.payment.notes) add('Payment Note', r.payment.notes);
     }
+    if (r.order?.userId) add('Customer UID', r.order.userId);
     if (r.kg > 0) add('Weight', `${r.kg} kg`);
     if (r.clothes > 0) add('Clothes', `${r.clothes} pcs`);
 
