@@ -74,11 +74,40 @@ const ALLOWED_EMAILS = [
   'ceo@andes.co.in',
 ];
 
-export function signIn(email, password) {
-  return signInWithEmailAndPassword(auth, email, password);
+function logMgrStaffActivity(action, details = '', roleOverride = '') {
+  try {
+    const u = auth.currentUser;
+    if (!u) return;
+    const now = Date.now();
+    const id = `act_${now}_${Math.random().toString(36).slice(2, 8)}`;
+    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
+    const browser = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+    const os = /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : 'Device';
+    setDoc(doc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), id), {
+      id,
+      action,
+      portal: 'manager',
+      by: u.email || u.uid,
+      byUid: u.uid,
+      byName: u.displayName || (u.email || '').split('@')[0] || '',
+      byRole: roleOverride || '',
+      details,
+      device: `${browser} on ${os}`,
+      atMs: now,
+    }).catch(() => {});
+  } catch {
+    // ignore
+  }
 }
 
-export function signOut() {
+export async function signIn(email, password) {
+  const cred = await signInWithEmailAndPassword(auth, email, password);
+  logMgrStaffActivity('login', 'Signed in to Manager Dashboard');
+  return cred;
+}
+
+export async function signOut() {
+  logMgrStaffActivity('logout', 'Signed out of Manager Dashboard');
   return fbSignOut(auth);
 }
 
@@ -116,9 +145,19 @@ export async function resolveManagerAccess(user) {
     const tokenRes = await user.getIdTokenResult();
     const claims = tokenRes?.claims || {};
     const claimRole = String(claims.role || '');
+    const staffRole = String(claims.staffRole || claimRole);
     const claimPortals = Array.isArray(claims.portals) ? claims.portals : [];
-    if (['dashboardAdmin', 'admin'].includes(claimRole) || claimPortals.includes('manager') || ['riderManager', 'manager', 'ops'].includes(claimRole)) {
-      return { allowed: true, isAdmin: ['dashboardAdmin', 'admin'].includes(claimRole), role: String(claims.staffRole || claimRole) };
+    if (
+      ['dashboardAdmin', 'admin', 'developer'].includes(claimRole)
+      || ['admin', 'developer'].includes(staffRole)
+      || claimPortals.includes('manager')
+      || ['riderManager', 'manager', 'ops'].includes(claimRole)
+    ) {
+      return {
+        allowed: true,
+        isAdmin: ['dashboardAdmin', 'admin'].includes(claimRole) || (staffRole === 'developer' && Boolean(claims.adminPermissions)),
+        role: staffRole,
+      };
     }
   } catch {
     // fall through to Firestore check
@@ -130,8 +169,8 @@ export async function resolveManagerAccess(user) {
       if (d.disabled) return { allowed: false, isAdmin: false, role: 'disabled' };
       const role = String(d.role || '').trim();
       const portals = Array.isArray(d.portals) ? d.portals : [];
-      if (['admin', 'manager', 'ops'].includes(role) || portals.includes('manager')) {
-        return { allowed: true, isAdmin: role === 'admin', role };
+      if (['admin', 'developer', 'manager', 'ops'].includes(role) || portals.includes('manager')) {
+        return { allowed: true, isAdmin: role === 'admin' || (role === 'developer' && Boolean(d.adminPermissions)), role };
       }
     }
   } catch {
