@@ -1178,6 +1178,59 @@ export async function fetchCustomerWalletSummary(userId) {
   }
 }
 
+/**
+ * Targeted, low-cost whole-database lookup for B2C orders by Order Number (#3278),
+ * 10-digit phone number, or exact Firestore document ID.
+ * Uses only exact indexed equality queries (1–2 reads), never a full collection scan.
+ */
+export async function searchOrdersInDatabase(rawQuery) {
+  const cleaned = String(rawQuery || '').trim().replace(/^#/, '');
+  if (!cleaned) return { orders: [], verifications: {} };
+
+  const found = new Map();
+  const digits = cleaned.replace(/\D/g, '');
+
+  // 1. Short numeric query -> globalOrderNumber (e.g. 3278)
+  if (/^\d{1,7}$/.test(cleaned)) {
+    const numVal = Number(cleaned);
+    const snap = await getDocs(query(collection(db, 'cartdetails'), where('globalOrderNumber', '==', numVal), limit(10)));
+    snap.docs.forEach((d) => found.set(d.id, { id: d.id, ...d.data() }));
+  }
+
+  // 2. 10-digit phone number (with or without +91) -> userMobile / phoneNumber
+  if (digits.length >= 10 && digits.length <= 13) {
+    const ten = digits.slice(-10);
+    const variants = [...new Set([ten, `+91${ten}`, `91${ten}`, cleaned])];
+    const snaps = await Promise.all([
+      getDocs(query(collection(db, 'cartdetails'), where('userMobile', 'in', variants.slice(0, 4)), limit(25))).catch(() => null),
+      getDocs(query(collection(db, 'cartdetails'), where('phoneNumber', 'in', variants.slice(0, 4)), limit(25))).catch(() => null),
+    ]);
+    snaps.forEach((s) => s?.docs?.forEach((d) => found.set(d.id, { id: d.id, ...d.data() })));
+  }
+
+  // 3. Exact Firestore document ID (12+ alphanumeric chars)
+  if (cleaned.length >= 12 && /^[a-zA-Z0-9_-]+$/.test(cleaned)) {
+    const docSnap = await getDoc(doc(db, 'cartdetails', cleaned)).catch(() => null);
+    if (docSnap?.exists()) found.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
+  }
+
+  const orders = [...found.values()].sort((a, b) => {
+    const ms = (o) => (o?.createdAt?.toMillis ? o.createdAt.toMillis() : 0);
+    return ms(b) - ms(a);
+  });
+
+  // Fetch matching verification docs in parallel (1 read per matched order, capped at 10)
+  const verifications = {};
+  if (orders.length > 0) {
+    const vSnaps = await Promise.all(
+      orders.slice(0, 10).map((o) => getDoc(doc(verCol, o.id)).catch(() => null)),
+    );
+    vSnaps.forEach((s) => { if (s?.exists()) verifications[s.id] = s.data(); });
+  }
+
+  return { orders, verifications };
+}
+
 /** One-shot read of `wallets/{userId}/transactions` (lazy-loaded when Wallet tab is opened). */
 export async function fetchCustomerWalletTransactions(userId, max = 30) {
   const uid = String(userId || '').trim();

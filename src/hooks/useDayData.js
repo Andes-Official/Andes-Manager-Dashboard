@@ -4,29 +4,60 @@ import {
 } from '../firebase';
 import { buildB2cRow, b2cTotals, b2bTotals, isAalayClient, getAalayCycleRange, istDay } from '../lib/orders';
 
+// In-memory cache per date range so switching between Today / Yesterday / Last 7 days renders
+// immediately while the live Firestore snapshot syncs fresh updates in the background.
+const rangeCache = new Map(); // `${from}|${to}` -> { orders, verifications, b2b, aalayB2b }
+let categoriesCache = null;
+
 /** Live B2C rows + B2B entries whose pickup/entry day is in [from, to], with totals. */
 export default function useRangeData({ from, to }, enabled) {
-  const [orders, setOrders] = useState(null);
-  const [verifications, setVerifications] = useState(null);
-  const [b2b, setB2b] = useState(null);
-  const [aalayB2b, setAalayB2b] = useState(null);
-  const [categories, setCategories] = useState({});
+  const rangeKey = `${from}|${to}`;
+  const cached = rangeCache.get(rangeKey);
+
+  const [orders, setOrders] = useState(() => cached?.orders ?? null);
+  const [verifications, setVerifications] = useState(() => cached?.verifications ?? null);
+  const [b2b, setB2b] = useState(() => cached?.b2b ?? null);
+  const [aalayB2b, setAalayB2b] = useState(() => cached?.aalayB2b ?? null);
+  const [categories, setCategories] = useState(() => categoriesCache || {});
   const [error, setError] = useState('');
 
   const aalayCycleRange = useMemo(() => getAalayCycleRange({ from, to }), [from, to]);
 
   useEffect(() => {
     if (!enabled) return;
-    fetchServiceCategories().then(setCategories).catch((err) => console.error('Service categories failed:', err));
+    if (categoriesCache) {
+      setCategories(categoriesCache);
+      return;
+    }
+    fetchServiceCategories()
+      .then((c) => {
+        categoriesCache = c || {};
+        setCategories(categoriesCache);
+      })
+      .catch((err) => console.error('Service categories failed:', err));
   }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return undefined;
-    setOrders(null);
-    setVerifications(null);
-    setB2b(null);
-    setAalayB2b(aalayCycleRange ? null : []);
+    const hit = rangeCache.get(rangeKey);
+    if (hit) {
+      setOrders(hit.orders ?? null);
+      setVerifications(hit.verifications ?? null);
+      setB2b(hit.b2b ?? null);
+      setAalayB2b(aalayCycleRange ? (hit.aalayB2b ?? null) : []);
+    } else {
+      setOrders(null);
+      setVerifications(null);
+      setB2b(null);
+      setAalayB2b(aalayCycleRange ? null : []);
+    }
     setError('');
+
+    const patchCache = (field, val) => {
+      const prev = rangeCache.get(rangeKey) || {};
+      rangeCache.set(rangeKey, { ...prev, [field]: val });
+    };
+
     const onError = (err) => {
       console.error('Dashboard listener failed:', err);
       setError(err.code === 'permission-denied'
@@ -34,22 +65,26 @@ export default function useRangeData({ from, to }, enabled) {
         : 'Could not load data. Check your connection and refresh.');
     };
     const unsubs = [
-      subscribeB2cOrders(from, to, setOrders, onError),
-      subscribeVerifications(from, to, setVerifications, onError),
-      subscribeB2bEntries(from, to, setB2b, onError),
+      subscribeB2cOrders(from, to, (rows) => { patchCache('orders', rows); setOrders(rows); }, onError),
+      subscribeVerifications(from, to, (map) => { patchCache('verifications', map); setVerifications(map); }, onError),
+      subscribeB2bEntries(from, to, (rows) => { patchCache('b2b', rows); setB2b(rows); }, onError),
     ];
     if (aalayCycleRange) {
       unsubs.push(
         subscribeB2bEntries(
           aalayCycleRange.from,
           aalayCycleRange.to,
-          (rows) => setAalayB2b(rows.filter((e) => isAalayClient(e.client))),
+          (rows) => {
+            const filtered = rows.filter((e) => isAalayClient(e.client));
+            patchCache('aalayB2b', filtered);
+            setAalayB2b(filtered);
+          },
           onError,
         )
       );
     }
     return () => unsubs.forEach((u) => u());
-  }, [from, to, enabled, aalayCycleRange]);
+  }, [from, to, rangeKey, enabled, aalayCycleRange]);
 
   const b2cRows = useMemo(() => {
     if (!orders || !verifications) return [];

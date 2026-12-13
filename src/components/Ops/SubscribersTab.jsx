@@ -63,18 +63,58 @@ function SubscriberCard({ s }) {
   );
 }
 
+const SUBS_CACHE_KEY = 'andes_mgr_subscribers_cache_v1';
+let memSubsCache = null;
+
+function readCachedSubs() {
+  if (memSubsCache) return memSubsCache;
+  try {
+    const raw = window.sessionStorage.getItem(SUBS_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (Array.isArray(parsed?.list)) {
+      memSubsCache = parsed.list;
+      return parsed.list;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedSubs(list) {
+  memSubsCache = list;
+  try {
+    window.sessionStorage.setItem(SUBS_CACHE_KEY, JSON.stringify({ list, savedAt: Date.now() }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /** Subscription section: everyone who bought a plan, with contact, society, room and orders placed. */
 export default function SubscribersTab() {
-  const [subs, setSubs] = useState(null);
+  const [subs, setSubs] = useState(() => readCachedSubs());
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [show, setShow] = useState('all'); // all | active | expired
 
-  const load = () => {
-    setSubs(null); setError('');
-    fetchSubscribers().then(setSubs).catch((err) => { console.error(err); setError(err.message || 'Could not load subscribers.'); setSubs([]); });
+  const load = (force = false) => {
+    if (!force && subs !== null) return;
+    setRefreshing(true);
+    setError('');
+    fetchSubscribers()
+      .then((list) => {
+        writeCachedSubs(list);
+        setSubs(list);
+      })
+      .catch((err) => {
+        console.error(err);
+        setError(err.message || 'Could not load subscribers.');
+        if (subs === null) setSubs([]);
+      })
+      .finally(() => setRefreshing(false));
   };
-  useEffect(load, []);
+  useEffect(() => { if (subs === null) load(true); }, []);
 
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -107,7 +147,9 @@ export default function SubscribersTab() {
           <Search size={16} className="search-icon" />
           <input className="search-input" placeholder="Search name, phone, society or room" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
-        <button type="button" className="btn-ghost" onClick={load} title="Reload"><RefreshCw size={14} /> Refresh</button>
+        <button type="button" className="btn-ghost" disabled={refreshing} onClick={() => load(true)} title="Reload">
+          <RefreshCw size={14} className={refreshing ? 'spin' : ''} /> {refreshing ? 'Refreshing…' : 'Refresh'}
+        </button>
       </div>
 
       <div className="chip-row">
