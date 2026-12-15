@@ -9,11 +9,14 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   Clock,
   Coffee,
@@ -56,6 +59,7 @@ import {
 
 const STORE_SECTIONS = [
   { id: 'floor', label: 'Floor Map & Racks', icon: Grid3X3 },
+  { id: 'priority', label: 'Live Priority Queue', icon: Star },
   { id: 'orders', label: 'Store Orders (B2C)', icon: Layers },
   { id: 'scan', label: 'Scan / Lookup Bag', icon: QrCode },
   { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
@@ -98,9 +102,18 @@ export default function StoreViewHub({ isAdmin }) {
   const [selectedRack, setSelectedRack] = useState('A');
   const [selectedSlotId, setSelectedSlotId] = useState(null);
 
-  // Store Orders filter
+  // Live Priority Queue sort & filter state
+  const [pqSearch, setPqSearch] = useState('');
+  const [pqSortBy, setPqSortBy] = useState('score'); // score | age | code | slot | customer | lane | stage
+  const [pqSortDir, setPqSortDir] = useState('desc'); // desc | asc
+  const [pqStatusFilter, setPqStatusFilter] = useState('all'); // all | pinned | delayed | on_time
+  const [pqLaneFilter, setPqLaneFilter] = useState('all');
+
+  // Store Orders filter & sort
   const [orderView, setOrderView] = useState('unprocessed'); // unprocessed | ready
   const [orderSearch, setOrderSearch] = useState('');
+  const [orderSortBy, setOrderSortBy] = useState('created'); // created | orderNumber | customer | status
+  const [orderSortDir, setOrderSortDir] = useState('desc');
   const [maxStaleHours, setMaxStaleHours] = useState(200);
   const [showStaleOnly, setShowStaleOnly] = useState(false);
 
@@ -111,6 +124,8 @@ export default function StoreViewHub({ isAdmin }) {
   // Bag Migration / Sticker Studio state
   const [bagFilter, setBagFilter] = useState('all');
   const [bagSearch, setBagSearch] = useState('');
+  const [bagSortBy, setBagSortBy] = useState('code'); // code | slot | age | customer
+  const [bagSortDir, setBagSortDir] = useState('asc');
   const [selectedBagIds, setSelectedBagIds] = useState(() => new Set());
   const [stickerModal, setStickerModal] = useState(null);
   const [stickerHeader, setStickerHeader] = useState('ANDES LAUNDRY');
@@ -127,9 +142,13 @@ export default function StoreViewHub({ isAdmin }) {
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
   };
 
-  // Core listeners: floor layout, slots, bags (lightweight)
+  // Core listeners: floor layout, slots, bags + top KPI counts (orders, today shifts, complaints)
   useEffect(() => {
     const unsubs = [];
+    let active = true;
+    let cartFallbackUnsub = null;
+    const normComplaintMs = (c) => tsToMs(c?.createdAt) ?? tsToMs(c?.updatedAt) ?? tsToMs(c?.timestamp) ?? 0;
+
     unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'layout'), (s) => {
       if (s.exists()) setLayout(s.data());
     }, () => {}));
@@ -141,28 +160,43 @@ export default function StoreViewHub({ isAdmin }) {
       list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' }));
       setBags(list);
     }, () => {}));
-    return () => unsubs.forEach((u) => u());
-  }, []);
-
-  // Lazy-attach heavy orders listener only on Orders / Footwear / Scan tabs
-  useEffect(() => {
-    if (!['orders', 'footwear', 'scan'].includes(section)) return undefined;
-    return onSnapshot(
+    unsubs.push(onSnapshot(
+      query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
+      (s) => setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      () => {},
+    ));
+    unsubs.push(onSnapshot(
+      query(collection(db, 'normal_complaint'), limit(40)),
+      (s) => {
+        const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+        rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
+        setComplaints(rows);
+      },
+      () => {},
+    ));
+    unsubs.push(onSnapshot(
       query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(80)),
       (s) => setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      () => {},
-    );
-  }, [section]);
+      () => {
+        if (!active || cartFallbackUnsub) return;
+        cartFallbackUnsub = onSnapshot(
+          query(collection(db, 'cartdetails'), limit(80)),
+          (s) => setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+          () => {},
+        );
+      },
+    ));
+    return () => {
+      active = false;
+      if (cartFallbackUnsub) cartFallbackUnsub();
+      unsubs.forEach((u) => u());
+    };
+  }, []);
 
-  // Lazy-attach complaints, machine logs, workers & shifts only on Ops tab
+  // Lazy-attach machine logs & workers only on Ops tab
   useEffect(() => {
     if (section !== 'ops') return undefined;
     const unsubs = [
-      onSnapshot(
-        query(collection(db, 'normal_complaint'), orderBy('createdAt', 'desc'), limit(30)),
-        (s) => setComplaints(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        () => {},
-      ),
       onSnapshot(
         query(collection(db, 'machine_logs'), orderBy('startedAt', 'desc'), limit(40)),
         (s) => setMachineLogs(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
@@ -171,11 +205,6 @@ export default function StoreViewHub({ isAdmin }) {
       onSnapshot(collection(db, 'salary_workers'), (s) => {
         setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
       }, () => {}),
-      onSnapshot(
-        query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
-        (s) => setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        () => {},
-      ),
     ];
     return () => unsubs.forEach((u) => u());
   }, [section]);
@@ -269,6 +298,10 @@ export default function StoreViewHub({ isAdmin }) {
   const moveBagToSlot = async (bag, targetSlotId) => {
     const cleanTarget = String(targetSlotId || '').trim().toUpperCase();
     if (!cleanTarget) return;
+    if (slots.length > 0 && !slots.some((s) => s.slotId === cleanTarget)) {
+      window.alert(`Slot "${cleanTarget}" does not exist on the floor map.`);
+      return;
+    }
     const oldSlotId = bag.slot_id || '';
     const batch = writeBatch(db);
     batch.set(doc(db, 'jute_bags', bag.id), { slot_id: cleanTarget, updated_at: serverTimestamp() }, { merge: true });
@@ -378,7 +411,16 @@ export default function StoreViewHub({ isAdmin }) {
   const deleteBag = async (bag) => {
     const reason = window.prompt(`Delete bag "${bag.id}"? Enter reason (logged in Deletion Reports):`, 'Damaged / junk bag');
     if (reason === null) return;
-    await deleteDoc(doc(db, 'jute_bags', bag.id));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'jute_bags', bag.id));
+    if (bag.slot_id) {
+      const oldS = slots.find((s) => s.slotId === bag.slot_id);
+      if (oldS) {
+        const nextIds = (oldS.bagIds || []).filter((x) => x !== bag.id);
+        batch.set(doc(db, 'dark_store_slots', bag.slot_id), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      }
+    }
+    await batch.commit();
     await recordManagerDeletionReport({
       category: 'jute_bag_delete',
       actionLabel: `Deleted jute bag ${bag.id}`,
@@ -395,11 +437,11 @@ export default function StoreViewHub({ isAdmin }) {
       window.alert('Passcode must be 4 digits.');
       return;
     }
-    await setDoc(doc(db, 'salary_workers', w.id), {
+    await updateDoc(doc(db, 'salary_workers', w.id), {
       pin_code: next.trim(),
       pin_updated_at: new Date().toISOString(),
       updatedAt: serverTimestamp(),
-    }, { merge: true });
+    });
     notify(`Reset 4-digit PIN for ${w.name}`);
   };
 
@@ -441,8 +483,67 @@ export default function StoreViewHub({ isAdmin }) {
       return [b.id, b.short_code, b.pending_short_code, b.current_order_id, b.current_customer_name, b.slot_id]
         .some((v) => String(v || '').toLowerCase().includes(q));
     });
+    const mult = bagSortDir === 'asc' ? 1 : -1;
+    out.sort((a, b) => {
+      let cmp = 0;
+      if (bagSortBy === 'slot') {
+        cmp = String(a.slot_id || 'ZZZ').localeCompare(String(b.slot_id || 'ZZZ'), undefined, { numeric: true });
+      } else if (bagSortBy === 'customer') {
+        cmp = String(a.current_customer_name || 'zzz').localeCompare(String(b.current_customer_name || 'zzz'));
+      } else if (bagSortBy === 'age') {
+        const aMs = tsToMs(a.assigned_at || a.updated_at) ?? now;
+        const bMs = tsToMs(b.assigned_at || b.updated_at) ?? now;
+        cmp = (now - aMs) - (now - bMs);
+      }
+      if (cmp === 0) cmp = String(bagDisplayCode(a)).localeCompare(String(bagDisplayCode(b)), undefined, { numeric: true });
+      return cmp * mult;
+    });
     return { filteredBags: out, staleBagsCount: staleCount };
-  }, [bags, bagFilter, bagSearch, maxStaleHours, showStaleOnly]);
+  }, [bags, bagFilter, bagSearch, maxStaleHours, showStaleOnly, bagSortBy, bagSortDir]);
+
+  const { visiblePriorityQueue, stalePriorityBags } = useMemo(() => {
+    const now = Date.now();
+    const all = bags
+      .filter(bagIsInCirculation)
+      .map((b) => {
+        const assignedMs = tsToMs(b.assigned_at || b.updated_at) ?? now;
+        const ageHours = Math.max(0, (now - assignedMs) / 3600e3);
+        const sla = laneMeta(b.service_lane).slaHours || 24;
+        const isDelayed = ageHours > sla;
+        const isStale = maxStaleHours > 0 && ageHours > maxStaleHours;
+        const score = (b.priority_pinned ? 10000 : 0) + (isDelayed ? 5000 : 0) + (b.is_express ? 3000 : 0) + ageHours;
+        return { ...b, ageHours, isDelayed, isStale, score };
+      });
+
+    const stale = all.filter((b) => b.isStale);
+    const base = showStaleOnly ? stale : maxStaleHours === 0 ? all : all.filter((b) => !b.isStale);
+    const q = pqSearch.trim().toLowerCase();
+    const filtered = base.filter((b) => {
+      if (pqStatusFilter === 'pinned' && !b.priority_pinned) return false;
+      if (pqStatusFilter === 'delayed' && !b.isDelayed) return false;
+      if (pqStatusFilter === 'on_time' && (b.priority_pinned || b.isDelayed)) return false;
+      if (pqLaneFilter !== 'all' && (b.service_lane || 'wash_fold') !== pqLaneFilter) return false;
+      if (!q) return true;
+      return [bagDisplayCode(b), b.id, b.slot_id, b.current_order_id, b.current_customer_name, laneMeta(b.service_lane).label]
+        .some((v) => String(v || '').toLowerCase().includes(q));
+    });
+
+    const mult = pqSortDir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (pqSortBy === 'age') cmp = a.ageHours - b.ageHours;
+      else if (pqSortBy === 'code') cmp = String(bagDisplayCode(a)).localeCompare(String(bagDisplayCode(b)), undefined, { numeric: true });
+      else if (pqSortBy === 'slot') cmp = String(a.slot_id || 'ZZZ').localeCompare(String(b.slot_id || 'ZZZ'), undefined, { numeric: true });
+      else if (pqSortBy === 'customer') cmp = String(a.current_customer_name || 'zzz').localeCompare(String(b.current_customer_name || 'zzz'));
+      else if (pqSortBy === 'lane') cmp = laneMeta(a.service_lane).label.localeCompare(laneMeta(b.service_lane).label);
+      else if (pqSortBy === 'stage') cmp = stageMeta(a.bag_stage).label.localeCompare(stageMeta(b.bag_stage).label);
+      else cmp = a.score - b.score;
+      if (cmp !== 0) return cmp * mult;
+      return String(bagDisplayCode(a)).localeCompare(String(bagDisplayCode(b)), undefined, { numeric: true });
+    });
+
+    return { visiblePriorityQueue: filtered, stalePriorityBags: stale };
+  }, [bags, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
 
   const { displayedOrders, staleOrdersCount } = useMemo(() => {
     const list = orderView === 'unprocessed' ? unprocessedOrders : readyOrders;
@@ -462,8 +563,22 @@ export default function StoreViewHub({ isAdmin }) {
       if (!q) return true;
       return [o.id, o.globalOrderNumber, o.userName, o.phone, o.status, o.address].some((v) => String(v || '').toLowerCase().includes(q));
     });
+    const mult = orderSortDir === 'asc' ? 1 : -1;
+    out.sort((a, b) => {
+      let cmp = 0;
+      if (orderSortBy === 'orderNumber') {
+        cmp = String(a.globalOrderNumber || a.id).localeCompare(String(b.globalOrderNumber || b.id), undefined, { numeric: true });
+      } else if (orderSortBy === 'customer') {
+        cmp = String(a.userName || 'zzz').localeCompare(String(b.userName || 'zzz'));
+      } else if (orderSortBy === 'status') {
+        cmp = String(a.status || '').localeCompare(String(b.status || ''));
+      } else {
+        cmp = (tsToMs(a.createdAt || a.updatedAt) || 0) - (tsToMs(b.createdAt || b.updatedAt) || 0);
+      }
+      return cmp * mult;
+    });
     return { displayedOrders: out, staleOrdersCount: staleCount };
-  }, [orderView, unprocessedOrders, readyOrders, orderSearch, maxStaleHours, showStaleOnly]);
+  }, [orderView, unprocessedOrders, readyOrders, orderSearch, maxStaleHours, showStaleOnly, orderSortBy, orderSortDir]);
 
   const shiftByWorker = useMemo(() => {
     const m = new Map();
@@ -518,14 +633,15 @@ export default function StoreViewHub({ isAdmin }) {
                 alignItems: 'center',
                 gap: 6,
                 whiteSpace: 'nowrap',
-                border: active ? '1px solid #112d25' : '1px solid #e2e8f0',
-                background: active ? '#112d25' : '#fff',
+                border: active ? '1px solid #2563eb' : '1px solid #e2e8f0',
+                background: active ? '#2563eb' : '#fff',
                 color: active ? '#fff' : '#334155',
                 borderRadius: 11,
                 padding: '8px 13px',
                 fontSize: 12,
                 fontWeight: 700,
                 cursor: 'pointer',
+                boxShadow: active ? '0 4px 12px rgba(37,99,235,0.22)' : 'none',
               }}
             >
               <Icon size={14} /> {s.label}
@@ -535,7 +651,7 @@ export default function StoreViewHub({ isAdmin }) {
       </div>
 
       {toast && (
-        <div style={{ position: 'fixed', bottom: 20, right: 20, zIndex: 9600, background: '#112d25', color: '#fff', padding: '10px 16px', borderRadius: 12, fontSize: 12, fontWeight: 700, boxShadow: '0 10px 30px rgba(0,0,0,0.25)' }}>
+        <div style={{ position: 'fixed', bottom: 20, right: 20, zIndex: 9600, background: '#0f172a', border: '1px solid #3b82f6', color: '#fff', padding: '10px 16px', borderRadius: 12, fontSize: 12, fontWeight: 700, boxShadow: '0 10px 30px rgba(15,23,42,0.28)' }}>
           {toast}
         </div>
       )}
@@ -559,7 +675,7 @@ export default function StoreViewHub({ isAdmin }) {
                     position: 'absolute', left: `${lm.x}%`, top: `${lm.y}%`, width: `${lm.w}%`, height: `${lm.h}%`,
                     display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 4,
                     borderRadius: 10, fontSize: 10, fontWeight: 800,
-                    background: lm.kind === 'entrance' ? '#047857' : lm.kind === 'machine' ? '#e0f2fe' : lm.kind === 'desk' ? '#e2e8f0' : '#eef2ff',
+                    background: lm.kind === 'entrance' ? '#1d4ed8' : lm.kind === 'machine' ? '#e0f2fe' : lm.kind === 'desk' ? '#e2e8f0' : '#eef2ff',
                     color: lm.kind === 'entrance' ? '#fff' : '#0f172a',
                     border: '1px solid #cbd5e1',
                   }}
@@ -580,9 +696,9 @@ export default function StoreViewHub({ isAdmin }) {
                     onClick={() => { setSelectedRack(r.code); setSelectedSlotId(null); }}
                     style={{
                       position: 'absolute', left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`,
-                      borderRadius: 10, border: `2px solid ${active ? '#112d25' : r.excluded ? '#ef4444' : pm.border}`,
+                      borderRadius: 10, border: `2px solid ${active ? '#2563eb' : r.excluded ? '#ef4444' : pm.border}`,
                       background: r.excluded ? '#fef2f2' : pm.bg,
-                      boxShadow: active ? '0 0 0 3px #bceb90' : 'none',
+                      boxShadow: active ? '0 0 0 3px rgba(37, 99, 235, 0.35)' : 'none',
                       cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 2,
                     }}
                   >
@@ -616,7 +732,7 @@ export default function StoreViewHub({ isAdmin }) {
                             {shelf === 'U' ? 'TOP (U)' : `Shelf ${shelf}`}
                           </span>
                           {row[0]?.areas?.length > 0 && (
-                            <span style={{ fontSize: 10, fontWeight: 700, color: '#047857' }}>{row[0].areas.join(', ')}</span>
+                            <span style={{ fontSize: 10, fontWeight: 700, color: '#1d4ed8' }}>{row[0].areas.join(', ')}</span>
                           )}
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
@@ -630,8 +746,8 @@ export default function StoreViewHub({ isAdmin }) {
                                 type="button"
                                 onClick={() => setSelectedSlotId(sl.slotId)}
                                 style={{
-                                  border: sel ? '2px solid #112d25' : blocked ? '1px solid #fca5a5' : '1px solid #cbd5e1',
-                                  background: sel ? '#112d25' : blocked ? '#fef2f2' : '#fff',
+                                  border: sel ? '2px solid #2563eb' : blocked ? '1px solid #fca5a5' : '1px solid #cbd5e1',
+                                  background: sel ? '#2563eb' : blocked ? '#fef2f2' : '#fff',
                                   color: sel ? '#fff' : '#0f172a',
                                   borderRadius: 10, padding: 8, textAlign: 'left', cursor: 'pointer',
                                 }}
@@ -692,6 +808,171 @@ export default function StoreViewHub({ isAdmin }) {
         </div>
       )}
 
+      {/* 1B. LIVE PRIORITY QUEUE (Sort Asc/Desc + Filters + Pinning) */}
+      {section === 'priority' && (
+        <div className="panel" style={{ padding: 16 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 900, color: '#0f172a' }}>
+                {showStaleOnly ? `Stale Bags (> ${maxStaleHours}h) · ${visiblePriorityQueue.length}` : `Live Priority Queue (${visiblePriorityQueue.length})`}
+              </div>
+              <div style={{ fontSize: 12, color: '#64748b' }}>
+                Sort Ascending/Descending by priority, age, bag code, rack slot, customer, lane, or stage.
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              {[
+                ['all', 'All'],
+                ['pinned', 'Pinned'],
+                ['delayed', 'Delayed'],
+                ['on_time', 'On Time'],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setPqStatusFilter(id)}
+                  style={{
+                    padding: '6px 11px', borderRadius: 9, border: '1px solid #cbd5e1', cursor: 'pointer', fontSize: 11, fontWeight: 800,
+                    background: pqStatusFilter === id ? '#2563eb' : '#fff', color: pqStatusFilter === id ? '#fff' : '#334155',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 14 }}>
+            <input
+              className="form-input"
+              style={{ margin: 0, width: 220, flex: '1 1 180px' }}
+              placeholder="Search bag code, slot, order, customer..."
+              value={pqSearch}
+              onChange={(e) => setPqSearch(e.target.value)}
+            />
+            <select
+              className="form-input"
+              style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+              value={pqSortBy}
+              onChange={(e) => setPqSortBy(e.target.value)}
+            >
+              <option value="score">Sort: Priority Score</option>
+              <option value="age">Sort: Age / Delay (hrs)</option>
+              <option value="code">Sort: Bag Code</option>
+              <option value="slot">Sort: Rack / Slot</option>
+              <option value="customer">Sort: Customer Name</option>
+              <option value="lane">Sort: Lane</option>
+              <option value="stage">Sort: Stage</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setPqSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 5, padding: '8px 12px',
+                borderRadius: 10, border: '1px solid #cbd5e1', background: '#eff6ff',
+                color: '#1d4ed8', fontSize: 12, fontWeight: 800, cursor: 'pointer',
+              }}
+            >
+              {pqSortDir === 'desc' ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
+              {pqSortDir === 'desc' ? 'Desc' : 'Asc'}
+            </button>
+            <select
+              className="form-input"
+              style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+              value={pqLaneFilter}
+              onChange={(e) => setPqLaneFilter(e.target.value)}
+            >
+              <option value="all">All Lanes</option>
+              {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+            </select>
+            <select
+              className="form-input"
+              style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+              value={maxStaleHours}
+              onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
+            >
+              <option value={100}>Hide stale &gt; 100h</option>
+              <option value={200}>Hide stale &gt; 200h (Default)</option>
+              <option value={168}>Hide stale &gt; 7d</option>
+              <option value={720}>Hide stale &gt; 30d</option>
+              <option value={0}>Show all ages</option>
+            </select>
+            {stalePriorityBags.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowStaleOnly((v) => !v)}
+                style={{ padding: '8px 11px', borderRadius: 10, border: '1px solid #fde68a', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+              >
+                {showStaleOnly ? 'Back to Active' : `${stalePriorityBags.length} Stale Hidden`}
+              </button>
+            )}
+          </div>
+
+          {visiblePriorityQueue.length === 0 ? (
+            <div style={{ color: '#94a3b8', fontSize: 12, padding: 20, textAlign: 'center' }}>No bags match these filters.</div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {visiblePriorityQueue.map((b, idx) => {
+                const lm = laneMeta(b.service_lane);
+                const sm = stageMeta(b.bag_stage);
+                return (
+                  <div
+                    key={b.id}
+                    style={{
+                      border: b.priority_pinned ? '1.5px solid #fda4af' : b.isDelayed ? '1.5px solid #fcd34d' : '1px solid #e2e8f0',
+                      background: b.priority_pinned ? '#fff1f2' : b.isDelayed ? '#fffbeb' : '#fff',
+                      borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: 8, background: '#0f172a', color: '#fff', fontSize: 12, fontWeight: 900 }}>
+                        #{idx + 1}
+                      </span>
+                      <div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                          <strong style={{ fontFamily: 'monospace', fontSize: 14, color: '#0f172a' }}>{bagDisplayCode(b)}</strong>
+                          {b.slot_id && (
+                            <span style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 900, background: '#1e3a8a', color: '#dbeafe', padding: '2px 7px', borderRadius: 6 }}>
+                              {b.slot_id}
+                            </span>
+                          )}
+                          <span style={{ fontSize: 10, fontWeight: 800, background: lm.color, color: '#fff', padding: '2px 7px', borderRadius: 6 }}>{lm.label}</span>
+                          <span style={{ fontSize: 10, fontWeight: 700, background: '#fff', border: '1px solid #e2e8f0', color: '#475569', padding: '2px 7px', borderRadius: 6 }}>{sm.label}</span>
+                          {b.isDelayed && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#dc2626', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
+                              DELAYED ({Math.round(b.ageHours)}h)
+                            </span>
+                          )}
+                          {b.priority_pinned && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#e11d48', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
+                              PINNED{b.priority_pin_note ? ` · ${b.priority_pin_note}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
+                          <strong>{b.current_customer_name || 'Customer'}</strong> · Order <span style={{ fontFamily: 'monospace' }}>{b.current_order_id}</span> · Age {Math.round(b.ageHours)}h
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" className="jb-btn" onClick={() => {
+                        const next = window.prompt(`Move bag ${bagDisplayCode(b)} to slot:`, b.slot_id || '');
+                        if (next) moveBagToSlot(b, next);
+                      }}>
+                        <MoveRight size={12} /> Move
+                      </button>
+                      <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
+                        <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin Top'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 2. STORE ORDERS (Unprocessed & Ready for Delivery from andes_now_store) */}
       {section === 'orders' && (
         <div className="panel" style={{ padding: 16 }}>
@@ -700,11 +981,34 @@ export default function StoreViewHub({ isAdmin }) {
               <button type="button" onClick={() => setOrderView('unprocessed')} style={{ padding: '7px 14px', borderRadius: 10, border: 'none', cursor: 'pointer', fontWeight: 800, fontSize: 12, background: orderView === 'unprocessed' ? '#2563eb' : '#f1f5f9', color: orderView === 'unprocessed' ? '#fff' : '#334155' }}>
                 Unprocessed ({unprocessedOrders.length})
               </button>
-              <button type="button" onClick={() => setOrderView('ready')} style={{ padding: '7px 14px', borderRadius: 10, border: 'none', cursor: 'pointer', fontWeight: 800, fontSize: 12, background: orderView === 'ready' ? '#059669' : '#f1f5f9', color: orderView === 'ready' ? '#fff' : '#334155' }}>
+              <button type="button" onClick={() => setOrderView('ready')} style={{ padding: '7px 14px', borderRadius: 10, border: 'none', cursor: 'pointer', fontWeight: 800, fontSize: 12, background: orderView === 'ready' ? '#1d4ed8' : '#f1f5f9', color: orderView === 'ready' ? '#fff' : '#334155' }}>
                 Ready for Delivery ({readyOrders.length})
               </button>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                className="form-input"
+                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                value={orderSortBy}
+                onChange={(e) => setOrderSortBy(e.target.value)}
+              >
+                <option value="created">Sort: Created Time</option>
+                <option value="orderNumber">Sort: Order #</option>
+                <option value="customer">Sort: Customer</option>
+                <option value="status">Sort: Status</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setOrderSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4, padding: '7px 10px',
+                  borderRadius: 10, border: '1px solid #cbd5e1', background: '#eff6ff',
+                  color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer',
+                }}
+              >
+                {orderSortDir === 'desc' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
+                {orderSortDir === 'desc' ? 'Desc' : 'Asc'}
+              </button>
               <select
                 className="form-input"
                 style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
@@ -754,7 +1058,7 @@ export default function StoreViewHub({ isAdmin }) {
                     {orderBags.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                         {orderBags.map((b) => (
-                          <span key={b.id} style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 800, background: '#0f172a', color: '#bceb90', padding: '2px 7px', borderRadius: 6 }}>
+                          <span key={b.id} style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 800, background: '#1e3a8a', color: '#dbeafe', padding: '2px 7px', borderRadius: 6 }}>
                             {bagDisplayCode(b)}{b.slot_id ? ` @ ${b.slot_id}` : ''} · {laneMeta(b.service_lane).label}
                           </span>
                         ))}
@@ -813,7 +1117,7 @@ export default function StoreViewHub({ isAdmin }) {
                       {laneMeta(lookedUpBag.service_lane).label}
                     </span>
                     {lookedUpBag.slot_id && (
-                      <span style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 900, background: '#0f172a', color: '#bceb90', padding: '3px 8px', borderRadius: 6 }}>
+                      <span style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 900, background: '#1e3a8a', color: '#dbeafe', padding: '3px 8px', borderRadius: 6 }}>
                         Slot {lookedUpBag.slot_id}
                       </span>
                     )}
@@ -884,7 +1188,7 @@ export default function StoreViewHub({ isAdmin }) {
                   onClick={() => setBagFilter(id)}
                   style={{
                     padding: '6px 11px', borderRadius: 9, border: '1px solid #cbd5e1', cursor: 'pointer', fontSize: 11, fontWeight: 800,
-                    background: bagFilter === id ? '#112d25' : '#fff', color: bagFilter === id ? '#fff' : '#334155',
+                    background: bagFilter === id ? '#2563eb' : '#fff', color: bagFilter === id ? '#fff' : '#334155',
                   }}
                 >
                   {label}
@@ -893,6 +1197,29 @@ export default function StoreViewHub({ isAdmin }) {
             </div>
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                className="form-input"
+                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                value={bagSortBy}
+                onChange={(e) => setBagSortBy(e.target.value)}
+              >
+                <option value="code">Sort: Bag Code</option>
+                <option value="slot">Sort: Slot</option>
+                <option value="age">Sort: Age (hrs)</option>
+                <option value="customer">Sort: Customer</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setBagSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px',
+                  borderRadius: 9, border: '1px solid #cbd5e1', background: '#eff6ff',
+                  color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer',
+                }}
+              >
+                {bagSortDir === 'desc' ? <ArrowDown size={11} /> : <ArrowUp size={11} />}
+                {bagSortDir === 'desc' ? 'Desc' : 'Asc'}
+              </button>
               <select
                 className="form-input"
                 style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
@@ -956,7 +1283,7 @@ export default function StoreViewHub({ isAdmin }) {
                     <strong style={{ fontFamily: 'monospace' }}>{activeShort || b.id}</strong>
                     {inCirc ? <span className="badge badge-amber">In Circulation</span> : <span className="badge badge-green">Free</span>}
                     {pendingShort && <span className="badge" style={{ background: '#fef3c7', color: '#92400e', fontFamily: 'monospace' }}>New QR: {pendingShort}</span>}
-                    {b.slot_id && <span className="badge" style={{ background: '#0f172a', color: '#bceb90', fontFamily: 'monospace' }}>{b.slot_id}</span>}
+                    {b.slot_id && <span className="badge" style={{ background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace' }}>{b.slot_id}</span>}
                   </div>
                   <em>{inCirc ? `${b.current_customer_name || 'Customer'} · #${b.current_order_id}` : 'Ready for pickup'}</em>
                   <span className="jb-actions">
@@ -971,7 +1298,7 @@ export default function StoreViewHub({ isAdmin }) {
                       </button>
                     )}
                     {pendingShort && (
-                      <button type="button" className="jb-btn" style={{ background: '#059669', color: '#fff', borderColor: '#059669' }} onClick={() => confirmPasted(b)}>
+                      <button type="button" className="jb-btn" style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb' }} onClick={() => confirmPasted(b)}>
                         <CheckCircle2 size={11} /> Pasted?
                       </button>
                     )}

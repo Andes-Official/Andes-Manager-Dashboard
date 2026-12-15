@@ -145,7 +145,7 @@ export async function printBagStickers(stickers, options = {}) {
     * { box-sizing: border-box; }
     body { margin: 0; padding: 14mm; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; background: #fff; }
     .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid #e2e8f0; }
-    .toolbar button { background: #112d25; color: #fff; border: 0; border-radius: 8px; padding: 8px 16px; font-weight: 700; cursor: pointer; font-size: 13px; }
+    .toolbar button { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 8px 16px; font-weight: 700; cursor: pointer; font-size: 13px; }
     .grid { display: grid; grid-template-columns: repeat(${cols}, 1fr); gap: 8mm; }
     .sticker { border: 2px solid #0f172a; border-radius: 10px; padding: 6mm 4mm; text-align: center; break-inside: avoid; page-break-inside: avoid; }
     .hdr { font-size: 10px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #334155; margin-bottom: 4px; }

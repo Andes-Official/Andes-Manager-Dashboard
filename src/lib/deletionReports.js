@@ -270,7 +270,7 @@ export function printDeletionReportPdf(report) {
   const html = `<!doctype html><html><head><title>Deletion Report — ${escHtml(report.actionLabel)}</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 24px; font-size: 12px; }
-    .hdr { background: #112d25; color: #fff; padding: 16px 20px; border-radius: 10px; margin-bottom: 16px; }
+    .hdr { background: linear-gradient(135deg, #0b1329 0%, #1d4ed8 100%); color: #fff; padding: 16px 20px; border-radius: 10px; margin-bottom: 16px; }
     .hdr h1 { margin: 0; font-size: 17px; }
     .hdr p { margin: 4px 0 0; opacity: 0.85; font-size: 11px; }
     .meta { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 14px; font-size: 12px; }

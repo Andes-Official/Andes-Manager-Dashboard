@@ -74,7 +74,7 @@ body {
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: rgba(188, 235, 144, 0.22) transparent;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }
 .sidebar-top::-webkit-scrollbar {
   width: 5px;
@@ -83,11 +83,11 @@ body {
   background: transparent;
 }
 .sidebar-top::-webkit-scrollbar-thumb {
-  background: rgba(188, 235, 144, 0.22);
+  background: rgba(148, 163, 184, 0.28);
   border-radius: 9999px;
 }
 .sidebar-top:hover::-webkit-scrollbar-thumb {
-  background: rgba(188, 235, 144, 0.4);
+  background: rgba(59, 130, 246, 0.5);
 }
 
 .sidebar-brand {

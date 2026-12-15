@@ -95,7 +95,7 @@ export default function DeletionReportsModal({ initialReport = null, onClose }) 
         {/* Header */}
         <div
           style={{
-            background: 'linear-gradient(135deg, #112d25 0%, #1c4639 100%)',
+            background: 'linear-gradient(135deg, #0b1329 0%, #1d4ed8 100%)',
             color: '#fff',
             padding: '16px 20px',
             display: 'flex',
@@ -199,7 +199,7 @@ export default function DeletionReportsModal({ initialReport = null, onClose }) 
               </div>
               <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 10, padding: '8px 12px' }}>
                 <div style={{ fontSize: 10, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Storage</div>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#047857', display: 'flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
                   {activeReport.synced ? <><Cloud size={14} /> Cloud + Local</> : <><HardDrive size={14} /> Local Browser</>}
                 </div>
               </div>
@@ -308,7 +308,7 @@ export default function DeletionReportsModal({ initialReport = null, onClose }) 
                 type="button"
                 disabled={loading}
                 onClick={() => load(true)}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '8px 12px', borderRadius: 10, border: 'none', background: '#112d25', color: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '8px 12px', borderRadius: 10, border: 'none', background: '#2563eb', color: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
               >
                 <RefreshCw size={13} className={loading ? 'spin' : ''} /> Refresh
               </button>
@@ -370,7 +370,7 @@ export default function DeletionReportsModal({ initialReport = null, onClose }) 
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); setActiveReport(r); }}
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 8, border: 'none', background: '#112d25', color: '#fff', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 8, border: 'none', background: '#2563eb', color: '#fff', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                         >
                           <FileText size={12} /> Inspect
                         </button>

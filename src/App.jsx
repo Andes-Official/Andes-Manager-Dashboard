@@ -467,8 +467,9 @@ export default function App() {
                 onClick={() => setWorkspaceMode('manager')}
                 style={{
                   border: 'none', borderRadius: 9, padding: '7px 6px', fontSize: 11, fontWeight: 800, cursor: 'pointer',
-                  background: workspaceMode === 'manager' ? '#bceb90' : 'transparent',
-                  color: workspaceMode === 'manager' ? '#112d25' : '#cbd5e1',
+                  background: workspaceMode === 'manager' ? '#2563eb' : 'transparent',
+                  color: workspaceMode === 'manager' ? '#ffffff' : '#94a3b8',
+                  boxShadow: workspaceMode === 'manager' ? '0 4px 12px rgba(37, 99, 235, 0.28)' : 'none',
                 }}
               >
                 Manager
@@ -479,8 +480,9 @@ export default function App() {
                 style={{
                   border: 'none', borderRadius: 9, padding: '7px 6px', fontSize: 11, fontWeight: 800, cursor: 'pointer',
                   display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4,
-                  background: workspaceMode === 'store' ? '#bceb90' : 'transparent',
-                  color: workspaceMode === 'store' ? '#112d25' : '#cbd5e1',
+                  background: workspaceMode === 'store' ? '#2563eb' : 'transparent',
+                  color: workspaceMode === 'store' ? '#ffffff' : '#94a3b8',
+                  boxShadow: workspaceMode === 'store' ? '0 4px 12px rgba(37, 99, 235, 0.28)' : 'none',
                 }}
               >
                 <Store size={12} /> Store
@@ -520,8 +522,8 @@ export default function App() {
           )}
           {workspaceMode === 'store' && (
             <div style={{ padding: '8px 14px', fontSize: 12, color: '#cbd5e1', lineHeight: 1.5 }}>
-              <strong style={{ color: '#bceb90', display: 'block', marginBottom: 4 }}>Andes Now Store View</strong>
-              Live B2C floor map, unprocessed &amp; ready orders, bag scanner, stickers, footwear 2-day tracker, complaints &amp; shifts.
+              <strong style={{ color: '#93c5fd', display: 'block', marginBottom: 4 }}>Andes Now Store View</strong>
+              Live B2C floor map, priority queue, unprocessed &amp; ready orders, bag scanner, stickers, footwear 2-day tracker, complaints &amp; shifts.
             </div>
           )}
         </div>
@@ -576,8 +578,8 @@ export default function App() {
           <div className="brand" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <img className="sidebar-logo-img" src="/andes-logo.png" alt="Andes" style={{ width: 36, height: 36 }} />
             <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 10 }}>
-              <button type="button" onClick={() => setWorkspaceMode('manager')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'manager' ? '#112d25' : 'transparent', color: workspaceMode === 'manager' ? '#fff' : '#475569' }}>Manager</button>
-              <button type="button" onClick={() => setWorkspaceMode('store')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'store' ? '#112d25' : 'transparent', color: workspaceMode === 'store' ? '#fff' : '#475569' }}>Store</button>
+              <button type="button" onClick={() => setWorkspaceMode('manager')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'manager' ? '#2563eb' : 'transparent', color: workspaceMode === 'manager' ? '#fff' : '#475569' }}>Manager</button>
+              <button type="button" onClick={() => setWorkspaceMode('store')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'store' ? '#2563eb' : 'transparent', color: workspaceMode === 'store' ? '#fff' : '#475569' }}>Store</button>
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -692,7 +694,7 @@ export default function App() {
             flexWrap: 'wrap',
           }}
         >
-          <ShieldAlert size={18} style={{ color: '#34d399', flexShrink: 0 }} />
+          <ShieldAlert size={18} style={{ color: '#60a5fa', flexShrink: 0 }} />
           <div style={{ flex: '1 1 180px', minWidth: 0 }}>
             <div style={{ fontSize: 12, fontWeight: 800 }}>Deletion Report Saved</div>
             <div style={{ fontSize: 11, color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -714,7 +716,7 @@ export default function App() {
                 setDeletionModalOpen(true);
                 setDeletionToast(null);
               }}
-              style={{ background: '#10b981', color: '#052e16', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+              style={{ background: '#2563eb', color: '#ffffff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
             >
               View Report
             </button>
