@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -14,18 +15,21 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   CheckCircle2,
   Clock,
   Coffee,
+  ExternalLink,
   Eye,
   EyeOff,
   Footprints,
   Grid3X3,
   KeyRound,
   Layers,
+  MapPin,
   MessageSquareWarning,
   MoveRight,
   Package,
@@ -33,6 +37,7 @@ import {
   Printer,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Search,
   Star,
   Trash2,
@@ -97,6 +102,8 @@ export default function StoreViewHub({ isAdmin }) {
   const [machineLogs, setMachineLogs] = useState([]);
   const [workers, setWorkers] = useState([]);
   const [todayShifts, setTodayShifts] = useState([]);
+  const [workerActivityLogs, setWorkerActivityLogs] = useState([]);
+  const [activityWorkerFilter, setActivityWorkerFilter] = useState('all');
 
   // Floor map state
   const [selectedRack, setSelectedRack] = useState('A');
@@ -205,6 +212,15 @@ export default function StoreViewHub({ isAdmin }) {
       onSnapshot(collection(db, 'salary_workers'), (s) => {
         setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
       }, () => {}),
+      onSnapshot(
+        query(collection(db, 'worker_activity_logs'), where('date', '==', todayIst())),
+        (s) => {
+          const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+          list.sort((a, b) => Number(b.timestampMs || 0) - Number(a.timestampMs || 0));
+          setWorkerActivityLogs(list);
+        },
+        () => {},
+      ),
     ];
     return () => unsubs.forEach((u) => u());
   }, [section]);
@@ -445,6 +461,40 @@ export default function StoreViewHub({ isAdmin }) {
     notify(`Reset 4-digit PIN for ${w.name}`);
   };
 
+  const reopenWorkerShift = async (w) => {
+    if (!window.confirm(`Allow ${w.name} to re-check in today?`)) return;
+    const actor = auth.currentUser?.email || 'manager';
+    const sid = `${w.id}_${todayIst()}`;
+    await setDoc(
+      doc(db, 'worker_shifts', sid),
+      {
+        workerId: w.id,
+        workerName: w.name,
+        storeRole: w.store_role || w.role || '',
+        internalEmail: w.internal_email || '',
+        date: todayIst(),
+        check_out_at: null,
+        status: 'reopened',
+        reopened_by: actor,
+        reopened_at: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    await addDoc(collection(db, 'worker_activity_logs'), {
+      workerId: w.id,
+      workerName: w.name,
+      storeRole: w.store_role || w.role || '',
+      date: todayIst(),
+      action: 'shift_reopened',
+      timestamp: serverTimestamp(),
+      timestampMs: Date.now(),
+      actor,
+      note: `Re-check-in enabled by ${actor}`,
+    });
+    notify(`Allowed re-check-in for ${w.name}`);
+  };
+
   const activeRackObj = racks.find((r) => r.code === selectedRack) || racks[0] || null;
   const selectedSlotObj = slots.find((s) => s.slotId === selectedSlotId) || null;
   const selectedSlotBags = selectedSlotObj ? (bagsBySlot.get(selectedSlotObj.slotId) || []) : [];
@@ -595,7 +645,7 @@ export default function StoreViewHub({ isAdmin }) {
           { label: 'Ready for Delivery', val: readyOrders.length, color: '#059669', onClick: () => { setSection('orders'); setOrderView('ready'); } },
           { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, color: '#d97706', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
           { label: 'Footwear / 2-Day', val: footwearOrders.length, color: '#ea580c', onClick: () => setSection('footwear') },
-          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at).length, color: '#7c3aed', onClick: () => setSection('ops') },
+          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened').length, color: '#7c3aed', onClick: () => setSection('ops') },
           { label: 'Normal Complaints', val: complaints.length, color: '#dc2626', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
@@ -1358,24 +1408,49 @@ export default function StoreViewHub({ isAdmin }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {workers.map((w) => {
                 const sh = shiftByWorker.get(w.id);
-                const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at);
-                const working = Boolean(sh?.check_in_at && !sh?.check_out_at);
+                const checkedOut = Boolean(sh?.check_out_at);
+                const reopened = sh?.status === 'reopened' && !checkedOut;
+                const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at && !checkedOut && !reopened);
+                const working = Boolean(sh?.check_in_at && !checkedOut && !reopened);
                 const shown = revealedPins.has(w.id);
+                const inLoc = sh?.check_in_location;
+                const outLoc = sh?.check_out_location || sh?.last_location;
+                const mapsLink = (loc) =>
+                  loc && loc.lat != null && loc.lng != null
+                    ? (loc.mapsUrl || `https://www.google.com/maps?q=${loc.lat},${loc.lng}`)
+                    : null;
+                const inMapUrl = mapsLink(inLoc);
+                const outMapUrl = mapsLink(outLoc);
+                const badgeBg = reopened ? '#dbeafe' : checkedOut ? '#fee2e2' : onBreak ? '#fef3c7' : working ? '#dcfce7' : '#f1f5f9';
+                const badgeColor = reopened ? '#1d4ed8' : checkedOut ? '#b91c1c' : onBreak ? '#92400e' : working ? '#166534' : '#64748b';
+                const badgeText = reopened ? 'Re-Check-In Allowed' : checkedOut ? 'Checked Out' : onBreak ? 'On 1-Hr Break' : working ? 'Working' : 'Off Floor';
                 return (
                   <div key={w.id} style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 10 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <div>
                         <strong style={{ fontSize: 13 }}>{w.name}</strong>{' '}
                         <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b' }}>({w.store_role || w.role})</span>
-                        <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
-                          In: {fmtTime(sh?.check_in_at)} · Out: {fmtTime(sh?.check_out_at)} · Bags: {sh?.bags_processed || 0}
+                        <div style={{ fontSize: 11, color: '#475569', marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                          <span>In: {fmtTime(sh?.check_in_at)}</span>
+                          {inMapUrl && (
+                            <a href={inMapUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 2, textDecoration: 'none' }}>
+                              <MapPin size={10} /> Map
+                            </a>
+                          )}
+                          <span>· Out: {fmtTime(sh?.check_out_at)}</span>
+                          {outMapUrl && (
+                            <a href={outMapUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 2, textDecoration: 'none' }}>
+                              <MapPin size={10} /> Map
+                            </a>
+                          )}
+                          <span>· Bags: {sh?.bags_processed || 0}</span>
                         </div>
                       </div>
-                      <span style={{ fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 99, background: onBreak ? '#fef3c7' : working ? '#dcfce7' : '#f1f5f9', color: onBreak ? '#92400e' : working ? '#166534' : '#64748b' }}>
-                        {onBreak ? 'On 1-Hr Break' : working ? 'Working' : 'Off Floor'}
+                      <span style={{ fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 99, background: badgeBg, color: badgeColor }}>
+                        {badgeText}
                       </span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', fontSize: 11 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', fontSize: 11, gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         <KeyRound size={12} /> PIN: <strong style={{ fontFamily: 'monospace' }}>{w.pin_code ? (shown ? w.pin_code : '••••') : 'Not set'}</strong>
                         {w.pin_code && (
@@ -1384,7 +1459,19 @@ export default function StoreViewHub({ isAdmin }) {
                           </button>
                         )}
                       </span>
-                      <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {checkedOut && (
+                          <button
+                            type="button"
+                            className="jb-btn"
+                            style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                            onClick={() => reopenWorkerShift(w)}
+                          >
+                            <RotateCcw size={11} /> Allow Re-Check-In
+                          </button>
+                        )}
+                        <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -1426,6 +1513,91 @@ export default function StoreViewHub({ isAdmin }) {
                 ))}
               </div>
             </div>
+          </div>
+
+          {/* Live Worker Activity & GPS Feed */}
+          <div className="panel" style={{ padding: 16, gridColumn: '1 / -1' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 14, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Activity size={16} color="#2563eb" /> Live Worker Activity &amp; GPS Feed ({workerActivityLogs.length})
+              </div>
+              <select
+                className="form-input"
+                style={{ width: 'auto', minWidth: 180, fontSize: 12 }}
+                value={activityWorkerFilter}
+                onChange={(e) => setActivityWorkerFilter(e.target.value)}
+              >
+                <option value="all">All Workers</option>
+                {workers.map((w) => (
+                  <option key={w.id} value={w.id}>{w.name}</option>
+                ))}
+              </select>
+            </div>
+            {workerActivityLogs.filter((l) => activityWorkerFilter === 'all' || l.workerId === activityWorkerFilter).length === 0 ? (
+              <div style={{ fontSize: 12, color: '#94a3b8', padding: '12px 0' }}>
+                No check-in, break, or check-out activity recorded yet today.
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10, maxHeight: 340, overflowY: 'auto' }}>
+                {workerActivityLogs
+                  .filter((l) => activityWorkerFilter === 'all' || l.workerId === activityWorkerFilter)
+                  .slice(0, 60)
+                  .map((item) => {
+                    const loc = item.location;
+                    const mapUrl = loc && loc.lat != null && loc.lng != null
+                      ? (loc.mapsUrl || `https://www.google.com/maps?q=${loc.lat},${loc.lng}`)
+                      : null;
+                    const actMeta = {
+                      check_in: { label: 'Checked In', bg: '#dcfce7', fg: '#166534' },
+                      break_start: { label: 'Break Started', bg: '#fef3c7', fg: '#92400e' },
+                      break_end: { label: 'Returned from Break', bg: '#dbeafe', fg: '#1d4ed8' },
+                      check_out: { label: 'Checked Out', bg: '#fee2e2', fg: '#b91c1c' },
+                      shift_reopened: { label: 'Shift Reopened', bg: '#ede9fe', fg: '#5b21b6' },
+                    }[item.action] || { label: item.action || 'Event', bg: '#f1f5f9', fg: '#334155' };
+
+                    return (
+                      <div key={item.id} style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 10, background: '#fff' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: 10, fontWeight: 800, padding: '2px 8px', borderRadius: 99, background: actMeta.bg, color: actMeta.fg }}>
+                            {actMeta.label}
+                          </span>
+                          <span style={{ fontSize: 11, fontWeight: 700, color: '#64748b' }}>
+                            {fmtTime(item.timestamp || item.timestampMs)}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 13, fontWeight: 800, color: '#0f172a', marginTop: 6 }}>
+                          {item.workerName || item.workerId}
+                        </div>
+                        {item.note && (
+                          <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>{item.note}</div>
+                        )}
+                        {mapUrl ? (
+                          <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span style={{ fontSize: 11, color: '#475569', fontFamily: 'monospace' }}>
+                              {Number(loc.lat).toFixed(5)}, {Number(loc.lng).toFixed(5)}
+                              {loc.accuracy != null ? ` (~${Math.round(loc.accuracy)}m)` : ''}
+                            </span>
+                            <a
+                              href={mapUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ fontSize: 11, fontWeight: 700, color: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
+                            >
+                              <ExternalLink size={11} /> Google Maps
+                            </a>
+                          </div>
+                        ) : (
+                          item.action !== 'shift_reopened' && (
+                            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
+                              GPS unavailable on device
+                            </div>
+                          )
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         </div>
       )}
