@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download,
+  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download, Store,
 } from 'lucide-react';
+import StoreViewHub from './components/StoreView/StoreViewHub';
 import InventoryTab from './components/Inventory/InventoryTab';
 import OverviewTab from './components/Ops/OverviewTab';
 import B2CTab, { stageOf, isSubscriptionRow } from './components/Ops/B2CTab';
@@ -253,6 +254,7 @@ export default function App() {
   const [user, setUser] = useState(undefined); // undefined = checking
   const [authError, setAuthError] = useState('');
   const [tab, setTab] = useState('overview');
+  const [workspaceMode, setWorkspaceMode] = useState('manager'); // 'manager' | 'store'
   const [range, setRange] = useState(() => ({ from: todayStr(), to: todayStr() }));
   const [focusId, setFocusId] = useState(null);
   const [b2cFilter, setB2cFilter] = useState('all');
@@ -429,6 +431,35 @@ export default function App() {
             <img className="sidebar-logo-img" src="/andes-logo.png" alt="Andes" />
           </div>
 
+          <div style={{ padding: '0 12px 12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, background: 'rgba(255,255,255,0.08)', padding: 4, borderRadius: 12 }}>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('manager')}
+                style={{
+                  border: 'none', borderRadius: 9, padding: '7px 6px', fontSize: 11, fontWeight: 800, cursor: 'pointer',
+                  background: workspaceMode === 'manager' ? '#bceb90' : 'transparent',
+                  color: workspaceMode === 'manager' ? '#112d25' : '#cbd5e1',
+                }}
+              >
+                Manager
+              </button>
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('store')}
+                style={{
+                  border: 'none', borderRadius: 9, padding: '7px 6px', fontSize: 11, fontWeight: 800, cursor: 'pointer',
+                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4,
+                  background: workspaceMode === 'store' ? '#bceb90' : 'transparent',
+                  color: workspaceMode === 'store' ? '#112d25' : '#cbd5e1',
+                }}
+              >
+                <Store size={12} /> Store
+              </button>
+            </div>
+          </div>
+
+          {workspaceMode === 'manager' && (
           <nav className="sidebar-menu">
             {TABS.map(({ id, label, icon: Icon }) => (
               <React.Fragment key={id}>
@@ -457,6 +488,13 @@ export default function App() {
               </React.Fragment>
             ))}
           </nav>
+          )}
+          {workspaceMode === 'store' && (
+            <div style={{ padding: '8px 14px', fontSize: 12, color: '#cbd5e1', lineHeight: 1.5 }}>
+              <strong style={{ color: '#bceb90', display: 'block', marginBottom: 4 }}>Andes Now Store View</strong>
+              Live B2C floor map, unprocessed &amp; ready orders, bag scanner, stickers, footwear 2-day tracker, complaints &amp; shifts.
+            </div>
+          )}
         </div>
 
         <div className="sidebar-profile">
@@ -479,7 +517,19 @@ export default function App() {
       <main className="main-area">
 
         {/* Desktop Header */}
-        {tab !== 'overview' && (
+        {workspaceMode === 'store' ? (
+        <header className="main-header">
+          <div className="main-title-wrap">
+            <h1>Andes Now Store · Live Floor Cockpit</h1>
+            <p>Everything from the Store app + interactive ground-floor B2C rack map</p>
+          </div>
+          <div className="header-actions">
+            <button type="button" className="btn-action-primary" onClick={() => setWorkspaceMode('manager')}>
+              Switch to Manager View
+            </button>
+          </div>
+        </header>
+        ) : tab !== 'overview' && (
         <header className="main-header">
           <div className="main-title-wrap">
             <h1>{current.title}</h1>
@@ -494,8 +544,12 @@ export default function App() {
 
         {/* Mobile Header (Hidden on Desktop) */}
         <div className="mobile-topbar">
-          <div className="brand">
+          <div className="brand" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <img className="sidebar-logo-img" src="/andes-logo.png" alt="Andes" style={{ width: 36, height: 36 }} />
+            <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 10 }}>
+              <button type="button" onClick={() => setWorkspaceMode('manager')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'manager' ? '#112d25' : 'transparent', color: workspaceMode === 'manager' ? '#fff' : '#475569' }}>Manager</button>
+              <button type="button" onClick={() => setWorkspaceMode('store')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'store' ? '#112d25' : 'transparent', color: workspaceMode === 'store' ? '#fff' : '#475569' }}>Store</button>
+            </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
@@ -510,12 +564,14 @@ export default function App() {
         </div>
 
         {/* Mobile Navigation Tabs (Hidden on Desktop) */}
+        {workspaceMode === 'manager' && (
         <nav className="mobile-tabs">
           {TABS.map((t) => (
             <button key={t.id} className={`mobile-tab-btn ${tab === t.id ? 'active' : ''}`} onClick={() => go(t.id)}>{t.label}</button>
           ))}
         </nav>
-        {tab === 'b2c' && (
+        )}
+        {workspaceMode === 'manager' && tab === 'b2c' && (
           <nav className="mobile-tabs mobile-subtabs" style={{ overflowX: 'auto' }}>
             {[...B2C_STAGES, ...SUB_VIEWS].map((s) => (
               <button key={s.id} className={`mobile-tab-btn ${b2cStage === s.id ? 'active' : ''}`} style={{ whiteSpace: 'nowrap', padding: '8px 10px' }} onClick={() => { setB2cStage(s.id); setFocusId(null); }}>
@@ -527,7 +583,11 @@ export default function App() {
 
         {/* Active Tab Panel */}
         <div className="tab-content-panel">
-          <ErrorBoundary key={tab}>
+          <ErrorBoundary key={`${workspaceMode}-${tab}`}>
+            {workspaceMode === 'store' ? (
+              <StoreViewHub isAdmin={isAdmin} />
+            ) : (
+            <>
             {tab === 'b2c' && b2cStage !== 'subscribers' && (
               <B2cSearchBar
                 value={b2cSearch}
@@ -566,6 +626,8 @@ export default function App() {
               <InventoryTab />
             ) : (
               <ArchiveTab />
+            )}
+            </>
             )}
           </ErrorBoundary>
         </div>
