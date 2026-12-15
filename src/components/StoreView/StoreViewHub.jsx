@@ -101,6 +101,8 @@ export default function StoreViewHub({ isAdmin }) {
   // Store Orders filter
   const [orderView, setOrderView] = useState('unprocessed'); // unprocessed | ready
   const [orderSearch, setOrderSearch] = useState('');
+  const [maxStaleHours, setMaxStaleHours] = useState(200);
+  const [showStaleOnly, setShowStaleOnly] = useState(false);
 
   // Bag Scanner / Lookup state
   const [scanInput, setScanInput] = useState('');
@@ -405,9 +407,20 @@ export default function StoreViewHub({ isAdmin }) {
   const selectedSlotObj = slots.find((s) => s.slotId === selectedSlotId) || null;
   const selectedSlotBags = selectedSlotObj ? (bagsBySlot.get(selectedSlotObj.slotId) || []) : [];
 
-  const filteredBags = useMemo(() => {
+  const tsToMs = (val) => {
+    if (!val) return null;
+    if (typeof val?.toMillis === 'function') return val.toMillis();
+    if (typeof val?.seconds === 'number') return val.seconds * 1000;
+    if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
+    const p = Date.parse(val);
+    return Number.isNaN(p) ? null : p;
+  };
+
+  const { filteredBags, staleBagsCount } = useMemo(() => {
     const q = bagSearch.trim().toLowerCase();
-    return bags.filter((b) => {
+    const now = Date.now();
+    let staleCount = 0;
+    const out = bags.filter((b) => {
       const inCirc = bagIsInCirculation(b);
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
@@ -415,20 +428,42 @@ export default function StoreViewHub({ isAdmin }) {
       if (bagFilter === 'free' && inCirc) return false;
       if (bagFilter === 'legacy' && (activeShort || pendingShort)) return false;
       if (bagFilter === 'pending' && !pendingShort) return false;
+      if (inCirc && maxStaleHours > 0) {
+        const ms = tsToMs(b.assigned_at || b.updated_at);
+        const ageH = ms ? (now - ms) / 3600e3 : 0;
+        const stale = ageH > maxStaleHours;
+        if (stale) staleCount += 1;
+        if (showStaleOnly ? !stale : stale) return false;
+      } else if (showStaleOnly) {
+        return false;
+      }
       if (!q) return true;
       return [b.id, b.short_code, b.pending_short_code, b.current_order_id, b.current_customer_name, b.slot_id]
         .some((v) => String(v || '').toLowerCase().includes(q));
     });
-  }, [bags, bagFilter, bagSearch]);
+    return { filteredBags: out, staleBagsCount: staleCount };
+  }, [bags, bagFilter, bagSearch, maxStaleHours, showStaleOnly]);
 
-  const displayedOrders = useMemo(() => {
+  const { displayedOrders, staleOrdersCount } = useMemo(() => {
     const list = orderView === 'unprocessed' ? unprocessedOrders : readyOrders;
     const q = orderSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((o) =>
-      [o.id, o.globalOrderNumber, o.userName, o.phone, o.status, o.address].some((v) => String(v || '').toLowerCase().includes(q)),
-    );
-  }, [orderView, unprocessedOrders, readyOrders, orderSearch]);
+    const now = Date.now();
+    let staleCount = 0;
+    const out = list.filter((o) => {
+      if (maxStaleHours > 0) {
+        const ms = tsToMs(o.createdAt || o.updatedAt);
+        const ageH = ms ? (now - ms) / 3600e3 : 0;
+        const stale = ageH > maxStaleHours;
+        if (stale) staleCount += 1;
+        if (showStaleOnly ? !stale : stale) return false;
+      } else if (showStaleOnly) {
+        return false;
+      }
+      if (!q) return true;
+      return [o.id, o.globalOrderNumber, o.userName, o.phone, o.status, o.address].some((v) => String(v || '').toLowerCase().includes(q));
+    });
+    return { displayedOrders: out, staleOrdersCount: staleCount };
+  }, [orderView, unprocessedOrders, readyOrders, orderSearch, maxStaleHours, showStaleOnly]);
 
   const shiftByWorker = useMemo(() => {
     const m = new Map();
@@ -669,13 +704,36 @@ export default function StoreViewHub({ isAdmin }) {
                 Ready for Delivery ({readyOrders.length})
               </button>
             </div>
-            <input
-              className="form-input"
-              style={{ maxWidth: 280, margin: 0 }}
-              placeholder="Search order #, customer, phone..."
-              value={orderSearch}
-              onChange={(e) => setOrderSearch(e.target.value)}
-            />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                className="form-input"
+                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                value={maxStaleHours}
+                onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
+              >
+                <option value={100}>Hide stale &gt; 100h</option>
+                <option value={200}>Hide stale &gt; 200h (Default)</option>
+                <option value={168}>Hide stale &gt; 7d</option>
+                <option value={720}>Hide stale &gt; 30d</option>
+                <option value={0}>Show all ages</option>
+              </select>
+              {staleOrdersCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowStaleOnly((v) => !v)}
+                  style={{ padding: '7px 11px', borderRadius: 10, border: '1px solid #fde68a', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+                >
+                  {showStaleOnly ? 'Back to Active' : `${staleOrdersCount} Stale Hidden · Inspect`}
+                </button>
+              )}
+              <input
+                className="form-input"
+                style={{ maxWidth: 240, margin: 0 }}
+                placeholder="Search order #, customer, phone..."
+                value={orderSearch}
+                onChange={(e) => setOrderSearch(e.target.value)}
+              />
+            </div>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -834,8 +892,29 @@ export default function StoreViewHub({ isAdmin }) {
               ))}
             </div>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <input className="form-input" style={{ margin: 0, width: 210 }} placeholder="Search bag / order..." value={bagSearch} onChange={(e) => setBagSearch(e.target.value)} />
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                className="form-input"
+                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                value={maxStaleHours}
+                onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
+              >
+                <option value={100}>Hide stale &gt; 100h</option>
+                <option value={200}>Hide stale &gt; 200h (Default)</option>
+                <option value={168}>Hide stale &gt; 7d</option>
+                <option value={720}>Hide stale &gt; 30d</option>
+                <option value={0}>Show all ages</option>
+              </select>
+              {staleBagsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowStaleOnly((v) => !v)}
+                  style={{ padding: '6px 10px', borderRadius: 9, border: '1px solid #fde68a', cursor: 'pointer', fontSize: 11, fontWeight: 800, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+                >
+                  {showStaleOnly ? 'Back to Active' : `${staleBagsCount} Stale Hidden`}
+                </button>
+              )}
+              <input className="form-input" style={{ margin: 0, width: 200 }} placeholder="Search bag / order..." value={bagSearch} onChange={(e) => setBagSearch(e.target.value)} />
               {selectedBagIds.size > 0 && (
                 <button
                   type="button"

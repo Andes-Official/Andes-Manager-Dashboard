@@ -3,7 +3,7 @@ import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download, Store,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
-import { stageOf, isSubscriptionRow } from './components/Ops/B2CTab';
+import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -314,15 +314,41 @@ export default function App() {
     });
   }), []);
 
-  /* B2B client names */
-  useEffect(() => (canUseApp ? subscribeHostels(setHostels) : undefined), [canUseApp]);
-  useEffect(() => (canUseApp ? subscribeB2bProperties(setProperties) : undefined), [canUseApp]);
+  /* B2B client names (only load when on B2B, Overview, or Add modal) */
+  const needB2bProps = canUseApp && workspaceMode === 'manager' && (tab === 'b2b' || tab === 'overview' || adding);
+  useEffect(() => (needB2bProps ? subscribeHostels(setHostels) : undefined), [needB2bProps]);
+  useEffect(() => (needB2bProps ? subscribeB2bProperties(setProperties) : undefined), [needB2bProps]);
 
-  /* subscription purchases, for the overview revenue and the sidebar count */
+  /* subscription purchases, cached 5 mins in sessionStorage for instant load */
   useEffect(() => {
-    if (!canUseApp) return;
-    fetchSubscribers({ light: true }).then(setSubsLight).catch((err) => { console.error(err); setSubsLight([]); });
-  }, [canUseApp]);
+    if (!canUseApp || workspaceMode !== 'manager') return;
+    const cacheKey = 'andes_mgr_subs_light_v1';
+    try {
+      const raw = window.sessionStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.data)) {
+          setSubsLight(parsed.data);
+          if (Date.now() - (parsed.at || 0) < 5 * 60 * 1000) return;
+        }
+      }
+    } catch {
+      // ignore cache errors
+    }
+    fetchSubscribers({ light: true })
+      .then((rows) => {
+        setSubsLight(rows);
+        try {
+          window.sessionStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), data: rows }));
+        } catch {
+          // ignore
+        }
+      })
+      .catch((err) => {
+        console.error(err);
+        setSubsLight((prev) => prev ?? []);
+      });
+  }, [canUseApp, workspaceMode]);
 
   const go = (t, id = null, filter = 'all') => {
     setTab(t); setFocusId(id); setB2cFilter(filter);

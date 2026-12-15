@@ -4,9 +4,9 @@ import {
   Copy, Check, Phone, Calendar, Clock, Sparkles, Bike, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
-import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow } from '../../lib/orders';
+import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf } from '../../lib/orders';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
-export { isSubscriptionRow };
+export { isSubscriptionRow, stageOf };
 import {
   fmtKg, fmtDay, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
@@ -853,14 +853,7 @@ function UpgradeList({ row, onUpgrade }) {
   );
 }
 
-/** Which tab a B2C order sits in: only a pending order is "placed"; delivered ones have their own tab. */
-export const stageOf = (r) => {
-  const s = String(r.orderStatus || '').toLowerCase().trim().replace(/_/g, ' ');
-  if (/cancel/.test(s) || r.status === 'cancelled') return 'cancelled';
-  if (r.isDelivered) return 'delivered';
-  if (['', 'pending'].includes(s)) return 'placed';
-  return 'pickedup';
-};
+/** Which tab a B2C order sits in (imported from src/lib/orders.js). */
 
 const isClosedOrder = (status) => /deliver|complete|cancel/i.test(String(status || ''));
 

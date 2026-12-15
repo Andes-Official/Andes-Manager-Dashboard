@@ -69,6 +69,25 @@ body {
   display: flex;
   flex-direction: column;
   gap: 32px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(188, 235, 144, 0.22) transparent;
+}
+.sidebar-top::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-top::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-top::-webkit-scrollbar-thumb {
+  background: rgba(188, 235, 144, 0.22);
+  border-radius: 9999px;
+}
+.sidebar-top:hover::-webkit-scrollbar-thumb {
+  background: rgba(188, 235, 144, 0.4);
 }
 
 .sidebar-brand {

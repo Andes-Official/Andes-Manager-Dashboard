@@ -1122,6 +1122,15 @@ export function isSubscriptionRow(r) {
   );
 }
 
+/** Which tab a B2C order sits in: only a pending order is "placed"; delivered ones have their own tab. */
+export const stageOf = (r) => {
+  const s = String(r?.orderStatus || '').toLowerCase().trim().replace(/_/g, ' ');
+  if (/cancel/.test(s) || r?.status === 'cancelled') return 'cancelled';
+  if (r?.isDelivered) return 'delivered';
+  if (['', 'pending'].includes(s)) return 'placed';
+  return 'pickedup';
+};
+
 /** Totals for live (non-cancelled) rows plus per-group breakdown. */
 export function b2cTotals(rows) {
   // A rewash re-handles clothes already counted on its original order.
