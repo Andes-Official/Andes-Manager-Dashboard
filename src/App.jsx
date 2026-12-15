@@ -1,15 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download, Store,
 } from 'lucide-react';
-import StoreViewHub from './components/StoreView/StoreViewHub';
-import InventoryTab from './components/Inventory/InventoryTab';
 import OverviewTab from './components/Ops/OverviewTab';
-import B2CTab, { stageOf, isSubscriptionRow } from './components/Ops/B2CTab';
-import SubscribersTab from './components/Ops/SubscribersTab';
-import B2BTab from './components/Ops/B2BTab';
-import IssuesTab from './components/Issues/IssuesTab';
-import ArchiveTab from './components/Ops/ArchiveTab';
+import { stageOf, isSubscriptionRow } from './components/Ops/B2CTab';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -18,6 +12,15 @@ import useRangeData from './hooks/useDayData';
 import {
   fetchSubscribers, subscribeHostels, subscribeB2bProperties, subscribeAuth, signIn, signOut, isAllowedUser, isManagerUser, resolveManagerAccess,
 } from './firebase';
+
+// Lazy-load heavy tabs & Store View so initial load stays tiny and switching stays fast.
+const StoreViewHub = lazy(() => import('./components/StoreView/StoreViewHub'));
+const InventoryTab = lazy(() => import('./components/Inventory/InventoryTab'));
+const B2CTab = lazy(() => import('./components/Ops/B2CTab'));
+const SubscribersTab = lazy(() => import('./components/Ops/SubscribersTab'));
+const B2BTab = lazy(() => import('./components/Ops/B2BTab'));
+const IssuesTab = lazy(() => import('./components/Issues/IssuesTab'));
+const ArchiveTab = lazy(() => import('./components/Ops/ArchiveTab'));
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
@@ -290,7 +293,7 @@ export default function App() {
   const [accessState, setAccessState] = useState({ checked: false, allowed: false, isAdmin: false, role: '' });
   const isAdmin = Boolean(user && (isAllowedUser(user) || accessState.isAdmin));
   const canUseApp = Boolean(user && (isAllowedUser(user) || isManagerUser(user) || accessState.allowed));
-  const data = useRangeData(range, canUseApp);
+  const data = useRangeData(range, canUseApp && workspaceMode === 'manager');
 
   /* auth listener */
   useEffect(() => subscribeAuth((u) => {
@@ -584,6 +587,7 @@ export default function App() {
         {/* Active Tab Panel */}
         <div className="tab-content-panel">
           <ErrorBoundary key={`${workspaceMode}-${tab}`}>
+            <Suspense fallback={<div className="loading-state"><Loader2 size={20} className="spin" /><span>Loading view…</span></div>}>
             {workspaceMode === 'store' ? (
               <StoreViewHub isAdmin={isAdmin} />
             ) : (
@@ -629,6 +633,7 @@ export default function App() {
             )}
             </>
             )}
+            </Suspense>
           </ErrorBoundary>
         </div>
 

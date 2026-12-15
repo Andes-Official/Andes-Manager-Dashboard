@@ -125,57 +125,58 @@ export default function StoreViewHub({ isAdmin }) {
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
   };
 
+  // Core listeners: floor layout, slots, bags (lightweight)
   useEffect(() => {
     const unsubs = [];
-
     unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'layout'), (s) => {
       if (s.exists()) setLayout(s.data());
     }, () => {}));
-
     unsubs.push(onSnapshot(collection(db, 'dark_store_slots'), (s) => {
       setSlots(s.docs.map((d) => ({ slotId: d.id, ...d.data() })));
     }, () => {}));
-
     unsubs.push(onSnapshot(collection(db, 'jute_bags'), (s) => {
       const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
       list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' }));
       setBags(list);
     }, () => {}));
-
-    // Active B2C store orders (same statuses andes_now_store's FirebaseOrdersScreen shows)
-    unsubs.push(onSnapshot(
-      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(150)),
-      (s) => {
-        const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setOrders(list);
-      },
-      () => {},
-    ));
-
-    unsubs.push(onSnapshot(
-      query(collection(db, 'normal_complaint'), orderBy('createdAt', 'desc'), limit(40)),
-      (s) => setComplaints(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      () => {},
-    ));
-
-    unsubs.push(onSnapshot(
-      query(collection(db, 'machine_logs'), orderBy('startedAt', 'desc'), limit(50)),
-      (s) => setMachineLogs(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      () => {},
-    ));
-
-    unsubs.push(onSnapshot(collection(db, 'salary_workers'), (s) => {
-      setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
-    }, () => {}));
-
-    unsubs.push(onSnapshot(
-      query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
-      (s) => setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      () => {},
-    ));
-
     return () => unsubs.forEach((u) => u());
   }, []);
+
+  // Lazy-attach heavy orders listener only on Orders / Footwear / Scan tabs
+  useEffect(() => {
+    if (!['orders', 'footwear', 'scan'].includes(section)) return undefined;
+    return onSnapshot(
+      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(80)),
+      (s) => setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      () => {},
+    );
+  }, [section]);
+
+  // Lazy-attach complaints, machine logs, workers & shifts only on Ops tab
+  useEffect(() => {
+    if (section !== 'ops') return undefined;
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'normal_complaint'), orderBy('createdAt', 'desc'), limit(30)),
+        (s) => setComplaints(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        () => {},
+      ),
+      onSnapshot(
+        query(collection(db, 'machine_logs'), orderBy('startedAt', 'desc'), limit(40)),
+        (s) => setMachineLogs(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        () => {},
+      ),
+      onSnapshot(collection(db, 'salary_workers'), (s) => {
+        setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+      }, () => {}),
+      onSnapshot(
+        query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
+        (s) => setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        () => {},
+      ),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [section]);
 
   useEffect(() => {
     let alive = true;
