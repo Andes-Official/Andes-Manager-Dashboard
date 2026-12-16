@@ -1237,6 +1237,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
         onCancel={() => onCancel(row)}
       />
 
+      <ReceiptStrip row={row} />
       <HistoryList history={row.verification?.history} />
     </div>
   );
@@ -1310,17 +1311,31 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     setFilter('all');
     setLeadFilter('all');
     const target = rows.find((r) => r.id === focusId);
-    if (target && stage !== 'all') setStage(stageOf(target) === 'cancelled' ? 'placed' : stageOf(target));
+    if (target && stage !== 'all') {
+      const targetStage = stageOf(target) === 'cancelled' ? 'placed' : stageOf(target);
+      const desired = target.isSubscription ? `sub-${targetStage}` : targetStage;
+      if (stage !== desired) setStage(desired);
+    }
     requestAnimationFrame(() => document.getElementById(`b2c-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
-  }, [focusId]);
+  }, [focusId, rows.length]);
 
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
 
   const counts = useMemo(() => {
+    const inRange = (r) => !range?.from || !range?.to
+      || (r.pickupDay >= range.from && r.pickupDay <= range.to)
+      || (r.dropDay && r.dropDay >= range.from && r.dropDay <= range.to);
     return Object.fromEntries(
-      B2C_STATUS_FILTERS.map((f) => [f.id, rows.filter((r) => inStage(r) && matchesFilter(r, f.id, lastEditedId)).length])
+      B2C_STATUS_FILTERS.map((f) => [
+        f.id,
+        rows.filter((r) => {
+          if (!inStage(r) && r.id !== lastEditedId) return false;
+          if (f.id !== 'delayed' && !inRange(r) && r.id !== lastEditedId) return false;
+          return matchesFilter(r, f.id, lastEditedId);
+        }).length,
+      ]),
     );
-  }, [rows, lastEditedId, stage, filter]);
+  }, [rows, lastEditedId, stage, range?.from, range?.to]);
 
   const delayedCount = useMemo(() => rows.filter((r) => r.isDelayed && !matchesFilter(r, 'cancelled')).length, [rows]);
 
@@ -1346,11 +1361,17 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   }, [isSearching, allRows, searchIndex, searchTokens]);
 
   const leadCounts = useMemo(() => {
+    const inRange = (r) => !range?.from || !range?.to
+      || (r.pickupDay >= range.from && r.pickupDay <= range.to)
+      || (r.dropDay && r.dropDay >= range.from && r.dropDay <= range.to);
     const relevantRows = isSearching
       ? (searchMatchedRows?.rows || [])
-      : filter === 'cancelled'
-        ? rows.filter((r) => matchesFilter(r, 'cancelled'))
-        : rows.filter((r) => !matchesFilter(r, 'cancelled'));
+      : rows.filter((r) => {
+          if (!inStage(r) && r.id !== lastEditedId) return false;
+          if (!matchesFilter(r, filter, lastEditedId)) return false;
+          if (filter !== 'delayed' && !inRange(r) && r.id !== lastEditedId) return false;
+          return true;
+        });
     const c = { all: relevantRows.length };
     LEAD_SOURCE_TYPES.forEach((l) => { if (l.id !== 'all') c[l.id] = 0; });
     relevantRows.forEach((r) => {
@@ -1358,7 +1379,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       c[src] = (c[src] || 0) + 1;
     });
     return c;
-  }, [isSearching, searchMatchedRows, rows, filter]);
+  }, [isSearching, searchMatchedRows, rows, filter, stage, lastEditedId, range?.from, range?.to]);
 
   const { list, matchMap } = useMemo(() => {
     if (isSearching && searchMatchedRows) {
@@ -1389,9 +1410,13 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     return { list: out, matchMap: matches };
   }, [rows, isSearching, searchMatchedRows, filter, leadFilter, range, lastEditedId, stage]);
 
-  // Keep the open sheets on live rows (across allRows so search matches can be edited too).
-  const liveEditing = editing && allRows.find((r) => r.id === editing.id);
-  const liveEditingPayment = editingPayment && allRows.find((r) => r.id === editingPayment.id);
+  // Keep the open sheets on live rows (across allRows + dbSearch results so whole-DB matches can be edited too).
+  const modalRows = useMemo(
+    () => (dbSearch.rows?.length ? [...allRows, ...dbSearch.rows] : allRows),
+    [allRows, dbSearch.rows],
+  );
+  const liveEditing = editing && modalRows.find((r) => r.id === editing.id);
+  const liveEditingPayment = editingPayment && modalRows.find((r) => r.id === editingPayment.id);
 
   return (
     <div>
@@ -1486,6 +1511,16 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               {f.label} ({counts[f.id] ?? 0})
             </button>
           ))}
+          {(filter === 'awaiting' || filter === 'bagdiff') && (
+            <button
+              type="button"
+              className="chip chip-active"
+              onClick={() => setFilter('all')}
+              title="Clear sub-filter"
+            >
+              {filter === 'awaiting' ? 'Awaiting clothes/bill' : 'Bag/weight mismatch'} ×
+            </button>
+          )}
         </div>
       )}
       <div className="chip-row scroll" style={{ marginTop: 8 }}>
@@ -1569,29 +1604,29 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
           onClose={() => setEditing(null)}
         />
       )}
-      {upgrading && allRows.find((r) => r.id === upgrading.id) && (
+      {upgrading && modalRows.find((r) => r.id === upgrading.id) && (
         <UpgradeSheet
-          row={allRows.find((r) => r.id === upgrading.id)}
+          row={modalRows.find((r) => r.id === upgrading.id)}
           editing={upgrading.upgrade}
           pricesCatalog={pricesCatalog}
           onClose={() => setUpgrading(null)}
         />
       )}
       {liveEditingPayment && <EditPaymentSheet row={liveEditingPayment} onClose={() => setEditingPayment(null)} />}
-      {rescheduling && allRows.find((r) => r.id === rescheduling.id) && (
-        <RescheduleSheet row={allRows.find((r) => r.id === rescheduling.id)} onClose={() => setRescheduling(null)} />
+      {rescheduling && modalRows.find((r) => r.id === rescheduling.id) && (
+        <RescheduleSheet row={modalRows.find((r) => r.id === rescheduling.id)} onClose={() => setRescheduling(null)} />
       )}
-      {changingStatus && allRows.find((r) => r.id === changingStatus.id) && (
-        <StatusSheet row={allRows.find((r) => r.id === changingStatus.id)} onClose={() => setChangingStatus(null)} />
+      {changingStatus && modalRows.find((r) => r.id === changingStatus.id) && (
+        <StatusSheet row={modalRows.find((r) => r.id === changingStatus.id)} onClose={() => setChangingStatus(null)} />
       )}
-      {assigning && allRows.find((r) => r.id === assigning.id) && (
-        <AssignRiderSheet row={allRows.find((r) => r.id === assigning.id)} onClose={() => setAssigning(null)} />
+      {assigning && modalRows.find((r) => r.id === assigning.id) && (
+        <AssignRiderSheet row={modalRows.find((r) => r.id === assigning.id)} onClose={() => setAssigning(null)} />
       )}
-      {editingDetails && allRows.find((r) => r.id === editingDetails.id) && (
-        <EditDetailsSheet row={allRows.find((r) => r.id === editingDetails.id)} onClose={() => setEditingDetails(null)} />
+      {editingDetails && modalRows.find((r) => r.id === editingDetails.id) && (
+        <EditDetailsSheet row={modalRows.find((r) => r.id === editingDetails.id)} onClose={() => setEditingDetails(null)} />
       )}
-      {delaying && allRows.find((r) => r.id === delaying.id) && (
-        <DelaySheet row={allRows.find((r) => r.id === delaying.id)} onClose={() => setDelaying(null)} />
+      {delaying && modalRows.find((r) => r.id === delaying.id) && (
+        <DelaySheet row={modalRows.find((r) => r.id === delaying.id)} onClose={() => setDelaying(null)} />
       )}
       {cancelling && (
         <ReasonSheet

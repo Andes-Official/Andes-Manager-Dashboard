@@ -9,6 +9,11 @@ import { buildB2cRow, b2cTotals, b2bTotals, isAalayClient, getAalayCycleRange, i
 const rangeCache = new Map(); // `${from}|${to}` -> { orders, verifications, b2b, aalayB2b }
 let categoriesCache = null;
 
+export function clearRangeCache() {
+  rangeCache.clear();
+  categoriesCache = null;
+}
+
 /** Live B2C rows + B2B entries whose pickup/entry day is in [from, to], with totals. */
 export default function useRangeData({ from, to }, enabled) {
   const rangeKey = `${from}|${to}`;

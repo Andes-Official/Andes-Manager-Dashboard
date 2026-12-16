@@ -351,9 +351,13 @@ export const DELIVERED_STATUSES = new Set([
   'completed',
   'delivered',
   'delivered_at_next_door',
+  'archived',
+]);
+
+export const CLOSED_STATUSES = new Set([
+  ...DELIVERED_STATUSES,
   'cancelled',
   'canceled',
-  'archived',
 ]);
 
 export function isOrderDelivered(status) {
@@ -361,14 +365,19 @@ export function isOrderDelivered(status) {
   return DELIVERED_STATUSES.has(s);
 }
 
+export function isOrderClosed(status) {
+  const s = String(status || '').toLowerCase().trim();
+  return CLOSED_STATUSES.has(s);
+}
+
 /**
  * Calculates how many days an active order is delayed past its scheduled date.
- * Returns 0 if already delivered/completed or not yet overdue.
+ * Returns 0 if already delivered/completed/cancelled or not yet overdue.
  */
 const DELAYED_CLEARED_BEFORE = '2026-11-17';
 
 export function getOrderDelay(order, referenceDay = istDay(new Date())) {
-  if (!order || isOrderDelivered(order.status)) return 0;
+  if (!order || isOrderClosed(order.status)) return 0;
 
   const drop = getDropDay(order);
   const pickup = pickupDay(order);
@@ -994,7 +1003,7 @@ export function getAalayCycleRange(range) {
 
   const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const lastDayOfSelectedMonth = fmt(new Date(y, m, 0));
-  const today = fmt(new Date());
+  const today = istDay(new Date());
   const isFullMonth = range.to === lastDayOfSelectedMonth;
   const isThisMonth = range.to === today && range.from === `${today.slice(0, 8)}01`;
 
@@ -1214,7 +1223,7 @@ export function b2bTotals(entries) {
  */
 export function receiptTotals(rows, range) {
   const inRange = (d) => !!d && d >= range.from && d <= range.to;
-  const live = rows.filter((r) => r.status !== 'cancelled' && !r.rewash?.isRewash);
+  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash);
   const picked = live.filter((r) => r.pickedUp && inRange(r.pickupDay));
   const received = picked.filter((r) => r.receipt);
   const awaiting = picked.filter((r) => !r.receipt);

@@ -38,6 +38,14 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
     load(false);
   }, [load]);
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   const filteredReports = useMemo(() => {
     const q = search.trim().toLowerCase();
     return reports.filter((r) => {

@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download, Store,
 } from 'lucide-react';
@@ -7,20 +7,21 @@ import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
-import useRangeData from './hooks/useDayData';
+import useRangeData, { clearRangeCache } from './hooks/useDayData';
 import {
   fetchSubscribers, subscribeHostels, subscribeB2bProperties, subscribeAuth, signIn, signOut, isAllowedUser, isManagerUser, resolveManagerAccess,
 } from './firebase';
 
 // Lazy-load heavy tabs & Store View so initial load stays tiny and switching stays fast.
-const StoreViewHub = lazy(() => import('./components/StoreView/StoreViewHub'));
-const InventoryTab = lazy(() => import('./components/Inventory/InventoryTab'));
-const B2CTab = lazy(() => import('./components/Ops/B2CTab'));
-const SubscribersTab = lazy(() => import('./components/Ops/SubscribersTab'));
-const B2BTab = lazy(() => import('./components/Ops/B2BTab'));
-const IssuesTab = lazy(() => import('./components/Issues/IssuesTab'));
-const ArchiveTab = lazy(() => import('./components/Ops/ArchiveTab'));
+const StoreViewHub = lazyWithRetry(() => import('./components/StoreView/StoreViewHub'));
+const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
+const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
+const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
+const B2BTab = lazyWithRetry(() => import('./components/Ops/B2BTab'));
+const IssuesTab = lazyWithRetry(() => import('./components/Issues/IssuesTab'));
+const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
@@ -256,12 +257,46 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
 export default function App() {
   const [user, setUser] = useState(undefined); // undefined = checking
   const [authError, setAuthError] = useState('');
-  const [tab, setTab] = useState('overview');
-  const [workspaceMode, setWorkspaceMode] = useState('manager'); // 'manager' | 'store'
-  const [range, setRange] = useState(() => ({ from: todayStr(), to: todayStr() }));
+  const readUrlState = () => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const modeParam = sp.get('mode') === 'store' ? 'store' : 'manager';
+      const tabParam = sp.get('tab');
+      const validTab = TABS.some((t) => t.id === tabParam) ? tabParam : 'overview';
+      const fromParam = sp.get('from');
+      const toParam = sp.get('to');
+      const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+      const today = todayStr();
+      const stageParam = sp.get('stage') || 'placed';
+      const validStages = new Set([...B2C_STAGES.map((s) => s.id), 'placed', 'pickedup', 'delivered']);
+      const filterParam = sp.get('filter') || 'all';
+      return {
+        mode: modeParam,
+        tab: validTab,
+        range: {
+          from: isoRe.test(fromParam || '') ? fromParam : today,
+          to: isoRe.test(toParam || '') ? (toParam >= (isoRe.test(fromParam || '') ? fromParam : today) ? toParam : today) : today,
+        },
+        stage: validStages.has(stageParam) ? stageParam : 'placed',
+        filter: filterParam,
+        sv: sp.get('sv') || '',
+        rack: sp.get('rack') || '',
+      };
+    } catch {
+      const today = todayStr();
+      return { mode: 'manager', tab: 'overview', range: { from: today, to: today }, stage: 'placed', filter: 'all', sv: '', rack: '' };
+    }
+  };
+  const initialUrl = useMemo(() => readUrlState(), []);
+  const pendingAuthErrorRef = useRef('');
+  const [tab, setTab] = useState(initialUrl.tab);
+  const [workspaceMode, setWorkspaceMode] = useState(initialUrl.mode); // 'manager' | 'store'
+  const [range, setRange] = useState(initialUrl.range);
   const [focusId, setFocusId] = useState(null);
-  const [b2cFilter, setB2cFilter] = useState('all');
-  const [b2cStage, setB2cStage] = useState('placed');
+  const [b2cFilter, setB2cFilter] = useState(initialUrl.filter);
+  const [b2cStage, setB2cStage] = useState(initialUrl.stage);
+  const [svSection, setSvSection] = useState(initialUrl.sv);
+  const [svRack, setSvRack] = useState(initialUrl.rack);
   const [b2cSearch, setB2cSearch] = useState('');
   const [subsLight, setSubsLight] = useState(null); // everyone who bought a plan (amounts only)
   const [adding, setAdding] = useState(false);
@@ -320,26 +355,30 @@ export default function App() {
         role: '',
         permissions: { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false },
       });
-      setAuthError('');
+      if (pendingAuthErrorRef.current) {
+        setAuthError(pendingAuthErrorRef.current);
+        pendingAuthErrorRef.current = '';
+      }
       return;
     }
     resolveManagerAccess(u).then((res) => {
       setAccessState({ checked: true, ...res });
       if (!res.allowed) {
-        setAuthError(
-          res.role === 'disabled'
-            ? 'Your staff account has been disabled. Contact an administrator.'
-            : 'This account does not have Manager Dashboard access. Sign in with a manager or admin account.',
-        );
+        const msg = res.role === 'disabled'
+          ? 'Your staff account has been disabled. Contact an administrator.'
+          : 'This account does not have Manager Dashboard access. Sign in with a manager or admin account.';
+        pendingAuthErrorRef.current = msg;
+        setAuthError(msg);
         signOut();
       } else {
+        pendingAuthErrorRef.current = '';
         setAuthError('');
       }
     });
   }), []);
 
-  /* B2B client names (only load when on B2B, Overview, or Add modal) */
-  const needB2bProps = canUseApp && workspaceMode === 'manager' && (tab === 'b2b' || tab === 'overview' || adding);
+  /* B2B client names (only load when on B2B, Overview, Issues, or Add modal) */
+  const needB2bProps = canUseApp && workspaceMode === 'manager' && (tab === 'b2b' || tab === 'overview' || tab === 'issues' || adding);
   useEffect(() => (needB2bProps ? subscribeHostels(setHostels) : undefined), [needB2bProps]);
   useEffect(() => (needB2bProps ? subscribeB2bProperties(setProperties) : undefined), [needB2bProps]);
 
@@ -375,15 +414,66 @@ export default function App() {
   }, [canUseApp, workspaceMode]);
 
   const go = (t, id = null, filter = 'all') => {
-    setTab(t); setFocusId(id); setB2cFilter(filter);
+    setTab(t); setFocusId(id);
     // Opening B2C from the menu starts on Order placed; jumping to one order opens its own list.
     if (t === 'b2c') {
       const target = id && data.b2cRows.find((r) => r.id === id);
-      const st = target ? stageOf(target) : 'placed';
-      const base = st === 'cancelled' ? 'placed' : st;
+      const st = target ? stageOf(target) : null;
+      const filterStageMap = {
+        pickedup: 'pickedup',
+        awaiting: 'pickedup',
+        bagdiff: 'pickedup',
+        delivered: 'delivered',
+      };
+      const base = (st && st !== 'cancelled')
+        ? st
+        : (filterStageMap[filter] || 'placed');
+      const nextFilter = filter === 'pickedup' || filter === 'delivered' ? 'all' : filter;
+      setB2cFilter(nextFilter);
       setB2cStage(target && isSubscriptionRow(target) ? `sub-${base}` : base);
+    } else {
+      setB2cFilter(filter);
     }
   };
+
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams();
+      if (workspaceMode === 'store') sp.set('mode', 'store');
+      if (tab && tab !== 'overview') sp.set('tab', tab);
+      const today = todayStr();
+      if (range?.from && range.from !== today) sp.set('from', range.from);
+      if (range?.to && range.to !== today) sp.set('to', range.to);
+      if (tab === 'b2c') {
+        if (b2cStage && b2cStage !== 'placed') sp.set('stage', b2cStage);
+        if (b2cFilter && b2cFilter !== 'all') sp.set('filter', b2cFilter);
+      }
+      if (workspaceMode === 'store') {
+        if (svSection) sp.set('sv', svSection);
+        if (svRack) sp.set('rack', svRack);
+      }
+      const nextSearch = sp.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // ignore URL sync errors
+    }
+  }, [workspaceMode, tab, range?.from, range?.to, b2cStage, b2cFilter, svSection, svRack]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = readUrlState();
+      setWorkspaceMode(next.mode);
+      setTab(next.tab);
+      setRange(next.range);
+      setB2cStage(next.stage);
+      setB2cFilter(next.filter);
+      setSvSection(next.sv);
+      setSvRack(next.rack);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const handleSignIn = async (e) => {
     e.preventDefault();
@@ -409,11 +499,21 @@ export default function App() {
 
   const handleSignOut = () => {
     signOut();
+    clearRangeCache();
+    import('./components/Ops/SubscribersTab').then((m) => m.clearSubscribersCache?.()).catch(() => {});
+    import('./components/Ops/CustomerDrawer').then((m) => m.clearCustomerDrawerCaches?.()).catch(() => {});
+    try {
+      window.sessionStorage.removeItem('andes_mgr_subs_light_v1');
+      window.localStorage.removeItem('andes_mgr_subscribers_cache_v1');
+    } catch {
+      // ignore storage clear failures
+    }
+    setSubsLight(null);
     setLoginEmail('');
     setLoginPassword('');
   };
 
-  if (user === undefined) {
+  if (user === undefined || (user && !accessState.checked)) {
     return (
       <div className="layout-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
         <div className="loading-state"><Loader2 size={22} className="spin" /><span>Checking auth…</span></div>
@@ -448,7 +548,7 @@ export default function App() {
     );
   }
 
-  const current = TABS.find((t) => t.id === tab);
+  const current = TABS.find((t) => t.id === tab) || TABS[0];
   const isDayTab = DAY_TABS.includes(tab);
   const toVerify = data.b2cRows.filter((r) => r.status === 'pending' || r.status === 'changed').length
     + data.b2bEntries.filter((e) => e.status === 'pending').length;
@@ -641,7 +741,14 @@ export default function App() {
           <ErrorBoundary key={`${workspaceMode}-${tab}`}>
             <Suspense fallback={<div className="loading-state"><Loader2 size={20} className="spin" /><span>Loading view…</span></div>}>
             {workspaceMode === 'store' ? (
-              <StoreViewHub isAdmin={isAdmin} permissions={permissions} />
+              <StoreViewHub
+                isAdmin={isAdmin}
+                permissions={permissions}
+                section={svSection}
+                onSectionChange={setSvSection}
+                selectedRack={svRack}
+                onRackChange={setSvRack}
+              />
             ) : (
             <>
             {tab === 'b2c' && b2cStage !== 'subscribers' && (
@@ -692,7 +799,7 @@ export default function App() {
       </main>
 
       {/* Mobile Floating Action Button (FAB) */}
-      {tab === 'b2b' && !data.loading && (
+      {workspaceMode === 'manager' && tab === 'b2b' && !data.loading && (
         <button className="fab" onClick={() => setAdding(true)}>
           <Plus size={20} /> <span>Add B2B entry</span>
         </button>

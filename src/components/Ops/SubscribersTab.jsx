@@ -64,15 +64,28 @@ function SubscriberCard({ s }) {
 }
 
 const SUBS_CACHE_KEY = 'andes_mgr_subscribers_cache_v1';
+const SUBS_CACHE_TTL_MS = 5 * 60 * 1000;
 let memSubsCache = null;
+let memSubsAt = 0;
+
+export function clearSubscribersCache() {
+  memSubsCache = null;
+  memSubsAt = 0;
+  try {
+    window.sessionStorage.removeItem(SUBS_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readCachedSubs() {
-  if (memSubsCache) return memSubsCache;
+  if (memSubsCache && Date.now() - memSubsAt < SUBS_CACHE_TTL_MS) return memSubsCache;
   try {
     const raw = window.sessionStorage.getItem(SUBS_CACHE_KEY);
     const parsed = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(parsed?.list)) {
+    if (Array.isArray(parsed?.list) && Date.now() - (parsed.savedAt || 0) < SUBS_CACHE_TTL_MS) {
       memSubsCache = parsed.list;
+      memSubsAt = parsed.savedAt || Date.now();
       return parsed.list;
     }
   } catch {
@@ -82,9 +95,11 @@ function readCachedSubs() {
 }
 
 function writeCachedSubs(list) {
+  const now = Date.now();
   memSubsCache = list;
+  memSubsAt = now;
   try {
-    window.sessionStorage.setItem(SUBS_CACHE_KEY, JSON.stringify({ list, savedAt: Date.now() }));
+    window.sessionStorage.setItem(SUBS_CACHE_KEY, JSON.stringify({ list, savedAt: now }));
   } catch {
     // ignore storage errors
   }

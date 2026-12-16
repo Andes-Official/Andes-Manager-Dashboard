@@ -87,7 +87,7 @@ const datesBetween = (from, to) => {
 };
 const MAX_RANGE_DAYS = 62;
 
-function EntrySheet({ entry, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
+function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
   const isEdit = !!entry;
   // A new entry starts on the dates picked at the top of the page: a range when
   // more than one day is selected (up to the 62-day limit), else that one day.
@@ -133,12 +133,18 @@ function EntrySheet({ entry, defaultDate, defaultFrom, defaultTo, defaultClient,
       setError('Please choose a valid image file (PNG, JPG, WebP).');
       return;
     }
+    if (photoPreview && photoPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(photoPreview);
+    }
     setPhotoFile(file);
     setPhotoPreview(URL.createObjectURL(file));
     setError('');
   };
 
   const removePhoto = () => {
+    if (photoPreview && photoPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(photoPreview);
+    }
     setPhotoFile(null);
     setPhotoPreview('');
     set('photoUrl', '');
@@ -211,7 +217,7 @@ function EntrySheet({ entry, defaultDate, defaultFrom, defaultTo, defaultClient,
       items,
       note: form.note.trim(),
     };
-    const calculatedRevenue = calculateB2bBatchRevenue(clean, 1, { ignoreManual: true });
+    const calculatedRevenue = calculateB2bBatchRevenue(clean, isEdit ? countOnDate : 1, { ignoreManual: true });
     clean.calculatedRevenue = calculatedRevenue;
     clean.amount = isEdit && hasManualB2bAmount(entry) ? Number(entry.manualAmount) : calculatedRevenue;
 
@@ -937,8 +943,18 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
       <BusinessTallySidebar range={range} items={businessTally.items} grandTotal={businessTally.grandTotal} />
 
       {(adding || editing || pickedClient) && (
-        <EntrySheet entry={editing} defaultDate={range.to} defaultFrom={range.from} defaultTo={range.to} defaultClient={pickedClient} clients={clientList} properties={properties}
-          onClose={() => { setEditing(null); setPickedClient(null); onAddClose(); }} onDelete={canDelete ? setDeleting : undefined} />
+        <EntrySheet
+          entry={editing}
+          countOnDate={editing && isHostel99Client(editing.client) ? (h99CountsByDate[editing.date] || 1) : 1}
+          defaultDate={range.to}
+          defaultFrom={range.from}
+          defaultTo={range.to}
+          defaultClient={pickedClient}
+          clients={clientList}
+          properties={properties}
+          onClose={() => { setEditing(null); setPickedClient(null); onAddClose(); }}
+          onDelete={canDelete ? setDeleting : undefined}
+        />
       )}
       {editingPayment && (
         <B2bPaymentSheet

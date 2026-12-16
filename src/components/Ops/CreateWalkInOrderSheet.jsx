@@ -109,9 +109,10 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
   };
 
   const addLine = () => {
+    const first = serviceOptions[0];
     setLines([
       ...lines,
-      { name: 'Extra items', group: 'wash_fold', kg: '', qty: 1, rate: 79 },
+      { name: first?.name || 'Extra items', group: first?.group || 'wash_fold', kg: '', qty: 1, rate: first?.rate || 79 },
     ]);
   };
 

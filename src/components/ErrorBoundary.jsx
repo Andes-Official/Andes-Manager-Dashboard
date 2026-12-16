@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { isChunkLoadError, triggerSafeReload } from '../lib/lazyWithRetry';
 
 /**
  * ErrorBoundary — wraps each tab so that an unhandled render error
@@ -20,14 +21,22 @@ export default class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, info) {
     console.error('[ErrorBoundary] Tab render error:', error, info);
+    if (isChunkLoadError(error)) {
+      triggerSafeReload();
+    }
   }
 
   handleReset = () => {
+    if (isChunkLoadError(this.state.error)) {
+      window.location.reload();
+      return;
+    }
     this.setState({ hasError: false, error: null });
   };
 
   render() {
     if (this.state.hasError) {
+      const chunkErr = isChunkLoadError(this.state.error);
       return (
         <div
           style={{
@@ -42,9 +51,13 @@ export default class ErrorBoundary extends React.Component {
           }}
         >
           <AlertTriangle size={40} color="#dc2626" />
-          <h2 style={{ margin: 0, color: '#dc2626', fontSize: 20 }}>Something went wrong</h2>
-          <p style={{ margin: 0, maxWidth: 400, fontSize: 14 }}>
-            {this.state.error?.message || 'An unexpected error occurred in this section.'}
+          <h2 style={{ margin: 0, color: '#dc2626', fontSize: 20 }}>
+            {chunkErr ? 'App updated — refreshing view' : 'Something went wrong'}
+          </h2>
+          <p style={{ margin: 0, maxWidth: 420, fontSize: 14 }}>
+            {chunkErr
+              ? 'A newer version of the dashboard was deployed. Click Reload page if it does not refresh automatically.'
+              : (this.state.error?.message || 'An unexpected error occurred in this section.')}
           </p>
           <button
             onClick={this.handleReset}
@@ -63,7 +76,7 @@ export default class ErrorBoundary extends React.Component {
             }}
           >
             <RefreshCw size={16} />
-            Try again
+            {chunkErr ? 'Reload page' : 'Try again'}
           </button>
         </div>
       );

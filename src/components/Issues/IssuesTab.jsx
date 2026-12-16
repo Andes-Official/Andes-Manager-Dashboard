@@ -97,6 +97,13 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
     }
   }, [scope]);
 
+  // Keep default B2B client populated once clients finish loading
+  useEffect(() => {
+    if (!clientName && clients.length > 0) {
+      setClientName(clients[0]);
+    }
+  }, [clients, clientName]);
+
   // Handle Photo Select
   const handlePhotoSelect = (e) => {
     const file = e.target.files?.[0];
@@ -105,12 +112,18 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
       setError('Please choose a valid image file (PNG, JPG, WebP).');
       return;
     }
+    if (photoPreview && photoPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(photoPreview);
+    }
     setPhotoFile(file);
     setPhotoPreview(URL.createObjectURL(file));
     setError('');
   };
 
   const removePhoto = () => {
+    if (photoPreview && photoPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(photoPreview);
+    }
     setPhotoFile(null);
     setPhotoPreview('');
   };
@@ -233,12 +246,18 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
       setError('Please choose a valid image file (PNG, JPG, WebP).');
       return;
     }
+    if (editPhotoPreview && editPhotoPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(editPhotoPreview);
+    }
     setEditPhotoFile(file);
     setEditPhotoPreview(URL.createObjectURL(file));
     setError('');
   };
 
   const removeEditPhoto = () => {
+    if (editPhotoPreview && editPhotoPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(editPhotoPreview);
+    }
     setEditPhotoFile(null);
     setEditPhotoPreview('');
     setEditExistingPhotoUrl('');

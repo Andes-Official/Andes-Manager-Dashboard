@@ -214,10 +214,11 @@ html, body {
 
 .sidebar-profile {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  padding-top: 20px;
+  padding-top: 14px;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
 }
 
 .profile-info {
@@ -914,7 +915,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   }
   
   .sidebar-profile {
-    justify-content: center;
+    align-items: center;
     width: 100%;
     padding-top: 16px;
   }

@@ -1,0 +1,46 @@
+import { lazy } from 'react';
+
+const RELOAD_KEY = 'andes_mgr_chunk_reload_at';
+const RELOAD_COOLDOWN_MS = 15000;
+
+export function isChunkLoadError(err) {
+  const msg = String(err?.message || err || '');
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk [\w-]+ failed|Unable to preload CSS|error loading dynamically imported module/i.test(msg);
+}
+
+export function triggerSafeReload() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const last = Number(window.sessionStorage.getItem(RELOAD_KEY) || 0);
+    if (last && Date.now() - last < RELOAD_COOLDOWN_MS) return false;
+    window.sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+    window.location.reload();
+    return true;
+  } catch {
+    window.location.reload();
+    return true;
+  }
+}
+
+/**
+ * Wraps React.lazy so a browser holding an older index.html after a new deploy
+ * automatically reloads once instead of crashing on missing hashed chunks.
+ */
+export function lazyWithRetry(importer) {
+  return lazy(async () => {
+    try {
+      const mod = await importer();
+      try {
+        window.sessionStorage.removeItem(RELOAD_KEY);
+      } catch {
+        // ignore
+      }
+      return mod;
+    } catch (err) {
+      if (isChunkLoadError(err) && triggerSafeReload()) {
+        return new Promise(() => {});
+      }
+      throw err;
+    }
+  });
+}

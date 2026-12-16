@@ -107,7 +107,7 @@ export default function ManagerManualBagOrderModal({
         if (live) setOrderLoading(false);
       });
     return () => { live = false; };
-  }, [resolvedOrderId, order]);
+  }, [resolvedOrderId, order?.id]);
 
   useEffect(() => {
     if (!activeBag) return;
@@ -122,7 +122,7 @@ export default function ManagerManualBagOrderModal({
       priority_pinned: Boolean(activeBag.priority_pinned),
       priority_pin_note: activeBag.priority_pin_note || '',
     }));
-  }, [activeBag, order]);
+  }, [activeBag?.id, order?.id]);
 
   const sortedSlots = useMemo(
     () => [...slots].sort((a, b) => String(a.slotId || '').localeCompare(String(b.slotId || ''), undefined, { numeric: true })),

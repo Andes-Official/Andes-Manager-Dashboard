@@ -21,6 +21,13 @@ const walletCache = new Map();  // uid -> { wallet, error }
 const profileCache = new Map(); // uid -> { profile, error }
 const txCache = new Map();      // uid -> { transactions, error }
 
+export function clearCustomerDrawerCaches() {
+  ordersCache.clear();
+  walletCache.clear();
+  profileCache.clear();
+  txCache.clear();
+}
+
 function fmtTimestamp(ts) {
   if (!ts) return '—';
   let d = null;

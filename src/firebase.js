@@ -26,7 +26,7 @@ import {
   onAuthStateChanged,
   signOut as fbSignOut,
   setPersistence,
-  browserSessionPersistence,
+  browserLocalPersistence,
 } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import {
@@ -64,9 +64,9 @@ export async function uploadB2bPhoto(file, folder = 'manager_b2b_photos') {
   return { url, path };
 }
 
-// Enforce tab-isolated sessions
-setPersistence(auth, browserSessionPersistence).catch((err) => {
-  console.error('Session persistence failed:', err);
+// Keep manager login across refreshes until explicit sign-out
+setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.error('Auth persistence failed:', err);
 });
 
 const ALLOWED_EMAILS = [
@@ -101,6 +101,7 @@ function logMgrStaffActivity(action, details = '', roleOverride = '') {
 }
 
 export async function signIn(email, password) {
+  await setPersistence(auth, browserLocalPersistence).catch(() => {});
   const cred = await signInWithEmailAndPassword(auth, email, password);
   logMgrStaffActivity('login', 'Signed in to Manager Dashboard');
   return cred;
@@ -807,8 +808,7 @@ export async function createWalkInOrder({
   const cartRef = doc(db, 'cartdetails', orderId);
   const verRef = doc(verCol, orderId);
 
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
   const orderNum = Math.floor(100000 + Math.random() * 900000);
 
   const cleanLines = (lines || []).map((l) => ({
@@ -1155,9 +1155,11 @@ export async function clearAllInventoryLogs() {
       details: data.notes || `Updated by ${data.updatedBy || 'manager'}`,
     };
   });
-  const batch = writeBatch(db);
-  snap.docs.forEach((d) => batch.delete(d.ref));
-  await batch.commit();
+  for (let i = 0; i < snap.docs.length; i += 450) {
+    const batch = writeBatch(db);
+    snap.docs.slice(i, i + 450).forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  }
   if (records.length > 0) {
     await recordManagerDeletionReport(db, auth, {
       category: 'inventory_delete',
@@ -1283,7 +1285,7 @@ const ISSUES_HIDDEN_BEFORE_MS = Date.parse('2026-11-30T09:27:00Z');
 
 /** Subscribe to live updates of manager issues */
 export function subscribeManagerIssues(callback, onError) {
-  const q = query(managerIssuesCol, limit(300));
+  const q = query(managerIssuesCol, orderBy('createdAt', 'desc'), limit(300));
   return onSnapshot(q, (snap) => {
     const list = snap.docs.map((d) => {
       const data = d.data();
@@ -1304,8 +1306,7 @@ export function subscribeManagerIssues(callback, onError) {
 export async function addManagerIssue(issue) {
   const id = `issue_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const ref = doc(managerIssuesCol, id);
-  const now = new Date();
-  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const dateStr = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
   const issueDoc = {
     ...issue,

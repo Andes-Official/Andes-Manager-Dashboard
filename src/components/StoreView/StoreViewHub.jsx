@@ -8,6 +8,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -91,8 +92,30 @@ function fmtDate(val) {
   return d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' });
 }
 
-export default function StoreViewHub({ isAdmin, permissions = {} }) {
-  const [section, setSection] = useState('floor');
+const tsToMs = (val) => {
+  if (!val) return null;
+  if (typeof val?.toMillis === 'function') return val.toMillis();
+  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
+  const p = Date.parse(val);
+  return Number.isNaN(p) ? null : p;
+};
+
+export default function StoreViewHub({
+  isAdmin,
+  permissions = {},
+  section: controlledSection,
+  onSectionChange,
+  selectedRack: controlledRack,
+  onRackChange,
+}) {
+  const [localSection, setLocalSection] = useState('floor');
+  const section = controlledSection || localSection;
+  const setSection = (val) => {
+    const next = typeof val === 'function' ? val(section) : val;
+    setLocalSection(next);
+    if (onSectionChange) onSectionChange(next);
+  };
   const [toast, setToast] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
 
@@ -113,7 +136,13 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
   const [activityWorkerFilter, setActivityWorkerFilter] = useState('all');
 
   // Floor map state
-  const [selectedRack, setSelectedRack] = useState('A');
+  const [localRack, setLocalRack] = useState('A');
+  const selectedRack = controlledRack || localRack;
+  const setSelectedRack = (val) => {
+    const next = typeof val === 'function' ? val(selectedRack) : val;
+    setLocalRack(next);
+    if (onRackChange) onRackChange(next);
+  };
   const [selectedSlotId, setSelectedSlotId] = useState(null);
 
   // Live Priority Queue sort & filter state
@@ -163,21 +192,26 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
     let cartFallbackUnsub = null;
     const normComplaintMs = (c) => tsToMs(c?.createdAt) ?? tsToMs(c?.updatedAt) ?? tsToMs(c?.timestamp) ?? 0;
 
+    const onSubErr = (label) => (err) => {
+      console.error(`StoreViewHub ${label} listener failed:`, err);
+      notify(`${label}: ${err?.message || 'sync error'}`);
+    };
+
     unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'layout'), (s) => {
       if (s.exists()) setLayout(s.data());
-    }, () => {}));
+    }, onSubErr('floor layout')));
     unsubs.push(onSnapshot(collection(db, 'dark_store_slots'), (s) => {
       setSlots(s.docs.map((d) => ({ slotId: d.id, ...d.data() })));
-    }, () => {}));
+    }, onSubErr('slots')));
     unsubs.push(onSnapshot(collection(db, 'jute_bags'), (s) => {
       const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
       list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' }));
       setBags(list);
-    }, () => {}));
+    }, onSubErr('jute bags')));
     unsubs.push(onSnapshot(
       query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
       (s) => setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      () => {},
+      onSubErr('worker shifts'),
     ));
     unsubs.push(onSnapshot(
       query(collection(db, 'normal_complaint'), limit(40)),
@@ -186,17 +220,17 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
         rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
         setComplaints(rows);
       },
-      () => {},
+      onSubErr('complaints'),
     ));
     unsubs.push(onSnapshot(
-      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(80)),
+      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(300)),
       (s) => setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
       () => {
         if (!active || cartFallbackUnsub) return;
         cartFallbackUnsub = onSnapshot(
-          query(collection(db, 'cartdetails'), limit(80)),
+          query(collection(db, 'cartdetails'), limit(300)),
           (s) => setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-          () => {},
+          onSubErr('orders'),
         );
       },
     ));
@@ -325,21 +359,29 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
       window.alert(`Slot "${cleanTarget}" does not exist on the floor map.`);
       return;
     }
-    const oldSlotId = bag.slot_id || '';
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'jute_bags', bag.id), { slot_id: cleanTarget, updated_at: serverTimestamp() }, { merge: true });
-    if (oldSlotId && oldSlotId !== cleanTarget) {
-      const oldS = slots.find((s) => s.slotId === oldSlotId);
-      if (oldS) {
-        const nextIds = (oldS.bagIds || []).filter((x) => x !== bag.id);
-        batch.set(doc(db, 'dark_store_slots', oldSlotId), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-      }
+    try {
+      await runTransaction(db, async (tx) => {
+        const bagRef = doc(db, 'jute_bags', bag.id);
+        const bagSnap = await tx.get(bagRef);
+        const liveSlotId = bagSnap.exists() ? (bagSnap.data()?.slot_id || '') : (bag.slot_id || '');
+        const newSlotRef = doc(db, 'dark_store_slots', cleanTarget);
+        const newSlotSnap = await tx.get(newSlotRef);
+        const oldSlotRef = liveSlotId && liveSlotId !== cleanTarget ? doc(db, 'dark_store_slots', liveSlotId) : null;
+        const oldSlotSnap = oldSlotRef ? await tx.get(oldSlotRef) : null;
+
+        tx.set(bagRef, { slot_id: cleanTarget, updated_at: serverTimestamp() }, { merge: true });
+        if (oldSlotSnap && oldSlotSnap.exists()) {
+          const nextOldIds = (oldSlotSnap.data()?.bagIds || []).filter((x) => x !== bag.id);
+          tx.set(oldSlotRef, { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+        const existingNewIds = newSlotSnap.exists() ? (newSlotSnap.data()?.bagIds || []) : [];
+        const nextIds = Array.from(new Set([...existingNewIds, bag.id]));
+        tx.set(newSlotRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      });
+      notify(`Moved ${bagDisplayCode(bag)} -> ${cleanTarget}`);
+    } catch (err) {
+      notify(err?.message || `Failed to move ${bagDisplayCode(bag)}`);
     }
-    const newS = slots.find((s) => s.slotId === cleanTarget);
-    const nextIds = Array.from(new Set([...(newS?.bagIds || []), bag.id]));
-    batch.set(doc(db, 'dark_store_slots', cleanTarget), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-    await batch.commit();
-    notify(`Moved ${bagDisplayCode(bag)} -> ${cleanTarget}`);
   };
 
   const togglePinBag = async (bag, pinned) => {
@@ -347,42 +389,58 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
     if (pinned) {
       note = window.prompt(`Priority note for ${bagDisplayCode(bag)} (shown at top of worker queue):`, bag.priority_pin_note || 'Heavy load — process first') ?? '';
     }
-    await setDoc(doc(db, 'jute_bags', bag.id), {
-      priority_pinned: pinned,
-      priority_pin_note: pinned ? note : '',
-      priority_pinned_at: pinned ? serverTimestamp() : null,
-      priority_pinned_by: pinned ? (auth.currentUser?.email || 'manager') : null,
-      updated_at: serverTimestamp(),
-    }, { merge: true });
-    notify(pinned ? `Pinned ${bagDisplayCode(bag)} to top` : `Unpinned ${bagDisplayCode(bag)}`);
+    try {
+      await setDoc(doc(db, 'jute_bags', bag.id), {
+        priority_pinned: pinned,
+        priority_pin_note: pinned ? note : '',
+        priority_pinned_at: pinned ? serverTimestamp() : null,
+        priority_pinned_by: pinned ? (auth.currentUser?.email || 'manager') : null,
+        updated_at: serverTimestamp(),
+      }, { merge: true });
+      notify(pinned ? `Pinned ${bagDisplayCode(bag)} to top` : `Unpinned ${bagDisplayCode(bag)}`);
+    } catch (err) {
+      notify(err?.message || 'Failed to update pin');
+    }
   };
 
   const overrideBagStage = async (bag, newStage) => {
-    await setDoc(doc(db, 'jute_bags', bag.id), {
-      bag_stage: newStage,
-      updated_at: serverTimestamp(),
-      last_scanned_by: auth.currentUser?.email || 'manager',
-      last_scanned_at: serverTimestamp(),
-    }, { merge: true });
-    notify(`Updated ${bagDisplayCode(bag)} -> ${stageMeta(newStage).label}`);
+    try {
+      await setDoc(doc(db, 'jute_bags', bag.id), {
+        bag_stage: newStage,
+        updated_at: serverTimestamp(),
+        last_scanned_by: auth.currentUser?.email || 'manager',
+        last_scanned_at: serverTimestamp(),
+      }, { merge: true });
+      notify(`Updated ${bagDisplayCode(bag)} -> ${stageMeta(newStage).label}`);
+    } catch (err) {
+      notify(err?.message || 'Failed to update stage');
+    }
   };
 
   const overrideBagLane = async (bag, newLane) => {
-    await setDoc(doc(db, 'jute_bags', bag.id), {
-      service_lane: newLane,
-      updated_at: serverTimestamp(),
-    }, { merge: true });
-    notify(`Re-tagged ${bagDisplayCode(bag)} -> ${laneMeta(newLane).label}`);
+    try {
+      await setDoc(doc(db, 'jute_bags', bag.id), {
+        service_lane: newLane,
+        updated_at: serverTimestamp(),
+      }, { merge: true });
+      notify(`Re-tagged ${bagDisplayCode(bag)} -> ${laneMeta(newLane).label}`);
+    } catch (err) {
+      notify(err?.message || 'Failed to update lane');
+    }
   };
 
   const generateBagQr = async (bag) => {
-    const code = generateShortCode(existingCodes);
-    await setDoc(doc(db, 'jute_bags', bag.id), {
-      pending_short_code: code,
-      qr_version: 2,
-      updated_at: serverTimestamp(),
-    }, { merge: true });
-    notify(`Generated 4-char QR ${code} for ${bag.id}`);
+    try {
+      const code = generateShortCode(existingCodes);
+      await setDoc(doc(db, 'jute_bags', bag.id), {
+        pending_short_code: code,
+        qr_version: 2,
+        updated_at: serverTimestamp(),
+      }, { merge: true });
+      notify(`Generated 4-char QR ${code} for ${bag.id}`);
+    } catch (err) {
+      notify(err?.message || 'Failed to generate QR');
+    }
   };
 
   const confirmPasted = async (bag) => {
@@ -390,16 +448,20 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
     if (!code) return;
     if (!window.confirm(`Mark QR "${code}" as physically pasted on bag "${bag.id}"?`)) return;
     const legacyIds = Array.from(new Set([...(bag.legacy_ids || []), bag.id]));
-    await setDoc(doc(db, 'jute_bags', bag.id), {
-      short_code: code,
-      pending_short_code: null,
-      legacy_ids: legacyIds,
-      pasted_confirmed_at: serverTimestamp(),
-      pasted_confirmed_by: auth.currentUser?.email || 'manager',
-      qr_version: 2,
-      updated_at: serverTimestamp(),
-    }, { merge: true });
-    notify(`Activated ${code} as primary QR`);
+    try {
+      await setDoc(doc(db, 'jute_bags', bag.id), {
+        short_code: code,
+        pending_short_code: null,
+        legacy_ids: legacyIds,
+        pasted_confirmed_at: serverTimestamp(),
+        pasted_confirmed_by: auth.currentUser?.email || 'manager',
+        qr_version: 2,
+        updated_at: serverTimestamp(),
+      }, { merge: true });
+      notify(`Activated ${code} as primary QR`);
+    } catch (err) {
+      notify(err?.message || 'Failed to activate QR');
+    }
   };
 
   const addNewBag = async () => {
@@ -426,9 +488,13 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
       batch.set(doc(db, 'jute_bags', code), obj, { merge: true });
       created.push(obj);
     }
-    await batch.commit();
-    notify(`Created ${created.length} new 4-char bag${created.length === 1 ? '' : 's'}`);
-    setStickerModal(created);
+    try {
+      await batch.commit();
+      notify(`Created ${created.length} new 4-char bag${created.length === 1 ? '' : 's'}`);
+      setStickerModal(created);
+    } catch (err) {
+      notify(err?.message || 'Failed to create bags');
+    }
   };
 
   const deleteBag = async (bag) => {
@@ -505,15 +571,6 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
   const activeRackObj = racks.find((r) => r.code === selectedRack) || racks[0] || null;
   const selectedSlotObj = slots.find((s) => s.slotId === selectedSlotId) || null;
   const selectedSlotBags = selectedSlotObj ? (bagsBySlot.get(selectedSlotObj.slotId) || []) : [];
-
-  const tsToMs = (val) => {
-    if (!val) return null;
-    if (typeof val?.toMillis === 'function') return val.toMillis();
-    if (typeof val?.seconds === 'number') return val.seconds * 1000;
-    if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
-    const p = Date.parse(val);
-    return Number.isNaN(p) ? null : p;
-  };
 
   const { filteredBags, staleBagsCount } = useMemo(() => {
     const q = bagSearch.trim().toLowerCase();
@@ -1091,12 +1148,12 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
                 onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
               >
                 <option value={100}>Hide stale &gt; 100h</option>
+                <option value={168}>Hide stale &gt; 7d (168h)</option>
                 <option value={200}>Hide stale &gt; 200h (Default)</option>
-                <option value={168}>Hide stale &gt; 7d</option>
-                <option value={720}>Hide stale &gt; 30d</option>
+                <option value={720}>Hide stale &gt; 30d (720h)</option>
                 <option value={0}>Show all ages</option>
               </select>
-              {staleOrdersCount > 0 && (
+              {(staleOrdersCount > 0 || showStaleOnly) && (
                 <button
                   type="button"
                   onClick={() => setShowStaleOnly((v) => !v)}
@@ -1321,12 +1378,12 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
                 onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
               >
                 <option value={100}>Hide stale &gt; 100h</option>
+                <option value={168}>Hide stale &gt; 7d (168h)</option>
                 <option value={200}>Hide stale &gt; 200h (Default)</option>
-                <option value={168}>Hide stale &gt; 7d</option>
-                <option value={720}>Hide stale &gt; 30d</option>
+                <option value={720}>Hide stale &gt; 30d (720h)</option>
                 <option value={0}>Show all ages</option>
               </select>
-              {staleBagsCount > 0 && (
+              {(staleBagsCount > 0 || showStaleOnly) && (
                 <button
                   type="button"
                   onClick={() => setShowStaleOnly((v) => !v)}
@@ -1710,15 +1767,21 @@ export default function StoreViewHub({ isAdmin, permissions = {} }) {
               <button
                 type="button"
                 className="btn-action-primary"
-                onClick={() => printBagStickers(
-                  stickerModal.map((b) => ({
-                    code: b.pending_short_code || b.short_code || b.id,
-                    legacyId: b.id,
-                    headerText: stickerHeader,
-                    customNote: stickerFooter,
-                  })),
-                  { columns: stickerCols, showLegacy, headerText: stickerHeader, footerNote: stickerFooter },
-                )}
+                onClick={async () => {
+                  try {
+                    await printBagStickers(
+                      stickerModal.map((b) => ({
+                        code: b.pending_short_code || b.short_code || b.id,
+                        legacyId: b.id,
+                        headerText: stickerHeader,
+                        customNote: stickerFooter,
+                      })),
+                      { columns: stickerCols, showLegacy, headerText: stickerHeader, footerNote: stickerFooter },
+                    );
+                  } catch (err) {
+                    notify(err?.message || 'Unable to open print sheet (check pop-up blocker)');
+                  }
+                }}
               >
                 <Printer size={14} /> Open Print Sheet
               </button>
