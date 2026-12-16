@@ -224,10 +224,6 @@ export default function StoreViewHub({
   const [bagSortDir, setBagSortDir] = useState('asc');
   const [selectedBagIds, setSelectedBagIds] = useState(() => new Set());
   const [stickerModal, setStickerModal] = useState(null);
-  const [stickerHeader, setStickerHeader] = useState('ANDES LAUNDRY');
-  const [stickerFooter, setStickerFooter] = useState('');
-  const [stickerCols, setStickerCols] = useState(3);
-  const [showLegacy, setShowLegacy] = useState(true);
   const [previewQr, setPreviewQr] = useState('');
 
   // Revealed worker PINs
@@ -2112,44 +2108,35 @@ export default function StoreViewHub({
         </div>
       )}
 
-      {/* Editable Sticker Print Modal */}
+      {/* 45x45mm Thermal QR Print Modal */}
       {stickerModal && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 9700, background: 'rgba(15,23,42,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <div style={{ width: '100%', maxWidth: 480, background: '#fff', borderRadius: 18, padding: 20, boxShadow: '0 20px 50px rgba(0,0,0,0.25)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <strong style={{ fontSize: 15 }}>Editable QR Sticker Studio ({stickerModal.length})</strong>
-              <button type="button" style={{ border: 'none', background: 'none', cursor: 'pointer' }} onClick={() => setStickerModal(null)}><X size={18} /></button>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <label style={{ fontSize: 11, fontWeight: 700 }}>Top Label
-                  <input className="form-input" value={stickerHeader} onChange={(e) => setStickerHeader(e.target.value)} />
-                </label>
-                <label style={{ fontSize: 11, fontWeight: 700 }}>Footer Note
-                  <input className="form-input" value={stickerFooter} onChange={(e) => setStickerFooter(e.target.value)} placeholder="Optional note" />
-                </label>
-                <label style={{ fontSize: 11, fontWeight: 700 }}>Columns per Row
-                  <select className="form-input" value={stickerCols} onChange={(e) => setStickerCols(Number(e.target.value))}>
-                    <option value={2}>2 (Large)</option>
-                    <option value={3}>3 (Standard)</option>
-                    <option value={4}>4 (Compact)</option>
-                  </select>
-                </label>
-                <label style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <input type="checkbox" checked={showLegacy} onChange={(e) => setShowLegacy(e.target.checked)} />
-                  Show old ID below QR
-                </label>
+          <div style={{ width: '100%', maxWidth: 420, background: '#ffffff', borderRadius: 18, padding: 20, boxShadow: '0 20px 50px rgba(15,23,42,0.25)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
+              <div>
+                <strong style={{ fontSize: 15, color: '#0f172a', display: 'block' }}>
+                  45 × 45 mm Thermal QR Print ({stickerModal.length})
+                </strong>
+                <span style={{ fontSize: 12, color: '#64748b' }}>
+                  Borderless 45 × 45 mm label (1 mm margin) · QR code and bag code only.
+                </span>
               </div>
-              <div style={{ border: '2px solid #0f172a', borderRadius: 12, padding: 12, textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                {stickerHeader && <div style={{ fontSize: 9, fontWeight: 800, letterSpacing: 1.2 }}>{stickerHeader}</div>}
-                {previewQr && <img src={previewQr} alt="QR" style={{ width: 120, height: 120, margin: '6px 0' }} />}
-                <div style={{ fontFamily: 'monospace', fontSize: 22, fontWeight: 900, letterSpacing: 3 }}>
+              <button type="button" style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b' }} onClick={() => setStickerModal(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ background: '#f1f5f9', borderRadius: 12, padding: 18, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+              <div style={{ width: 170, height: 170, background: '#ffffff', padding: 4, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4, boxShadow: '0 2px 8px rgba(15,23,42,0.1)' }}>
+                {previewQr && <img src={previewQr} alt="QR" style={{ width: 124, height: 124, display: 'block', imageRendering: 'pixelated' }} />}
+                <div style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 20, fontWeight: 900, lineHeight: 1, letterSpacing: '0.12em', color: '#000000', textTransform: 'uppercase' }}>
                   {stickerModal[0].pending_short_code || stickerModal[0].short_code || stickerModal[0].id}
                 </div>
-                {showLegacy && stickerModal[0].id !== (stickerModal[0].pending_short_code || stickerModal[0].short_code || stickerModal[0].id) && (
-                  <div style={{ fontSize: 10, color: '#475569' }}>Old: {stickerModal[0].id}</div>
-                )}
               </div>
+              {stickerModal.length > 1 && (
+                <div style={{ marginTop: 10, fontSize: 11, color: '#475569', textAlign: 'center', maxWidth: '100%', wordBreak: 'break-word' }}>
+                  Labels: {stickerModal.map((b) => b.pending_short_code || b.short_code || b.id).join(', ')}
+                </div>
+              )}
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button type="button" className="jb-btn" onClick={() => setStickerModal(null)}>Close</button>
@@ -2161,18 +2148,14 @@ export default function StoreViewHub({
                     await printBagStickers(
                       stickerModal.map((b) => ({
                         code: b.pending_short_code || b.short_code || b.id,
-                        legacyId: b.id,
-                        headerText: stickerHeader,
-                        customNote: stickerFooter,
                       })),
-                      { columns: stickerCols, showLegacy, headerText: stickerHeader, footerNote: stickerFooter },
                     );
                   } catch (err) {
                     notify(err?.message || 'Unable to open print sheet (check pop-up blocker)');
                   }
                 }}
               >
-                <Printer size={14} /> Open Print Sheet
+                <Printer size={14} /> Print 45×45 mm Labels
               </button>
             </div>
           </div>
