@@ -5,6 +5,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -12,6 +13,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -25,6 +27,7 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
+  Columns3,
   Edit3,
   ExternalLink,
   Eye,
@@ -62,9 +65,16 @@ import {
 } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { buildB2cRow } from '../../lib/orders';
+import {
+  formatBreakPolicySummary,
+  parseOrderContents,
+  resolveOrderLinkedBags,
+} from '../../lib/orderBagDetails';
 import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
+import LiveActivityBoard from './LiveActivityBoard';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
+import WorkerBreakPolicyModal from './WorkerBreakPolicyModal';
 import {
   BAG_STAGES,
   bagDisplayCode,
@@ -96,11 +106,21 @@ const STORE_SECTIONS = [
   { id: 'scan', label: 'Scan / Lookup Bag', icon: QrCode },
   { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
   { id: 'footwear', label: 'Footwear & Bags (2-Day)', icon: Footprints },
+  { id: 'live_board', label: 'Live Activity Board', icon: Columns3 },
   { id: 'ops', label: 'Complaints, Machines & Shifts', icon: WashingMachine },
 ];
 
 const SHELF_ORDER = ['U', '1', '2', '3', '4'];
 const todayIst = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+
+function istDayBounds(dateStr) {
+  const startMs = Date.parse(`${dateStr}T00:00:00.000+05:30`);
+  const endMs = Date.parse(`${dateStr}T23:59:59.999+05:30`);
+  return {
+    startTs: Timestamp.fromMillis(Number.isFinite(startMs) ? startMs : Date.now() - 86400000),
+    endTs: Timestamp.fromMillis(Number.isFinite(endMs) ? endMs : Date.now()),
+  };
+}
 
 function fmtTime(val) {
   if (!val) return '—';
@@ -183,7 +203,14 @@ export default function StoreViewHub({
   const [workers, setWorkers] = useState([]);
   const [todayShifts, setTodayShifts] = useState([]);
   const [workerActivityLogs, setWorkerActivityLogs] = useState([]);
-  const [activityWorkerFilter, setActivityWorkerFilter] = useState('all');
+  const [boardDate, setBoardDate] = useState(() => todayIst());
+  const [boardShifts, setBoardShifts] = useState([]);
+  const [boardLogs, setBoardLogs] = useState([]);
+  const [boardBagHistory, setBoardBagHistory] = useState([]);
+  const [boardRiders, setBoardRiders] = useState([]);
+  const [boardLoading, setBoardLoading] = useState(false);
+  const [breakModalWorker, setBreakModalWorker] = useState(null);
+  const [scanOrderExpanded, setScanOrderExpanded] = useState(true);
 
   // Floor map state
   const [localRack, setLocalRack] = useState('A');
@@ -312,15 +339,10 @@ export default function StoreViewHub({
     };
   }, []);
 
-  // Lazy-attach machine logs & workers only on Ops tab
+  // Lazy-attach machine logs & workers on Ops or Live Activity Board tab
   useEffect(() => {
-    if (section !== 'ops') return undefined;
+    if (section !== 'ops' && section !== 'live_board') return undefined;
     const unsubs = [
-      onSnapshot(
-        query(collection(db, 'machine_logs'), orderBy('startedAt', 'desc'), limit(40)),
-        (s) => setMachineLogs(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        () => {},
-      ),
       onSnapshot(collection(db, 'salary_workers'), (s) => {
         setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
       }, () => {}),
@@ -334,8 +356,80 @@ export default function StoreViewHub({
         () => {},
       ),
     ];
+    if (section === 'ops') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'machine_logs'), orderBy('startedAt', 'desc'), limit(40)),
+          (s) => setMachineLogs(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+          () => {},
+        ),
+      );
+    }
     return () => unsubs.forEach((u) => u());
   }, [section]);
+
+  // Lazy-load riders, bag_assignment_history, and optional historical date data for Trello Live Board
+  useEffect(() => {
+    if (section !== 'live_board') return undefined;
+    let alive = true;
+    const viewingToday = boardDate === todayIst();
+    const { startTs, endTs } = istDayBounds(boardDate);
+    setBoardLoading(true);
+
+    const unsubRiders = onSnapshot(
+      query(collection(db, 'riders'), limit(300)),
+      (snap) => { if (alive) setBoardRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); },
+      () => {},
+    );
+
+    let unsubBagHist = () => {};
+    if (viewingToday) {
+      unsubBagHist = onSnapshot(
+        query(
+          collection(db, 'bag_assignment_history'),
+          where('timestamp', '>=', startTs),
+          where('timestamp', '<=', endTs),
+          limit(800),
+        ),
+        (snap) => {
+          if (alive) {
+            setBoardBagHistory(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+            setBoardLoading(false);
+          }
+        },
+        () => { if (alive) setBoardLoading(false); },
+      );
+    } else {
+      Promise.all([
+        getDocs(query(collection(db, 'worker_shifts'), where('date', '==', boardDate))),
+        getDocs(query(collection(db, 'worker_activity_logs'), where('date', '==', boardDate))),
+        getDocs(
+          query(
+            collection(db, 'bag_assignment_history'),
+            where('timestamp', '>=', startTs),
+            where('timestamp', '<=', endTs),
+            limit(800),
+          ),
+        ).catch(() => ({ docs: [] })),
+      ])
+        .then(([sSnap, lSnap, hSnap]) => {
+          if (!alive) return;
+          setBoardShifts(sSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+          const logs = lSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          logs.sort((a, b) => Number(b.timestampMs || 0) - Number(a.timestampMs || 0));
+          setBoardLogs(logs);
+          setBoardBagHistory((hSnap.docs || []).map((d) => ({ id: d.id, ...d.data() })));
+        })
+        .catch(() => {})
+        .finally(() => { if (alive) setBoardLoading(false); });
+    }
+
+    return () => {
+      alive = false;
+      unsubRiders();
+      unsubBagHist();
+    };
+  }, [section, boardDate]);
 
   useEffect(() => {
     let alive = true;
@@ -472,6 +566,23 @@ export default function StoreViewHub({
     if (!lookedUpBag?.current_order_id) return null;
     return orders.find((o) => o.id === lookedUpBag.current_order_id) || lookedUpOrderFallback || null;
   }, [lookedUpBag, orders, lookedUpOrderFallback]);
+
+  const lookedUpOrderContents = useMemo(
+    () => parseOrderContents(lookedUpOrder),
+    [lookedUpOrder],
+  );
+  const lookedUpLinkedBags = useMemo(
+    () => resolveOrderLinkedBags(lookedUpBag?.current_order_id, lookedUpOrder, bags),
+    [lookedUpBag?.current_order_id, lookedUpOrder, bags],
+  );
+  const orderBagCounts = useMemo(() => {
+    const m = new Map();
+    for (const b of bags) {
+      const oid = String(b?.current_order_id || '').trim();
+      if (oid) m.set(oid, (m.get(oid) || 0) + 1);
+    }
+    return m;
+  }, [bags]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 30000);
@@ -854,6 +965,14 @@ export default function StoreViewHub({
     notify(`Dismissed sign-out alert for ${w.name}`);
   };
 
+  const saveWorkerBreakPolicy = async (w, cleanPolicy) => {
+    await updateDoc(doc(db, 'salary_workers', w.id), {
+      ...cleanPolicy,
+      updatedAt: serverTimestamp(),
+    });
+    notify(`Updated break policy for ${w.name}`);
+  };
+
   const activeRackObj = racks.find((r) => r.code === selectedRack) || racks[0] || null;
   const selectedSlotObj = slots.find((s) => s.slotId === selectedSlotId) || null;
   const selectedSlotBags = selectedSlotObj ? (bagsBySlot.get(selectedSlotObj.slotId) || []) : [];
@@ -1196,7 +1315,23 @@ export default function StoreViewHub({
                           <strong style={{ fontFamily: 'monospace', fontSize: 13 }}>{bagDisplayCode(b)}</strong>{' '}
                           <span style={{ fontSize: 10, fontWeight: 700, background: laneMeta(b.service_lane).color, color: '#fff', padding: '2px 6px', borderRadius: 5 }}>{laneMeta(b.service_lane).label}</span>{' '}
                           <span style={{ fontSize: 11, color: '#475569' }}>{stageMeta(b.bag_stage).label}</span>
-                          <div style={{ fontSize: 11, color: '#334155', marginTop: 2 }}>{b.current_customer_name || 'Customer'} · #{b.current_order_id}</div>
+                          <div style={{ fontSize: 11, color: '#334155', marginTop: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                            <span>{b.current_customer_name || 'Customer'}</span>
+                            {b.current_order_id && (
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '1px 6px', fontFamily: 'monospace', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
+                              >
+                                #{b.current_order_id}
+                                {(orderBagCounts.get(String(b.current_order_id).trim()) || 0) > 1 && (
+                                  <span style={{ background: '#4f46e5', color: '#fff', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
+                                    {orderBagCounts.get(String(b.current_order_id).trim())} bags
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
                           <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
@@ -1633,9 +1768,24 @@ export default function StoreViewHub({
                       )}
                     </div>
                     {lookedUpBag.current_order_id && (
-                      <span style={{ fontSize: 12, fontFamily: 'monospace', color: '#334155', fontWeight: 700 }}>
+                      <button
+                        type="button"
+                        onClick={() => setScanOrderExpanded((v) => !v)}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 6,
+                          border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8',
+                          borderRadius: 9, padding: '5px 10px', fontSize: 12, fontFamily: 'monospace', fontWeight: 800, cursor: 'pointer',
+                        }}
+                        title="Click to toggle Order Contents & All Linked Bags"
+                      >
+                        <Layers size={12} />
                         Order #{lookedUpOrder?.globalOrderNumber || lookedUpBag.current_order_id}
-                      </span>
+                        {lookedUpLinkedBags.length > 0 && (
+                          <span style={{ fontFamily: 'sans-serif', fontSize: 10, background: '#1d4ed8', color: '#fff', borderRadius: 99, padding: '1px 6px' }}>
+                            {lookedUpLinkedBags.length} bag{lookedUpLinkedBags.length === 1 ? '' : 's'}
+                          </span>
+                        )}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1717,27 +1867,114 @@ export default function StoreViewHub({
               </div>
 
               {lookedUpOrder && (
-                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
-                    <Camera size={13} /> Order &amp; Rider Photos ({lookedUpPhotosLoading ? '…' : lookedUpPhotos.length})
-                  </div>
-                  {lookedUpPhotosLoading ? (
-                    <div style={{ fontSize: 11, color: '#64748b', marginTop: 6 }}>Loading order photos…</div>
-                  ) : lookedUpPhotos.length === 0 ? (
-                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>No pickup or wash photos attached yet.</div>
-                  ) : (
-                    <div className="sv-photo-grid">
-                      {lookedUpPhotos.map((u, idx) => (
-                        <img
-                          key={u}
-                          src={u}
-                          alt={`Order photo ${idx + 1}`}
-                          className="sv-photo-thumb"
-                          onClick={() => setLightboxUrl(u)}
-                        />
-                      ))}
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {scanOrderExpanded && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, padding: 12, borderRadius: 12, border: '1px solid #bfdbfe', background: '#f8fafc' }}>
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                          <span style={{ fontSize: 10.5, fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase' }}>
+                            Order Contents ({lookedUpOrderContents.totalPieces || 0} pcs{lookedUpOrderContents.weightKg > 0 ? ` · ${lookedUpOrderContents.weightKg} kg` : ''})
+                          </span>
+                          <button
+                            type="button"
+                            className="jb-btn"
+                            style={{ padding: '2px 8px', fontSize: 10.5, borderColor: '#bfdbfe', background: '#fff', color: '#1d4ed8' }}
+                            onClick={() => setOverrideTarget({ bag: lookedUpBag, order: lookedUpOrder })}
+                          >
+                            Full Order Sheet
+                          </button>
+                        </div>
+                        {lookedUpOrderContents.lines.length === 0 ? (
+                          <div style={{ fontSize: 11.5, color: '#64748b' }}>No itemized lines stored on this order.</div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 150, overflowY: 'auto' }}>
+                            {lookedUpOrderContents.lines.map((line, i) => (
+                              <div key={`${line.label}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '4px 8px', fontSize: 11.5 }}>
+                                <span style={{ fontWeight: 700, color: '#0f172a' }}>
+                                  {line.label}{line.note ? ` (${line.note})` : ''}
+                                </span>
+                                <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1d4ed8' }}>
+                                  {line.kg > 0 ? `${line.kg} kg` : ''}{line.kg > 0 && line.qty > 0 ? ' · ' : ''}{line.qty > 0 ? `×${line.qty}` : ''}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {lookedUpOrderContents.notes && (
+                          <div style={{ marginTop: 6, background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 7, padding: '4px 8px', fontSize: 11, color: '#92400e', fontWeight: 600 }}>
+                            Note: {lookedUpOrderContents.notes}
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div style={{ fontSize: 10.5, fontWeight: 900, color: '#3730a3', textTransform: 'uppercase', marginBottom: 6 }}>
+                          All Bags Linked to This Order ({lookedUpLinkedBags.length})
+                        </div>
+                        {lookedUpLinkedBags.length === 0 ? (
+                          <div style={{ fontSize: 11.5, color: '#64748b' }}>Only this bag is currently linked.</div>
+                        ) : (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {lookedUpLinkedBags.map((lb) => {
+                              const isCur = lb.id === lookedUpBag.id;
+                              return (
+                                <button
+                                  key={lb.id}
+                                  type="button"
+                                  disabled={isCur}
+                                  onClick={() => { setLookedUpBagId(lb.displayCode); setScanInput(lb.displayCode); }}
+                                  style={{
+                                    display: 'inline-flex', alignItems: 'center', gap: 5, padding: '5px 9px', borderRadius: 8,
+                                    border: `1px solid ${isCur ? '#1e3a8a' : '#cbd5e1'}`,
+                                    background: isCur ? '#0b1329' : '#fff',
+                                    color: isCur ? '#fff' : '#0f172a',
+                                    fontSize: 11, fontWeight: 700, cursor: isCur ? 'default' : 'pointer',
+                                  }}
+                                >
+                                  <span style={{ fontFamily: 'monospace', fontWeight: 900 }}>{lb.displayCode}</span>
+                                  {lb.service && <span style={{ opacity: 0.85 }}>· {lb.service}</span>}
+                                  {lb.slot_id && (
+                                    <span style={{ fontFamily: 'monospace', fontSize: 10, background: isCur ? 'rgba(96,165,250,0.2)' : '#1e3a8a', color: isCur ? '#93c5fd' : '#dbeafe', padding: '1px 5px', borderRadius: 4 }}>
+                                      {lb.slot_id}
+                                    </span>
+                                  )}
+                                  {lb.stageLabel && <span style={{ fontSize: 10, opacity: 0.85 }}>{lb.stageLabel}</span>}
+                                  {isCur && <span style={{ fontSize: 9.5, fontWeight: 900, background: '#2563eb', color: '#fff', padding: '1px 5px', borderRadius: 4 }}>THIS</span>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
+
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
+                      <Camera size={13} /> Order &amp; Rider Photos ({lookedUpPhotosLoading ? '…' : lookedUpPhotos.length})
+                    </div>
+                    {lookedUpPhotosLoading ? (
+                      <div style={{ fontSize: 11, color: '#64748b', marginTop: 6 }}>Loading order photos…</div>
+                    ) : lookedUpPhotos.length === 0 ? (
+                      <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>No pickup or wash photos attached yet.</div>
+                    ) : (
+                      <div className="sv-photo-grid">
+                        {lookedUpPhotos.map((item, idx) => {
+                          const src = typeof item === 'string' ? item : item?.url;
+                          if (!src) return null;
+                          return (
+                            <img
+                              key={src}
+                              src={src}
+                              alt={typeof item === 'object' && item?.tag ? item.tag : `Order photo ${idx + 1}`}
+                              className="sv-photo-thumb"
+                              onClick={() => setLightboxUrl(src)}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -2004,7 +2241,27 @@ export default function StoreViewHub({
                     {pendingShort && <span className="badge" style={{ background: '#fef3c7', color: '#92400e', fontFamily: 'monospace' }}>New QR: {pendingShort}</span>}
                     {b.slot_id && <span className="badge" style={{ background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace' }}>{b.slot_id}</span>}
                   </div>
-                  <em>{inCirc ? `${b.current_customer_name || 'Customer'} · #${b.current_order_id}` : 'Ready for pickup'}</em>
+                  <em style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {inCirc ? (
+                      <>
+                        <span>{b.current_customer_name || 'Customer'}</span>
+                        {b.current_order_id && (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '1px 6px', fontFamily: 'monospace', fontSize: 11, fontWeight: 800, fontStyle: 'normal', cursor: 'pointer' }}
+                          >
+                            #{b.current_order_id}
+                            {(orderBagCounts.get(String(b.current_order_id).trim()) || 0) > 1 && (
+                              <span style={{ background: '#4f46e5', color: '#fff', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
+                                {orderBagCounts.get(String(b.current_order_id).trim())} bags
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </>
+                    ) : 'Ready for pickup'}
+                  </em>
                   <span className="jb-actions" onClick={(e) => e.stopPropagation()}>
                     <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
                       <Edit3 size={11} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
@@ -2081,6 +2338,28 @@ export default function StoreViewHub({
         </div>
       )}
 
+      {/* 5B. TRELLO LIVE ACTIVITY BOARD + EOD REPORT */}
+      {section === 'live_board' && (
+        <LiveActivityBoard
+          workers={workers}
+          shifts={boardDate === todayIst() ? todayShifts : boardShifts}
+          activityLogs={boardDate === todayIst() ? workerActivityLogs : boardLogs}
+          bagHistory={boardBagHistory}
+          riders={boardRiders}
+          orders={orders}
+          bags={bags}
+          selectedDate={boardDate}
+          onDateChange={setBoardDate}
+          isToday={boardDate === todayIst()}
+          loadingHistory={boardLoading}
+          canEdit={canEditStoreConfig}
+          onEditWorkerBreak={(w) => setBreakModalWorker(w)}
+          onReopenShift={reopenWorkerShift}
+          onDismissSignOutWarning={dismissSignOutWarning}
+          onInspectBag={(b) => setOverrideTarget({ bag: b })}
+        />
+      )}
+
       {/* 6. COMPLAINTS, MACHINES & WORKER SHIFTS */}
       {section === 'ops' && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
@@ -2141,6 +2420,11 @@ export default function StoreViewHub({
                             </span>
                           )}
                         </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, alignItems: 'center' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, background: '#fffbeb', color: '#92400e', border: '1px solid #fde68a', borderRadius: 6, padding: '1px 7px' }}>
+                            <Coffee size={10} /> {formatBreakPolicySummary(w)}
+                          </span>
+                        </div>
                         {blocks.length > 0 && (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
                             {blocks.map((blk, bi) => (
@@ -2174,8 +2458,16 @@ export default function StoreViewHub({
                           </button>
                         )}
                       </span>
-                      {canEditStoreConfig && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {canEditStoreConfig && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="jb-btn"
+                            style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                            onClick={() => setBreakModalWorker(w)}
+                          >
+                            <Coffee size={11} /> Edit Break
+                          </button>
                           {checkedOut && (
                             <button
                               type="button"
@@ -2232,91 +2524,26 @@ export default function StoreViewHub({
             </div>
           </div>
 
-          {/* Live Worker Activity & GPS Feed */}
-          <div className="panel" style={{ padding: 16, gridColumn: '1 / -1' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10, flexWrap: 'wrap' }}>
-              <div style={{ fontSize: 14, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Activity size={16} color="#2563eb" /> Live Worker Activity &amp; GPS Feed ({workerActivityLogs.length})
+          {/* Live Worker Activity moved to dedicated Trello-style tab */}
+          <div className="panel" style={{ padding: 16, gridColumn: '1 / -1', borderColor: '#bfdbfe', background: '#eff6ff' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={{ width: 36, height: 36, borderRadius: 10, background: '#0b1329', color: '#60a5fa', display: 'grid', placeItems: 'center' }}>
+                  <Activity size={17} />
+                </span>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 900, color: '#0f172a' }}>
+                    Live Worker &amp; Rider Activity Board ({workerActivityLogs.length} events today)
+                  </div>
+                  <div style={{ fontSize: 12, color: '#334155' }}>
+                    Moved to its own dedicated Trello-style tab with Working / Idle / On Break / Signed Out columns, completed vs missed tasks, and End-of-Day exports.
+                  </div>
+                </div>
               </div>
-              <select
-                className="form-input"
-                style={{ width: 'auto', minWidth: 180, fontSize: 12 }}
-                value={activityWorkerFilter}
-                onChange={(e) => setActivityWorkerFilter(e.target.value)}
-              >
-                <option value="all">All Workers</option>
-                {workers.map((w) => (
-                  <option key={w.id} value={w.id}>{w.name}</option>
-                ))}
-              </select>
+              <button type="button" className="btn-action-primary" onClick={() => setSection('live_board')}>
+                <Columns3 size={14} /> Open Live Activity Board
+              </button>
             </div>
-            {workerActivityLogs.filter((l) => activityWorkerFilter === 'all' || l.workerId === activityWorkerFilter).length === 0 ? (
-              <div style={{ fontSize: 12, color: '#94a3b8', padding: '12px 0' }}>
-                No check-in, break, or check-out activity recorded yet today.
-              </div>
-            ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10, maxHeight: 340, overflowY: 'auto' }}>
-                {workerActivityLogs
-                  .filter((l) => activityWorkerFilter === 'all' || l.workerId === activityWorkerFilter)
-                  .slice(0, 60)
-                  .map((item) => {
-                    const loc = item.location;
-                    const mapUrl = loc && loc.lat != null && loc.lng != null
-                      ? (loc.mapsUrl || `https://www.google.com/maps?q=${loc.lat},${loc.lng}`)
-                      : null;
-                    const actMeta = {
-                      check_in: { label: 'Checked In', bg: '#dbeafe', fg: '#1e40af' },
-                      break_start: { label: 'Break Started', bg: '#fef3c7', fg: '#92400e' },
-                      break_end: { label: 'Returned from Break', bg: '#e0f2fe', fg: '#0369a1' },
-                      check_out: { label: 'Checked Out', bg: '#fee2e2', fg: '#b91c1c' },
-                      block_check_out: { label: 'Shift Block Done', bg: '#e0e7ff', fg: '#3730a3' },
-                      shift_reopened: { label: 'Shift Reopened', bg: '#ede9fe', fg: '#5b21b6' },
-                      signed_out_while_checked_in: { label: 'Signed Out While Checked In', bg: '#ffe4e6', fg: '#9f1239' },
-                    }[item.action] || { label: item.action || 'Event', bg: '#f1f5f9', fg: '#334155' };
-
-                    return (
-                      <div key={item.id} style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 10, background: '#fff' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                          <span style={{ fontSize: 10, fontWeight: 800, padding: '2px 8px', borderRadius: 99, background: actMeta.bg, color: actMeta.fg }}>
-                            {actMeta.label}
-                          </span>
-                          <span style={{ fontSize: 11, fontWeight: 700, color: '#64748b' }}>
-                            {fmtTime(item.timestamp || item.timestampMs)}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: 13, fontWeight: 800, color: '#0f172a', marginTop: 6 }}>
-                          {item.workerName || item.workerId}
-                        </div>
-                        {item.note && (
-                          <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>{item.note}</div>
-                        )}
-                        {mapUrl ? (
-                          <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <span style={{ fontSize: 11, color: '#475569', fontFamily: 'monospace' }}>
-                              {Number(loc.lat).toFixed(5)}, {Number(loc.lng).toFixed(5)}
-                              {loc.accuracy != null ? ` (~${Math.round(loc.accuracy)}m)` : ''}
-                            </span>
-                            <a
-                              href={mapUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ fontSize: 11, fontWeight: 700, color: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
-                            >
-                              <ExternalLink size={11} /> Google Maps
-                            </a>
-                          </div>
-                        ) : (
-                          item.action !== 'shift_reopened' && (
-                            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
-                              GPS unavailable on device
-                            </div>
-                          )
-                        )}
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -2407,6 +2634,14 @@ export default function StoreViewHub({
           canEdit={canEditOrdersBags}
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
+        />
+      )}
+
+      {breakModalWorker && (
+        <WorkerBreakPolicyModal
+          worker={breakModalWorker}
+          onClose={() => setBreakModalWorker(null)}
+          onSave={saveWorkerBreakPolicy}
         />
       )}
 

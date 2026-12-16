@@ -1,7 +1,7 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, SlidersHorizontal, Download, Store,
-  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine,
+  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -60,6 +60,7 @@ const STORE_SIDEBAR_SECTIONS = [
   { id: 'scan', label: 'Scan / Lookup Bag', icon: QrCode },
   { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
   { id: 'footwear', label: 'Footwear & Bags', icon: Footprints },
+  { id: 'live_board', label: 'Live Activity Board', icon: Columns3 },
   { id: 'ops', label: 'Workers & Shifts', icon: WashingMachine },
 ];
 const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
