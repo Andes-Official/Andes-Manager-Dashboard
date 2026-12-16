@@ -81,6 +81,7 @@ import {
   bagIsInCirculation,
   computeQrLabelMetrics,
   DEFAULT_QR_PRINT_DIMS,
+  DEFAULT_QUEUE_POLICY,
   generateQrDataUrl,
   generateShortCode,
   isShortCode,
@@ -192,9 +193,15 @@ export default function StoreViewHub({
   const canDeleteBags = Boolean(isAdmin || permissions?.canDelete);
   const canEditStoreConfig = Boolean(isAdmin || permissions?.canEditDarkStore);
   const canEditOrdersBags = Boolean(isAdmin || permissions?.canEditDarkStoreOrders);
+  const canManageBagQrs = Boolean(isAdmin || permissions?.canManageBagQrs || permissions?.canEditDarkStore);
+  const canEditWorkerPolicies = Boolean(isAdmin || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore);
+  const canResetWorkerPins = Boolean(isAdmin || permissions?.canResetWorkerPins || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore);
+  const canManageQueuePolicy = Boolean(isAdmin || permissions?.canManageQueuePolicy);
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)
   const [layout, setLayout] = useState(null);
+  const [queuePolicy, setQueuePolicy] = useState(DEFAULT_QUEUE_POLICY);
+  const [savingQueuePolicy, setSavingQueuePolicy] = useState(false);
   const [slots, setSlots] = useState([]);
   const [bags, setBags] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -262,6 +269,12 @@ export default function StoreViewHub({
   const [selectedBagIds, setSelectedBagIds] = useState(() => new Set());
   const [stickerModal, setStickerModal] = useState(null);
   const [previewQr, setPreviewQr] = useState('');
+  const bagSearchInputRef = useRef(null);
+  const [scanAutoPaste, setScanAutoPaste] = useState(true);
+  const [scannedBagRowId, setScannedBagRowId] = useState('');
+  const [scanNotice, setScanNotice] = useState(null);
+  const [undoToast, setUndoToast] = useState(null);
+  const [recentBagTimes, setRecentBagTimes] = useState(() => ({}));
 
   // Per-profile default QR print dimensions (60x60mm, 1mm margin default)
   const profileUid = auth.currentUser?.uid || null;
@@ -298,6 +311,9 @@ export default function StoreViewHub({
     unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'layout'), (s) => {
       if (s.exists()) setLayout(s.data());
     }, onSubErr('floor layout')));
+    unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'queue_policy'), (s) => {
+      if (s.exists()) setQueuePolicy({ ...DEFAULT_QUEUE_POLICY, ...s.data() });
+    }, () => {}));
     unsubs.push(onSnapshot(collection(db, 'dark_store_slots'), (s) => {
       setSlots(s.docs.map((d) => ({ slotId: d.id, ...d.data() })));
     }, onSubErr('slots')));
@@ -507,6 +523,7 @@ export default function StoreViewHub({
   const slotsByRack = useMemo(() => {
     const m = new Map();
     for (const s of slots) {
+      if (s?.archivedLegacy) continue;
       if (!m.has(s.rackCode)) m.set(s.rackCode, []);
       m.get(s.rackCode).push(s);
     }
@@ -806,24 +823,78 @@ export default function StoreViewHub({
     }
   };
 
-  const confirmPasted = async (bag) => {
+  useEffect(() => {
+    if (section !== 'bags') return;
+    const id = window.setTimeout(() => bagSearchInputRef.current?.focus(), 60);
+    return () => window.clearTimeout(id);
+  }, [section]);
+
+  const confirmPasted = async (bag, { skipConfirm = false } = {}) => {
     const code = bag.pending_short_code || bag.short_code;
     if (!code) return;
-    if (!window.confirm(`Mark QR "${code}" as physically pasted on bag "${bag.id}"?`)) return;
+    if (!skipConfirm && !window.confirm(`Mark QR "${code}" as physically pasted on bag "${bag.id}"?`)) return;
     const legacyIds = Array.from(new Set([...(bag.legacy_ids || []), bag.id]));
+    const actorEmail = auth.currentUser?.email || 'manager';
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         short_code: code,
         pending_short_code: null,
         legacy_ids: legacyIds,
         pasted_confirmed_at: serverTimestamp(),
-        pasted_confirmed_by: auth.currentUser?.email || 'manager',
+        pasted_confirmed_by: actorEmail,
         qr_version: 2,
         updated_at: serverTimestamp(),
       }, { merge: true });
+      await addDoc(collection(db, 'bag_assignment_history'), {
+        event: 'qr_pasted',
+        action: 'qr_pasted',
+        bag_id: bag.id,
+        bag_code: code,
+        order_id: bag.current_order_id || null,
+        by: actorEmail,
+        actor_id: actorEmail,
+        portal: 'manager',
+        timestamp: serverTimestamp(),
+      }).catch(() => {});
+      setRecentBagTimes((prev) => ({ ...prev, [bag.id]: Date.now() }));
+      setScannedBagRowId(bag.id);
+      if (skipConfirm) {
+        if (undoToast?.timerId) window.clearTimeout(undoToast.timerId);
+        const timerId = window.setTimeout(() => setUndoToast(null), 3500);
+        setUndoToast({ bag, prevCode: code, timerId });
+      }
       notify(`Activated ${code} as primary QR`);
     } catch (err) {
       notify(err?.message || 'Failed to activate QR');
+    }
+  };
+
+  const undoConfirmPasted = async (bag, prevCode) => {
+    if (!bag || !prevCode) return;
+    const actorEmail = auth.currentUser?.email || 'manager';
+    try {
+      await setDoc(doc(db, 'jute_bags', bag.id), {
+        pending_short_code: prevCode,
+        pasted_confirmed_at: null,
+        pasted_confirmed_by: null,
+        updated_at: serverTimestamp(),
+      }, { merge: true });
+      await addDoc(collection(db, 'bag_assignment_history'), {
+        event: 'qr_paste_undone',
+        action: 'qr_paste_undone',
+        bag_id: bag.id,
+        bag_code: prevCode,
+        by: actorEmail,
+        actor_id: actorEmail,
+        portal: 'manager',
+        timestamp: serverTimestamp(),
+      }).catch(() => {});
+      if (undoToast?.timerId) window.clearTimeout(undoToast.timerId);
+      setUndoToast(null);
+      setScanNotice({ type: 'amber', text: `Undid paste for ${prevCode}` });
+      notify(`Reverted paste confirmation on ${prevCode}`);
+    } catch (err) {
+      notify(err?.message || 'Failed to undo paste');
     }
   };
 
@@ -831,11 +902,12 @@ export default function StoreViewHub({
     setCreateBagsModal({ count: '1' });
   };
 
-  const executeCreateBags = async (countRaw) => {
+  const executeCreateBags = async (countRaw, printDirect = false) => {
     const count = Math.max(1, Math.min(30, Number(countRaw) || 1));
     const batch = writeBatch(db);
     const tmp = new Set(existingCodes);
     const created = [];
+    const ts = Date.now();
     for (let i = 0; i < count; i += 1) {
       const code = generateShortCode(tmp);
       tmp.add(code);
@@ -856,10 +928,69 @@ export default function StoreViewHub({
     try {
       await batch.commit();
       setCreateBagsModal(null);
+      setRecentBagTimes((prev) => {
+        const next = { ...prev };
+        created.forEach((b, idx) => { next[b.id] = ts + idx; });
+        return next;
+      });
+      if (created[0]) setScannedBagRowId(created[0].id);
       notify(`Created ${created.length} new 4-char bag${created.length === 1 ? '' : 's'}`);
-      setStickerModal(created);
+      if (printDirect) {
+        await printBagStickers(
+          created.map((b) => ({ code: b.pending_short_code || b.short_code || b.id })),
+          printDims,
+        ).catch((err) => notify(err?.message || 'Created bag, but print popup was blocked'));
+      } else {
+        setStickerModal(created);
+      }
     } catch (err) {
       notify(err?.message || 'Failed to create bags');
+    }
+  };
+
+  const quickCreateAndPrintOne = () => executeCreateBags(1, true);
+
+  const handleScanBagSubmit = async (e) => {
+    e?.preventDefault?.();
+    const raw = parseBagCode(bagSearch).toUpperCase();
+    if (!raw) return;
+    const found = bags.find((b) =>
+      [b.id, b.short_code, b.pending_short_code, ...(Array.isArray(b.legacy_ids) ? b.legacy_ids : [])]
+        .filter(Boolean)
+        .map((x) => String(x).toUpperCase())
+        .includes(raw),
+    );
+    window.setTimeout(() => bagSearchInputRef.current?.select(), 20);
+    if (!found) {
+      setScanNotice({ type: 'rose', text: `No bag found matching "${raw}". Scan again to replace.` });
+      return;
+    }
+    setScannedBagRowId(found.id);
+    setRecentBagTimes((prev) => ({ ...prev, [found.id]: Date.now() }));
+    const code = bagDisplayCode(found);
+    if (scanAutoPaste && canManageBagQrs && found.pending_short_code && !found.pasted_confirmed_at) {
+      setScanNotice({ type: 'blue', text: `Scanned ${code} -> auto-confirmed QR pasted.` });
+      await confirmPasted(found, { skipConfirm: true });
+    } else {
+      setScanNotice({ type: 'blue', text: `Found ${code} (${found.slot_id || (bagIsInCirculation(found) ? 'In Circulation' : 'Free')}).` });
+    }
+  };
+
+  const saveQueuePolicy = async (patch) => {
+    if (!canManageQueuePolicy) return;
+    setSavingQueuePolicy(true);
+    try {
+      const next = { ...queuePolicy, ...patch };
+      await setDoc(doc(db, 'dark_store_config', 'queue_policy'), {
+        ...next,
+        updatedAt: serverTimestamp(),
+        updatedBy: auth.currentUser?.email || 'manager',
+      }, { merge: true });
+      notify('Updated Queue Cutoff & Transition Quiet Mode');
+    } catch (err) {
+      notify(err?.message || 'Could not update queue policy');
+    } finally {
+      setSavingQueuePolicy(false);
     }
   };
 
@@ -1004,6 +1135,9 @@ export default function StoreViewHub({
     });
     const mult = bagSortDir === 'asc' ? 1 : -1;
     out.sort((a, b) => {
+      const aPin = recentBagTimes[a.id] || 0;
+      const bPin = recentBagTimes[b.id] || 0;
+      if (aPin !== bPin) return bPin - aPin;
       let cmp = 0;
       if (bagSortBy === 'slot') {
         cmp = String(a.slot_id || 'ZZZ').localeCompare(String(b.slot_id || 'ZZZ'), undefined, { numeric: true });
@@ -1018,7 +1152,7 @@ export default function StoreViewHub({
       return cmp * mult;
     });
     return { filteredBags: out, staleBagsCount: staleCount };
-  }, [bags, bagFilter, bagSearch, maxStaleHours, showStaleOnly, bagSortBy, bagSortDir]);
+  }, [bags, bagFilter, bagSearch, maxStaleHours, showStaleOnly, bagSortBy, bagSortDir, recentBagTimes]);
 
   const { visiblePriorityQueue, stalePriorityBags } = useMemo(() => {
     const now = Date.now();
@@ -1179,21 +1313,27 @@ export default function StoreViewHub({
               {!isAdmin && <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b', background: '#f1f5f9', padding: '3px 8px', borderRadius: 8 }}>Layout managed by Admin</span>}
             </div>
             <div style={{ position: 'relative', width: '100%', maxWidth: 390, margin: '0 auto', aspectRatio: '4 / 4.6', maxHeight: 470, border: '2px solid #0f172a', borderRadius: 14, background: '#f8fafc', overflow: 'hidden' }}>
-              {landmarks.map((lm) => (
-                <div
-                  key={lm.id}
-                  style={{
-                    position: 'absolute', left: `${lm.x}%`, top: `${lm.y}%`, width: `${lm.w}%`, height: `${lm.h}%`,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 4,
-                    borderRadius: 10, fontSize: 10, fontWeight: 800,
-                    background: lm.kind === 'entrance' ? '#1d4ed8' : lm.kind === 'machine' ? '#e0f2fe' : lm.kind === 'desk' ? '#e2e8f0' : '#eef2ff',
-                    color: lm.kind === 'entrance' ? '#fff' : '#0f172a',
-                    border: '1px solid #cbd5e1',
-                  }}
-                >
-                  {lm.label}
-                </div>
-              ))}
+              {landmarks.map((lm) => {
+                const isDoor = lm.kind === 'door';
+                const isL = lm.shape === 'l_top_right';
+                return (
+                  <div
+                    key={lm.id}
+                    style={{
+                      position: 'absolute', left: `${lm.x}%`, top: `${lm.y}%`, width: `${lm.w}%`, height: `${lm.h}%`,
+                      display: 'flex', alignItems: isL ? 'flex-start' : 'center', justifyContent: isL ? 'flex-end' : 'center',
+                      textAlign: isL ? 'right' : 'center', padding: isL ? '6px 8px' : 4,
+                      borderRadius: 10, fontSize: 10, fontWeight: 800,
+                      background: lm.kind === 'entrance' ? '#1d4ed8' : isDoor ? '#fffbeb' : lm.kind === 'machine' ? '#e0f2fe' : lm.kind === 'desk' ? '#e2e8f0' : '#eef2ff',
+                      color: lm.kind === 'entrance' ? '#fff' : isDoor ? '#92400e' : '#0f172a',
+                      border: isDoor ? '2px dashed #d97706' : '1px solid #cbd5e1',
+                      clipPath: isL ? 'polygon(0 0, 100% 0, 100% 100%, 56% 100%, 56% 42%, 0 42%)' : undefined,
+                    }}
+                  >
+                    {lm.label}
+                  </div>
+                );
+              })}
               {racks.map((r) => {
                 const pm = purposeMeta(r.purpose);
                 const rSlots = slotsByRack.get(r.code) || [];
@@ -1226,7 +1366,7 @@ export default function StoreViewHub({
               })}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 10, fontSize: 11, color: '#475569', fontWeight: 700 }}>
-              <span className="sv-badge-blue">Racks A–F · Blueprint Load</span>
+              <span className="sv-badge-blue">Racks A–J · Blueprint Load</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <span style={{ width: 8, height: 8, borderRadius: 99, background: '#1d4ed8' }} /> Entrance / Flow
               </span>
@@ -1361,6 +1501,68 @@ export default function StoreViewHub({
       {/* 1B. LIVE PRIORITY QUEUE (Sort Asc/Desc + Filters + Pinning) */}
       {section === 'priority' && (
         <div className="panel" style={{ padding: 16 }}>
+          {/* Queue Cutoff & Transition Quiet Mode status / controls */}
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+              padding: '10px 12px',
+              marginBottom: 12,
+              borderRadius: 12,
+              border: `1px solid ${queuePolicy.transitionQuietMode ? '#fde68a' : '#bfdbfe'}`,
+              background: queuePolicy.transitionQuietMode ? '#fffbeb' : '#eff6ff',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <div style={{ fontSize: 12, fontWeight: 900, color: '#1e3a8a' }}>
+                Worker Queue Cutoff &amp; Customer Transition Mode
+              </div>
+              <div style={{ fontSize: 11, color: '#334155' }}>
+                Worker App: <strong>{queuePolicy.workerNewOrdersOnly ? `New / <= ${queuePolicy.workerMaxOrderAgeHours}h only` : 'All active bags'}</strong>
+                {' · '}
+                Customer Ready/WhatsApp Alerts: <strong>{queuePolicy.transitionQuietMode ? 'All Suppressed (Quiet Mode ON)' : queuePolicy.suppressLegacyCustomerAlerts ? `Suppressed for > ${queuePolicy.legacyAlertMaxAgeHours}h orders` : 'Normal'}</strong>
+              </div>
+            </div>
+            {canManageQueuePolicy && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  disabled={savingQueuePolicy}
+                  onClick={() => saveQueuePolicy({ workerNewOrdersOnly: !queuePolicy.workerNewOrdersOnly })}
+                  className="jb-btn"
+                  style={queuePolicy.workerNewOrdersOnly
+                    ? { borderColor: '#1d4ed8', background: '#1e3a8a', color: '#fff' }
+                    : { borderColor: '#cbd5e1', background: '#fff', color: '#334155' }}
+                >
+                  {queuePolicy.workerNewOrdersOnly ? 'Cutoff ON (72h)' : 'Cutoff OFF'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingQueuePolicy}
+                  onClick={() => saveQueuePolicy({ transitionQuietMode: !queuePolicy.transitionQuietMode })}
+                  className="jb-btn"
+                  style={queuePolicy.transitionQuietMode
+                    ? { borderColor: '#d97706', background: '#b45309', color: '#fff' }
+                    : { borderColor: '#cbd5e1', background: '#fff', color: '#334155' }}
+                >
+                  {queuePolicy.transitionQuietMode ? 'Quiet Mode ON' : 'Quiet Mode OFF'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingQueuePolicy}
+                  onClick={() => saveQueuePolicy({ workerNewOrdersOnly: true, workerQueueCutoffAt: Date.now() })}
+                  className="jb-btn"
+                  style={{ borderColor: '#4f46e5', background: '#eef2ff', color: '#3730a3' }}
+                >
+                  Reset Cutoff to Now
+                </button>
+              </div>
+            )}
+          </div>
+
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12 }}>
             <div>
               <div style={{ fontSize: 15, fontWeight: 900, color: '#0f172a' }}>
@@ -2053,7 +2255,42 @@ export default function StoreViewHub({
                   {showStaleOnly ? 'Back to Active' : `${staleBagsCount} Stale Hidden`}
                 </button>
               )}
-              <input className="form-input" style={{ margin: 0, width: 200 }} placeholder="Search bag / order..." value={bagSearch} onChange={(e) => setBagSearch(e.target.value)} />
+              <form onSubmit={handleScanBagSubmit} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  ref={bagSearchInputRef}
+                  className="form-input"
+                  style={{ margin: 0, width: 225, fontFamily: 'monospace', fontWeight: 700 }}
+                  placeholder="Scan or search bag (replaces)..."
+                  value={bagSearch}
+                  onFocus={(e) => e.target.select()}
+                  onChange={(e) => setBagSearch(e.target.value)}
+                />
+              </form>
+              {canManageBagQrs && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setScanAutoPaste((v) => !v)}
+                    style={{
+                      padding: '6px 10px', borderRadius: 9, cursor: 'pointer', fontSize: 11, fontWeight: 800,
+                      border: `1px solid ${scanAutoPaste ? '#1d4ed8' : '#cbd5e1'}`,
+                      background: scanAutoPaste ? '#1e3a8a' : '#fff',
+                      color: scanAutoPaste ? '#fff' : '#334155',
+                    }}
+                    title="When ON, scanning a Pending Paste QR immediately activates it with a 3.5s Undo toast"
+                  >
+                    Scan = Auto-Paste: {scanAutoPaste ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-action-primary"
+                    style={{ background: '#1d4ed8' }}
+                    onClick={quickCreateAndPrintOne}
+                  >
+                    <Printer size={14} /> + Create &amp; Print 1 QR
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2091,13 +2328,52 @@ export default function StoreViewHub({
                   <Printer size={14} /> Print Selected ({selectedBagIds.size})
                 </button>
               )}
-              {canEditStoreConfig && (
+              {canManageBagQrs && (
                 <button type="button" className="btn-action-primary" onClick={addNewBag}>
-                  <Plus size={14} /> Add New Bag(s)
+                  <Plus size={14} /> Add Batch
                 </button>
               )}
             </div>
           </div>
+
+          {(undoToast || scanNotice) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+              {undoToast && (
+                <div style={{ flex: 1, minWidth: 260, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, border: '1px solid #93c5fd', background: '#1e3a8a', color: '#fff', fontSize: 12, fontWeight: 800 }}>
+                  <span>Activated QR {undoToast.prevCode} as Pasted!</span>
+                  <button
+                    type="button"
+                    onClick={() => undoConfirmPasted(undoToast.bag, undoToast.prevCode)}
+                    style={{ border: '1px solid #fde68a', background: '#fffbeb', color: '#92400e', borderRadius: 7, padding: '3px 10px', fontSize: 11, fontWeight: 900, cursor: 'pointer' }}
+                  >
+                    Undo (3.5s)
+                  </button>
+                </div>
+              )}
+              {scanNotice && (
+                <div
+                  style={{
+                    flex: 1,
+                    minWidth: 240,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    border: `1px solid ${scanNotice.type === 'rose' ? '#fecdd3' : scanNotice.type === 'amber' ? '#fde68a' : '#bfdbfe'}`,
+                    background: scanNotice.type === 'rose' ? '#fff1f2' : scanNotice.type === 'amber' ? '#fffbeb' : '#eff6ff',
+                    color: scanNotice.type === 'rose' ? '#9f1239' : scanNotice.type === 'amber' ? '#92400e' : '#1e3a8a',
+                  }}
+                >
+                  <span>{scanNotice.text}</span>
+                  <button type="button" onClick={() => setScanNotice(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', fontWeight: 900 }}>×</button>
+                </div>
+              )}
+            </div>
+          )}
 
           {showDimSettings && (
             <div style={{ marginBottom: 14, padding: 14, borderRadius: 12, border: '1px solid #cbd5e1', background: '#f8fafc' }}>
@@ -2266,7 +2542,7 @@ export default function StoreViewHub({
                     <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
                       <Edit3 size={11} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
                     </button>
-                    {canEditStoreConfig && !activeShort && !pendingShort && (
+                    {canManageBagQrs && !activeShort && !pendingShort && (
                       <button type="button" className="jb-btn" onClick={() => generateBagQr(b)}>
                         <RefreshCw size={11} /> Gen 4-Char QR
                       </button>
@@ -2276,9 +2552,14 @@ export default function StoreViewHub({
                         <Printer size={11} /> Print QR
                       </button>
                     )}
-                    {canEditStoreConfig && pendingShort && (
+                    {canManageBagQrs && pendingShort && (
                       <button type="button" className="jb-btn" style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb' }} onClick={() => confirmPasted(b)}>
                         <CheckCircle2 size={11} /> Pasted?
+                      </button>
+                    )}
+                    {canManageBagQrs && b.pasted_confirmed_at && !pendingShort && (
+                      <button type="button" className="jb-btn" style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }} onClick={() => undoConfirmPasted(b, b.short_code || b.id)}>
+                        <RotateCcw size={11} /> Undo Paste
                       </button>
                     )}
                     {canDeleteBags && (
@@ -2442,7 +2723,7 @@ export default function StoreViewHub({
                     {signOutWarn && (
                       <div style={{ marginTop: 6, padding: '6px 8px', borderRadius: 8, background: '#fff1f2', border: '1px solid #fecdd3', color: '#9f1239', fontSize: 11, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <span><strong>Alert:</strong> Signed out while still checked in ({fmtTime(sh?.signed_out_warning_at)}). Worker stays active.</span>
-                        {canEditStoreConfig && (
+                        {canEditWorkerPolicies && (
                           <button type="button" onClick={() => dismissSignOutWarning(w)} style={{ border: '1px solid #fda4af', background: '#fff', color: '#9f1239', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}>
                             Dismiss
                           </button>
@@ -2458,27 +2739,33 @@ export default function StoreViewHub({
                           </button>
                         )}
                       </span>
-                          {canEditStoreConfig && (
+                      {(canEditWorkerPolicies || canResetWorkerPins) && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            className="jb-btn"
-                            style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                            onClick={() => setBreakModalWorker(w)}
-                          >
-                            <Coffee size={11} /> Edit Break
-                          </button>
-                          {checkedOut && (
-                            <button
-                              type="button"
-                              className="jb-btn"
-                              style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                              onClick={() => reopenWorkerShift(w)}
-                            >
-                              <RotateCcw size={11} /> Allow Re-Check-In
-                            </button>
+                          {canEditWorkerPolicies && (
+                            <>
+                              <button
+                                type="button"
+                                className="jb-btn"
+                                style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                                onClick={() => setBreakModalWorker(w)}
+                              >
+                                <Coffee size={11} /> Edit Break
+                              </button>
+                              {checkedOut && (
+                                <button
+                                  type="button"
+                                  className="jb-btn"
+                                  style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                                  onClick={() => reopenWorkerShift(w)}
+                                >
+                                  <RotateCcw size={11} /> Allow Re-Check-In
+                                </button>
+                              )}
+                            </>
                           )}
-                          <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
+                          {canResetWorkerPins && (
+                            <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2631,9 +2918,11 @@ export default function StoreViewHub({
           order={overrideTarget.order || null}
           bags={bags}
           slots={slots}
+          orders={orders}
           canEdit={canEditOrdersBags}
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
+          onSelectBag={(nb) => setOverrideTarget({ bag: nb })}
         />
       )}
 
@@ -2701,7 +2990,7 @@ export default function StoreViewHub({
               <button type="button" className="modal-close" onClick={() => setMoveBagModal(null)}><X size={16} /></button>
             </div>
             <div className="modal-body">
-              <label className="form-label">Target Rack Slot (e.g. A12, D22, FU1)</label>
+              <label className="form-label">Target Rack Slot (e.g. A12, D22, G11)</label>
               <input
                 className="form-input"
                 autoFocus

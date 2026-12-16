@@ -272,6 +272,13 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditDarkStore: true,
       canEditDarkStoreOrders: true,
       canManageWallets: true,
+      canEditFloorLayout: true,
+      canManageBagQrs: true,
+      canEditWorkerPolicies: true,
+      canResetWorkerPins: true,
+      canManageQueuePolicy: true,
+      canManageRiders: true,
+      canManageStaff: true,
     };
   }
   if (role === 'manager') {
@@ -281,6 +288,13 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditDarkStore: true,
       canEditDarkStoreOrders: true,
       canManageWallets: false,
+      canEditFloorLayout: true,
+      canManageBagQrs: true,
+      canEditWorkerPolicies: true,
+      canResetWorkerPins: true,
+      canManageQueuePolicy: false,
+      canManageRiders: true,
+      canManageStaff: false,
     };
   }
   if (role === 'ops') {
@@ -290,6 +304,13 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditDarkStore: true,
       canEditDarkStoreOrders: true,
       canManageWallets: false,
+      canEditFloorLayout: false,
+      canManageBagQrs: true,
+      canEditWorkerPolicies: false,
+      canResetWorkerPins: true,
+      canManageQueuePolicy: false,
+      canManageRiders: false,
+      canManageStaff: false,
     };
   }
   if (role === 'finance') {
@@ -299,6 +320,13 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditDarkStore: false,
       canEditDarkStoreOrders: false,
       canManageWallets: false,
+      canEditFloorLayout: false,
+      canManageBagQrs: false,
+      canEditWorkerPolicies: false,
+      canResetWorkerPins: false,
+      canManageQueuePolicy: false,
+      canManageRiders: false,
+      canManageStaff: false,
     };
   }
   return {
@@ -307,6 +335,13 @@ function buildDefaultPermissions(role, adminPermissions = false) {
     canEditDarkStore: false,
     canEditDarkStoreOrders: false,
     canManageWallets: false,
+    canEditFloorLayout: false,
+    canManageBagQrs: false,
+    canEditWorkerPolicies: false,
+    canResetWorkerPins: false,
+    canManageQueuePolicy: false,
+    canManageRiders: false,
+    canManageStaff: false,
   };
 }
 
@@ -316,14 +351,30 @@ function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
     return defaults;
   }
   const src = rawPerms && typeof rawPerms === 'object' ? rawPerms : {};
+  const pick = (key, fallback = defaults[key]) => {
+    if (typeof src[key] === 'boolean') return src[key];
+    if (typeof claims[key] === 'boolean') return claims[key];
+    return fallback;
+  };
+  const canEditDarkStore = pick('canEditDarkStore');
+  const darkStoreSubFallback = (key) => {
+    if (typeof src[key] === 'boolean') return src[key];
+    if (typeof claims[key] === 'boolean') return claims[key];
+    return typeof src.canEditDarkStore === 'boolean' ? src.canEditDarkStore : defaults[key];
+  };
   return {
-    canDelete: typeof src.canDelete === 'boolean' ? src.canDelete : (typeof claims.canDelete === 'boolean' ? claims.canDelete : defaults.canDelete),
-    canExportData: typeof src.canExportData === 'boolean' ? src.canExportData : (typeof claims.canExportData === 'boolean' ? claims.canExportData : defaults.canExportData),
-    canEditDarkStore: typeof src.canEditDarkStore === 'boolean' ? src.canEditDarkStore : (typeof claims.canEditDarkStore === 'boolean' ? claims.canEditDarkStore : defaults.canEditDarkStore),
-    canEditDarkStoreOrders: typeof src.canEditDarkStoreOrders === 'boolean'
-      ? src.canEditDarkStoreOrders
-      : (typeof claims.canEditDarkStoreOrders === 'boolean' ? claims.canEditDarkStoreOrders : defaults.canEditDarkStoreOrders),
-    canManageWallets: typeof src.canManageWallets === 'boolean' ? src.canManageWallets : (typeof claims.canManageWallets === 'boolean' ? claims.canManageWallets : defaults.canManageWallets),
+    canDelete: pick('canDelete'),
+    canExportData: pick('canExportData'),
+    canEditDarkStore,
+    canEditDarkStoreOrders: pick('canEditDarkStoreOrders'),
+    canManageWallets: pick('canManageWallets'),
+    canEditFloorLayout: darkStoreSubFallback('canEditFloorLayout'),
+    canManageBagQrs: darkStoreSubFallback('canManageBagQrs'),
+    canEditWorkerPolicies: darkStoreSubFallback('canEditWorkerPolicies'),
+    canResetWorkerPins: darkStoreSubFallback('canResetWorkerPins'),
+    canManageQueuePolicy: pick('canManageQueuePolicy'),
+    canManageRiders: pick('canManageRiders'),
+    canManageStaff: pick('canManageStaff'),
   };
 }
 

@@ -93,6 +93,13 @@ const LOG_LABELS = {
   block_check_out: 'Finished Shift Block',
   shift_reopened: 'Re-Check-In Allowed',
   signed_out_while_checked_in: 'Signed Out While Checked In',
+  slot_override_rack_full: 'Rack Full · Moved Slot',
+  slot_override_undone: 'Undid Slot Move',
+  bag_swapped: 'Swapped Bag',
+  bag_added_split: 'Added Split Bag',
+  bag_moved_order: 'Moved Bag to Order',
+  qr_pasted: 'Pasted New QR',
+  qr_paste_undone: 'Undid QR Paste',
 };
 
 // Strictly blue / indigo / amber / rose / slate palette (no alternate status hue)
@@ -224,6 +231,21 @@ export default function LiveActivityBoard({
     [bags],
   );
 
+  const auditEvents = useMemo(() => {
+    const auditTypes = new Set([
+      'slot_override_rack_full',
+      'slot_override_undone',
+      'bag_swapped',
+      'bag_added_split',
+      'bag_moved_order',
+      'qr_pasted',
+      'qr_paste_undone',
+    ]);
+    return (bagHistory || [])
+      .filter((ev) => auditTypes.has(ev.event || ev.action))
+      .sort((a, b) => Number(tsToDate(b.timestamp || b.at)?.getTime() || 0) - Number(tsToDate(a.timestamp || a.at)?.getTime() || 0));
+  }, [bagHistory]);
+
   const workerCards = useMemo(() => {
     const curIstMins = istNowMins();
     return (workers || []).map((w) => {
@@ -331,14 +353,27 @@ export default function LiveActivityBoard({
           detail: l.note || '',
           location: l.location || null,
         })),
-        ...myBagEvents.map((ev) => ({
-          id: `bag_${ev.id}`,
-          kind: 'bag',
-          time: ev.timestamp || ev.at,
-          title: `${stageMeta(ev.event).label || ev.event || 'Bag Action'} · ${ev.bag_id || ev.bag_code || ''}`,
-          detail: [ev.order_id ? `Order #${ev.order_id}` : '', ev.slot_id ? `Slot ${ev.slot_id}` : '', ev.cloth_count ? `${ev.cloth_count} pcs` : ''].filter(Boolean).join(' · '),
-          location: null,
-        })),
+        ...myBagEvents.map((ev) => {
+          const evKey = ev.event || ev.action || '';
+          const titlePrefix = LOG_LABELS[evKey] || stageMeta(ev.event).label || evKey || 'Bag Action';
+          const moveDesc = ev.previous_slot_id && ev.slot_id ? `${ev.previous_slot_id} -> ${ev.slot_id}` : ev.slot_id ? `Slot ${ev.slot_id}` : '';
+          const occCount = Array.isArray(ev.slot_occupancy_before) ? ev.slot_occupancy_before.length : 0;
+          return {
+            id: `bag_${ev.id}`,
+            kind: 'bag',
+            time: ev.timestamp || ev.at,
+            title: `${titlePrefix} · ${ev.bag_code || ev.bag_id || ''}`,
+            detail: [
+              ev.order_id ? `Order #${ev.order_id}` : '',
+              moveDesc,
+              occCount > 0 ? `Slot had ${occCount} bag${occCount === 1 ? '' : 's'}` : '',
+              ev.cloth_count ? `${ev.cloth_count} pcs` : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            location: null,
+          };
+        }),
       ].sort((a, b) => Number(tsToDate(b.time)?.getTime() || 0) - Number(tsToDate(a.time)?.getTime() || 0));
 
       const pendingItems = [];
@@ -706,6 +741,7 @@ export default function LiveActivityBoard({
               { id: 'workers', label: `Store Workers (${filteredWorkers.length})` },
               { id: 'riders', label: `Delivery Riders (${filteredRiders.length})` },
               { id: 'both', label: 'Both' },
+              { id: 'audit', label: `Slot & QR Audits (${auditEvents.length})` },
             ].map((opt) => (
               <button
                 key={opt.id}
@@ -978,6 +1014,105 @@ export default function LiveActivityBoard({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Floor Slot Overrides & Bag Audit Feed */}
+      {boardType === 'audit' && (
+        <div className="sv-panel" style={{ padding: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 900, color: '#0f172a' }}>
+                Rack Full Overrides, Bag Swaps &amp; QR Paste Audits ({selectedDate})
+              </div>
+              <div style={{ fontSize: 11, color: '#64748b' }}>
+                Tracks every emergency slot override (&ldquo;Rack Full&rdquo;), undo, swap, split, move, and new QR paste across Store App, Rider App, and dashboards.
+              </div>
+            </div>
+          </div>
+          {auditEvents.length === 0 ? (
+            <div style={{ padding: '18px 0', textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>
+              No slot overrides or bag audit events logged for {selectedDate}.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {auditEvents.map((ev) => {
+                const evKey = ev.event || ev.action || '';
+                const badgeLabel = LOG_LABELS[evKey] || evKey;
+                const isUndo = evKey === 'slot_override_undone' || evKey === 'qr_paste_undone';
+                const isRackFull = evKey === 'slot_override_rack_full';
+                const matchedBag = (bags || []).find((b) => b.id === ev.bag_id);
+                const occ = Array.isArray(ev.slot_occupancy_before) ? ev.slot_occupancy_before : [];
+                return (
+                  <div
+                    key={ev.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      borderRadius: 10,
+                      border: `1px solid ${isUndo ? '#c7d2fe' : isRackFull ? '#fde68a' : '#e2e8f0'}`,
+                      background: isUndo ? '#eef2ff' : isRackFull ? '#fffbeb' : '#f8fafc',
+                      padding: '8px 12px',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            borderRadius: 6,
+                            padding: '2px 7px',
+                            fontSize: 10,
+                            fontWeight: 900,
+                            textTransform: 'uppercase',
+                            background: isUndo ? '#e0e7ff' : isRackFull ? '#fef3c7' : '#dbeafe',
+                            color: isUndo ? '#3730a3' : isRackFull ? '#92400e' : '#1e40af',
+                          }}
+                        >
+                          {badgeLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => matchedBag && onInspectBag?.(matchedBag)}
+                          className="jb-btn"
+                          style={{ fontFamily: 'monospace', fontWeight: 900 }}
+                        >
+                          {ev.bag_code || (matchedBag ? bagDisplayCode(matchedBag) : ev.bag_id || 'Bag')}
+                        </button>
+                        {ev.previous_slot_id && ev.slot_id && (
+                          <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#0f172a' }}>
+                            {ev.previous_slot_id} &rarr; {ev.slot_id}
+                          </span>
+                        )}
+                        {!ev.previous_slot_id && ev.slot_id && (
+                          <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#1d4ed8' }}>
+                            Slot {ev.slot_id}
+                          </span>
+                        )}
+                        {occ.length > 0 && (
+                          <span style={{ borderRadius: 6, background: '#fff1f2', border: '1px solid #fecdd3', color: '#9f1239', fontSize: 10, fontWeight: 800, padding: '1px 6px' }}>
+                            Had {occ.length} bag{occ.length === 1 ? '' : 's'} already
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#475569' }}>
+                        By <strong>{ev.worker_name || ev.actor_id || ev.by || 'Staff'}</strong>
+                        {ev.actor_app ? ` (${ev.actor_app})` : ev.portal ? ` (${ev.portal})` : ''}
+                        {ev.order_id ? ` · Order #${ev.order_id}` : ''}
+                        {ev.replaced_bag_id ? ` · Replaced ${ev.replaced_bag_id}` : ''}
+                      </div>
+                    </div>
+                    <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: '#64748b' }}>
+                      {fmtTime(ev.timestamp || ev.at)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

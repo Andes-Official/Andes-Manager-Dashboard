@@ -58,16 +58,40 @@ export function bagIsInCirculation(bag) {
 }
 
 export const RACK_PURPOSES = {
-  washing_intake: { label: 'Wash Intake', color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
-  dry_clean_intake: { label: 'Dry Clean Intake', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
-  folding_queue: { label: 'Folding Queue', color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe' },
-  ironing_queue: { label: 'Ironing Queue', color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
-  dry_clean_finish: { label: 'Dry Clean Finish', color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
-  dispatch_ready: { label: 'Delivery Dispatch', color: '#1d4ed8', bg: '#dbeafe', border: '#93c5fd' },
-  shoes_intake: { label: 'Shoes & Bags Intake', color: '#ea580c', bg: '#fff7ed', border: '#fed7aa' },
-  shoes_ready: { label: 'Shoes & Bags Ready', color: '#c2410c', bg: '#ffedd5', border: '#fdba74' },
+  washing_intake: { label: 'Wash Intake (Racks A & B)', color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
+  dry_clean_intake: { label: 'Dry Clean Intake (Rack C)', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
+  folding_queue: { label: 'Folding Queue (Rack E)', color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe' },
+  ironing_queue: { label: 'Ironing Queue (Rack D)', color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
+  dry_clean_finish: { label: 'Dry Clean Finish / Iron-Only (Rack F)', color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
+  dispatch_ready: { label: 'Delivery Dispatch (Area-Wise · Racks G–J)', color: '#1d4ed8', bg: '#dbeafe', border: '#93c5fd' },
+  shoes_intake: { label: 'Shoes & Bags Intake (Upper)', color: '#ea580c', bg: '#fff7ed', border: '#fed7aa' },
+  shoes_ready: { label: 'Shoes & Bags Ready (Upper)', color: '#c2410c', bg: '#ffedd5', border: '#fdba74' },
   overflow: { label: 'Overflow / Hold', color: '#475569', bg: '#f8fafc', border: '#cbd5e1' },
 };
+
+export const DEFAULT_QUEUE_POLICY = Object.freeze({
+  workerNewOrdersOnly: true,
+  workerMaxOrderAgeHours: 72,
+  workerQueueCutoffAt: null,
+  allowWorkersToExpandLegacy: false,
+  transitionQuietMode: false,
+  suppressLegacyCustomerAlerts: true,
+  legacyAlertMaxAgeHours: 72,
+});
+
+export const DEFAULT_WORKER_PERMISSIONS = Object.freeze({
+  canOverrideRackSlot: true,
+  canViewLegacyBacklog: false,
+  canEditPieceCount: true,
+  canSelfCheckIn: true,
+});
+
+export const DEFAULT_RIDER_PERMISSIONS = Object.freeze({
+  canUseRackHub: true,
+  canOverrideRackSlot: true,
+  canInspectAnyBag: true,
+  canForceUnassignBag: false,
+});
 
 export function purposeMeta(id) {
   return RACK_PURPOSES[id] || RACK_PURPOSES.overflow;
@@ -91,7 +115,7 @@ export const BAG_STAGES = [
   { id: 'sun_drying', label: 'Sun Drying (2-Day SLA)', color: '#ea580c' },
   { id: 'ready_for_dispatch', label: 'Ready on Delivery Rack', color: '#1d4ed8' },
   { id: 'out_for_delivery', label: 'Out for Delivery', color: '#1e3a8a' },
-  { id: 'rescheduled_return', label: 'Rescheduled · Back on Rack F', color: '#b91c1c' },
+  { id: 'rescheduled_return', label: 'Rescheduled · Back on Delivery Rack', color: '#b91c1c' },
 ];
 
 export function laneMeta(id) {
