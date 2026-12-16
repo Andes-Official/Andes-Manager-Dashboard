@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, Unlink, Loader2, ShoppingBag } from 'lucide-react';
 import { subscribeJuteBags, addJuteBag, unassignJuteBag, deleteJuteBag, bagInUse } from '../../firebase';
+import { ConfirmDeleteSheet } from '../Ops/shared';
 
 const FILTERS = [
   { key: 'all', label: 'In the system' },
@@ -25,6 +26,7 @@ export default function JuteBagsSection() {
   const [search, setSearch] = useState('');
   const [newId, setNewId] = useState('');
   const [busy, setBusy] = useState(''); // bag id (or 'add') being worked on
+  const [pendingAction, setPendingAction] = useState(null); // { kind: 'unassign' | 'delete', bag }
 
   useEffect(() => subscribeJuteBags(
     (list) => setBags(list.sort(byId)),
@@ -55,13 +57,10 @@ export default function JuteBagsSection() {
     run('add', async () => { await addJuteBag(newId); setNewId(''); });
   };
   const handleUnassign = (b) => {
-    const who = b.current_customer_name ? ` (${b.current_customer_name})` : '';
-    if (!window.confirm(`Unassign bag ${b.id}${who}? It will also be removed from its order.`)) return;
-    run(b.id, () => unassignJuteBag(b.id));
+    setPendingAction({ kind: 'unassign', bag: b });
   };
   const handleDelete = (b) => {
-    if (!window.confirm(`Delete bag ${b.id} from the system? This cannot be undone.`)) return;
-    run(b.id, () => deleteJuteBag(b.id));
+    setPendingAction({ kind: 'delete', bag: b });
   };
 
   return (
@@ -126,6 +125,30 @@ export default function JuteBagsSection() {
             })}
           </div>
         </>
+      )}
+      {pendingAction && (
+        <ConfirmDeleteSheet
+          title={pendingAction.kind === 'delete' ? `Delete Jute Bag ${pendingAction.bag.id}` : `Unassign Bag ${pendingAction.bag.id}`}
+          consequences={
+            pendingAction.kind === 'delete'
+              ? [
+                  `Permanently removes jute bag ${pendingAction.bag.id} from Firestore.`,
+                  'Floor workers and riders will no longer be able to scan or assign this bag.',
+                ]
+              : [
+                  `Unassigns bag ${pendingAction.bag.id} from ${pendingAction.bag.current_customer_name || 'its order'}.`,
+                  'Removes the bag link from its current order and returns the bag to Unassigned.',
+                ]
+          }
+          requireKeyword={pendingAction.kind === 'delete' ? 'DELETE' : ''}
+          confirmLabel={pendingAction.kind === 'delete' ? 'Delete bag' : 'Unassign bag'}
+          onConfirm={() =>
+            pendingAction.kind === 'delete'
+              ? run(pendingAction.bag.id, () => deleteJuteBag(pendingAction.bag.id))
+              : run(pendingAction.bag.id, () => unassignJuteBag(pendingAction.bag.id))
+          }
+          onClose={() => setPendingAction(null)}
+        />
       )}
     </section>
   );

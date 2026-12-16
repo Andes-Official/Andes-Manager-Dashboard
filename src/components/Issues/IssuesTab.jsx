@@ -993,7 +993,12 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
       {deleteConfirmIssue && (
         <ConfirmDeleteSheet
           title="Delete Issue"
-          message={`Are you sure you want to permanently delete this issue for "${deleteConfirmIssue.linkedEntity || 'this entry'}"? This action cannot be undone.`}
+          consequences={[
+            `Permanently removes issue for "${deleteConfirmIssue.linkedEntity || 'this entry'}" from manager_issues.`,
+            'Managers and ops staff will no longer see this issue ticket.',
+            'Archived in Deletion Reports.',
+          ]}
+          requireKeyword="DELETE"
           onConfirm={async () => {
             try {
               await deleteManagerIssue(deleteConfirmIssue.id);

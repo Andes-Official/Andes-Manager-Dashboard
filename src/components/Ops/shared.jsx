@@ -227,33 +227,150 @@ export function RowActions({ status, locked, busy, onVerify, onEdit, onCancel, o
   );
 }
 
-/** Asks for confirmation before permanent deletion. */
-export function ConfirmDeleteSheet({ title, message, confirmLabel = 'Delete permanently', onConfirm, onClose }) {
+/** Multi-step confirmation modal for permanent deletions and high-impact actions. */
+export function ConfirmDeleteSheet({
+  title,
+  message,
+  consequences = [],
+  confirmLabel = 'Delete permanently',
+  requireKeyword = 'DELETE',
+  requireReason = false,
+  defaultReason = '',
+  onConfirm,
+  onClose,
+}) {
+  const [step, setStep] = useState(1);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [reason, setReason] = useState(defaultReason || '');
+  const [typedKeyword, setTypedKeyword] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  const keyword = String(requireKeyword || '').trim().toUpperCase();
+  const needsStep2 = Boolean(keyword || requireReason);
+  const keywordOk = !keyword || typedKeyword.trim().toUpperCase() === keyword;
+  const reasonOk = !requireReason || reason.trim().length > 0;
+  const bullets = consequences.length > 0
+    ? consequences
+    : message
+      ? [message]
+      : ['This record will be permanently deleted from Firebase.', 'This action cannot be undone.'];
+
   const handleConfirm = async () => {
+    if (!acknowledged) return;
+    if (!reasonOk) { setError('Please enter a brief reason.'); return; }
+    if (!keywordOk) { setError(`Type "${keyword}" to confirm.`); return; }
     setSaving(true);
+    setError('');
     try {
-      await onConfirm();
+      await onConfirm(reason.trim());
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || 'Action failed.');
       setSaving(false);
     }
   };
+
   return (
-    <Sheet title={title} onClose={onClose}>
-      <div style={{ padding: '8px 0 16px' }}>
-        <p style={{ color: '#64748b', fontSize: 14, marginBottom: 16 }}>{message}</p>
-        {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button type="button" className="btn-ghost" disabled={saving} onClick={onClose} style={{ flex: 1 }}>
-            Cancel
-          </button>
-          <button type="button" className="btn-danger" disabled={saving} onClick={handleConfirm} style={{ flex: 1, justifyContent: 'center' }}>
-            {saving ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />} {confirmLabel}
-          </button>
-        </div>
+    <Sheet title={`${title} (Step ${step} of ${needsStep2 ? 2 : 1})`} onClose={onClose}>
+      <div style={{ padding: '6px 0 12px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {step === 1 ? (
+          <>
+            <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 12, padding: 12, color: '#7f1d1d', fontSize: 13 }}>
+              <div style={{ fontWeight: 800, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 6 }}>
+                What will happen:
+              </div>
+              <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {bullets.map((line, i) => <li key={i}>{line}</li>)}
+              </ul>
+            </div>
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 12px', border: '1px solid #cbd5e1', borderRadius: 10, fontSize: 13, fontWeight: 600, color: '#0f172a', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={acknowledged}
+                onChange={(e) => setAcknowledged(e.target.checked)}
+                style={{ marginTop: 2, accentColor: '#2563eb' }}
+              />
+              <span>I understand these consequences and want to proceed.</span>
+            </label>
+            {error && <div className="form-error">{error}</div>}
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button type="button" className="btn-ghost" disabled={saving} onClick={onClose} style={{ flex: 1 }}>
+                Cancel
+              </button>
+              {needsStep2 ? (
+                <button
+                  type="button"
+                  className="btn-danger"
+                  disabled={!acknowledged}
+                  onClick={() => { setError(''); setStep(2); }}
+                  style={{ flex: 1, justifyContent: 'center' }}
+                >
+                  Continue (1/2)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-danger"
+                  disabled={!acknowledged || saving}
+                  onClick={handleConfirm}
+                  style={{ flex: 1, justifyContent: 'center' }}
+                >
+                  {saving ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />} {confirmLabel}
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            {requireReason && (
+              <div className="form-row" style={{ marginBottom: 0 }}>
+                <label className="form-label">Audit Reason *</label>
+                <input
+                  className="form-input"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Enter brief reason for audit log"
+                  disabled={saving}
+                />
+              </div>
+            )}
+            {keyword && (
+              <div className="form-row" style={{ marginBottom: 0 }}>
+                <label className="form-label">
+                  Type <strong style={{ color: '#b91c1c', fontFamily: 'monospace' }}>{keyword}</strong> to permanently confirm
+                </label>
+                <input
+                  className="form-input"
+                  autoFocus
+                  value={typedKeyword}
+                  onChange={(e) => setTypedKeyword(e.target.value)}
+                  placeholder={keyword}
+                  disabled={saving}
+                  style={{ fontFamily: 'monospace', fontWeight: 800, textTransform: 'uppercase' }}
+                />
+              </div>
+            )}
+            {error && <div className="form-error">{error}</div>}
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button type="button" className="btn-ghost" disabled={saving} onClick={() => { setError(''); setStep(1); }}>
+                Back
+              </button>
+              <button type="button" className="btn-ghost" disabled={saving} onClick={onClose}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                disabled={saving || !reasonOk || !keywordOk}
+                onClick={handleConfirm}
+                style={{ flex: 1, justifyContent: 'center' }}
+              >
+                {saving ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />} {confirmLabel} (2/2)
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </Sheet>
   );

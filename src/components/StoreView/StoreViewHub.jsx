@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { auth, db } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { ConfirmDeleteSheet } from '../Ops/shared';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
 import {
   BAG_STAGES,
@@ -75,7 +76,7 @@ const STORE_SECTIONS = [
   { id: 'ops', label: 'Complaints, Machines & Shifts', icon: WashingMachine },
 ];
 
-const SHELF_ORDER = ['U', '4', '3', '2', '1'];
+const SHELF_ORDER = ['U', '1', '2', '3', '4'];
 const todayIst = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
 function fmtTime(val) {
@@ -179,6 +180,7 @@ export default function StoreViewHub({
 
   // Revealed worker PINs
   const [revealedPins, setRevealedPins] = useState(() => new Set());
+  const [confirmStoreAction, setConfirmStoreAction] = useState(null); // { kind: 'delete_bag' | 'reopen_shift', target }
 
   const notify = (msg) => {
     setToast(msg);
@@ -497,9 +499,11 @@ export default function StoreViewHub({
     }
   };
 
-  const deleteBag = async (bag) => {
-    const reason = window.prompt(`Delete bag "${bag.id}"? Enter reason (logged in Deletion Reports):`, 'Damaged / junk bag');
-    if (reason === null) return;
+  const deleteBag = (bag) => {
+    setConfirmStoreAction({ kind: 'delete_bag', target: bag });
+  };
+
+  const executeDeleteBag = async (bag, reason) => {
     const batch = writeBatch(db);
     batch.delete(doc(db, 'jute_bags', bag.id));
     if (bag.slot_id) {
@@ -534,8 +538,11 @@ export default function StoreViewHub({
     notify(`Reset 4-digit PIN for ${w.name}`);
   };
 
-  const reopenWorkerShift = async (w) => {
-    if (!window.confirm(`Allow ${w.name} to re-check in today?`)) return;
+  const reopenWorkerShift = (w) => {
+    setConfirmStoreAction({ kind: 'reopen_shift', target: w });
+  };
+
+  const executeReopenWorkerShift = async (w) => {
     const actor = auth.currentUser?.email || 'manager';
     const sid = `${w.id}_${todayIst()}`;
     await setDoc(
@@ -566,6 +573,21 @@ export default function StoreViewHub({
       note: `Re-check-in enabled by ${actor}`,
     });
     notify(`Allowed re-check-in for ${w.name}`);
+  };
+
+  const dismissSignOutWarning = async (w) => {
+    const sid = `${w.id}_${todayIst()}`;
+    await setDoc(
+      doc(db, 'worker_shifts', sid),
+      {
+        signed_out_warning: false,
+        signed_out_warning_dismissed_by: auth.currentUser?.email || 'manager',
+        signed_out_warning_dismissed_at: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    notify(`Dismissed sign-out alert for ${w.name}`);
   };
 
   const activeRackObj = racks.find((r) => r.code === selectedRack) || racks[0] || null;
@@ -1527,10 +1549,13 @@ export default function StoreViewHub({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {workers.map((w) => {
                 const sh = shiftByWorker.get(w.id);
-                const checkedOut = Boolean(sh?.check_out_at);
+                const checkedOut = sh?.status === 'checked_out' || Boolean(sh?.check_out_at && sh?.status !== 'between_blocks' && sh?.status !== 'reopened');
+                const betweenBlocks = sh?.status === 'between_blocks';
                 const reopened = sh?.status === 'reopened' && !checkedOut;
                 const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at && !checkedOut && !reopened);
-                const working = Boolean(sh?.check_in_at && !checkedOut && !reopened);
+                const working = Boolean(sh?.check_in_at && !checkedOut && !reopened && !betweenBlocks);
+                const signOutWarn = Boolean(sh?.signed_out_warning);
+                const blocks = Array.isArray(w.shift_blocks) ? w.shift_blocks : [];
                 const shown = revealedPins.has(w.id);
                 const inLoc = sh?.check_in_location;
                 const outLoc = sh?.check_out_location || sh?.last_location;
@@ -1540,15 +1565,18 @@ export default function StoreViewHub({
                     : null;
                 const inMapUrl = mapsLink(inLoc);
                 const outMapUrl = mapsLink(outLoc);
-                const badgeBg = reopened ? '#dbeafe' : checkedOut ? '#fee2e2' : onBreak ? '#fef3c7' : working ? '#dcfce7' : '#f1f5f9';
-                const badgeColor = reopened ? '#1d4ed8' : checkedOut ? '#b91c1c' : onBreak ? '#92400e' : working ? '#166534' : '#64748b';
-                const badgeText = reopened ? 'Re-Check-In Allowed' : checkedOut ? 'Checked Out' : onBreak ? 'On 1-Hr Break' : working ? 'Working' : 'Off Floor';
+                const badgeBg = reopened ? '#dbeafe' : betweenBlocks ? '#e0e7ff' : checkedOut ? '#fee2e2' : onBreak ? '#fef3c7' : working ? '#dbeafe' : '#f1f5f9';
+                const badgeColor = reopened ? '#1d4ed8' : betweenBlocks ? '#3730a3' : checkedOut ? '#b91c1c' : onBreak ? '#92400e' : working ? '#1e40af' : '#64748b';
+                const badgeText = reopened ? 'Re-Check-In Allowed' : betweenBlocks ? 'Between Shifts' : checkedOut ? 'Checked Out' : onBreak ? 'On Break' : working ? 'Working' : 'Off Floor';
                 return (
                   <div key={w.id} style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 10 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <div>
                         <strong style={{ fontSize: 13 }}>{w.name}</strong>{' '}
                         <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b' }}>({w.store_role || w.role})</span>
+                        {String(w.status || 'active').toLowerCase() === 'inactive' && (
+                          <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: '#b91c1c', background: '#fee2e2', borderRadius: 4, padding: '1px 5px' }}>Inactive</span>
+                        )}
                         <div style={{ fontSize: 11, color: '#475569', marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                           <span>In: {fmtTime(sh?.check_in_at)}</span>
                           {inMapUrl && (
@@ -1564,11 +1592,30 @@ export default function StoreViewHub({
                           )}
                           <span>· Bags: {sh?.bags_processed || 0}</span>
                         </div>
+                        {blocks.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                            {blocks.map((blk, bi) => (
+                              <span key={blk.id || bi} style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '1px 6px' }}>
+                                {bi + 1}. {blk.label || blk.role} ({blk.start}–{blk.end})
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <span style={{ fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 99, background: badgeBg, color: badgeColor }}>
                         {badgeText}
                       </span>
                     </div>
+                    {signOutWarn && (
+                      <div style={{ marginTop: 6, padding: '6px 8px', borderRadius: 8, background: '#fff1f2', border: '1px solid #fecdd3', color: '#9f1239', fontSize: 11, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <span><strong>Alert:</strong> Signed out while still checked in ({fmtTime(sh?.signed_out_warning_at)}). Worker stays active.</span>
+                        {canEditStoreConfig && (
+                          <button type="button" onClick={() => dismissSignOutWarning(w)} style={{ border: '1px solid #fda4af', background: '#fff', color: '#9f1239', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}>
+                            Dismiss
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', fontSize: 11, gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         <KeyRound size={12} /> PIN: <strong style={{ fontFamily: 'monospace' }}>{w.pin_code ? (shown ? w.pin_code : '••••') : 'Not set'}</strong>
@@ -1669,11 +1716,13 @@ export default function StoreViewHub({
                       ? (loc.mapsUrl || `https://www.google.com/maps?q=${loc.lat},${loc.lng}`)
                       : null;
                     const actMeta = {
-                      check_in: { label: 'Checked In', bg: '#dcfce7', fg: '#166534' },
+                      check_in: { label: 'Checked In', bg: '#dbeafe', fg: '#1e40af' },
                       break_start: { label: 'Break Started', bg: '#fef3c7', fg: '#92400e' },
-                      break_end: { label: 'Returned from Break', bg: '#dbeafe', fg: '#1d4ed8' },
+                      break_end: { label: 'Returned from Break', bg: '#e0f2fe', fg: '#0369a1' },
                       check_out: { label: 'Checked Out', bg: '#fee2e2', fg: '#b91c1c' },
+                      block_check_out: { label: 'Shift Block Done', bg: '#e0e7ff', fg: '#3730a3' },
                       shift_reopened: { label: 'Shift Reopened', bg: '#ede9fe', fg: '#5b21b6' },
+                      signed_out_while_checked_in: { label: 'Signed Out While Checked In', bg: '#ffe4e6', fg: '#9f1239' },
                     }[item.action] || { label: item.action || 'Event', bg: '#f1f5f9', fg: '#334155' };
 
                     return (
@@ -1799,6 +1848,37 @@ export default function StoreViewHub({
           canEdit={canEditOrdersBags}
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
+        />
+      )}
+
+      {confirmStoreAction && (
+        <ConfirmDeleteSheet
+          title={
+            confirmStoreAction.kind === 'delete_bag'
+              ? `Delete Jute Bag ${confirmStoreAction.target.id}`
+              : `Allow ${confirmStoreAction.target.name} to Re-Check In?`
+          }
+          consequences={
+            confirmStoreAction.kind === 'delete_bag'
+              ? [
+                  `Permanently removes jute bag ${confirmStoreAction.target.id} from Firestore and clears its slot.`,
+                  'Logged in Deletion Reports with your audit reason.',
+                ]
+              : [
+                  `Unlocks today's checked-out state for ${confirmStoreAction.target.name} so they can re-check in with their PIN.`,
+                  'Previously completed work minutes and bags today remain preserved.',
+                ]
+          }
+          requireReason={confirmStoreAction.kind === 'delete_bag'}
+          defaultReason={confirmStoreAction.kind === 'delete_bag' ? 'Damaged / junk bag' : ''}
+          requireKeyword={confirmStoreAction.kind === 'delete_bag' ? 'DELETE' : ''}
+          confirmLabel={confirmStoreAction.kind === 'delete_bag' ? 'Delete bag' : 'Allow re-check-in'}
+          onConfirm={(reason) =>
+            confirmStoreAction.kind === 'delete_bag'
+              ? executeDeleteBag(confirmStoreAction.target, reason)
+              : executeReopenWorkerShift(confirmStoreAction.target)
+          }
+          onClose={() => setConfirmStoreAction(null)}
         />
       )}
     </div>

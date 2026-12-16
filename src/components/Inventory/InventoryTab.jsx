@@ -3,6 +3,7 @@ import {
   ChevronLeft, ChevronRight, Save, Loader2, AlertTriangle, Sparkles, Zap, Check, X, Plus, RotateCcw, Trash2,
 } from 'lucide-react';
 import { subscribeInventoryLogs, saveInventoryLog, deleteInventoryLog, clearAllInventoryLogs } from '../../firebase';
+import { ConfirmDeleteSheet } from '../Ops/shared';
 import JuteBagsSection from './JuteBagsSection';
 import { STOCK_SECTIONS, CLEANLINESS_AREAS } from '../../config/inventoryItems';
 
@@ -275,6 +276,7 @@ export default function InventoryTab() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(null);
+  const [confirmClearMode, setConfirmClearMode] = useState(null); // 'day' | 'all' | null
 
   useEffect(() => subscribeInventoryLogs(
     (list) => { setLogs(list); setLoading(false); },
@@ -374,8 +376,11 @@ export default function InventoryTab() {
     }
   };
 
-  const handleClearDay = async () => {
-    if (!window.confirm(`Are you sure you want to completely clear and reset all entries for ${fmtDay(date)}?`)) return;
+  const handleClearDay = () => {
+    setConfirmClearMode('day');
+  };
+
+  const executeClearDay = async () => {
     setSaving(true);
     setError('');
     try {
@@ -388,13 +393,17 @@ export default function InventoryTab() {
     } catch (err) {
       console.error(err);
       setError('Failed to clear day: ' + err.message);
+      throw err;
     } finally {
       setSaving(false);
     }
   };
 
-  const handleClearAll = async () => {
-    if (!window.confirm('CAUTION: This will delete ALL saved daily inventory logs across all dates in Firestore. Jute bags and B2B/B2C orders will NOT be affected. Are you sure?')) return;
+  const handleClearAll = () => {
+    setConfirmClearMode('all');
+  };
+
+  const executeClearAll = async () => {
     setSaving(true);
     setError('');
     try {
@@ -405,6 +414,7 @@ export default function InventoryTab() {
     } catch (err) {
       console.error(err);
       setError('Failed to clear all logs: ' + err.message);
+      throw err;
     } finally {
       setSaving(false);
     }
@@ -581,6 +591,28 @@ export default function InventoryTab() {
             {saving ? <><Loader2 size={16} className="spin" /> Saving…</> : <><Save size={16} /> Save {fmtDay(date)}</>}
           </button>
         </div>
+      )}
+
+      {confirmClearMode && (
+        <ConfirmDeleteSheet
+          title={confirmClearMode === 'all' ? 'Clear ALL Saved Inventory Logs?' : `Clear Inventory for ${fmtDay(date)}?`}
+          consequences={
+            confirmClearMode === 'all'
+              ? [
+                  'Permanently deletes EVERY daily inventory log across all dates in Firestore.',
+                  'Chemical, stain remover, packaging, electricity, and cleanliness history will be erased.',
+                  'Jute bags and B2B/B2C orders are NOT affected.',
+                ]
+              : [
+                  `Permanently clears all inventory entries saved for ${fmtDay(date)}.`,
+                  'This cannot be undone.',
+                ]
+          }
+          requireKeyword={confirmClearMode === 'all' ? 'CLEAR ALL' : 'CLEAR DAY'}
+          confirmLabel={confirmClearMode === 'all' ? 'Delete all logs' : 'Clear day'}
+          onConfirm={() => (confirmClearMode === 'all' ? executeClearAll() : executeClearDay())}
+          onClose={() => setConfirmClearMode(null)}
+        />
       )}
     </div>
   );

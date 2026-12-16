@@ -971,8 +971,13 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
       {deleting && (
         <ConfirmDeleteSheet
           title={`Delete ${displayB2bClientName(deleting.client)} Batch #${deleting.batchNo}`}
-          message={`Are you sure you want to permanently delete this ${displayB2bClientName(deleting.client)} batch from ${fmtDay(deleting.date)}? This action cannot be undone.`}
+          consequences={[
+            `Permanently removes this ${displayB2bClientName(deleting.client)} batch (${fmtDay(deleting.date)}) from managerB2bEntries.`,
+            'Daily B2B weight/revenue totals will exclude this batch immediately.',
+            'An audit record is logged in Deletion Reports.',
+          ]}
           confirmLabel="Delete permanently"
+          requireKeyword="DELETE"
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
             await deleteB2bEntry(deleting.id);

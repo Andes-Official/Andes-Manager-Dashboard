@@ -77,7 +77,7 @@ export const WORKFLOW_LANES = [
 export const BAG_STAGES = [
   { id: 'picked_up', label: 'Picked Up (Rider)', color: '#64748b' },
   { id: 'at_store_intake', label: 'At Store Intake', color: '#2563eb' },
-  { id: 'pre_treating', label: 'Dry Clean Pre-Treat', color: '#d97706' },
+  { id: 'pre_treating', label: 'Dry Clean Pre-Treatment', color: '#d97706' },
   { id: 'in_wash_dry', label: 'Washing & Drying', color: '#0284c7' },
   { id: 'ready_for_finishing', label: 'Drying Complete (Finishing)', color: '#0d9488' },
   { id: 'in_finishing', label: 'Ironing / Folding', color: '#7c3aed' },
