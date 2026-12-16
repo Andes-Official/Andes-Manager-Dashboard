@@ -22,6 +22,8 @@ import {
 } from 'firebase/firestore';
 import {
   getAuth,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   onAuthStateChanged,
   signOut as fbSignOut,
@@ -52,7 +54,7 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
-const functions = getFunctions(app, 'us-central1');
+export const functions = getFunctions(app, 'us-central1');
 
 /** Upload a B2B order photo (challan/clothes) to Firebase Storage */
 export async function uploadB2bPhoto(file, folder = 'manager_b2b_photos') {
@@ -101,16 +103,146 @@ function logMgrStaffActivity(action, details = '', roleOverride = '') {
   }
 }
 
+export const MGR_AUTH_ACK_PREFIX = 'andes_mgr_auth_ack_v1_';
+export const MGR_FORCED_LOGOUT_KEY = 'andes_mgr_forced_logout_v1';
+
+export function readMgrForcedLogoutNotice() {
+  try { return sessionStorage.getItem(MGR_FORCED_LOGOUT_KEY) || ''; } catch { return ''; }
+}
+
+export function setMgrForcedLogoutNotice(msg) {
+  try {
+    if (msg) sessionStorage.setItem(MGR_FORCED_LOGOUT_KEY, msg);
+    else sessionStorage.removeItem(MGR_FORCED_LOGOUT_KEY);
+  } catch { /* ignore */ }
+}
+
+export function readMgrAuthAck(uid) {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`${MGR_AUTH_ACK_PREFIX}${uid}`);
+    return raw === null ? null : Number(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function writeMgrAuthAck(uid, revokedAt = 0) {
+  if (!uid) return;
+  try { localStorage.setItem(`${MGR_AUTH_ACK_PREFIX}${uid}`, String(Number(revokedAt || 0))); } catch { /* ignore */ }
+}
+
+export function clearMgrAuthAck(uid) {
+  if (!uid) return;
+  try { localStorage.removeItem(`${MGR_AUTH_ACK_PREFIX}${uid}`); } catch { /* ignore */ }
+}
+
+export function mgrRevokeReasonMessage(reason) {
+  if (reason === 'account_disabled') {
+    return 'Your account has been disabled by an administrator. All active sessions were signed out.';
+  }
+  return 'Your password was changed or reset. For security, all active sessions were signed out. Please sign in with your new password.';
+}
+
 export async function signIn(email, password) {
   await setPersistence(auth, browserLocalPersistence).catch(() => {});
   const cred = await signInWithEmailAndPassword(auth, email, password);
+  setMgrForcedLogoutNotice('');
+  try {
+    const snap = await getDoc(doc(db, 'b2b_managers', cred.user.uid));
+    const revokedAt = snap.exists() ? Number(snap.data()?.session_revoked_at || 0) : 0;
+    writeMgrAuthAck(cred.user.uid, revokedAt);
+  } catch {
+    // subscribeStaffSession will verify fresh ID token if ack was not written.
+  }
   logMgrStaffActivity('login', 'Signed in to Manager Dashboard');
   return cred;
 }
 
-export async function signOut() {
-  logMgrStaffActivity('logout', 'Signed out of Manager Dashboard');
+export async function signOut(opts = {}) {
+  const uid = opts?.uid || auth.currentUser?.uid || null;
+  if (!opts?.forced) {
+    setMgrForcedLogoutNotice('');
+  }
+  clearMgrAuthAck(uid);
+  logMgrStaffActivity('logout', opts?.forced ? 'Signed out after session revocation' : 'Signed out of Manager Dashboard');
   return fbSignOut(auth);
+}
+
+export async function changeOwnPasswordSelf({ currentPassword, newPassword }) {
+  const user = auth.currentUser;
+  const email = user?.email || '';
+  if (!user || !email) {
+    throw new Error('Your session is not signed in with an email and password account.');
+  }
+  const cred = EmailAuthProvider.credential(email, currentPassword);
+  await reauthenticateWithCredential(user, cred);
+  await user.getIdToken(true);
+  await httpsCallable(functions, 'changeOwnPassword', { timeout: 60000 })({
+    newPassword,
+    portal: 'manager',
+  });
+  logMgrStaffActivity('password_changed_self', 'Changed own password and signed out all active sessions');
+  clearMgrAuthAck(user.uid);
+  return true;
+}
+
+export function subscribeStaffSession(user, { onRevoked, onAccessChange } = {}) {
+  if (!user?.uid) return () => {};
+  const uid = user.uid;
+  let active = true;
+  const staffRef = doc(db, 'b2b_managers', uid);
+
+  const checkDoc = async (d) => {
+    if (!active || auth.currentUser?.uid !== uid) return;
+    if (d.disabled === true) {
+      onRevoked?.(mgrRevokeReasonMessage('account_disabled'));
+      return;
+    }
+    const revokedAt = Number(d.session_revoked_at || 0);
+    const ack = readMgrAuthAck(uid);
+    if (revokedAt > 0) {
+      if (ack === null) {
+        try {
+          await user.getIdTokenResult(true);
+          writeMgrAuthAck(uid, revokedAt);
+        } catch {
+          onRevoked?.(mgrRevokeReasonMessage(d.session_revoke_reason));
+          return;
+        }
+      } else if (revokedAt > ack) {
+        onRevoked?.(mgrRevokeReasonMessage(d.session_revoke_reason));
+        return;
+      }
+    } else if (ack === null) {
+      writeMgrAuthAck(uid, 0);
+    }
+
+    if (onAccessChange) {
+      const nextAccess = await resolveManagerAccess(user);
+      if (active) onAccessChange(nextAccess);
+    }
+  };
+
+  return onSnapshot(
+    staffRef,
+    (snap) => {
+      if (!active || auth.currentUser?.uid !== uid) return;
+      if (!snap.exists()) {
+        if (isAllowedUser(user) || isManagerUser(user)) return;
+        resolveManagerAccess(user).then((res) => {
+          if (active && !res.allowed) {
+            onRevoked?.('Your Manager Dashboard access was removed. All active sessions were signed out.');
+          }
+        }).catch(() => {});
+        return;
+      }
+      checkDoc(snap.data() || {}).catch(() => {});
+    },
+    () => {
+      // Ignore transient listener errors; visibility token check still validates the session.
+    },
+  );
 }
 
 export function subscribeAuth(callback) {

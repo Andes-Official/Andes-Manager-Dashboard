@@ -1,18 +1,21 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download, Store,
+  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, Download, Store,
   Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
+import ChangePasswordModal from './components/ChangePasswordModal';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData, { clearRangeCache } from './hooks/useDayData';
 import {
-  fetchSubscribers, subscribeHostels, subscribeB2bProperties, subscribeAuth, signIn, signOut, isAllowedUser, isManagerUser, resolveManagerAccess,
+  fetchSubscribers, subscribeHostels, subscribeB2bProperties, subscribeAuth, subscribeStaffSession, signIn, signOut,
+  isAllowedUser, isManagerUser, resolveManagerAccess, auth,
+  readMgrForcedLogoutNotice, setMgrForcedLogoutNotice, mgrRevokeReasonMessage,
 } from './firebase';
 
 // Lazy-load heavy tabs & Store View so initial load stays tiny and switching stays fast.
@@ -319,6 +322,41 @@ export default function App() {
   const [deletionModalOpen, setDeletionModalOpen] = useState(false);
   const [activeDeletionReport, setActiveDeletionReport] = useState(null);
   const [deletionToast, setDeletionToast] = useState(null);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
+  const forcingLogoutRef = useRef(false);
+  const lastTokenCheckRef = useRef(0);
+
+  const clearLocalDashboardCaches = () => {
+    clearRangeCache();
+    import('./components/Ops/SubscribersTab').then((m) => m.clearSubscribersCache?.()).catch(() => {});
+    import('./components/Ops/CustomerDrawer').then((m) => m.clearCustomerDrawerCaches?.()).catch(() => {});
+    try {
+      window.sessionStorage.removeItem('andes_mgr_subs_light_v1');
+      window.localStorage.removeItem('andes_mgr_subscribers_cache_v1');
+    } catch {
+      // ignore storage clear failures
+    }
+    setSubsLight(null);
+  };
+
+  const handleForcedLogout = (message) => {
+    if (forcingLogoutRef.current) return;
+    forcingLogoutRef.current = true;
+    const msg = String(message || mgrRevokeReasonMessage('password_changed'));
+    try {
+      setPasswordModalOpen(false);
+      setMgrForcedLogoutNotice(msg);
+      setForcedNotice(msg);
+      pendingAuthErrorRef.current = '';
+      setAuthError('');
+      clearLocalDashboardCaches();
+      setLoginPassword('');
+      signOut({ forced: true });
+    } finally {
+      window.setTimeout(() => { forcingLogoutRef.current = false; }, 1000);
+    }
+  };
 
   useEffect(() => {
     const onReport = (e) => {
@@ -353,39 +391,102 @@ export default function App() {
   const canUseApp = Boolean(user && (isAllowedUser(user) || isManagerUser(user) || accessState.allowed));
   const data = useRangeData(range, canUseApp && workspaceMode === 'manager');
 
-  /* auth listener */
-  useEffect(() => subscribeAuth((u) => {
-    setUser(u);
-    if (!u) {
-      setAccessState({
-        checked: true,
-        allowed: false,
-        isAdmin: false,
-        isDeveloper: false,
-        role: '',
-        permissions: { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false },
+  /* auth listener + real-time session revocation watcher */
+  useEffect(() => {
+    let unsubStaff = null;
+    let authGen = 0;
+    const unsubAuth = subscribeAuth((u) => {
+      authGen += 1;
+      const myGen = authGen;
+      if (unsubStaff) {
+        try { unsubStaff(); } catch { /* ignore */ }
+        unsubStaff = null;
+      }
+      setUser(u);
+      if (!u) {
+        setAccessState({
+          checked: true,
+          allowed: false,
+          isAdmin: false,
+          isDeveloper: false,
+          role: '',
+          permissions: { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false },
+        });
+        if (pendingAuthErrorRef.current) {
+          setAuthError(pendingAuthErrorRef.current);
+          pendingAuthErrorRef.current = '';
+        }
+        return;
+      }
+      resolveManagerAccess(u).then((res) => {
+        if (myGen !== authGen) return;
+        setAccessState({ checked: true, ...res });
+        if (!res.allowed) {
+          const msg = res.role === 'disabled'
+            ? 'Your staff account has been disabled. Contact an administrator.'
+            : 'This account does not have Manager Dashboard access. Sign in with a manager or admin account.';
+          pendingAuthErrorRef.current = msg;
+          setAuthError(msg);
+          signOut({ forced: true });
+        } else {
+          pendingAuthErrorRef.current = '';
+          setAuthError('');
+          unsubStaff = subscribeStaffSession(u, {
+            onRevoked: (reasonMsg) => handleForcedLogout(reasonMsg),
+            onAccessChange: (nextAccess) => {
+              if (myGen !== authGen) return;
+              setAccessState({ checked: true, ...nextAccess });
+              if (!nextAccess.allowed) {
+                handleForcedLogout(
+                  nextAccess.role === 'disabled'
+                    ? mgrRevokeReasonMessage('account_disabled')
+                    : 'This account no longer has Manager Dashboard access. All active sessions were signed out.',
+                );
+              }
+            },
+          });
+        }
       });
-      if (pendingAuthErrorRef.current) {
-        setAuthError(pendingAuthErrorRef.current);
-        pendingAuthErrorRef.current = '';
-      }
-      return;
-    }
-    resolveManagerAccess(u).then((res) => {
-      setAccessState({ checked: true, ...res });
-      if (!res.allowed) {
-        const msg = res.role === 'disabled'
-          ? 'Your staff account has been disabled. Contact an administrator.'
-          : 'This account does not have Manager Dashboard access. Sign in with a manager or admin account.';
-        pendingAuthErrorRef.current = msg;
-        setAuthError(msg);
-        signOut();
-      } else {
-        pendingAuthErrorRef.current = '';
-        setAuthError('');
-      }
     });
-  }), []);
+
+    return () => {
+      authGen += 1;
+      if (unsubStaff) {
+        try { unsubStaff(); } catch { /* ignore */ }
+      }
+      unsubAuth?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onVisible = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const curUser = auth.currentUser;
+      if (!curUser) return;
+      const now = Date.now();
+      if (now - lastTokenCheckRef.current < 60000) return;
+      lastTokenCheckRef.current = now;
+      try {
+        await curUser.getIdToken(true);
+      } catch (err) {
+        const code = err?.code || '';
+        if (
+          code === 'auth/user-token-expired'
+          || code === 'auth/invalid-user-token'
+          || code === 'auth/token-expired'
+          || code === 'auth/user-disabled'
+        ) {
+          handleForcedLogout(
+            code === 'auth/user-disabled'
+              ? mgrRevokeReasonMessage('account_disabled')
+              : mgrRevokeReasonMessage('password_changed'),
+          );
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
 
   /* B2B client names (only load when on B2B, Overview, Issues, or Add modal) */
   const needB2bProps = canUseApp && workspaceMode === 'manager' && (tab === 'b2b' || tab === 'overview' || tab === 'issues' || adding);
@@ -488,6 +589,8 @@ export default function App() {
   const handleSignIn = async (e) => {
     e.preventDefault();
     setAuthError('');
+    setMgrForcedLogoutNotice('');
+    setForcedNotice('');
     if (!loginEmail.trim() || !loginPassword) {
       setAuthError('Enter email and password.');
       return;
@@ -508,17 +611,10 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    setMgrForcedLogoutNotice('');
+    setForcedNotice('');
     signOut();
-    clearRangeCache();
-    import('./components/Ops/SubscribersTab').then((m) => m.clearSubscribersCache?.()).catch(() => {});
-    import('./components/Ops/CustomerDrawer').then((m) => m.clearCustomerDrawerCaches?.()).catch(() => {});
-    try {
-      window.sessionStorage.removeItem('andes_mgr_subs_light_v1');
-      window.localStorage.removeItem('andes_mgr_subscribers_cache_v1');
-    } catch {
-      // ignore storage clear failures
-    }
-    setSubsLight(null);
+    clearLocalDashboardCaches();
     setLoginEmail('');
     setLoginPassword('');
   };
@@ -537,6 +633,30 @@ export default function App() {
         <div style={{ width: '100%', maxWidth: 380, background: '#fff', borderRadius: 16, padding: 24, boxShadow: '0 10px 30px rgba(15,23,42,0.08)' }}>
           <div className="sidebar-title" style={{ color: '#0f172a', marginBottom: 4 }}>Andes Manager Portal</div>
           <p style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>Sign in with the manager or admin account.</p>
+          {forcedNotice && (
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 10,
+                background: '#fffbeb',
+                border: '1px solid #f59e0b',
+                borderRadius: 12,
+                padding: '10px 12px',
+                marginBottom: 14,
+                color: '#78350f',
+                fontSize: 12,
+                lineHeight: 1.45,
+              }}
+            >
+              <AlertTriangle size={16} style={{ color: '#d97706', flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <div style={{ fontWeight: 700, color: '#92400e', marginBottom: 2 }}>Session signed out</div>
+                <div>{forcedNotice}</div>
+              </div>
+            </div>
+          )}
           <form onSubmit={handleSignIn} style={{ width: '100%' }}>
             <div className="form-row">
               <label className="form-label">Email</label>
@@ -682,6 +802,14 @@ export default function App() {
           >
             <ShieldAlert size={18} />
             <span>Deletion Reports</span>
+          </button>
+          <button
+            className="menu-item"
+            onClick={() => setPasswordModalOpen(true)}
+            title="Change your account password"
+          >
+            <KeyRound size={18} />
+            <span>Change Password</span>
           </button>
           <button className="menu-item" onClick={handleSignOut} title="Sign out">
             <LogOut size={18} />
@@ -893,6 +1021,18 @@ export default function App() {
           initialReport={activeDeletionReport}
           canExportData={permissions.canExportData}
           onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
+        />
+      )}
+
+      {/* Self-service Change Password Modal */}
+      {passwordModalOpen && (
+        <ChangePasswordModal
+          userEmail={user?.email || ''}
+          onClose={() => setPasswordModalOpen(false)}
+          onPasswordChanged={(msg) => {
+            setPasswordModalOpen(false);
+            handleForcedLogout(msg);
+          }}
         />
       )}
 
