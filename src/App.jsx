@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download, Store,
 } from 'lucide-react';
@@ -290,8 +290,21 @@ export default function App() {
     return () => window.removeEventListener('andes:deletion-report', onReport);
   }, []);
 
-  const [accessState, setAccessState] = useState({ checked: false, allowed: false, isAdmin: false, role: '' });
-  const isAdmin = Boolean(user && (isAllowedUser(user) || accessState.isAdmin));
+  const [accessState, setAccessState] = useState({
+    checked: false,
+    allowed: false,
+    isAdmin: false,
+    isDeveloper: false,
+    role: '',
+    permissions: { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false },
+  });
+  const isAdmin = Boolean(user && (isAllowedUser(user) || accessState.isAdmin || accessState.isDeveloper));
+  const permissions = useMemo(() => {
+    if (user && isAllowedUser(user)) {
+      return { canDelete: true, canExportData: true, canEditDarkStore: true, canEditDarkStoreOrders: true, canManageWallets: true };
+    }
+    return accessState.permissions || { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false };
+  }, [user, accessState.permissions]);
   const canUseApp = Boolean(user && (isAllowedUser(user) || isManagerUser(user) || accessState.allowed));
   const data = useRangeData(range, canUseApp && workspaceMode === 'manager');
 
@@ -299,14 +312,25 @@ export default function App() {
   useEffect(() => subscribeAuth((u) => {
     setUser(u);
     if (!u) {
-      setAccessState({ checked: true, allowed: false, isAdmin: false, role: '' });
+      setAccessState({
+        checked: true,
+        allowed: false,
+        isAdmin: false,
+        isDeveloper: false,
+        role: '',
+        permissions: { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false },
+      });
       setAuthError('');
       return;
     }
     resolveManagerAccess(u).then((res) => {
       setAccessState({ checked: true, ...res });
       if (!res.allowed) {
-        setAuthError('This account does not have access. Sign in with an Andes manager or admin account.');
+        setAuthError(
+          res.role === 'disabled'
+            ? 'Your staff account has been disabled. Contact an administrator.'
+            : 'This account does not have Manager Dashboard access. Sign in with a manager or admin account.',
+        );
         signOut();
       } else {
         setAuthError('');
@@ -617,7 +641,7 @@ export default function App() {
           <ErrorBoundary key={`${workspaceMode}-${tab}`}>
             <Suspense fallback={<div className="loading-state"><Loader2 size={20} className="spin" /><span>Loading view…</span></div>}>
             {workspaceMode === 'store' ? (
-              <StoreViewHub isAdmin={isAdmin} />
+              <StoreViewHub isAdmin={isAdmin} permissions={permissions} />
             ) : (
             <>
             {tab === 'b2c' && b2cStage !== 'subscribers' && (
@@ -635,7 +659,7 @@ export default function App() {
             ) : tab === 'overview' ? (
               <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
             ) : tab === 'b2b' ? (
-              <B2BTab range={range} entries={data.b2bEntries} clients={hostels} properties={properties} adding={adding} onAddClose={() => setAdding(false)} />
+              <B2BTab range={range} entries={data.b2bEntries} clients={hostels} properties={properties} adding={adding} onAddClose={() => setAdding(false)} canDelete={permissions.canDelete} />
             ) : tab === 'b2c' && b2cStage === 'subscribers' ? (
               <SubscribersTab />
             ) : tab === 'b2c' ? (
@@ -653,7 +677,7 @@ export default function App() {
                 onAddWalkInClose={() => setAddingWalkIn(false)}
               />
             ) : tab === 'issues' ? (
-              <IssuesTab clients={hostels} />
+              <IssuesTab clients={hostels} canDelete={permissions.canDelete} />
             ) : tab === 'inventory' ? (
               <InventoryTab />
             ) : (
@@ -702,13 +726,15 @@ export default function App() {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              onClick={() => downloadDeletionReportCsv(deletionToast)}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
-            >
-              <Download size={12} /> CSV
-            </button>
+            {permissions.canExportData && (
+              <button
+                type="button"
+                onClick={() => downloadDeletionReportCsv(deletionToast)}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+              >
+                <Download size={12} /> CSV
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -736,6 +762,7 @@ export default function App() {
       {deletionModalOpen && (
         <DeletionReportsModal
           initialReport={activeDeletionReport}
+          canExportData={permissions.canExportData}
           onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
         />
       )}

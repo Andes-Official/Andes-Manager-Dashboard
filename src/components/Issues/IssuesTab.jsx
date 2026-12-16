@@ -32,7 +32,7 @@ const B2C_ISSUE_TYPES = [
   'Other',
 ];
 
-export default function IssuesTab({ clients = [] }) {
+export default function IssuesTab({ clients = [], canDelete = true }) {
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'resolved'
@@ -516,24 +516,26 @@ export default function IssuesTab({ clients = [] }) {
                     >
                       <Edit2 size={13} /> Edit
                     </button>
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 600,
-                        color: '#dc2626',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        padding: '4px 8px',
-                        borderRadius: 6,
-                        cursor: 'pointer',
-                      }}
-                      onClick={() => setDeleteConfirmIssue(item)}
-                    >
-                      <Trash2 size={13} /> Delete
-                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 600,
+                          color: '#dc2626',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => setDeleteConfirmIssue(item)}
+                      >
+                        <Trash2 size={13} /> Delete
+                      </button>
+                    )}
                   </div>
 
                   <button

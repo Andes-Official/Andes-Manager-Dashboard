@@ -129,54 +129,167 @@ export function isManagerUser(user) {
   return user && MANAGER_EMAILS.includes(user.email);
 }
 
+function buildDefaultPermissions(role, adminPermissions = false) {
+  const isFull = role === 'admin' || role === 'dashboardAdmin' || role === 'developer' || adminPermissions === true;
+  if (isFull) {
+    return {
+      canDelete: true,
+      canExportData: true,
+      canEditDarkStore: true,
+      canEditDarkStoreOrders: true,
+      canManageWallets: true,
+    };
+  }
+  if (role === 'manager') {
+    return {
+      canDelete: false,
+      canExportData: true,
+      canEditDarkStore: true,
+      canEditDarkStoreOrders: true,
+      canManageWallets: false,
+    };
+  }
+  if (role === 'ops') {
+    return {
+      canDelete: false,
+      canExportData: false,
+      canEditDarkStore: true,
+      canEditDarkStoreOrders: true,
+      canManageWallets: false,
+    };
+  }
+  if (role === 'finance') {
+    return {
+      canDelete: false,
+      canExportData: true,
+      canEditDarkStore: false,
+      canEditDarkStoreOrders: false,
+      canManageWallets: false,
+    };
+  }
+  return {
+    canDelete: false,
+    canExportData: false,
+    canEditDarkStore: false,
+    canEditDarkStoreOrders: false,
+    canManageWallets: false,
+  };
+}
+
+function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
+  const defaults = buildDefaultPermissions(role, adminPermissions);
+  if (role === 'admin' || role === 'dashboardAdmin' || role === 'developer' || adminPermissions) {
+    return defaults;
+  }
+  const src = rawPerms && typeof rawPerms === 'object' ? rawPerms : {};
+  return {
+    canDelete: typeof src.canDelete === 'boolean' ? src.canDelete : (typeof claims.canDelete === 'boolean' ? claims.canDelete : defaults.canDelete),
+    canExportData: typeof src.canExportData === 'boolean' ? src.canExportData : (typeof claims.canExportData === 'boolean' ? claims.canExportData : defaults.canExportData),
+    canEditDarkStore: typeof src.canEditDarkStore === 'boolean' ? src.canEditDarkStore : (typeof claims.canEditDarkStore === 'boolean' ? claims.canEditDarkStore : defaults.canEditDarkStore),
+    canEditDarkStoreOrders: typeof src.canEditDarkStoreOrders === 'boolean'
+      ? src.canEditDarkStoreOrders
+      : (typeof claims.canEditDarkStoreOrders === 'boolean' ? claims.canEditDarkStoreOrders : defaults.canEditDarkStoreOrders),
+    canManageWallets: typeof src.canManageWallets === 'boolean' ? src.canManageWallets : (typeof claims.canManageWallets === 'boolean' ? claims.canManageWallets : defaults.canManageWallets),
+  };
+}
+
 /**
  * Resolves access for both legacy hardcoded emails AND individual staff accounts
- * created via B2B Portal -> Staff Accounts (custom claims + b2b_managers/{uid}).
+ * created via B2B Portal -> Staff Accounts (b2b_managers/{uid} + custom claims).
  */
 export async function resolveManagerAccess(user) {
-  if (!user) return { allowed: false, isAdmin: false, role: '' };
+  const denied = (role = '') => ({
+    allowed: false,
+    isAdmin: false,
+    isDeveloper: false,
+    role,
+    portals: [],
+    allowedTabs: [],
+    permissions: buildDefaultPermissions('client', false),
+  });
+  if (!user) return denied('');
+
   if (ALLOWED_EMAILS.includes(user.email)) {
-    return { allowed: true, isAdmin: true, role: 'admin' };
+    return {
+      allowed: true,
+      isAdmin: true,
+      isDeveloper: false,
+      role: 'admin',
+      portals: ['b2b', 'manager'],
+      allowedTabs: null,
+      permissions: buildDefaultPermissions('admin', true),
+    };
   }
   if (MANAGER_EMAILS.includes(user.email)) {
-    return { allowed: true, isAdmin: false, role: 'manager' };
+    return {
+      allowed: true,
+      isAdmin: false,
+      isDeveloper: false,
+      role: 'manager',
+      portals: ['manager'],
+      allowedTabs: null,
+      permissions: buildDefaultPermissions('manager', false),
+    };
   }
+
+  let claims = {};
   try {
     const tokenRes = await user.getIdTokenResult();
-    const claims = tokenRes?.claims || {};
-    const claimRole = String(claims.role || '');
-    const staffRole = String(claims.staffRole || claimRole);
-    const claimPortals = Array.isArray(claims.portals) ? claims.portals : [];
-    if (
-      ['dashboardAdmin', 'admin', 'developer'].includes(claimRole)
-      || ['admin', 'developer'].includes(staffRole)
-      || claimPortals.includes('manager')
-      || ['riderManager', 'manager', 'ops'].includes(claimRole)
-    ) {
-      return {
-        allowed: true,
-        isAdmin: ['dashboardAdmin', 'admin'].includes(claimRole) || (staffRole === 'developer' && Boolean(claims.adminPermissions)),
-        role: staffRole,
-      };
-    }
+    claims = tokenRes?.claims || {};
   } catch {
-    // fall through to Firestore check
+    claims = {};
   }
+
+  // Always read b2b_managers/{uid} so disabled state, portals, and fine-grained permissions apply live.
   try {
     const snap = await getDoc(doc(db, 'b2b_managers', user.uid));
     if (snap.exists()) {
       const d = snap.data() || {};
-      if (d.disabled) return { allowed: false, isAdmin: false, role: 'disabled' };
-      const role = String(d.role || '').trim();
-      const portals = Array.isArray(d.portals) ? d.portals : [];
-      if (['admin', 'developer', 'manager', 'ops'].includes(role) || portals.includes('manager')) {
-        return { allowed: true, isAdmin: role === 'admin' || (role === 'developer' && Boolean(d.adminPermissions)), role };
+      if (d.disabled === true) return denied('disabled');
+      const role = String(d.role || claims.staffRole || claims.role || '').trim();
+      const isDeveloper = role === 'developer';
+      const adminPermissions = role === 'admin' || role === 'dashboardAdmin' || Boolean(d.adminPermissions);
+      const isFull = role === 'admin' || role === 'dashboardAdmin' || isDeveloper || adminPermissions;
+      const portals = Array.isArray(d.portals)
+        ? d.portals
+        : (isFull || role === 'ops' ? ['b2b', 'manager'] : role === 'manager' ? ['manager'] : []);
+
+      const hasManagerPortal = isFull || portals.includes('manager') || (!Array.isArray(d.portals) && (role === 'manager' || role === 'ops'));
+      if (!hasManagerPortal) {
+        return denied(role);
       }
+
+      return {
+        allowed: true,
+        isAdmin: adminPermissions,
+        isDeveloper,
+        role: role || 'manager',
+        portals,
+        allowedTabs: Array.isArray(d.allowedTabs) ? d.allowedTabs : null,
+        permissions: mergePermissions(role, adminPermissions, d.permissions, claims),
+      };
     }
   } catch {
-    // ignore
+    // fall through to claims fallback
   }
-  return { allowed: false, isAdmin: false, role: '' };
+
+  const claimRole = String(claims.role || '');
+  const staffRole = String(claims.staffRole || claimRole);
+  const claimPortals = Array.isArray(claims.portals) ? claims.portals : [];
+  const isFullClaim = ['dashboardAdmin', 'admin', 'developer'].includes(claimRole) || ['admin', 'developer'].includes(staffRole);
+  if (isFullClaim || claimPortals.includes('manager') || ['riderManager', 'manager', 'ops'].includes(claimRole)) {
+    const adminPerm = ['dashboardAdmin', 'admin'].includes(claimRole) || (staffRole === 'developer' && Boolean(claims.adminPermissions));
+    return {
+      allowed: true,
+      isAdmin: adminPerm,
+      isDeveloper: staffRole === 'developer' || claimRole === 'developer',
+      role: staffRole,
+      portals: claimPortals.length ? claimPortals : ['manager'],
+      allowedTabs: null,
+      permissions: mergePermissions(staffRole, adminPerm, null, claims),
+    };
+  }
+  return denied('');
 }
 
 /* ---- archived hand-typed records (read-only, kept for history) ---- */

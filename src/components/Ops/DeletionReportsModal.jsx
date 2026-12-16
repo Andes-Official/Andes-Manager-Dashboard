@@ -15,7 +15,7 @@ import {
 } from '../../lib/deletionReports';
 import { db } from '../../firebase';
 
-export default function DeletionReportsModal({ initialReport = null, onClose }) {
+export default function DeletionReportsModal({ initialReport = null, canExportData = true, onClose }) {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeReport, setActiveReport] = useState(initialReport);
@@ -223,29 +223,31 @@ export default function DeletionReportsModal({ initialReport = null, onClose }) 
                   style={{ width: '100%', padding: '7px 10px 7px 32px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 12 }}
                 />
               </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={() => downloadDeletionReportCsv(activeReport)}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '7px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer', color: '#0f172a' }}
-                >
-                  <Download size={13} /> CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadDeletionReportJson(activeReport)}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '7px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer', color: '#0f172a' }}
-                >
-                  <FileJson size={13} /> JSON
-                </button>
-                <button
-                  type="button"
-                  onClick={() => printDeletionReportPdf(activeReport)}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '7px 12px', borderRadius: 10, border: 'none', background: '#0f172a', fontSize: 12, fontWeight: 700, cursor: 'pointer', color: '#fff' }}
-                >
-                  <Printer size={13} /> Print / Save PDF
-                </button>
-              </div>
+              {canExportData && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => downloadDeletionReportCsv(activeReport)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '7px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer', color: '#0f172a' }}
+                  >
+                    <Download size={13} /> CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadDeletionReportJson(activeReport)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '7px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', fontSize: 12, fontWeight: 700, cursor: 'pointer', color: '#0f172a' }}
+                  >
+                    <FileJson size={13} /> JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => printDeletionReportPdf(activeReport)}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '7px 12px', borderRadius: 10, border: 'none', background: '#0f172a', fontSize: 12, fontWeight: 700, cursor: 'pointer', color: '#fff' }}
+                  >
+                    <Printer size={13} /> Print / Save PDF
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Records Table */}
@@ -360,13 +362,15 @@ export default function DeletionReportsModal({ initialReport = null, onClose }) 
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); downloadDeletionReportCsv(r); }}
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
-                        >
-                          <Download size={12} /> CSV
-                        </button>
+                        {canExportData && (
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); downloadDeletionReportCsv(r); }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                          >
+                            <Download size={12} /> CSV
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); setActiveReport(r); }}

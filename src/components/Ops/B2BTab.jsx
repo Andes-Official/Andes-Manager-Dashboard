@@ -685,7 +685,7 @@ function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onD
 
       <RowActions status={entry.status} locked={!!entry.adminLockedAt} busy={busy} isB2b={true}
         onVerify={() => run('verify')} onRestore={() => run('restore')}
-        onEdit={() => onEdit(entry)} onCancel={() => onCancel(entry)} onDelete={() => onDelete(entry)} />
+        onEdit={() => onEdit(entry)} onCancel={() => onCancel(entry)} onDelete={onDelete ? () => onDelete(entry) : undefined} />
       <HistoryList history={entry.history} />
     </div>
   );
@@ -803,7 +803,7 @@ function BusinessTallySidebar({ range, items, grandTotal }) {
   );
 }
 
-export default function B2BTab({ range, entries, clients, properties = [], adding, onAddClose }) {
+export default function B2BTab({ range, entries, clients, properties = [], adding, onAddClose, canDelete = true }) {
   const [pickedClient, setPickedClient] = useState(null);
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState(null);
@@ -924,7 +924,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
                 onEdit={setEditing}
                 onEditPayment={setEditingPayment}
                 onCancel={setCancelling}
-                onDelete={setDeleting}
+                onDelete={canDelete ? setDeleting : undefined}
                 onZoomPhoto={(url, title) => setZoomPhoto({ url, title })}
               />
             ))}
@@ -938,7 +938,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
 
       {(adding || editing || pickedClient) && (
         <EntrySheet entry={editing} defaultDate={range.to} defaultFrom={range.from} defaultTo={range.to} defaultClient={pickedClient} clients={clientList} properties={properties}
-          onClose={() => { setEditing(null); setPickedClient(null); onAddClose(); }} onDelete={setDeleting} />
+          onClose={() => { setEditing(null); setPickedClient(null); onAddClose(); }} onDelete={canDelete ? setDeleting : undefined} />
       )}
       {editingPayment && (
         <B2bPaymentSheet

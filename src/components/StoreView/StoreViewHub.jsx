@@ -22,6 +22,7 @@ import {
   CheckCircle2,
   Clock,
   Coffee,
+  Edit3,
   ExternalLink,
   Eye,
   EyeOff,
@@ -47,6 +48,7 @@ import {
 } from 'lucide-react';
 import { auth, db } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
 import {
   BAG_STAGES,
   bagDisplayCode,
@@ -89,9 +91,14 @@ function fmtDate(val) {
   return d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' });
 }
 
-export default function StoreViewHub({ isAdmin }) {
+export default function StoreViewHub({ isAdmin, permissions = {} }) {
   const [section, setSection] = useState('floor');
   const [toast, setToast] = useState('');
+  const [overrideTarget, setOverrideTarget] = useState(null);
+
+  const canDeleteBags = Boolean(isAdmin || permissions?.canDelete);
+  const canEditStoreConfig = Boolean(isAdmin || permissions?.canEditDarkStore);
+  const canEditOrdersBags = Boolean(isAdmin || permissions?.canEditDarkStoreOrders);
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)
   const [layout, setLayout] = useState(null);
@@ -437,7 +444,7 @@ export default function StoreViewHub({ isAdmin }) {
       }
     }
     await batch.commit();
-    await recordManagerDeletionReport({
+    await recordManagerDeletionReport(db, auth, {
       category: 'jute_bag_delete',
       actionLabel: `Deleted jute bag ${bag.id}`,
       reason,
@@ -668,8 +675,8 @@ export default function StoreViewHub({ isAdmin }) {
         ))}
       </div>
 
-      {/* Store View Sub-Navigation */}
-      <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2 }}>
+      {/* Store View Sub-Navigation (wraps cleanly, zero horizontal scrollbar) */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%', boxSizing: 'border-box' }}>
         {STORE_SECTIONS.map((s) => {
           const Icon = s.icon;
           const active = section === s.id;
@@ -682,16 +689,15 @@ export default function StoreViewHub({ isAdmin }) {
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                whiteSpace: 'nowrap',
                 border: active ? '1px solid #2563eb' : '1px solid #e2e8f0',
                 background: active ? '#2563eb' : '#fff',
                 color: active ? '#fff' : '#334155',
-                borderRadius: 11,
-                padding: '8px 13px',
+                borderRadius: 10,
+                padding: '7px 12px',
                 fontSize: 12,
                 fontWeight: 700,
                 cursor: 'pointer',
-                boxShadow: active ? '0 4px 12px rgba(37,99,235,0.22)' : 'none',
+                boxShadow: active ? '0 3px 10px rgba(37,99,235,0.22)' : 'none',
               }}
             >
               <Icon size={14} /> {s.label}
@@ -708,16 +714,16 @@ export default function StoreViewHub({ isAdmin }) {
 
       {/* 1. FLOOR MAP & RACKS */}
       {section === 'floor' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
-          <div className="panel" style={{ padding: 16 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+        <div className="sv-floor-grid">
+          <div className="panel" style={{ padding: 14, minWidth: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
               <div>
                 <div style={{ fontSize: 14, fontWeight: 800, color: '#0f172a' }}>{layout?.floorLabel || 'Ground Floor · B2C Section'}</div>
                 <div style={{ fontSize: 11, color: '#64748b' }}>Click any rack to view shelves (1–4 + Top U) and bags</div>
               </div>
               {!isAdmin && <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b', background: '#f1f5f9', padding: '3px 8px', borderRadius: 8 }}>Layout managed by Admin</span>}
             </div>
-            <div style={{ position: 'relative', width: '100%', aspectRatio: '3 / 4', minHeight: 440, border: '2px solid #0f172a', borderRadius: 16, background: '#f8fafc', overflow: 'hidden' }}>
+            <div style={{ position: 'relative', width: '100%', maxWidth: 390, margin: '0 auto', aspectRatio: '4 / 4.6', maxHeight: 470, border: '2px solid #0f172a', borderRadius: 14, background: '#f8fafc', overflow: 'hidden' }}>
               {landmarks.map((lm) => (
                 <div
                   key={lm.id}
@@ -830,21 +836,32 @@ export default function StoreViewHub({ isAdmin }) {
                     {selectedSlotBags.length === 0 ? (
                       <div style={{ fontSize: 12, color: '#94a3b8' }}>No bags on this shelf section.</div>
                     ) : selectedSlotBags.map((b) => (
-                      <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', marginBottom: 6 }}>
-                        <div>
+                      <div
+                        key={b.id}
+                        onClick={() => setOverrideTarget({ bag: b })}
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', marginBottom: 6, cursor: 'pointer' }}
+                      >
+                        <div style={{ minWidth: 0 }}>
                           <strong style={{ fontFamily: 'monospace', fontSize: 13 }}>{bagDisplayCode(b)}</strong>{' '}
                           <span style={{ fontSize: 10, fontWeight: 700, background: laneMeta(b.service_lane).color, color: '#fff', padding: '2px 6px', borderRadius: 5 }}>{laneMeta(b.service_lane).label}</span>{' '}
                           <span style={{ fontSize: 11, color: '#475569' }}>{stageMeta(b.bag_stage).label}</span>
                           <div style={{ fontSize: 11, color: '#334155', marginTop: 2 }}>{b.current_customer_name || 'Customer'} · #{b.current_order_id}</div>
                         </div>
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <button type="button" className="jb-btn" onClick={() => {
-                            const next = window.prompt(`Move bag ${bagDisplayCode(b)} to slot:`, selectedSlotObj.slotId);
-                            if (next) moveBagToSlot(b, next);
-                          }}><MoveRight size={12} /> Move</button>
-                          <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
-                            <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin'}
+                        <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
+                          <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
+                            <Edit3 size={12} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
                           </button>
+                          {canEditOrdersBags && (
+                            <>
+                              <button type="button" className="jb-btn" onClick={() => {
+                                const next = window.prompt(`Move bag ${bagDisplayCode(b)} to slot:`, selectedSlotObj.slotId);
+                                if (next) moveBagToSlot(b, next);
+                              }}><MoveRight size={12} /> Move</button>
+                              <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
+                                <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin'}
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -968,17 +985,18 @@ export default function StoreViewHub({ isAdmin }) {
                 return (
                   <div
                     key={b.id}
+                    onClick={() => setOverrideTarget({ bag: b })}
                     style={{
                       border: b.priority_pinned ? '1.5px solid #fda4af' : b.isDelayed ? '1.5px solid #fcd34d' : '1px solid #e2e8f0',
                       background: b.priority_pinned ? '#fff1f2' : b.isDelayed ? '#fffbeb' : '#fff',
-                      borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10,
+                      borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, cursor: 'pointer',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: 8, background: '#0f172a', color: '#fff', fontSize: 12, fontWeight: 900 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 260px' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: 8, background: '#0f172a', color: '#fff', fontSize: 12, fontWeight: 900, flexShrink: 0 }}>
                         #{idx + 1}
                       </span>
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                           <strong style={{ fontFamily: 'monospace', fontSize: 14, color: '#0f172a' }}>{bagDisplayCode(b)}</strong>
                           {b.slot_id && (
@@ -1004,16 +1022,23 @@ export default function StoreViewHub({ isAdmin }) {
                         </div>
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button type="button" className="jb-btn" onClick={() => {
-                        const next = window.prompt(`Move bag ${bagDisplayCode(b)} to slot:`, b.slot_id || '');
-                        if (next) moveBagToSlot(b, next);
-                      }}>
-                        <MoveRight size={12} /> Move
+                    <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
+                      <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
+                        <Edit3 size={12} /> {canEditOrdersBags ? 'Edit Order / Bag' : 'Inspect'}
                       </button>
-                      <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
-                        <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin Top'}
-                      </button>
+                      {canEditOrdersBags && (
+                        <>
+                          <button type="button" className="jb-btn" onClick={() => {
+                            const next = window.prompt(`Move bag ${bagDisplayCode(b)} to slot:`, b.slot_id || '');
+                            if (next) moveBagToSlot(b, next);
+                          }}>
+                            <MoveRight size={12} /> Move
+                          </button>
+                          <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
+                            <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin Top'}
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -1095,8 +1120,12 @@ export default function StoreViewHub({ isAdmin }) {
             {displayedOrders.map((o) => {
               const orderBags = bags.filter((b) => b.current_order_id === o.id);
               return (
-                <div key={o.id} style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
-                  <div>
+                <div
+                  key={o.id}
+                  onClick={() => setOverrideTarget({ order: o, bag: orderBags[0] || null })}
+                  style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, alignItems: 'center', cursor: 'pointer', background: '#fff' }}
+                >
+                  <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <strong style={{ fontSize: 14 }}>#{o.globalOrderNumber || o.id.slice(0, 8)}</strong>
                       <span style={{ fontWeight: 700, fontSize: 13 }}>{o.userName || 'Customer'}</span>
@@ -1115,8 +1144,11 @@ export default function StoreViewHub({ isAdmin }) {
                       </div>
                     )}
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {orderBags.map((b) => (
+                  <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ order: o, bag: orderBags[0] || null })}>
+                      <Edit3 size={12} /> {canEditOrdersBags ? 'Edit Order / Bag' : 'Inspect'}
+                    </button>
+                    {canEditOrdersBags && orderBags.map((b) => (
                       <button key={b.id} type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
                         <Star size={12} /> {b.priority_pinned ? 'Unpin' : `Pin ${bagDisplayCode(b)}`}
                       </button>
@@ -1183,36 +1215,48 @@ export default function StoreViewHub({ isAdmin }) {
                   )}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                  <select
-                    value={lookedUpBag.bag_stage || 'at_store_intake'}
-                    onChange={(e) => overrideBagStage(lookedUpBag, e.target.value)}
-                    className="form-input"
-                    style={{ margin: 0, width: 'auto', fontWeight: 700 }}
-                  >
-                    {BAG_STAGES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
-                  </select>
-                  <select
-                    value={lookedUpBag.service_lane || 'wash_fold'}
-                    onChange={(e) => overrideBagLane(lookedUpBag, e.target.value)}
-                    className="form-input"
-                    style={{ margin: 0, width: 'auto', fontWeight: 700 }}
-                  >
-                    {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
-                  </select>
+                <div className="jb-actions">
                   <button
                     type="button"
                     className="jb-btn"
-                    onClick={() => {
-                      const next = window.prompt('Move bag to slot (e.g. A12, D22, F11):', lookedUpBag.slot_id || '');
-                      if (next) moveBagToSlot(lookedUpBag, next);
-                    }}
+                    style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                    onClick={() => setOverrideTarget({ bag: lookedUpBag, order: lookedUpOrder })}
                   >
-                    <MoveRight size={13} /> Move Slot
+                    <Edit3 size={13} /> {canEditOrdersBags ? 'Full Override' : 'Inspect'}
                   </button>
-                  <button type="button" className="jb-btn" onClick={() => togglePinBag(lookedUpBag, !lookedUpBag.priority_pinned)}>
-                    <Star size={13} /> {lookedUpBag.priority_pinned ? 'Unpin' : 'Pin Priority'}
-                  </button>
+                  {canEditOrdersBags && (
+                    <>
+                      <select
+                        value={lookedUpBag.bag_stage || 'at_store_intake'}
+                        onChange={(e) => overrideBagStage(lookedUpBag, e.target.value)}
+                        className="form-input"
+                        style={{ margin: 0, width: 'auto', fontWeight: 700 }}
+                      >
+                        {BAG_STAGES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+                      </select>
+                      <select
+                        value={lookedUpBag.service_lane || 'wash_fold'}
+                        onChange={(e) => overrideBagLane(lookedUpBag, e.target.value)}
+                        className="form-input"
+                        style={{ margin: 0, width: 'auto', fontWeight: 700 }}
+                      >
+                        {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                      </select>
+                      <button
+                        type="button"
+                        className="jb-btn"
+                        onClick={() => {
+                          const next = window.prompt('Move bag to slot (e.g. A12, D22, F11):', lookedUpBag.slot_id || '');
+                          if (next) moveBagToSlot(lookedUpBag, next);
+                        }}
+                      >
+                        <MoveRight size={13} /> Move Slot
+                      </button>
+                      <button type="button" className="jb-btn" onClick={() => togglePinBag(lookedUpBag, !lookedUpBag.priority_pinned)}>
+                        <Star size={13} /> {lookedUpBag.priority_pinned ? 'Unpin' : 'Pin Priority'}
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -1306,24 +1350,27 @@ export default function StoreViewHub({ isAdmin }) {
                   <Printer size={14} /> Print Selected ({selectedBagIds.size})
                 </button>
               )}
-              <button type="button" className="btn-action-primary" onClick={addNewBag}>
-                <Plus size={14} /> Add New Bag(s)
-              </button>
+              {canEditStoreConfig && (
+                <button type="button" className="btn-action-primary" onClick={addNewBag}>
+                  <Plus size={14} /> Add New Bag(s)
+                </button>
+              )}
             </div>
           </div>
 
-          <div style={{ maxHeight: 520, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div className="jb-list" style={{ maxHeight: 520 }}>
             {filteredBags.map((b) => {
               const inCirc = bagIsInCirculation(b);
               const activeShort = isShortCode(b.id) ? b.id : (b.pasted_confirmed_at ? b.short_code : null);
               const pendingShort = !b.pasted_confirmed_at ? b.pending_short_code : null;
               const printable = pendingShort || activeShort;
               return (
-                <div key={b.id} className="jb-row" style={{ alignItems: 'center' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div key={b.id} className="jb-row" style={{ alignItems: 'center', cursor: 'pointer' }} onClick={() => setOverrideTarget({ bag: b })}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                     <input
                       type="checkbox"
                       checked={selectedBagIds.has(b.id)}
+                      onClick={(e) => e.stopPropagation()}
                       onChange={() => setSelectedBagIds((prev) => {
                         const n = new Set(prev);
                         if (n.has(b.id)) n.delete(b.id); else n.add(b.id);
@@ -1336,8 +1383,11 @@ export default function StoreViewHub({ isAdmin }) {
                     {b.slot_id && <span className="badge" style={{ background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace' }}>{b.slot_id}</span>}
                   </div>
                   <em>{inCirc ? `${b.current_customer_name || 'Customer'} · #${b.current_order_id}` : 'Ready for pickup'}</em>
-                  <span className="jb-actions">
-                    {!activeShort && !pendingShort && (
+                  <span className="jb-actions" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
+                      <Edit3 size={11} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
+                    </button>
+                    {canEditStoreConfig && !activeShort && !pendingShort && (
                       <button type="button" className="jb-btn" onClick={() => generateBagQr(b)}>
                         <RefreshCw size={11} /> Gen 4-Char QR
                       </button>
@@ -1347,14 +1397,16 @@ export default function StoreViewHub({ isAdmin }) {
                         <Printer size={11} /> Print QR
                       </button>
                     )}
-                    {pendingShort && (
+                    {canEditStoreConfig && pendingShort && (
                       <button type="button" className="jb-btn" style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb' }} onClick={() => confirmPasted(b)}>
                         <CheckCircle2 size={11} /> Pasted?
                       </button>
                     )}
-                    <button type="button" className="jb-btn danger" disabled={inCirc} onClick={() => deleteBag(b)}>
-                      <Trash2 size={11} />
-                    </button>
+                    {canDeleteBags && (
+                      <button type="button" className="jb-btn danger" disabled={inCirc} onClick={() => deleteBag(b)}>
+                        <Trash2 size={11} />
+                      </button>
+                    )}
                   </span>
                 </div>
               );
@@ -1378,17 +1430,27 @@ export default function StoreViewHub({ isAdmin }) {
                 const createdMs = typeof o.createdAt?.toMillis === 'function' ? o.createdAt.toMillis() : Date.now();
                 const ageHrs = Math.round((Date.now() - createdMs) / 3600e3);
                 const overdue = ageHrs > 48;
+                const linkedBag = bags.find((b) => b.current_order_id === o.id) || null;
                 return (
-                  <div key={o.id} style={{ border: overdue ? '1px solid #fca5a5' : '1px solid #e2e8f0', background: overdue ? '#fef2f2' : '#fff', borderRadius: 12, padding: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div
+                    key={o.id}
+                    onClick={() => setOverrideTarget({ order: o, bag: linkedBag })}
+                    style={{ border: overdue ? '1px solid #fca5a5' : '1px solid #e2e8f0', background: overdue ? '#fef2f2' : '#fff', borderRadius: 12, padding: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, cursor: 'pointer', alignItems: 'center' }}
+                  >
                     <div>
                       <strong>#{o.globalOrderNumber || o.id.slice(0, 8)} · {o.userName || 'Customer'}</strong>
                       <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
                         Stage: <strong>{o.shoeStage || o.status}</strong> · Age: {ageHrs}h {overdue ? '(OVERDUE > 48h)' : '(2-day SLA)'}
                       </div>
                     </div>
-                    <span style={{ fontSize: 11, fontWeight: 800, color: overdue ? '#dc2626' : '#ea580c' }}>
-                      {o.shoePairs ? `${o.shoePairs} pair(s)` : 'Shoes / Bag'}
-                    </span>
+                    <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
+                      <span style={{ fontSize: 11, fontWeight: 800, color: overdue ? '#dc2626' : '#ea580c' }}>
+                        {o.shoePairs ? `${o.shoePairs} pair(s)` : 'Shoes / Bag'}
+                      </span>
+                      <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ order: o, bag: linkedBag })}>
+                        <Edit3 size={11} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -1459,19 +1521,21 @@ export default function StoreViewHub({ isAdmin }) {
                           </button>
                         )}
                       </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {checkedOut && (
-                          <button
-                            type="button"
-                            className="jb-btn"
-                            style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                            onClick={() => reopenWorkerShift(w)}
-                          >
-                            <RotateCcw size={11} /> Allow Re-Check-In
-                          </button>
-                        )}
-                        <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
-                      </div>
+                      {canEditStoreConfig && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {checkedOut && (
+                            <button
+                              type="button"
+                              className="jb-btn"
+                              style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                              onClick={() => reopenWorkerShift(w)}
+                            >
+                              <RotateCcw size={11} /> Allow Re-Check-In
+                            </button>
+                          )}
+                          <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1661,6 +1725,18 @@ export default function StoreViewHub({ isAdmin }) {
             </div>
           </div>
         </div>
+      )}
+
+      {overrideTarget && (
+        <ManagerManualBagOrderModal
+          bag={overrideTarget.bag || null}
+          order={overrideTarget.order || null}
+          bags={bags}
+          slots={slots}
+          canEdit={canEditOrdersBags}
+          onClose={() => setOverrideTarget(null)}
+          onSaved={(msg) => notify(msg)}
+        />
       )}
     </div>
   );
