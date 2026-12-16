@@ -164,7 +164,7 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
 
         <form onSubmit={handleSave} style={{ padding: 20 }}>
           <p style={{ margin: '0 0 12px', fontSize: 12, color: '#475569', lineHeight: 1.5 }}>
-            Default printer size is <strong style={{ color: '#0f172a' }}>45 × 45 mm</strong> (1 mm margin). Any change you save stays set on your profile across logins.
+            Default printer size is <strong style={{ color: '#0f172a' }}>60 × 60 mm</strong> (1 mm margin). Any change you save stays set on your profile across logins.
           </p>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
@@ -339,7 +339,7 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                 cursor: busy ? 'not-allowed' : 'pointer',
               }}
             >
-              <RotateCcw size={13} /> Reset 45×45
+              <RotateCcw size={13} /> Reset 60×60
             </button>
             <div style={{ display: 'flex', gap: 8 }}>
               <button

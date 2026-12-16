@@ -236,7 +236,7 @@ export default function StoreViewHub({
   const [stickerModal, setStickerModal] = useState(null);
   const [previewQr, setPreviewQr] = useState('');
 
-  // Per-profile default QR print dimensions (45x45mm, 1mm margin default)
+  // Per-profile default QR print dimensions (60x60mm, 1mm margin default)
   const profileUid = auth.currentUser?.uid || null;
   const [printDims, setPrintDims] = useState(() => readCachedQrPrintDims(profileUid));
   const [showDimSettings, setShowDimSettings] = useState(false);
@@ -1870,7 +1870,7 @@ export default function StoreViewHub({
                     Default Print Dimensions (Saved to Your Profile)
                   </div>
                   <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                    Starts at 45 × 45 mm (1 mm margin). Saved changes stay active for {auth.currentUser?.email || 'your account'} whenever you log back in.
+                    Starts at 60 × 60 mm (1 mm margin). Saved changes stay active for {auth.currentUser?.email || 'your account'} whenever you log back in.
                   </div>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -1958,7 +1958,7 @@ export default function StoreViewHub({
                     cursor: savingDims ? 'not-allowed' : 'pointer',
                   }}
                 >
-                  <RotateCcw size={12} /> Reset 45×45 mm
+                  <RotateCcw size={12} /> Reset 60×60 mm
                 </button>
                 <button
                   type="button"

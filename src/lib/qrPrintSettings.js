@@ -6,10 +6,11 @@ const STORAGE_PREFIX = 'andes_qr_print_dims_v1_';
 const EVENT_NAME = 'andes:qr-print-dims-updated';
 
 export const QR_PRINT_PRESETS = [
-  { label: '45 × 45 mm (Default)', widthMm: 45, heightMm: 45, marginMm: 1 },
-  { label: '40 × 40 mm', widthMm: 40, heightMm: 40, marginMm: 1 },
+  { label: '45 × 45 mm', widthMm: 45, heightMm: 45, marginMm: 1 },
   { label: '50 × 50 mm', widthMm: 50, heightMm: 50, marginMm: 1 },
-  { label: '50 × 25 mm', widthMm: 50, heightMm: 25, marginMm: 1 },
+  { label: '60 × 60 mm (Default)', widthMm: 60, heightMm: 60, marginMm: 1 },
+  { label: '70 × 70 mm', widthMm: 70, heightMm: 70, marginMm: 1 },
+  { label: '80 × 80 mm', widthMm: 80, heightMm: 80, marginMm: 1 },
 ];
 
 export function readCachedQrPrintDims(uid) {
