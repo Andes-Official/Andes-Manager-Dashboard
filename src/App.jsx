@@ -1,12 +1,13 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, Download, Store,
+  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, SlidersHorizontal, Download, Store,
   Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
 import ChangePasswordModal from './components/ChangePasswordModal';
+import PrintSettingsModal from './components/PrintSettingsModal';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
@@ -323,6 +324,7 @@ export default function App() {
   const [activeDeletionReport, setActiveDeletionReport] = useState(null);
   const [deletionToast, setDeletionToast] = useState(null);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [printSettingsModalOpen, setPrintSettingsModalOpen] = useState(false);
   const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
   const forcingLogoutRef = useRef(false);
   const lastTokenCheckRef = useRef(0);
@@ -805,6 +807,14 @@ export default function App() {
           </button>
           <button
             className="menu-item"
+            onClick={() => setPrintSettingsModalOpen(true)}
+            title="Edit your default QR label print dimensions"
+          >
+            <SlidersHorizontal size={18} />
+            <span>Print Settings</span>
+          </button>
+          <button
+            className="menu-item"
             onClick={() => setPasswordModalOpen(true)}
             title="Change your account password"
           >
@@ -1021,6 +1031,15 @@ export default function App() {
           initialReport={activeDeletionReport}
           canExportData={permissions.canExportData}
           onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
+        />
+      )}
+
+      {/* Default QR Print Settings Modal */}
+      {printSettingsModalOpen && (
+        <PrintSettingsModal
+          userUid={user?.uid || null}
+          userEmail={user?.email || ''}
+          onClose={() => setPrintSettingsModalOpen(false)}
         />
       )}
 

@@ -119,17 +119,56 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+export const DEFAULT_QR_PRINT_DIMS = Object.freeze({
+  widthMm: 45,
+  heightMm: 45,
+  marginMm: 1,
+});
+
+export function normalizeQrPrintDims(raw = {}) {
+  const wRaw = Number(raw?.widthMm);
+  const hRaw = Number(raw?.heightMm);
+  const widthMm = Number.isFinite(wRaw)
+    ? +Math.min(210, Math.max(15, wRaw)).toFixed(1)
+    : DEFAULT_QR_PRINT_DIMS.widthMm;
+  const heightMm = Number.isFinite(hRaw)
+    ? +Math.min(297, Math.max(15, hRaw)).toFixed(1)
+    : DEFAULT_QR_PRINT_DIMS.heightMm;
+  const maxMargin = Math.min(10, Math.max(0, Math.floor(((Math.min(widthMm, heightMm) - 8) / 2) * 10) / 10));
+  const mRaw = Number(raw?.marginMm);
+  const marginMm = Number.isFinite(mRaw)
+    ? +Math.min(maxMargin, Math.max(0, mRaw)).toFixed(1)
+    : Math.min(maxMargin, DEFAULT_QR_PRINT_DIMS.marginMm);
+  return { widthMm, heightMm, marginMm };
+}
+
+export function computeQrLabelMetrics(dims, code = 'ABCD') {
+  const d = normalizeQrPrintDims(dims);
+  const usableW = +(d.widthMm - d.marginMm * 2).toFixed(2);
+  const usableH = +(d.heightMm - d.marginMm * 2).toFixed(2);
+  const gapMm = +Math.max(0.6, Math.min(2.5, usableH * 0.023)).toFixed(2);
+  const qrMm = +Math.max(8, Math.min(usableW * 0.88, (usableH - gapMm) * 0.785)).toFixed(1);
+  const availTextMm = Math.max(3, usableH - qrMm - gapMm);
+  const basePt = Math.max(7, Math.min(36, availTextMm * 0.63 * 2.8346));
+  const maxPtByWidth = (usableW * 2.8346) / Math.max(1, String(code || 'ABCD').length * 0.74);
+  const fontPt = +Math.max(6.5, Math.min(basePt, maxPtByWidth)).toFixed(1);
+  return { ...d, usableW, usableH, gapMm, qrMm, fontPt };
+}
+
 /**
- * Opens a print-ready 45mm x 45mm thermal label sheet (1mm margin, pure black monochrome)
+ * Opens a print-ready thermal label sheet (default 45mm x 45mm, 1mm margin, pure black monochrome)
  * with no boundaries: only the QR code and the bag code below.
  */
-export async function printBagStickers(stickers) {
+export async function printBagStickers(stickers, options = {}) {
+  const dims = normalizeQrPrintDims(options?.dimensions || options);
+  const base = computeQrLabelMetrics(dims, 'ABCD');
+
   const rendered = await Promise.all(
     (stickers || []).map(async (st) => {
       const code = String(st?.code ?? st ?? '').trim();
       const dataUrl = await generateQrDataUrl(code, 400);
-      const fontPt = code.length <= 6 ? 16 : code.length <= 10 ? 12 : 9;
-      return { code, dataUrl, fontPt };
+      const metrics = computeQrLabelMetrics(dims, code);
+      return { code, dataUrl, fontPt: metrics.fontPt };
     }),
   );
 
@@ -150,7 +189,7 @@ export async function printBagStickers(stickers) {
   <meta charset="utf-8" />
   <title>Andes Bag QR Labels (${rendered.length})</title>
   <style>
-    @page { size: 45mm 45mm; margin: 0; }
+    @page { size: ${dims.widthMm}mm ${dims.heightMm}mm; margin: 0; }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -186,9 +225,9 @@ export async function printBagStickers(stickers) {
       background: #f1f5f9;
     }
     .sticker {
-      width: 45mm;
-      height: 45mm;
-      padding: 1mm;
+      width: ${dims.widthMm}mm;
+      height: ${dims.heightMm}mm;
+      padding: ${dims.marginMm}mm;
       background: #ffffff;
       border: 0;
       border-radius: 0;
@@ -197,12 +236,12 @@ export async function printBagStickers(stickers) {
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 1mm;
+      gap: ${base.gapMm}mm;
       overflow: hidden;
     }
     .qr {
-      width: 33mm;
-      height: 33mm;
+      width: ${base.qrMm}mm;
+      height: ${base.qrMm}mm;
       object-fit: contain;
       display: block;
       image-rendering: pixelated;
@@ -215,13 +254,13 @@ export async function printBagStickers(stickers) {
       text-align: center;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       white-space: nowrap;
-      max-width: 43mm;
+      max-width: ${base.usableW}mm;
       overflow: hidden;
       text-transform: uppercase;
     }
     @media print {
       html, body {
-        width: 45mm;
+        width: ${dims.widthMm}mm;
         margin: 0 !important;
         padding: 0 !important;
         background: #ffffff !important;
@@ -255,8 +294,8 @@ export async function printBagStickers(stickers) {
 </head>
 <body>
   <div class="toolbar">
-    <strong>Andes Bag QR Labels · 45 × 45 mm · ${rendered.length} label${rendered.length === 1 ? '' : 's'}</strong>
-    <button onclick="window.print()">Print 45×45 mm</button>
+    <strong>Andes Bag QR Labels · ${dims.widthMm} × ${dims.heightMm} mm · ${rendered.length} label${rendered.length === 1 ? '' : 's'}</strong>
+    <button onclick="window.print()">Print ${dims.widthMm}×${dims.heightMm} mm</button>
   </div>
   <div class="sheet">${cardsHtml}</div>
 </body>
