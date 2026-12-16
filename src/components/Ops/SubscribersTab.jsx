@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Search, Loader2, Phone, MapPin, RefreshCw, Users, IndianRupee, ShoppingBag } from 'lucide-react';
 import { fetchSubscribers } from '../../firebase';
 import { EmptyState, Tile } from './shared';
+import CustomerDrawer from './CustomerDrawer';
 
 const fmtDate = (ms) => (ms
   ? new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
@@ -14,13 +15,20 @@ function planText(s) {
   return s.planId || 'Plan';
 }
 
-function SubscriberCard({ s }) {
+function SubscriberCard({ s, onOpenCustomer }) {
   const place = [s.society, s.area].filter(Boolean).join(', ');
   return (
     <div className="card b2c-card ops-row">
       <div className="b2c-card-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span className="b2c-cust-name">{s.name || 'Customer'}</span>
+          <button
+            type="button"
+            className="b2c-cust-name b2c-cust-name-btn"
+            onClick={() => onOpenCustomer?.(s)}
+            title="View full subscription, orders & wallet"
+          >
+            {s.name || 'Customer'}
+          </button>
           <span className={`badge ${s.active ? 'badge-green' : 'badge-gray'}`}>{s.active ? 'Active' : 'Expired'}</span>
         </div>
         <span className="badge badge-purple">{planText(s)} · {rupees(s.amount)}</span>
@@ -112,6 +120,7 @@ export default function SubscribersTab() {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [show, setShow] = useState('all'); // all | active | expired
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
 
   const load = (force = false) => {
     if (!force && subs !== null) return;
@@ -177,7 +186,30 @@ export default function SubscribersTab() {
       {list.length === 0 ? (
         <EmptyState title="No subscribers found" sub="Try another search or filter." />
       ) : (
-        <div className="ops-cards">{list.map((s) => <SubscriberCard key={s.uid} s={s} />)}</div>
+        <div className="ops-cards">
+          {list.map((s) => (
+            <SubscriberCard
+              key={s.uid}
+              s={s}
+              onOpenCustomer={(sub) =>
+                setSelectedCustomer({
+                  userId: sub.uid,
+                  name: sub.name,
+                  phone: sub.phone,
+                  address: sub.address,
+                  subscription: sub,
+                })
+              }
+            />
+          ))}
+        </div>
+      )}
+
+      {selectedCustomer && (
+        <CustomerDrawer
+          customer={selectedCustomer}
+          onClose={() => setSelectedCustomer(null)}
+        />
       )}
     </div>
   );

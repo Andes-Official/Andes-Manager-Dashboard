@@ -26,11 +26,18 @@ export function parseBagCode(raw) {
       s = String(d.bagId || d.bag_id || d.code || d.id || '').trim();
     } catch { /* ignore */ }
   }
+  if (/^https?:/i.test(s) && s.includes('?')) {
+    try {
+      const u = new URL(s);
+      const qId = u.searchParams.get('bag_id') || u.searchParams.get('bagId') || u.searchParams.get('bag') || u.searchParams.get('code');
+      if (qId) s = qId.trim();
+    } catch { /* ignore */ }
+  }
   if (/^andes:\/\/b\//i.test(s)) s = s.replace(/^andes:\/\/b\//i, '');
   else if (/^andes:\/\/jutebag\//i.test(s)) s = s.replace(/^andes:\/\/jutebag\//i, '');
   else if (s.includes('/jutebag/')) s = s.split('/jutebag/').pop();
   if (s.includes('?')) s = s.split('?')[0];
-  s = s.replace(/\//g, '').trim();
+  s = s.replace(/^#+/, '').replace(/\//g, '').trim();
   if (isShortCode(s)) return s.toUpperCase();
   if (/^jb-\d+/i.test(s)) return `JB-${s.slice(3)}`;
   return s;
@@ -53,10 +60,10 @@ export function bagIsInCirculation(bag) {
 export const RACK_PURPOSES = {
   washing_intake: { label: 'Wash Intake', color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
   dry_clean_intake: { label: 'Dry Clean Intake', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
-  folding_queue: { label: 'Folding Queue', color: '#0d9488', bg: '#f0fdfa', border: '#99f6e4' },
-  ironing_queue: { label: 'Ironing Queue', color: '#7c3aed', bg: '#f5f3ff', border: '#ddd6fe' },
+  folding_queue: { label: 'Folding Queue', color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe' },
+  ironing_queue: { label: 'Ironing Queue', color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
   dry_clean_finish: { label: 'Dry Clean Finish', color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
-  dispatch_ready: { label: 'Delivery Dispatch', color: '#059669', bg: '#ecfdf5', border: '#a7f3d0' },
+  dispatch_ready: { label: 'Delivery Dispatch', color: '#1d4ed8', bg: '#dbeafe', border: '#93c5fd' },
   shoes_intake: { label: 'Shoes & Bags Intake', color: '#ea580c', bg: '#fff7ed', border: '#fed7aa' },
   shoes_ready: { label: 'Shoes & Bags Ready', color: '#c2410c', bg: '#ffedd5', border: '#fdba74' },
   overflow: { label: 'Overflow / Hold', color: '#475569', bg: '#f8fafc', border: '#cbd5e1' },
@@ -68,8 +75,8 @@ export function purposeMeta(id) {
 
 export const WORKFLOW_LANES = [
   { id: 'wash_fold', label: 'Wash & Fold', color: '#2563eb', slaHours: 24 },
-  { id: 'wash_iron', label: 'Wash & Iron', color: '#7c3aed', slaHours: 24 },
-  { id: 'iron_only', label: 'Iron Only', color: '#0891b2', slaHours: 24 },
+  { id: 'wash_iron', label: 'Wash & Iron', color: '#4f46e5', slaHours: 24 },
+  { id: 'iron_only', label: 'Iron Only', color: '#0284c7', slaHours: 24 },
   { id: 'dry_clean', label: 'Dry Clean', color: '#d97706', slaHours: 24 },
   { id: 'shoes', label: 'Shoes & Bags', color: '#ea580c', slaHours: 48 },
 ];
@@ -79,11 +86,11 @@ export const BAG_STAGES = [
   { id: 'at_store_intake', label: 'At Store Intake', color: '#2563eb' },
   { id: 'pre_treating', label: 'Dry Clean Pre-Treatment', color: '#d97706' },
   { id: 'in_wash_dry', label: 'Washing & Drying', color: '#0284c7' },
-  { id: 'ready_for_finishing', label: 'Drying Complete (Finishing)', color: '#0d9488' },
-  { id: 'in_finishing', label: 'Ironing / Folding', color: '#7c3aed' },
+  { id: 'ready_for_finishing', label: 'Drying Complete (Finishing)', color: '#4f46e5' },
+  { id: 'in_finishing', label: 'Ironing / Folding', color: '#6d28d9' },
   { id: 'sun_drying', label: 'Sun Drying (2-Day SLA)', color: '#ea580c' },
-  { id: 'ready_for_dispatch', label: 'Ready on Delivery Rack', color: '#059669' },
-  { id: 'out_for_delivery', label: 'Out for Delivery', color: '#15803d' },
+  { id: 'ready_for_dispatch', label: 'Ready on Delivery Rack', color: '#1d4ed8' },
+  { id: 'out_for_delivery', label: 'Out for Delivery', color: '#1e3a8a' },
   { id: 'rescheduled_return', label: 'Rescheduled · Back on Rack F', color: '#b91c1c' },
 ];
 

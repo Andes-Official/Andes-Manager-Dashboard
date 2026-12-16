@@ -34,6 +34,7 @@ import {
   ref,
   uploadBytes,
   getDownloadURL,
+  listAll,
 } from 'firebase/storage';
 import { recordManagerDeletionReport } from './lib/deletionReports';
 
@@ -1425,6 +1426,8 @@ export async function fetchUserProfile(userId) {
     )];
     const rawEmail = String(u.primaryEmail || u.email || '').trim();
     const email = rawEmail.toLowerCase().endsWith('@laundry.app') ? '' : rawEmail;
+    const plan = u.subscriptionPlan && typeof u.subscriptionPlan === 'object' ? u.subscriptionPlan : null;
+    const rawAddr = String(u.defaultAddress || u.address || '').trim();
     return {
       profile: {
         uid,
@@ -1433,12 +1436,61 @@ export async function fetchUserProfile(userId) {
         mobile: String(u.mobile || u.phone || u.phoneNumber || u.mobileNumber || '').trim(),
         email,
         studentEmail: String(u.studentEmail || '').trim(),
+        defaultAddress: rawAddr,
+        society: String(u.society || u.hostel || u.hostelName || '').trim(),
+        room: String(u.room || u.roomNo || u.flatNo || '').trim(),
+        subscriptionActive: Boolean(u.subscriptionActive),
+        subscriptionPlan: plan,
+        subscriptionPlanId: String(u.subscriptionPlanId || plan?.planId || plan?.id || '').trim(),
+        subscriptionPlanLabel: String(plan?.label || plan?.name || u.subscriptionPlanLabel || '').trim(),
+        subscriptionPlanKind: String(plan?.kind || '').trim(),
+        subscriptionPlanKg: plan?.kg ?? u.subscriptionPlanKg ?? null,
+        subscriptionPlanPieces: plan?.pieces ?? u.subscriptionPlanPieces ?? null,
+        subscriptionAmount: Number(u.subscriptionAmount ?? plan?.price ?? 0) || 0,
+        subscriptionStartDate: u.subscriptionStartDate || null,
+        subscriptionExpiryDate: u.subscriptionExpiryDate || u.subscriptionExpiry || null,
+        subscriptionUsedKg: Number(u.subscriptionUsedKg) || 0,
+        subscriptionGrantNote: String(u.subscriptionGrantNote || '').trim(),
       },
       error: null,
     };
   } catch (err) {
     return { profile: null, error: err?.code || err?.message || 'Could not load profile.' };
   }
+}
+
+/** Collect rider/store photos from an order doc, falling back to Storage listAll only when doc fields are empty. */
+export async function fetchOrderPhotoUrls(order) {
+  if (!order) return [];
+  const items = [];
+  const seen = new Set();
+  const add = (url, tag) => {
+    const s = String(url || '').trim();
+    if (!s || seen.has(s)) return;
+    seen.add(s);
+    items.push({ url: s, tag });
+  };
+  (Array.isArray(order.photoUrls) ? order.photoUrls : []).forEach((u) => add(u, 'Rider / Order'));
+  (Array.isArray(order.rewashPhotoUrls) ? order.rewashPhotoUrls : []).forEach((u) => add(u, 'Rewash'));
+  (Array.isArray(order.imageUrls) ? order.imageUrls : []).forEach((u) => add(u, 'Pickup Photo'));
+  if (items.length > 0 || !order.id) return items;
+
+  const rawName = String(order.userName || order.customerName || '').trim();
+  const safeFolder = rawName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'unknown_user';
+  const prefixes = [`order_photos/${order.id}`, `order_photos/${safeFolder}/${order.id}`];
+  for (const prefix of prefixes) {
+    try {
+      const listed = await listAll(ref(storage, prefix));
+      if (listed.items.length > 0) {
+        const urls = await Promise.all(listed.items.slice(0, 12).map((item) => getDownloadURL(item)));
+        urls.forEach((u) => add(u, 'Storage Photo'));
+        if (items.length > 0) break;
+      }
+    } catch {
+      // ignore missing/blocked folder
+    }
+  }
+  return items;
 }
 
 /** One-shot read of `wallets/{userId}` (1 single Firestore read). */

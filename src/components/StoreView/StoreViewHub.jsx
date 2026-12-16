@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDoc,
   collection,
   deleteDoc,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -20,6 +21,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Camera,
   CheckCircle2,
   Clock,
   Coffee,
@@ -35,20 +37,31 @@ import {
   MessageSquareWarning,
   MoveRight,
   Package,
+  Phone,
   Plus,
   Printer,
   QrCode,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldAlert,
   Star,
   Trash2,
+  User,
   UserCheck,
   WashingMachine,
   X,
 } from 'lucide-react';
-import { auth, db } from '../../firebase';
+import {
+  auth,
+  db,
+  fetchCustomerWalletSummary,
+  fetchOrderPhotoUrls,
+  fetchUserProfile,
+} from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { buildB2cRow } from '../../lib/orders';
+import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
 import {
@@ -101,6 +114,32 @@ const tsToMs = (val) => {
   const p = Date.parse(val);
   return Number.isNaN(p) ? null : p;
 };
+
+function computeElapsedWorkedMins(sh, nowMs) {
+  if (!sh) return 0;
+  const st = String(sh.status || '').toLowerCase();
+  const checkedOut = st === 'checked_out' || (Boolean(sh.check_out_at) && st !== 'between_blocks' && st !== 'reopened');
+  if (checkedOut) return Math.max(0, Math.round(Number(sh.worked_minutes || 0)));
+  const prior = Math.max(0, Number(sh.prior_worked_minutes ?? sh.worked_minutes ?? 0));
+  if (st === 'between_blocks' || st === 'reopened') return Math.round(prior);
+  const ciMs = tsToMs(sh.check_in_at);
+  if (!ciMs) return Math.round(prior);
+  const totalSinceCheckIn = Math.max(0, Math.floor((nowMs - ciMs) / 60000));
+  const recordedBreaks = Math.max(0, Number(sh.break_minutes || 0) - Number(sh.prior_break_minutes || 0));
+  let ongoingBreak = 0;
+  if (sh.break_start_at && !sh.break_end_at) {
+    const bsMs = tsToMs(sh.break_start_at);
+    if (bsMs) ongoingBreak = Math.max(0, Math.floor((nowMs - bsMs) / 60000));
+  }
+  return Math.max(0, Math.round(prior + Math.max(0, totalSinceCheckIn - recordedBreaks - ongoingBreak)));
+}
+
+function fmtWorkedMins(mins) {
+  const m = Math.max(0, Math.round(Number(mins || 0)));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return h > 0 ? `${h}h ${rem}m` : `${rem}m`;
+}
 
 export default function StoreViewHub({
   isAdmin,
@@ -162,8 +201,21 @@ export default function StoreViewHub({
   const [showStaleOnly, setShowStaleOnly] = useState(false);
 
   // Bag Scanner / Lookup state
+  const scanInputRef = useRef(null);
   const [scanInput, setScanInput] = useState('');
   const [lookedUpBagId, setLookedUpBagId] = useState('');
+  const [lookedUpOrderFallback, setLookedUpOrderFallback] = useState(null);
+  const [lookedUpPhotos, setLookedUpPhotos] = useState([]);
+  const [lookedUpPhotosLoading, setLookedUpPhotosLoading] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState(null);
+  const [showCustomerHover, setShowCustomerHover] = useState(false);
+  const [hoverPreview, setHoverPreview] = useState(null);
+  const [drawerRow, setDrawerRow] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [pinResetModal, setPinResetModal] = useState(null); // { worker, pin }
+  const [moveBagModal, setMoveBagModal] = useState(null); // { bag, slot }
+  const [pinBagModal, setPinBagModal] = useState(null); // { bag, note }
+  const [createBagsModal, setCreateBagsModal] = useState(null); // { count }
 
   // Bag Migration / Sticker Studio state
   const [bagFilter, setBagFilter] = useState('all');
@@ -350,8 +402,131 @@ export default function StoreViewHub({
 
   const lookedUpOrder = useMemo(() => {
     if (!lookedUpBag?.current_order_id) return null;
-    return orders.find((o) => o.id === lookedUpBag.current_order_id) || null;
-  }, [lookedUpBag, orders]);
+    return orders.find((o) => o.id === lookedUpBag.current_order_id) || lookedUpOrderFallback || null;
+  }, [lookedUpBag, orders, lookedUpOrderFallback]);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const oid = String(lookedUpBag?.current_order_id || '').trim();
+    if (!oid || orders.some((o) => o.id === oid)) {
+      setLookedUpOrderFallback(null);
+      return undefined;
+    }
+    const primaryCol = lookedUpBag?.current_collection === 'hostels_orders' ? 'hostels_orders' : 'cartdetails';
+    const altCol = primaryCol === 'cartdetails' ? 'hostels_orders' : 'cartdetails';
+    getDoc(doc(db, primaryCol, oid))
+      .then((snap) => (snap.exists() ? snap : getDoc(doc(db, altCol, oid))))
+      .then((snap) => {
+        if (!active) return;
+        setLookedUpOrderFallback(snap.exists() ? { id: snap.id, ...snap.data() } : null);
+      })
+      .catch(() => {
+        if (active) setLookedUpOrderFallback(null);
+      });
+    return () => { active = false; };
+  }, [lookedUpBag?.current_order_id, lookedUpBag?.current_collection, orders]);
+
+  useEffect(() => {
+    let active = true;
+    if (!lookedUpOrder?.id) {
+      setLookedUpPhotos([]);
+      setLookedUpPhotosLoading(false);
+      return undefined;
+    }
+    setLookedUpPhotosLoading(true);
+    fetchOrderPhotoUrls(lookedUpOrder)
+      .then((urls) => {
+        if (active) setLookedUpPhotos(urls || []);
+      })
+      .catch(() => {
+        if (active) setLookedUpPhotos([]);
+      })
+      .finally(() => {
+        if (active) setLookedUpPhotosLoading(false);
+      });
+    return () => { active = false; };
+  }, [lookedUpOrder]);
+
+  useEffect(() => {
+    if (section !== 'scan') return undefined;
+    const t = setTimeout(() => scanInputRef.current?.focus(), 60);
+    let wedgeBuf = '';
+    let lastKeyAt = 0;
+    const onKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (pinResetModal || moveBagModal || pinBagModal || createBagsModal || overrideTarget || drawerRow) return;
+      const tag = String(document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      const now = Date.now();
+      if (now - lastKeyAt > 250) wedgeBuf = '';
+      lastKeyAt = now;
+      if (e.key === 'Enter' && wedgeBuf.trim().length >= 3) {
+        e.preventDefault();
+        const code = wedgeBuf.trim();
+        wedgeBuf = '';
+        setLookedUpBagId(code);
+        setScanInput('');
+        scanInputRef.current?.focus();
+        return;
+      }
+      if (e.key.length === 1) {
+        wedgeBuf += e.key;
+        setScanInput(wedgeBuf);
+        scanInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [section, pinResetModal, moveBagModal, pinBagModal, createBagsModal, overrideTarget, drawerRow]);
+
+  const submitScanLookup = (raw) => {
+    const val = String(raw || '').trim();
+    if (!val) return;
+    setLookedUpBagId(val);
+    setScanInput('');
+    setShowCustomerHover(false);
+    setTimeout(() => scanInputRef.current?.focus(), 30);
+  };
+
+  const handleHoverCustomer = async () => {
+    setShowCustomerHover(true);
+    const uid = String(lookedUpOrder?.userId || lookedUpBag?.user_id || '').trim();
+    if (!uid || hoverPreview?.uid === uid) return;
+    setHoverPreview({ uid, loading: true, profile: null, wallet: null });
+    try {
+      const [profile, wallet] = await Promise.all([
+        fetchUserProfile(uid).catch(() => null),
+        fetchCustomerWalletSummary(uid).catch(() => null),
+      ]);
+      setHoverPreview({ uid, loading: false, profile, wallet });
+    } catch {
+      setHoverPreview({ uid, loading: false, profile: null, wallet: null });
+    }
+  };
+
+  const openBagCustomerDrawer = () => {
+    if (!lookedUpBag && !lookedUpOrder) return;
+    const row = lookedUpOrder
+      ? buildB2cRow(lookedUpOrder.id, lookedUpOrder)
+      : {
+          id: lookedUpBag?.current_order_id || lookedUpBag?.id || '',
+          userId: lookedUpBag?.user_id || '',
+          customer: lookedUpBag?.current_customer_name || 'Customer',
+          phone: '',
+          address: lookedUpBag?.area_zone || '',
+          raw: lookedUpBag || {},
+        };
+    setShowCustomerHover(false);
+    setDrawerRow(row);
+  };
 
   // Actions
   const moveBagToSlot = async (bag, targetSlotId) => {
@@ -386,15 +561,11 @@ export default function StoreViewHub({
     }
   };
 
-  const togglePinBag = async (bag, pinned) => {
-    let note = '';
-    if (pinned) {
-      note = window.prompt(`Priority note for ${bagDisplayCode(bag)} (shown at top of worker queue):`, bag.priority_pin_note || 'Heavy load — process first') ?? '';
-    }
+  const savePinnedBag = async (bag, pinned, note = '') => {
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         priority_pinned: pinned,
-        priority_pin_note: pinned ? note : '',
+        priority_pin_note: pinned ? String(note || '').trim() : '',
         priority_pinned_at: pinned ? serverTimestamp() : null,
         priority_pinned_by: pinned ? (auth.currentUser?.email || 'manager') : null,
         updated_at: serverTimestamp(),
@@ -403,6 +574,17 @@ export default function StoreViewHub({
     } catch (err) {
       notify(err?.message || 'Failed to update pin');
     }
+  };
+
+  const togglePinBag = async (bag, pinned) => {
+    if (pinned) {
+      setPinBagModal({
+        bag,
+        note: bag.priority_pin_note || 'Heavy load — process first',
+      });
+      return;
+    }
+    await savePinnedBag(bag, false, '');
   };
 
   const overrideBagStage = async (bag, newStage) => {
@@ -466,9 +648,11 @@ export default function StoreViewHub({
     }
   };
 
-  const addNewBag = async () => {
-    const countRaw = window.prompt('How many new 4-char jute bags to create? (1–30)', '1');
-    if (!countRaw) return;
+  const addNewBag = () => {
+    setCreateBagsModal({ count: '1' });
+  };
+
+  const executeCreateBags = async (countRaw) => {
     const count = Math.max(1, Math.min(30, Number(countRaw) || 1));
     const batch = writeBatch(db);
     const tmp = new Set(existingCodes);
@@ -492,6 +676,7 @@ export default function StoreViewHub({
     }
     try {
       await batch.commit();
+      setCreateBagsModal(null);
       notify(`Created ${created.length} new 4-char bag${created.length === 1 ? '' : 's'}`);
       setStickerModal(created);
     } catch (err) {
@@ -523,19 +708,30 @@ export default function StoreViewHub({
     notify(`Deleted bag ${bag.id}`);
   };
 
-  const resetWorkerPin = async (w) => {
-    const next = window.prompt(`Reset 4-digit passcode for ${w.name}:`, w.pin_code || String(Math.floor(1000 + Math.random() * 9000)));
-    if (!next) return;
-    if (!/^\d{4}$/.test(next.trim())) {
+  const resetWorkerPin = (w) => {
+    setPinResetModal({
+      worker: w,
+      pin: w.pin_code || String(Math.floor(1000 + Math.random() * 9000)),
+    });
+  };
+
+  const executeResetWorkerPin = async () => {
+    if (!pinResetModal?.worker) return;
+    const w = pinResetModal.worker;
+    const clean = String(pinResetModal.pin || '').trim();
+    if (!/^\d{4}$/.test(clean)) {
       window.alert('Passcode must be 4 digits.');
       return;
     }
     await updateDoc(doc(db, 'salary_workers', w.id), {
-      pin_code: next.trim(),
+      pin_code: clean,
       pin_updated_at: new Date().toISOString(),
+      session_revoked_at: Date.now(),
+      session_revoke_reason: 'pin_reset',
       updatedAt: serverTimestamp(),
     });
-    notify(`Reset 4-digit PIN for ${w.name}`);
+    setPinResetModal(null);
+    notify(`Reset 4-digit PIN for ${w.name} — active Store App session signed out cleanly`);
   };
 
   const reopenWorkerShift = (w) => {
@@ -724,32 +920,25 @@ export default function StoreViewHub({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* KPI summary banner (mirrors andes_now_store Dashboard cards) */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+      {/* KPI summary banner (mirrors andes_now_store Dashboard cards, blue/indigo/slate) */}
+      <div className="sv-kpi-grid">
         {[
           { label: 'Unprocessed B2C', val: unprocessedOrders.length, color: '#2563eb', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
-          { label: 'Ready for Delivery', val: readyOrders.length, color: '#059669', onClick: () => { setSection('orders'); setOrderView('ready'); } },
+          { label: 'Ready for Delivery', val: readyOrders.length, color: '#1d4ed8', onClick: () => { setSection('orders'); setOrderView('ready'); } },
           { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, color: '#d97706', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
-          { label: 'Footwear / 2-Day', val: footwearOrders.length, color: '#ea580c', onClick: () => setSection('footwear') },
-          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened').length, color: '#7c3aed', onClick: () => setSection('ops') },
+          { label: 'Footwear / 2-Day', val: footwearOrders.length, color: '#4f46e5', onClick: () => setSection('footwear') },
+          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, color: '#3b82f6', onClick: () => setSection('ops') },
           { label: 'Normal Complaints', val: complaints.length, color: '#dc2626', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}
             type="button"
+            className="sv-kpi-tile"
             onClick={k.onClick}
-            style={{
-              background: '#fff',
-              border: '1px solid #e2e8f0',
-              borderLeft: `4px solid ${k.color}`,
-              borderRadius: 14,
-              padding: '12px 14px',
-              textAlign: 'left',
-              cursor: 'pointer',
-            }}
+            style={{ borderLeft: `4px solid ${k.color}` }}
           >
             <div style={{ fontSize: 22, fontWeight: 900, color: '#0f172a', lineHeight: 1.1 }}>{k.val}</div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', marginTop: 4 }}>{k.label}</div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', marginTop: 4 }}>{k.label}</div>
           </button>
         ))}
       </div>
@@ -823,6 +1012,7 @@ export default function StoreViewHub({
                 const rSlots = slotsByRack.get(r.code) || [];
                 const used = rSlots.reduce((sum, s) => sum + (bagsBySlot.get(s.slotId) || []).length, 0);
                 const cap = rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 2)), 0);
+                const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
                 const active = activeRackObj?.code === r.code;
                 return (
                   <button
@@ -834,14 +1024,28 @@ export default function StoreViewHub({
                       borderRadius: 10, border: `2px solid ${active ? '#2563eb' : r.excluded ? '#ef4444' : pm.border}`,
                       background: r.excluded ? '#fef2f2' : pm.bg,
                       boxShadow: active ? '0 0 0 3px rgba(37, 99, 235, 0.35)' : 'none',
-                      cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 2,
+                      cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 4,
                     }}
                   >
                     <strong style={{ fontSize: 13, color: r.excluded ? '#b91c1c' : pm.color }}>{r.code}{r.excluded ? ' · OFF' : ''}</strong>
                     <span style={{ fontSize: 9, fontWeight: 700, color: '#334155' }}>{used}/{cap} bags</span>
+                    {!r.excluded && cap > 0 && (
+                      <div className="sv-cap-bar" style={{ maxWidth: '88%' }}>
+                        <div className="sv-cap-fill" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
                   </button>
                 );
               })}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 10, fontSize: 11, color: '#475569', fontWeight: 700 }}>
+              <span className="sv-badge-blue">Racks A–F · Blueprint Load</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ width: 8, height: 8, borderRadius: 99, background: '#1d4ed8' }} /> Entrance / Flow
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ width: 8, height: 8, borderRadius: 99, background: '#e11d48' }} /> Priority / Offline
+              </span>
             </div>
           </div>
 
@@ -932,10 +1136,7 @@ export default function StoreViewHub({
                           </button>
                           {canEditOrdersBags && (
                             <>
-                              <button type="button" className="jb-btn" onClick={() => {
-                                const next = window.prompt(`Move bag ${bagDisplayCode(b)} to slot:`, selectedSlotObj.slotId);
-                                if (next) moveBagToSlot(b, next);
-                              }}><MoveRight size={12} /> Move</button>
+                              <button type="button" className="jb-btn" onClick={() => setMoveBagModal({ bag: b, slot: selectedSlotObj.slotId })}><MoveRight size={12} /> Move</button>
                               <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
                                 <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin'}
                               </button>
@@ -1107,10 +1308,7 @@ export default function StoreViewHub({
                       </button>
                       {canEditOrdersBags && (
                         <>
-                          <button type="button" className="jb-btn" onClick={() => {
-                            const next = window.prompt(`Move bag ${bagDisplayCode(b)} to slot:`, b.slot_id || '');
-                            if (next) moveBagToSlot(b, next);
-                          }}>
+                          <button type="button" className="jb-btn" onClick={() => setMoveBagModal({ bag: b, slot: b.slot_id || '' })}>
                             <MoveRight size={12} /> Move
                           </button>
                           <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
@@ -1243,55 +1441,135 @@ export default function StoreViewHub({
       {/* 3. SCAN / LOOKUP BAG & MANAGER OVERRIDE */}
       {section === 'scan' && (
         <div className="panel" style={{ padding: 16 }}>
-          <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>Universal Bag Lookup &amp; Manager Override</div>
-          <div style={{ fontSize: 12, color: '#64748b', marginBottom: 12 }}>
-            Scan with a USB/Bluetooth scanner or type any 4-char code (e.g. 3DXY) or legacy ID (ANDES-12, JB-0000001).
+          <div className="sv-scanner-hero">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 900 }}>Universal Bag Lookup &amp; Dossier</div>
+                <div style={{ fontSize: 12, color: '#dbeafe', marginTop: 3 }}>
+                  Scan with a USB/Bluetooth barcode gun anywhere on this tab, or type a 4-char code (e.g. 3DXY) / legacy ID (ANDES-12, JB-0000001).
+                </div>
+              </div>
+              <span className="sv-scanner-pulse">
+                <span className="sv-scanner-dot" /> Hardware Scanner Ready
+              </span>
+            </div>
+            <form
+              onSubmit={(e) => { e.preventDefault(); submitScanLookup(scanInput); }}
+              style={{ display: 'flex', gap: 8, maxWidth: 520, marginTop: 14, flexWrap: 'wrap' }}
+            >
+              <input
+                ref={scanInputRef}
+                className="form-input"
+                style={{ margin: 0, flex: '1 1 240px', fontFamily: 'monospace', fontWeight: 800, background: '#fff', color: '#0f172a', border: '2px solid #93c5fd' }}
+                placeholder="Focus locked — scan QR/barcode or enter Bag ID..."
+                value={scanInput}
+                onChange={(e) => setScanInput(e.target.value)}
+                autoFocus
+              />
+              <button type="submit" className="btn-action-primary" style={{ background: '#3b82f6', border: '1px solid #93c5fd' }}>
+                <Search size={14} /> Lookup Bag
+              </button>
+              {lookedUpBagId && (
+                <button
+                  type="button"
+                  className="jb-btn"
+                  style={{ background: 'rgba(255,255,255,0.12)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)' }}
+                  onClick={() => { setLookedUpBagId(''); setScanInput(''); setShowCustomerHover(false); scanInputRef.current?.focus(); }}
+                >
+                  Clear
+                </button>
+              )}
+            </form>
           </div>
-          <form
-            onSubmit={(e) => { e.preventDefault(); setLookedUpBagId(scanInput.trim()); }}
-            style={{ display: 'flex', gap: 8, maxWidth: 460 }}
-          >
-            <input
-              className="form-input"
-              style={{ margin: 0, fontFamily: 'monospace', fontWeight: 800 }}
-              placeholder="Scan or type Bag ID..."
-              value={scanInput}
-              onChange={(e) => setScanInput(e.target.value)}
-              autoFocus
-            />
-            <button type="submit" className="btn-action-primary"><Search size={14} /> Lookup</button>
-          </form>
 
           {lookedUpBagId && !lookedUpBag && (
             <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: '#fef2f2', color: '#b91c1c', fontSize: 12, fontWeight: 700 }}>
-              No bag found matching &ldquo;{lookedUpBagId}&rdquo;.
+              No bag found matching &ldquo;{lookedUpBagId}&rdquo;. Scanner input is cleared and ready for your next scan.
             </div>
           )}
 
           {lookedUpBag && (
-            <div style={{ marginTop: 16, border: '1px solid #cbd5e1', borderRadius: 14, padding: 16, background: '#f8fafc' }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ marginTop: 16, border: '1px solid #bfdbfe', borderRadius: 16, padding: 16, background: '#ffffff' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 20, fontFamily: 'monospace', fontWeight: 900 }}>{bagDisplayCode(lookedUpBag)}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 22, fontFamily: 'monospace', fontWeight: 900, color: '#0f172a' }}>{bagDisplayCode(lookedUpBag)}</span>
                     <span style={{ fontSize: 11, fontWeight: 800, background: laneMeta(lookedUpBag.service_lane).color, color: '#fff', padding: '3px 8px', borderRadius: 6 }}>
                       {laneMeta(lookedUpBag.service_lane).label}
                     </span>
+                    <span className="sv-badge-blue">{stageMeta(lookedUpBag.bag_stage).label}</span>
                     {lookedUpBag.slot_id && (
                       <span style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 900, background: '#1e3a8a', color: '#dbeafe', padding: '3px 8px', borderRadius: 6 }}>
                         Slot {lookedUpBag.slot_id}
                       </span>
                     )}
+                    {lookedUpBag.priority_pinned && (
+                      <span style={{ fontSize: 11, fontWeight: 900, background: '#e11d48', color: '#fff', padding: '3px 8px', borderRadius: 6 }}>
+                        PINNED PRIORITY
+                      </span>
+                    )}
                   </div>
-                  <div style={{ fontSize: 13, marginTop: 6, color: '#0f172a' }}>
-                    <strong>{lookedUpBag.current_customer_name || 'Unassigned / Free Bag'}</strong>
-                    {lookedUpBag.current_order_id ? ` · Order #${lookedUpBag.current_order_id}` : ''}
-                  </div>
-                  {lookedUpOrder && (
-                    <div style={{ fontSize: 12, color: '#475569', marginTop: 4 }}>
-                      Order Status: <strong>{lookedUpOrder.status}</strong> · {lookedUpOrder.address || 'Pune'}
+
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                    <div
+                      className="sv-popover-wrap"
+                      onMouseEnter={handleHoverCustomer}
+                      onMouseLeave={() => setShowCustomerHover(false)}
+                    >
+                      <button
+                        type="button"
+                        onClick={openBagCustomerDrawer}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 6,
+                          border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8',
+                          borderRadius: 9, padding: '5px 10px', fontSize: 13, fontWeight: 800, cursor: 'pointer',
+                        }}
+                      >
+                        <User size={14} />
+                        {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || 'Unassigned / Free Bag'}
+                        <ExternalLink size={12} />
+                      </button>
+                      {showCustomerHover && (lookedUpOrder || lookedUpBag.current_customer_name) && (
+                        <div className="sv-popover-card">
+                          <div style={{ fontWeight: 800, fontSize: 13, color: '#93c5fd', marginBottom: 4 }}>
+                            {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name}
+                          </div>
+                          {hoverPreview?.loading ? (
+                            <div style={{ color: '#cbd5e1', fontSize: 11 }}>Loading customer snapshot…</div>
+                          ) : (
+                            <>
+                              {(hoverPreview?.profile?.phone || lookedUpOrder?.phone) && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
+                                  <Phone size={11} color="#93c5fd" /> {hoverPreview?.profile?.phone || lookedUpOrder?.phone}
+                                </div>
+                              )}
+                              {hoverPreview?.wallet && (
+                                <div style={{ marginTop: 4 }}>
+                                  Wallet: <strong>₹{Number(hoverPreview.wallet.balance ?? hoverPreview.wallet.totalBalance ?? 0).toLocaleString('en-IN')}</strong>
+                                </div>
+                              )}
+                              {hoverPreview?.profile?.subscriptionStatus && (
+                                <div style={{ marginTop: 4, color: '#93c5fd' }}>
+                                  Plan: <strong>{hoverPreview.profile.subscriptionPlanName || hoverPreview.profile.subscriptionStatus}</strong>
+                                </div>
+                              )}
+                              {(lookedUpOrder?.address || hoverPreview?.profile?.defaultAddress) && (
+                                <div style={{ marginTop: 4, color: '#cbd5e1', fontSize: 11 }}>
+                                  {lookedUpOrder?.address || hoverPreview?.profile?.defaultAddress}
+                                </div>
+                              )}
+                              <div style={{ marginTop: 6, fontSize: 10, color: '#93c5fd' }}>Click name to open full Customer Drawer</div>
+                            </>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  )}
+                    {lookedUpBag.current_order_id && (
+                      <span style={{ fontSize: 12, fontFamily: 'monospace', color: '#334155', fontWeight: 700 }}>
+                        Order #{lookedUpOrder?.globalOrderNumber || lookedUpBag.current_order_id}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="jb-actions">
@@ -1324,10 +1602,7 @@ export default function StoreViewHub({
                       <button
                         type="button"
                         className="jb-btn"
-                        onClick={() => {
-                          const next = window.prompt('Move bag to slot (e.g. A12, D22, F11):', lookedUpBag.slot_id || '');
-                          if (next) moveBagToSlot(lookedUpBag, next);
-                        }}
+                        onClick={() => setMoveBagModal({ bag: lookedUpBag, slot: lookedUpBag.slot_id || '' })}
                       >
                         <MoveRight size={13} /> Move Slot
                       </button>
@@ -1338,6 +1613,65 @@ export default function StoreViewHub({
                   )}
                 </div>
               </div>
+
+              <div className="sv-dossier-grid">
+                <div className="sv-dossier-card">
+                  <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Order &amp; Schedule</div>
+                  {lookedUpOrder ? (
+                    <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
+                      <div>Status: <strong>{lookedUpOrder.status || '—'}</strong></div>
+                      {lookedUpOrder.zoneStatus && <div>Zone: <strong>{lookedUpOrder.zoneStatus}</strong></div>}
+                      <div>Pickup / Date: <strong>{fmtDate(lookedUpOrder.pickupDate || lookedUpOrder.createdAt)}</strong></div>
+                      <div>Amount: <strong>₹{Number(lookedUpOrder.totalCost || lookedUpOrder.totalAmount || 0).toLocaleString('en-IN')}</strong> · {lookedUpOrder.paymentStatus || lookedUpOrder.paymentMethod || '—'}</div>
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>No active order linked to this jute bag.</div>
+                  )}
+                </div>
+
+                <div className="sv-dossier-card">
+                  <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Customer &amp; Address</div>
+                  <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
+                    <div><strong>{lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || '—'}</strong></div>
+                    {(lookedUpOrder?.phone || lookedUpOrder?.customerPhone) && <div>Phone: {lookedUpOrder.phone || lookedUpOrder.customerPhone}</div>}
+                    <div style={{ color: '#475569' }}>{lookedUpOrder?.address || lookedUpOrder?.customerAddress || lookedUpBag.area_zone || 'No address on file'}</div>
+                  </div>
+                </div>
+
+                <div className="sv-dossier-card">
+                  <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Riders &amp; Bag State</div>
+                  <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
+                    <div>Pickup Rider: <strong>{lookedUpOrder?.riderName || lookedUpOrder?.riderId || '—'}</strong></div>
+                    <div>Delivery Rider: <strong>{lookedUpOrder?.deliveryRiderName || lookedUpOrder?.deliveryRiderId || '—'}</strong></div>
+                    <div>Bag Pieces / Status: <strong>{lookedUpBag.verified_cloth_count ?? '—'} pcs · {lookedUpBag.status || '—'}</strong></div>
+                  </div>
+                </div>
+              </div>
+
+              {lookedUpOrder && (
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
+                    <Camera size={13} /> Order &amp; Rider Photos ({lookedUpPhotosLoading ? '…' : lookedUpPhotos.length})
+                  </div>
+                  {lookedUpPhotosLoading ? (
+                    <div style={{ fontSize: 11, color: '#64748b', marginTop: 6 }}>Loading order photos…</div>
+                  ) : lookedUpPhotos.length === 0 ? (
+                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>No pickup or wash photos attached yet.</div>
+                  ) : (
+                    <div className="sv-photo-grid">
+                      {lookedUpPhotos.map((u, idx) => (
+                        <img
+                          key={u}
+                          src={u}
+                          alt={`Order photo ${idx + 1}`}
+                          className="sv-photo-thumb"
+                          onClick={() => setLightboxUrl(u)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1457,7 +1791,7 @@ export default function StoreViewHub({
                       })}
                     />
                     <strong style={{ fontFamily: 'monospace' }}>{activeShort || b.id}</strong>
-                    {inCirc ? <span className="badge badge-amber">In Circulation</span> : <span className="badge badge-green">Free</span>}
+                    {inCirc ? <span className="badge badge-amber">In Circulation</span> : <span className="sv-badge-blue">Free</span>}
                     {pendingShort && <span className="badge" style={{ background: '#fef3c7', color: '#92400e', fontFamily: 'monospace' }}>New QR: {pendingShort}</span>}
                     {b.slot_id && <span className="badge" style={{ background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace' }}>{b.slot_id}</span>}
                   </div>
@@ -1591,6 +1925,12 @@ export default function StoreViewHub({
                             </a>
                           )}
                           <span>· Bags: {sh?.bags_processed || 0}</span>
+                          {(sh?.check_in_at || sh?.worked_minutes > 0) && (
+                            <span className="sv-live-pill">
+                              <Clock size={10} /> {working ? 'Live: ' : 'Worked: '}
+                              {fmtWorkedMins(computeElapsedWorkedMins(sh, nowMs))}
+                            </span>
+                          )}
                         </div>
                         {blocks.length > 0 && (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
@@ -1848,6 +2188,173 @@ export default function StoreViewHub({
           canEdit={canEditOrdersBags}
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
+        />
+      )}
+
+      {pinResetModal && (
+        <div className="modal-overlay" onClick={() => setPinResetModal(null)}>
+          <form
+            className="modal-card"
+            style={{ maxWidth: 420 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => { e.preventDefault(); executeResetWorkerPin(); }}
+          >
+            <div className="modal-head">
+              <h3>Reset Worker PIN</h3>
+              <button type="button" className="modal-close" onClick={() => setPinResetModal(null)}><X size={16} /></button>
+            </div>
+            <div className="modal-body">
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: 12, borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: 12, lineHeight: 1.45, marginBottom: 12 }}>
+                <ShieldAlert size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+                <span>
+                  Resetting <strong>{pinResetModal.worker.name}&apos;s</strong> PIN signs their Store App session out immediately so they log back in with the new PIN. Their active shift stays intact.
+                </span>
+              </div>
+              <label className="form-label">New 4-Digit Passcode</label>
+              <input
+                className="form-input"
+                maxLength={4}
+                autoFocus
+                style={{ fontFamily: 'monospace', fontWeight: 900, fontSize: 18, letterSpacing: '0.2em', textAlign: 'center' }}
+                value={pinResetModal.pin}
+                onChange={(e) => setPinResetModal((p) => ({ ...p, pin: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
+              />
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn-ghost" onClick={() => setPinResetModal(null)}>Cancel</button>
+              <button type="submit" className="btn-action-primary">Save New PIN</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {moveBagModal && (
+        <div className="modal-overlay" onClick={() => setMoveBagModal(null)}>
+          <form
+            className="modal-card"
+            style={{ maxWidth: 380 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const target = moveBagModal.slot;
+              const b = moveBagModal.bag;
+              setMoveBagModal(null);
+              if (target.trim()) moveBagToSlot(b, target);
+            }}
+          >
+            <div className="modal-head">
+              <h3>Move Bag {bagDisplayCode(moveBagModal.bag)}</h3>
+              <button type="button" className="modal-close" onClick={() => setMoveBagModal(null)}><X size={16} /></button>
+            </div>
+            <div className="modal-body">
+              <label className="form-label">Target Rack Slot (e.g. A12, D22, FU1)</label>
+              <input
+                className="form-input"
+                autoFocus
+                style={{ fontFamily: 'monospace', fontWeight: 800, textTransform: 'uppercase' }}
+                value={moveBagModal.slot}
+                onChange={(e) => setMoveBagModal((m) => ({ ...m, slot: e.target.value.toUpperCase() }))}
+              />
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn-ghost" onClick={() => setMoveBagModal(null)}>Cancel</button>
+              <button type="submit" className="btn-action-primary">Move Slot</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {pinBagModal && (
+        <div className="modal-overlay" onClick={() => setPinBagModal(null)}>
+          <form
+            className="modal-card"
+            style={{ maxWidth: 400 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const { bag, note } = pinBagModal;
+              setPinBagModal(null);
+              savePinnedBag(bag, true, note);
+            }}
+          >
+            <div className="modal-head">
+              <h3>Pin Priority · {bagDisplayCode(pinBagModal.bag)}</h3>
+              <button type="button" className="modal-close" onClick={() => setPinBagModal(null)}><X size={16} /></button>
+            </div>
+            <div className="modal-body">
+              <label className="form-label">Note for Floor Workers</label>
+              <input
+                className="form-input"
+                autoFocus
+                value={pinBagModal.note}
+                onChange={(e) => setPinBagModal((p) => ({ ...p, note: e.target.value }))}
+              />
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn-ghost" onClick={() => setPinBagModal(null)}>Cancel</button>
+              <button type="submit" className="btn-action-primary">Pin to Top</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {createBagsModal && (
+        <div className="modal-overlay" onClick={() => setCreateBagsModal(null)}>
+          <form
+            className="modal-card"
+            style={{ maxWidth: 360 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              executeCreateBags(createBagsModal.count);
+            }}
+          >
+            <div className="modal-head">
+              <h3>Create 4-Char Jute Bags</h3>
+              <button type="button" className="modal-close" onClick={() => setCreateBagsModal(null)}><X size={16} /></button>
+            </div>
+            <div className="modal-body">
+              <label className="form-label">How many bags to generate (1–30)?</label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                className="form-input"
+                autoFocus
+                value={createBagsModal.count}
+                onChange={(e) => setCreateBagsModal({ count: e.target.value })}
+              />
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn-ghost" onClick={() => setCreateBagsModal(null)}>Cancel</button>
+              <button type="submit" className="btn-action-primary">Create &amp; Preview Stickers</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {lightboxUrl && (
+        <div className="sv-lightbox" onClick={() => setLightboxUrl(null)}>
+          <button
+            type="button"
+            onClick={() => setLightboxUrl(null)}
+            style={{ position: 'absolute', top: 18, right: 18, border: 'none', background: '#1e293b', color: '#fff', borderRadius: 99, padding: 8, cursor: 'pointer' }}
+          >
+            <X size={20} />
+          </button>
+          <img
+            src={lightboxUrl}
+            alt="Full size order"
+            style={{ maxWidth: '92vw', maxHeight: '86vh', borderRadius: 12, boxShadow: '0 20px 50px rgba(0,0,0,0.5)' }}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+
+      {drawerRow && (
+        <CustomerDrawer
+          row={drawerRow}
+          onClose={() => setDrawerRow(null)}
         />
       )}
 

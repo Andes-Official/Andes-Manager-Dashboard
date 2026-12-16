@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   X, Phone, MapPin, RefreshCw, Loader2, ShoppingBag, Wallet, AlertTriangle, Copy, Check,
-  ChevronDown, ChevronUp, CreditCard, Bike, Calendar, Clock, Sparkles, ArrowUpRight, ArrowDownLeft,
+  ChevronDown, ChevronUp, CreditCard, Bike, Calendar, Clock, Sparkles, ArrowUpRight, ArrowDownLeft, Award,
 } from 'lucide-react';
 import {
   fetchCustomerOrders,
@@ -428,8 +428,40 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     return items;
   }, [ordersState.orders]);
 
-  const address = useMemo(() => extractCustomerAddress(ordersState.orders), [ordersState.orders]);
-  const displayPhone = phone || walletState.wallet?.mobile || '';
+  const address = useMemo(
+    () => customer?.address || profileState.profile?.defaultAddress || extractCustomerAddress(ordersState.orders),
+    [customer?.address, profileState.profile?.defaultAddress, ordersState.orders],
+  );
+  const displayPhone = phone || walletState.wallet?.mobile || profileState.profile?.mobile || '';
+
+  const subInfo = useMemo(() => {
+    if (customer?.subscription) return customer.subscription;
+    const p = profileState.profile;
+    if (!p) return null;
+    const hasSub = Boolean(p.subscriptionActive || p.subscriptionPlanId || p.subscriptionPlan || p.subscriptionStartDate);
+    if (!hasSub) return null;
+    const expiryTs = p.subscriptionExpiryDate;
+    const expMs = typeof expiryTs?.toMillis === 'function' ? expiryTs.toMillis() : expiryTs ? Date.parse(expiryTs) : null;
+    const startTs = p.subscriptionStartDate;
+    const stMs = typeof startTs?.toMillis === 'function' ? startTs.toMillis() : startTs ? Date.parse(startTs) : null;
+    const active = Boolean(p.subscriptionActive) && (!expMs || Number.isNaN(expMs) || expMs > Date.now());
+    return {
+      planKind: p.subscriptionPlanKind,
+      planPieces: p.subscriptionPlanPieces,
+      planKg: p.subscriptionPlanKg,
+      planId: p.subscriptionPlanId,
+      planLabel: p.subscriptionPlanLabel,
+      amount: p.subscriptionAmount,
+      startMs: Number.isNaN(stMs) ? null : stMs,
+      expiryMs: Number.isNaN(expMs) ? null : expMs,
+      active,
+      usedKg: p.subscriptionUsedKg,
+      note: p.subscriptionGrantNote,
+      society: p.society,
+      room: p.room,
+      ordersCount: ordersState.orders.filter((o) => o.subscriptionOrder === true && !isCancelledOrder(o)).length,
+    };
+  }, [customer?.subscription, profileState.profile, ordersState.orders]);
 
   if (!customer) return null;
 
@@ -525,6 +557,63 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
             </div>
           </div>
         </div>
+
+        {/* Subscription Plan Card (shown for Subscribers & subscribed regular customers) */}
+        {subInfo && (
+          <div
+            style={{
+              margin: '0 16px 10px',
+              padding: '11px 13px',
+              borderRadius: 12,
+              background: subInfo.active ? '#eff6ff' : '#f8fafc',
+              border: `1px solid ${subInfo.active ? '#bfdbfe' : '#e2e8f0'}`,
+              fontSize: 12,
+              color: '#0f172a',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800 }}>
+                <Award size={14} style={{ color: subInfo.active ? '#1d4ed8' : '#64748b' }} />
+                <span>
+                  {subInfo.planLabel
+                    || (subInfo.planKind === 'pieces' && subInfo.planPieces
+                      ? `${subInfo.planPieces} pieces`
+                      : subInfo.planKg
+                        ? `${subInfo.planKg} kg Plan`
+                        : subInfo.planId || 'Subscription Plan')}
+                </span>
+                {subInfo.amount > 0 && (
+                  <span style={{ fontWeight: 900, color: '#1e3a8a' }}>· ₹{Number(subInfo.amount).toLocaleString('en-IN')}</span>
+                )}
+              </div>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  padding: '2px 8px',
+                  borderRadius: 99,
+                  background: subInfo.active ? '#dbeafe' : '#e2e8f0',
+                  color: subInfo.active ? '#1d4ed8' : '#475569',
+                }}
+              >
+                {subInfo.active ? 'Active Plan' : 'Expired Plan'}
+              </span>
+            </div>
+            <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: '#334155' }}>
+              <span>Started: <strong>{fmtTimestamp(subInfo.startMs)}</strong></span>
+              <span>Expires: <strong>{fmtTimestamp(subInfo.expiryMs)}</strong></span>
+              {subInfo.ordersCount != null && <span>Orders on plan: <strong>{subInfo.ordersCount}</strong></span>}
+              {Number(subInfo.usedKg) > 0 && <span>Used: <strong>{subInfo.usedKg} kg</strong></span>}
+            </div>
+            {(subInfo.society || subInfo.room || subInfo.note) && (
+              <div style={{ marginTop: 4, fontSize: 11, color: '#475569' }}>
+                {[subInfo.society && `Society: ${subInfo.society}`, subInfo.room && `Room: ${subInfo.room}`, subInfo.note && `Note: ${subInfo.note}`]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Tabs */}
         <div className="cd-tabs">

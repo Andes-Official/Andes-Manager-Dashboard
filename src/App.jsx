@@ -1,6 +1,7 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, Search, X, Clock, ShieldAlert, Download, Store,
+  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -47,6 +48,15 @@ const SUB_VIEWS = [
   { id: 'sub-placed', label: 'Order placed' },
   { id: 'sub-pickedup', label: 'Picked up' },
   { id: 'sub-delivered', label: 'Delivered' },
+];
+const STORE_SIDEBAR_SECTIONS = [
+  { id: 'floor', label: 'Floor Map & Racks', icon: Grid3X3 },
+  { id: 'priority', label: 'Priority Queue', icon: Star },
+  { id: 'orders', label: 'Store Orders (B2C)', icon: Layers },
+  { id: 'scan', label: 'Scan / Lookup Bag', icon: QrCode },
+  { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
+  { id: 'footwear', label: 'Footwear & Bags', icon: Footprints },
+  { id: 'ops', label: 'Workers & Shifts', icon: WashingMachine },
 ];
 const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 
@@ -645,10 +655,22 @@ export default function App() {
           </nav>
           )}
           {workspaceMode === 'store' && (
-            <div style={{ padding: '8px 14px', fontSize: 12, color: '#cbd5e1', lineHeight: 1.5 }}>
-              <strong style={{ color: '#93c5fd', display: 'block', marginBottom: 4 }}>Andes Now Store View</strong>
-              Live B2C floor map, priority queue, unprocessed &amp; ready orders, bag scanner, stickers, footwear 2-day tracker, complaints &amp; shifts.
-            </div>
+            <nav className="sidebar-menu">
+              <div style={{ padding: '4px 12px 8px', fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#93c5fd' }}>
+                Store Operations
+              </div>
+              {STORE_SIDEBAR_SECTIONS.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`menu-item ${svSection === id ? 'active' : ''}`}
+                  onClick={() => setSvSection(id)}
+                >
+                  <Icon size={17} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </nav>
           )}
         </div>
 

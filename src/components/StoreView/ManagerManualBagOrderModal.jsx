@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { addDoc, collection, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
-import { Edit3, Lock, Package, RefreshCw, Save, X } from 'lucide-react';
-import { auth, db } from '../../firebase';
+import { Camera, Edit3, Lock, Package, RefreshCw, Save, X } from 'lucide-react';
+import { auth, db, fetchOrderPhotoUrls } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, WORKFLOW_LANES } from '../../lib/darkStore';
 
 const BAG_STATUSES = [
@@ -70,6 +70,9 @@ export default function ManagerManualBagOrderModal({
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [orderPhotos, setOrderPhotos] = useState([]);
+  const [photosLoading, setPhotosLoading] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState(null);
 
   useEffect(() => {
     let live = true;
@@ -123,6 +126,28 @@ export default function ManagerManualBagOrderModal({
       priority_pin_note: activeBag.priority_pin_note || '',
     }));
   }, [activeBag?.id, order?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!orderDoc?.id) {
+      setOrderPhotos([]);
+      return undefined;
+    }
+    setPhotosLoading(true);
+    fetchOrderPhotoUrls(orderDoc)
+      .then((urls) => {
+        if (!cancelled) setOrderPhotos(urls || []);
+      })
+      .catch(() => {
+        if (!cancelled) setOrderPhotos([]);
+      })
+      .finally(() => {
+        if (!cancelled) setPhotosLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orderDoc]);
 
   const sortedSlots = useMemo(
     () => [...slots].sort((a, b) => String(a.slotId || '').localeCompare(String(b.slotId || ''), undefined, { numeric: true })),
@@ -268,6 +293,7 @@ export default function ManagerManualBagOrderModal({
   if (!bag && !order) return null;
 
   return (
+    <>
     <div
       style={{
         position: 'fixed',
@@ -470,6 +496,29 @@ export default function ManagerManualBagOrderModal({
                   Floor / Override Note
                   <input disabled={!canEdit || saving} value={form.orderNote} onChange={(e) => set({ orderNote: e.target.value })} placeholder="Optional note for skipped stage or manual fix" className="form-input" style={{ marginTop: 4 }} />
                 </label>
+
+                <div style={{ gridColumn: '1 / -1', marginTop: 4, paddingTop: 10, borderTop: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
+                    <Camera size={13} /> Order &amp; Rider Photos ({photosLoading ? '…' : orderPhotos.length})
+                  </div>
+                  {photosLoading ? (
+                    <div style={{ fontSize: 11, color: '#64748b', marginTop: 6 }}>Loading uploaded photos…</div>
+                  ) : orderPhotos.length === 0 ? (
+                    <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>No pickup or laundry photos attached to this order yet.</div>
+                  ) : (
+                    <div className="sv-photo-grid">
+                      {orderPhotos.map((u, idx) => (
+                        <img
+                          key={u}
+                          src={u}
+                          alt={`Order ${idx + 1}`}
+                          className="sv-photo-thumb"
+                          onClick={() => setLightboxUrl(u)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -496,5 +545,23 @@ export default function ManagerManualBagOrderModal({
         </div>
       </form>
     </div>
+    {lightboxUrl && (
+      <div className="sv-lightbox" onClick={() => setLightboxUrl(null)}>
+        <button
+          type="button"
+          onClick={() => setLightboxUrl(null)}
+          style={{ position: 'absolute', top: 18, right: 18, border: 'none', background: '#1e293b', color: '#fff', borderRadius: 99, padding: 8, cursor: 'pointer' }}
+        >
+          <X size={20} />
+        </button>
+        <img
+          src={lightboxUrl}
+          alt="Full size order"
+          style={{ maxWidth: '92vw', maxHeight: '86vh', borderRadius: 12, boxShadow: '0 20px 50px rgba(0,0,0,0.5)' }}
+          onClick={(e) => e.stopPropagation()}
+        />
+      </div>
+    )}
+    </>
   );
 }
