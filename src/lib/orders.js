@@ -2,6 +2,8 @@
 // into the quantities the dashboard shows. No prices or amounts on purpose:
 // revenue lives only in the Admin site.
 
+import { buildCompactServiceBreakdown, buildOrderServiceBreakdownFromLines } from './orderBagDetails';
+
 export const SERVICE_GROUPS = [
   { id: 'wash_iron', label: 'Wash & Iron', byKg: true },
   { id: 'wash_fold', label: 'Wash & Fold', byKg: true },
@@ -580,6 +582,17 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
   const pickupSlot = safeString(order.pickupSlot) || (typeof order.pickupTime === 'string' ? order.pickupTime.trim() : null);
   const dropSlot = safeString(order.dropSlot) || (typeof order.dropTime === 'string' ? order.dropTime.trim() : (typeof order.deliveryTime === 'string' ? order.deliveryTime.trim() : null));
 
+  const kgTotal = sumKg(lines);
+  const clothesTotal = sumQty(lines);
+  const serviceBreakdown = lines.length > 0
+    ? buildCompactServiceBreakdown(
+      buildOrderServiceBreakdownFromLines(
+        lines.map((l) => ({ ...l, label: l.name })),
+        { totalPieces: clothesTotal, weightKg: kgTotal },
+      ),
+    )
+    : buildCompactServiceBreakdown(order.service_breakdown || verification?.service_breakdown || {});
+
   return {
     id: order.id,
     order,
@@ -614,8 +627,9 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
     status,
     verification: verification || null,
     locked: !!v.adminLockedAt,
-    kg: sumKg(lines),
-    clothes: sumQty(lines),
+    kg: kgTotal,
+    clothes: clothesTotal,
+    serviceBreakdown,
     rewash: rewashInfo(order),
     // Booked services the rider removed because they weren't handed over.
     removedServices: Array.isArray(order.removedServices)

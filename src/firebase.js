@@ -40,6 +40,13 @@ import {
   listAll,
 } from 'firebase/storage';
 import { recordManagerDeletionReport } from './lib/deletionReports';
+import {
+  buildBagSyncFieldsFromOrder,
+  buildCompactServiceBreakdown,
+  buildOrderServiceBreakdownFromLines,
+  classifyServiceBucket,
+  SERVICE_BUCKETS,
+} from './lib/orderBagDetails';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -608,6 +615,11 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
   const ref = doc(verCol, row.id);
   const cartRef = doc(db, 'cartdetails', row.id);
 
+  let syncedCartData = null;
+  let syncedVerData = null;
+  let syncedClothes = 0;
+  let syncedBreakdown = null;
+
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const cur = snap.exists() ? snap.data() : {};
@@ -618,6 +630,14 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
     const activeLines = lines || cur.lines || row.rider || [];
     const totalKg = Math.round(activeLines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
     const totalClothes = activeLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+    const compactBreakdown = buildCompactServiceBreakdown(
+      buildOrderServiceBreakdownFromLines(
+        activeLines.map((l) => ({ ...l, label: l.label || l.name })),
+        { totalPieces: totalClothes, weightKg: totalKg },
+      ),
+    );
+    syncedClothes = totalClothes;
+    syncedBreakdown = compactBreakdown;
 
     const verPayload = {
       source: 'b2c',
@@ -630,6 +650,7 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
       lines: activeLines,
       kg: totalKg,
       clothes: totalClothes,
+      service_breakdown: compactBreakdown,
       history: [...(cur.history || []), historyEntry(action, reason || 'Updated by manager', changes)],
       updatedAt: serverTimestamp(),
       updatedBy: actor(),
@@ -695,6 +716,7 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           clothes: totalClothes,
           totalPieces: totalClothes,
           perKgDetails: updatedPerKg,
+          service_breakdown: compactBreakdown,
           ...(newNames.size ? { extraServices } : {}),
           weightUpdatedAt: serverTimestamp(),
           weightUpdatedBy: actor(),
@@ -709,9 +731,79 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
         }
 
         tx.update(cartRef, cartPatch);
+        syncedCartData = { ...cartData, ...cartPatch, id: row.id };
       }
     }
+    syncedVerData = { ...cur, ...verPayload };
   });
+
+  // Sync updated verification details (counts, kg, 4-category breakdown) onto linked jute bags
+  if (action === 'edit' || action === 'verify') {
+    try {
+      const orderForSync = syncedCartData || {
+        ...(row.order || {}),
+        id: row.id,
+        customerName: row.customer,
+        userMobile: row.phone,
+        service_breakdown: syncedBreakdown,
+      };
+      const verForSync = syncedVerData;
+      const byOrderSnap = await getDocs(query(collection(db, 'jute_bags'), where('current_order_id', '==', row.id)));
+      const bagDocsById = {};
+      byOrderSnap.docs.forEach((d) => { bagDocsById[d.id] = { id: d.id, ...(d.data() || {}) }; });
+      const refIds = [
+        ...(Array.isArray(orderForSync?.juteBagIds) ? orderForSync.juteBagIds : []),
+        ...(Array.isArray(orderForSync?.bags) ? orderForSync.bags.map((b) => b?.bagId || b?.bag_id) : []),
+      ].filter(Boolean);
+      const missingIds = [...new Set(refIds.map((x) => String(x).trim()).filter((id) => id && !bagDocsById[id]))];
+      if (missingIds.length > 0) {
+        const extraSnaps = await Promise.all(missingIds.map((bid) => getDoc(doc(db, 'jute_bags', bid)).catch(() => null)));
+        extraSnaps.forEach((s) => {
+          if (s?.exists() && String(s.data()?.current_order_id || '').trim() === String(row.id).trim()) {
+            bagDocsById[s.id] = { id: s.id, ...(s.data() || {}) };
+          }
+        });
+      }
+      const activeBagList = Object.values(bagDocsById);
+      if (activeBagList.length > 0) {
+        const batch = writeBatch(db);
+        const primaryBucket = SERVICE_BUCKETS.find(
+          (b) => (syncedBreakdown?.[b.key]?.qty || 0) > 0 || (syncedBreakdown?.[b.key]?.kg || 0) > 0,
+        );
+        activeBagList.forEach((bagObj) => {
+          const curBucket = classifyServiceBucket(bagObj.current_service || '');
+          const curBucketActive = syncedBreakdown?.[curBucket]
+            && ((syncedBreakdown[curBucket].qty || 0) > 0 || (syncedBreakdown[curBucket].kg || 0) > 0);
+          const prefSvc = activeBagList.length === 1 && !curBucketActive && primaryBucket
+            ? primaryBucket.label
+            : (bagObj.current_service || '');
+          const prefLane = activeBagList.length === 1 && !curBucketActive && primaryBucket
+            ? primaryBucket.lane
+            : (bagObj.service_lane || '');
+          const fields = buildBagSyncFieldsFromOrder(orderForSync, verForSync, {
+            bag: bagObj,
+            bagId: bagObj.id,
+            collectionName: 'cartdetails',
+            preferredService: prefSvc,
+            preferredLane: prefLane,
+            explicitClothCount: activeBagList.length === 1 && syncedClothes > 0 ? syncedClothes : undefined,
+          });
+          batch.set(
+            doc(db, 'jute_bags', bagObj.id),
+            {
+              ...fields,
+              updated_at: serverTimestamp(),
+              updated_by: actor(),
+            },
+            { merge: true },
+          );
+        });
+        await batch.commit();
+      }
+    } catch (syncErr) {
+      console.warn('saveB2cVerification bag sync skipped:', syncErr?.message || syncErr);
+    }
+  }
 }
 
 /**
@@ -1253,6 +1345,23 @@ export async function createWalkInOrder({
         : primaryGroup === 'shoes'
           ? 'shoes'
           : 'wash_fold';
+  const compactBreakdown = buildCompactServiceBreakdown(
+    buildOrderServiceBreakdownFromLines(
+      cleanLines.map((l) => ({ ...l, label: l.name })),
+      {
+        fallbackBucket:
+          defaultLane === 'dry_clean'
+            ? 'dry_clean'
+            : defaultLane === 'iron_only'
+              ? 'only_iron'
+              : defaultLane === 'wash_iron'
+                ? 'wash_and_iron'
+                : 'wash_and_fold',
+        totalPieces: totalClothes,
+        weightKg: totalKg,
+      },
+    ),
+  );
 
   const perKgDetails = {};
   const serviceItems = cleanLines.map((l) => {
@@ -1323,6 +1432,7 @@ export async function createWalkInOrder({
     isInstant: false,
     services: serviceItems,
     perKgDetails,
+    service_breakdown: compactBreakdown,
     clothesCount: totalClothes,
     clothes: totalClothes,
     totalPieces: totalClothes,
@@ -1402,6 +1512,7 @@ export async function createWalkInOrder({
     lines: cleanLines,
     kg: totalKg,
     clothes: totalClothes,
+    service_breakdown: compactBreakdown,
     leadSource: ch.leadSource,
     orderChannel: ch.orderChannel,
     isWalkIn: ch.isWalkIn,
@@ -1446,6 +1557,7 @@ export async function createWalkInOrder({
   const bagStageOnLink = resolvedOrderStatus === 'ready for delivery'
     ? 'ready_for_dispatch'
     : 'at_store_intake';
+  const isSingleBag = linkedBagEntries.length === 1;
 
   const slotAddedBags = {};
   linkedBagEntries.forEach((lb) => {
@@ -1455,12 +1567,23 @@ export async function createWalkInOrder({
       assigned_at: serverTimestamp(),
       assigned_by: actorEmail,
       current_order_id: orderId,
+      current_collection: 'cartdetails',
+      order_global_number: orderNum,
       current_customer_name: trimmedName,
       current_customer_phone: cleanPhone || null,
+      area_zone: defaultAddrLabel || '',
       current_service: lb.service,
       service_lane: lb.lane,
       slot_id: lb.slotId || '',
       cloth_count: lb.clothCount,
+      cloth_count_verified: true,
+      verified_cloth_count: totalClothes,
+      order_total_pieces: totalClothes,
+      order_total_kg: totalKg,
+      ...(isSingleBag ? { weight_kg: totalKg } : {}),
+      service_breakdown: compactBreakdown,
+      order_source: ch.source,
+      subscription_order: isSubLinked,
       updated_at: serverTimestamp(),
       updated_by: actorEmail,
     };

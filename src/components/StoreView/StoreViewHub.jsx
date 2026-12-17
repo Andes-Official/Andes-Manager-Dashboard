@@ -195,37 +195,6 @@ export default function StoreViewHub({
   };
   const [toast, setToast] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
-  const liveOverrideBag = useMemo(
-    () =>
-      overrideTarget?.bag?.id
-        ? bags.find((b) => b.id === overrideTarget.bag.id) || overrideTarget.bag
-        : overrideTarget?.bag || null,
-    [overrideTarget, bags],
-  );
-
-  const patchLocalBags = (patches) => {
-    if (!Array.isArray(patches) || patches.length === 0) return;
-    const byId = new Map(patches.filter((p) => p?.id && p?.patch).map((p) => [p.id, p.patch]));
-    if (byId.size === 0) return;
-    setBags((prev) => {
-      const seen = new Set();
-      const updated = prev.map((b) => {
-        const p = byId.get(b.id);
-        if (!p) return b;
-        seen.add(b.id);
-        return { ...b, ...p };
-      });
-      for (const [id, patch] of byId.entries()) {
-        if (!seen.has(id)) updated.push({ id, ...patch });
-      }
-      return updated;
-    });
-    setOverrideTarget((cur) => {
-      if (!cur?.bag) return cur;
-      const p = byId.get(cur.bag.id);
-      return p ? { ...cur, bag: { ...cur.bag, ...p } } : cur;
-    });
-  };
 
   const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
   const canEditStoreConfig = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStore));
@@ -257,6 +226,38 @@ export default function StoreViewHub({
   const [boardLoading, setBoardLoading] = useState(false);
   const [breakModalWorker, setBreakModalWorker] = useState(null);
   const [scanOrderExpanded, setScanOrderExpanded] = useState(true);
+
+  const liveOverrideBag = useMemo(
+    () =>
+      overrideTarget?.bag?.id
+        ? bags.find((b) => b.id === overrideTarget.bag.id) || overrideTarget.bag
+        : overrideTarget?.bag || null,
+    [overrideTarget, bags],
+  );
+
+  const patchLocalBags = (patches) => {
+    if (!Array.isArray(patches) || patches.length === 0) return;
+    const byId = new Map(patches.filter((p) => p?.id && p?.patch).map((p) => [p.id, p.patch]));
+    if (byId.size === 0) return;
+    setBags((prev) => {
+      const seen = new Set();
+      const updated = prev.map((b) => {
+        const p = byId.get(b.id);
+        if (!p) return b;
+        seen.add(b.id);
+        return { ...b, ...p };
+      });
+      for (const [id, patch] of byId.entries()) {
+        if (!seen.has(id)) updated.push({ id, ...patch });
+      }
+      return updated;
+    });
+    setOverrideTarget((cur) => {
+      if (!cur?.bag) return cur;
+      const p = byId.get(cur.bag.id);
+      return p ? { ...cur, bag: { ...cur.bag, ...p } } : cur;
+    });
+  };
 
   // Floor map state
   const [localRack, setLocalRack] = useState('A');

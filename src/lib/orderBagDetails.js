@@ -33,33 +33,133 @@ function toPositiveIntOrNull(v) {
   return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
 }
 
-export function parseOrderContents(orderDoc) {
-  if (!orderDoc || typeof orderDoc !== 'object') {
-    return {
-      lines: [],
-      totalPieces: 0,
-      weightKg: 0,
-      amount: 0,
-      originalAmount: 0,
-      paymentStatus: '',
-      paymentMethod: '',
-      customerName: '',
-      customerPhone: '',
-      addressText: '',
-      pickupRider: '',
-      deliveryRider: '',
-      notes: '',
-    };
+export const SERVICE_BUCKETS = [
+  { key: 'wash_and_iron', label: 'Wash & Iron', lane: 'wash_iron' },
+  { key: 'wash_and_fold', label: 'Wash & Fold', lane: 'wash_fold' },
+  { key: 'only_iron', label: 'Only Iron', lane: 'iron_only' },
+  { key: 'dry_clean', label: 'Dry Clean', lane: 'dry_clean' },
+];
+
+export function classifyServiceBucket(label, groupHint = '', noteHint = '') {
+  const g = String(groupHint || '').toLowerCase().trim();
+  const n = String(noteHint || '').toLowerCase().trim();
+  const s = String(label || '').toLowerCase().trim();
+
+  if (g === 'wash_iron' || g === 'wash_and_iron') return 'wash_and_iron';
+  if (g === 'wash_fold' || g === 'wash_and_fold') return 'wash_and_fold';
+  if (g === 'iron' || g === 'iron_only' || g === 'only_iron') return 'only_iron';
+  if (g === 'dry_clean' || g === 'dryclean' || n.includes('dry')) return 'dry_clean';
+  if (g === 'shoes' || g === 'footwear') return 'other';
+
+  if (s.includes('wash') && s.includes('iron')) return 'wash_and_iron';
+  if (s.includes('dry')) return 'dry_clean';
+  if (s.includes('shoe') || s.includes('sneaker') || s.includes('loafer') || s.includes('footwear') || s.includes('boot') || s.includes('slipper') || s.includes('trolley')) {
+    return 'other';
+  }
+  if (s.includes('wash') || s.includes('fold') || s.includes('laundry')) return 'wash_and_fold';
+  if (s.includes('iron') || s.includes('steam') || s.includes('press')) return 'only_iron';
+  if (n.includes('add-on')) return 'wash_and_fold';
+  return 'other';
+}
+
+function roundKg(v) {
+  return Math.round((toNum(v) || 0) * 100) / 100;
+}
+
+export function buildOrderServiceBreakdownFromLines(lines = [], { fallbackBucket = 'wash_and_fold', totalPieces = 0, weightKg = 0 } = {}) {
+  const out = {
+    wash_and_iron: { qty: 0, kg: 0, items: [] },
+    wash_and_fold: { qty: 0, kg: 0, items: [] },
+    only_iron: { qty: 0, kg: 0, items: [] },
+    dry_clean: { qty: 0, kg: 0, items: [] },
+    other: { qty: 0, kg: 0, items: [] },
+  };
+
+  for (const l of lines || []) {
+    const key = classifyServiceBucket(l.label, l.group, l.note);
+    const b = out[key] || out.other;
+    b.qty += Math.max(0, Math.round(toNum(l.qty)));
+    b.kg = roundKg(b.kg + Math.max(0, toNum(l.kg)));
+    if (l.label) {
+      b.items.push(`${l.label}${toNum(l.qty) > 0 ? ` (${toNum(l.qty)})` : ''}${toNum(l.kg) > 0 ? ` ${roundKg(l.kg)}kg` : ''}`);
+    }
   }
 
+  let sumQty = Object.values(out).reduce((s, x) => s + x.qty, 0);
+  let sumKg = roundKg(Object.values(out).reduce((s, x) => s + x.kg, 0));
+
+  if (sumQty === 0 && toNum(totalPieces) > 0) {
+    const fb = out[fallbackBucket] || out.wash_and_fold;
+    fb.qty = Math.round(toNum(totalPieces));
+    sumQty = fb.qty;
+  }
+  if (sumKg === 0 && toNum(weightKg) > 0) {
+    const fb = out[fallbackBucket] || out.wash_and_fold;
+    fb.kg = roundKg(weightKg);
+    sumKg = fb.kg;
+  }
+
+  return {
+    ...out,
+    totalPieces: Math.max(sumQty, Math.round(toNum(totalPieces))),
+    totalKg: Math.max(sumKg, roundKg(weightKg)),
+  };
+}
+
+export function buildCompactServiceBreakdown(breakdown = {}) {
+  return {
+    wash_and_iron: { qty: Math.round(toNum(breakdown.wash_and_iron?.qty)), kg: roundKg(breakdown.wash_and_iron?.kg) },
+    wash_and_fold: { qty: Math.round(toNum(breakdown.wash_and_fold?.qty)), kg: roundKg(breakdown.wash_and_fold?.kg) },
+    only_iron: { qty: Math.round(toNum(breakdown.only_iron?.qty)), kg: roundKg(breakdown.only_iron?.kg) },
+    dry_clean: { qty: Math.round(toNum(breakdown.dry_clean?.qty)), kg: roundKg(breakdown.dry_clean?.kg) },
+    other: { qty: Math.round(toNum(breakdown.other?.qty)), kg: roundKg(breakdown.other?.kg) },
+  };
+}
+
+export function parseOrderContents(orderDoc, verDoc = null) {
+  if (!orderDoc || typeof orderDoc !== 'object') {
+    if (verDoc && typeof verDoc === 'object' && Array.isArray(verDoc.lines)) {
+      orderDoc = {};
+    } else {
+      return {
+        lines: [],
+        totalPieces: 0,
+        weightKg: 0,
+        amount: 0,
+        originalAmount: 0,
+        paymentStatus: '',
+        paymentMethod: '',
+        customerName: '',
+        customerPhone: '',
+        addressText: '',
+        areaText: '',
+        pickupRider: '',
+        deliveryRider: '',
+        notes: '',
+        serviceBreakdown: buildOrderServiceBreakdownFromLines([]),
+      };
+    }
+  }
+
+  const perKgDetails =
+    orderDoc.perKgDetails && typeof orderDoc.perKgDetails === 'object'
+      ? orderDoc.perKgDetails
+      : orderDoc.perKg && typeof orderDoc.perKg === 'object'
+        ? orderDoc.perKg
+        : {};
+
   const lines = [];
-  const pushLine = (label, qty = 0, kg = 0, note = '') => {
+  const pushLine = (label, qty = 0, kg = 0, note = '', group = '') => {
     const clean = cleanServiceLabel(label);
     if (!clean) return;
+    const pk = perKgDetails[label] || perKgDetails[clean] || null;
+    const resolvedKg = toNum(kg) > 0 ? toNum(kg) : toNum(pk?.weight ?? pk?.kg ?? 0);
+    const resolvedQty = toNum(qty) > 0 ? toNum(qty) : toNum(pk?.count ?? pk?.pieces ?? 0);
     lines.push({
       label: clean,
-      qty: toNum(qty),
-      kg: Math.round(toNum(kg) * 100) / 100,
+      group: String(group || '').trim(),
+      qty: resolvedQty,
+      kg: roundKg(resolvedKg),
       note: String(note || '').trim(),
     });
   };
@@ -74,13 +174,14 @@ export function parseOrderContents(orderDoc) {
           const named = item.name ?? item.service ?? item.serviceName ?? item.title ?? item.itemName ?? item.item;
           const qty = item.quantity ?? item.qty ?? item.pieces ?? item.piece ?? item.count ?? 0;
           const kg = item.weightKg ?? item.kg ?? item.weight ?? 0;
+          const grp = item.group || item.category || '';
           if (named) {
-            pushLine(named, qty || (kg ? 0 : 1), kg, item.category || tag);
+            pushLine(named, qty || (toNum(kg) ? 0 : 1), kg, item.category || tag, grp);
           } else {
             for (const [k, v] of Object.entries(item)) {
               if (META_SERVICE_KEYS.has(k)) continue;
               if (v && typeof v === 'object') {
-                pushLine(k, v.quantity ?? v.qty ?? v.count ?? 1, v.kg ?? v.weightKg ?? 0, tag);
+                pushLine(k, v.quantity ?? v.qty ?? v.count ?? 1, v.kg ?? v.weightKg ?? 0, tag, v.group || '');
               } else {
                 const n = toNum(v);
                 if (n > 0) pushLine(k, n, 0, tag);
@@ -93,7 +194,7 @@ export function parseOrderContents(orderDoc) {
       for (const [k, v] of Object.entries(raw)) {
         if (META_SERVICE_KEYS.has(k)) continue;
         if (v && typeof v === 'object') {
-          pushLine(v.name || k, v.quantity ?? v.qty ?? v.pieces ?? v.count ?? 1, v.kg ?? v.weightKg ?? 0, v.category || tag);
+          pushLine(v.name || k, v.quantity ?? v.qty ?? v.pieces ?? v.count ?? 1, v.kg ?? v.weightKg ?? 0, v.category || tag, v.group || '');
         } else {
           const n = toNum(v);
           if (n > 0) pushLine(k, n, 0, tag);
@@ -104,13 +205,20 @@ export function parseOrderContents(orderDoc) {
     }
   };
 
-  ingestCollection(orderDoc.services);
-  ingestCollection(orderDoc.extraServices, 'Add-on');
-  ingestCollection(orderDoc.items);
-  ingestCollection(orderDoc.dryCleaningItems, 'Dry Clean');
+  if (Array.isArray(verDoc?.lines) && verDoc.lines.length > 0) {
+    for (const vl of verDoc.lines) {
+      if (!vl || typeof vl !== 'object') continue;
+      pushLine(vl.name || vl.service, vl.qty ?? vl.quantity ?? vl.count ?? 0, vl.kg ?? vl.weight ?? 0, 'Manager Verified', vl.group || '');
+    }
+  } else {
+    ingestCollection(orderDoc.services);
+    ingestCollection(orderDoc.extraServices, 'Add-on');
+    ingestCollection(orderDoc.items);
+    ingestCollection(orderDoc.dryCleaningItems, 'Dry Clean');
+  }
 
   if (lines.length === 0 && orderDoc.service) {
-    pushLine(orderDoc.service, toNum(orderDoc.clothesCount) || 1, 0);
+    pushLine(orderDoc.service, toNum(orderDoc.clothesCount) || toNum(verDoc?.clothes) || 1, 0);
   }
   if (orderDoc.clothes && typeof orderDoc.clothes === 'string' && orderDoc.clothes.trim()) {
     const clothesStr = orderDoc.clothes.trim();
@@ -119,27 +227,43 @@ export function parseOrderContents(orderDoc) {
     }
   }
 
+  const linePieces = lines.reduce((sum, l) => sum + (l.qty > 0 ? l.qty : 0), 0);
   const totalPieces =
+    toNum(verDoc?.clothes) ||
     toNum(orderDoc.clothesCount) ||
-    lines.reduce((sum, l) => sum + (l.qty > 0 ? l.qty : 0), 0);
+    toNum(orderDoc.totalPieces) ||
+    linePieces;
 
-  const weightKg =
-    Math.round(
+  const weightKg = roundKg(
+    toNum(verDoc?.kg) ||
       toNum(
         orderDoc.riderRecordedWeightKg ??
           orderDoc.clothesWeightKg ??
           orderDoc.internalWeightKg ??
           orderDoc.weightKg ??
           orderDoc.weight,
-      ) * 100,
-    ) / 100;
+      ),
+  );
 
-  const amount = toNum(orderDoc.totalCost ?? orderDoc.totalAmount ?? orderDoc.price);
+  const fallbackBucket = classifyServiceBucket(
+    orderDoc.service || lines[0]?.label || 'Wash & Fold',
+    lines[0]?.group || '',
+  );
+  const serviceBreakdown = buildOrderServiceBreakdownFromLines(lines, {
+    fallbackBucket: fallbackBucket === 'other' ? 'wash_and_fold' : fallbackBucket,
+    totalPieces,
+    weightKg,
+  });
+
+  const amount = toNum(verDoc?.payment?.amount ?? orderDoc.totalCost ?? orderDoc.totalAmount ?? orderDoc.price);
   const originalAmount = toNum(orderDoc.originalTotalCost);
-  const customerName = String(orderDoc.userName || orderDoc.customerName || '').trim();
-  const customerPhone = String(orderDoc.userMobile || orderDoc.phone || orderDoc.customerPhone || '').trim();
+  const customerName = String(orderDoc.userName || orderDoc.customerName || verDoc?.customer || '').trim();
+  const customerPhone = String(orderDoc.userMobile || orderDoc.phoneNumber || orderDoc.customerNumber || orderDoc.phone || orderDoc.customerPhone || '').trim();
   const hostelLine = [orderDoc.hostel, orderDoc.room ? `Room ${orderDoc.room}` : ''].filter(Boolean).join(' · ');
-  const addressText = String(orderDoc.address || orderDoc.customerAddress || hostelLine || orderDoc.area || '').trim();
+  const areaText = String(orderDoc.area || hostelLine || '').trim();
+  const addressText = String(
+    orderDoc.location?.address || orderDoc.location?.userEnteredAddress || orderDoc.address || orderDoc.customerAddress || hostelLine || orderDoc.area || '',
+  ).trim();
   const pickupRider = String(orderDoc.riderName || orderDoc.pickupRiderName || orderDoc.riderId || '').trim();
   const deliveryRider = String(orderDoc.deliveryRiderName || orderDoc.deliveryRiderId || '').trim();
   const notes = [orderDoc.dark_store_note, orderDoc.specialInstructions, orderDoc.notes, orderDoc.note, orderDoc.pickupNote]
@@ -153,14 +277,110 @@ export function parseOrderContents(orderDoc) {
     weightKg,
     amount,
     originalAmount,
-    paymentStatus: String(orderDoc.paymentStatus || '').trim(),
-    paymentMethod: String(orderDoc.paymentMethod || '').trim(),
+    paymentStatus: String(verDoc?.payment?.status || orderDoc.paymentStatus || '').trim(),
+    paymentMethod: String(verDoc?.payment?.method || orderDoc.paymentMethod || '').trim(),
     customerName,
     customerPhone,
     addressText,
+    areaText,
     pickupRider,
     deliveryRider,
     notes,
+    serviceBreakdown,
+  };
+}
+
+export function buildBagSyncFieldsFromOrder(
+  orderDoc,
+  verDoc = null,
+  { bag = null, bagId = '', collectionName = 'cartdetails', preferredService = '', preferredLane = '', explicitClothCount = null } = {},
+) {
+  const parsed = parseOrderContents(orderDoc, verDoc);
+  const bd = parsed.serviceBreakdown;
+  const compactBreakdown = buildCompactServiceBreakdown(bd);
+
+  const matchingOrderBagEntry = Array.isArray(orderDoc?.bags)
+    ? orderDoc.bags.find((b) => String(b?.bagId || b?.bag_id || '').trim() === String(bagId || bag?.id || '').trim())
+    : null;
+
+  const bucketFromBreakdown = (() => {
+    const order = [
+      ['wash_and_iron', 'Wash & Iron', 'wash_iron'],
+      ['wash_and_fold', 'Wash & Fold', 'wash_fold'],
+      ['only_iron', 'Only Iron', 'iron_only'],
+      ['dry_clean', 'Dry Clean', 'dry_clean'],
+    ];
+    for (const [key, label, lane] of order) {
+      if ((compactBreakdown[key]?.qty || 0) > 0 || (compactBreakdown[key]?.kg || 0) > 0) {
+        return { label, lane, key };
+      }
+    }
+    return { label: parsed.lines[0]?.label || 'Wash & Fold', lane: 'wash_fold', key: 'wash_and_fold' };
+  })();
+
+  const serviceName = String(
+    preferredService || matchingOrderBagEntry?.service || bag?.current_service || bucketFromBreakdown.label || 'Wash & Fold',
+  ).trim();
+  const bucketKey = classifyServiceBucket(serviceName, '', '');
+  const laneFromBucket = SERVICE_BUCKETS.find((b) => b.key === bucketKey)?.lane || (bucketKey === 'other' ? 'shoes' : 'wash_fold');
+  const serviceLane = String(preferredLane || matchingOrderBagEntry?.lane || laneFromBucket).trim();
+
+  const linkedOrderBagCount = Array.isArray(orderDoc?.juteBagIds)
+    ? Math.max(1, orderDoc.juteBagIds.length)
+    : Array.isArray(orderDoc?.bags)
+      ? Math.max(1, orderDoc.bags.length)
+      : 1;
+
+  const parsedExplicit = toPositiveIntOrNull(explicitClothCount);
+  const matchingEntryCount = toPositiveIntOrNull(matchingOrderBagEntry?.clothCount);
+  const bucketQty = toPositiveIntOrNull(compactBreakdown[bucketKey]?.qty);
+  const existingBagCount = toPositiveIntOrNull(bag?.cloth_count ?? bag?.cloth_count_verified ?? bag?.verified_cloth_count);
+  const orderTotalPieces = toPositiveIntOrNull(parsed.totalPieces);
+
+  const resolvedClothCount =
+    parsedExplicit ??
+    matchingEntryCount ??
+    (linkedOrderBagCount > 1 && bucketQty && bucketQty > 0 ? bucketQty : null) ??
+    existingBagCount ??
+    (orderTotalPieces && orderTotalPieces > 0 ? orderTotalPieces : null);
+
+  const bucketKg = roundKg(compactBreakdown[bucketKey]?.kg || 0);
+  const resolvedWeightKg =
+    linkedOrderBagCount > 1 && bucketKg > 0 ? bucketKg : roundKg(parsed.weightKg || 0);
+
+  const itemsSummary = parsed.lines
+    .slice(0, 8)
+    .map((l) => `${l.label}${l.qty > 0 ? ` (${l.qty} pcs)` : ''}${l.kg > 0 ? ` ${l.kg} kg` : ''}`)
+    .join(', ');
+
+  const rawSource = String(
+    orderDoc?.orderSource || orderDoc?.leadSource || orderDoc?.orderChannel || orderDoc?.source || '',
+  ).trim();
+  const isSub = Boolean(orderDoc?.subscriptionOrder || orderDoc?.usesSubscription || orderDoc?.isSubscriptionOrder);
+
+  return {
+    current_order_id: String(orderDoc?.id || '').trim() || null,
+    current_collection: collectionName || 'cartdetails',
+    order_global_number: orderDoc?.globalOrderNumber ?? null,
+    current_customer_name: parsed.customerName || null,
+    current_customer_phone: parsed.customerPhone || null,
+    area_zone: parsed.areaText || parsed.addressText || '',
+    order_source: rawSource || null,
+    subscription_order: isSub,
+    current_service: serviceName,
+    service_lane: serviceLane,
+    ...(resolvedClothCount !== null
+      ? {
+          cloth_count: resolvedClothCount,
+          cloth_count_verified: resolvedClothCount,
+          verified_cloth_count: resolvedClothCount,
+        }
+      : {}),
+    order_total_pieces: orderTotalPieces || 0,
+    weight_kg: resolvedWeightKg,
+    order_total_kg: roundKg(parsed.weightKg || 0),
+    service_breakdown: compactBreakdown,
+    order_items_summary: itemsSummary || '',
   };
 }
 

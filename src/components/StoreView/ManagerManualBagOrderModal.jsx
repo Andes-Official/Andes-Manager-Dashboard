@@ -3,7 +3,7 @@ import { addDoc, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs,
 import { AlertTriangle, ArrowRightLeft, Camera, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Truck, User, X } from 'lucide-react';
 import { auth, db, fetchOrderPhotoUrls } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, isShortCode, parseBagCode, WORKFLOW_LANES } from '../../lib/darkStore';
-import { parseOrderContents, resolveOrderLinkedBags } from '../../lib/orderBagDetails';
+import { buildBagSyncFieldsFromOrder, parseOrderContents, resolveOrderLinkedBags, SERVICE_BUCKETS } from '../../lib/orderBagDetails';
 
 const BAG_STATUSES = [
   { id: 'unassigned', label: 'Unassigned (Free)' },
@@ -174,9 +174,17 @@ export default function ManagerManualBagOrderModal({
     let live = true;
     if (!resolvedOrderId) {
       setOrderDoc(null);
+      setVerDoc(null);
       setOrderLoading(false);
       return undefined;
     }
+    getDoc(doc(db, 'managerVerifications', resolvedOrderId))
+      .then((vs) => {
+        if (live) setVerDoc(vs?.exists() ? { id: vs.id, ...vs.data() } : null);
+      })
+      .catch(() => {
+        if (live) setVerDoc(null);
+      });
     if (order && order.id === resolvedOrderId) {
       setOrderDoc(order);
       setOrderCollection(order.collection || activeBag?.current_collection || 'cartdetails');
@@ -254,7 +262,8 @@ export default function ManagerManualBagOrderModal({
     return () => { alive = false; };
   }, [activeBag?.id]);
 
-  const parsedContents = useMemo(() => parseOrderContents(orderDoc), [orderDoc]);
+  const [verDoc, setVerDoc] = useState(null);
+  const parsedContents = useMemo(() => parseOrderContents(orderDoc, verDoc), [orderDoc, verDoc]);
   const linkedBags = useMemo(
     () => resolveOrderLinkedBags(resolvedOrderId, orderDoc, bags),
     [resolvedOrderId, orderDoc, bags],
@@ -425,6 +434,15 @@ export default function ManagerManualBagOrderModal({
     const clean = String(oidOrNumber || '').trim().replace(/^#/, '');
     if (!clean) return null;
     const cols = Array.from(new Set([hintCol, orderCollection, 'cartdetails', 'hostels_orders'].filter(Boolean)));
+    const loadVer = async (docId) => {
+      try {
+        const vs = await getDocFromServer(doc(db, 'managerVerifications', docId));
+        return vs?.exists() ? { id: vs.id, ...vs.data() } : null;
+      } catch {
+        const vs = await getDoc(doc(db, 'managerVerifications', docId)).catch(() => null);
+        return vs?.exists() ? { id: vs.id, ...vs.data() } : null;
+      }
+    };
     for (const colName of cols) {
       let snap = null;
       try {
@@ -433,7 +451,8 @@ export default function ManagerManualBagOrderModal({
         snap = await getDoc(doc(db, colName, clean)).catch(() => null);
       }
       if (snap?.exists()) {
-        return { col: colName, data: { id: snap.id, _collection: colName, ...snap.data() } };
+        const vd = await loadVer(snap.id);
+        return { col: colName, data: { id: snap.id, _collection: colName, ...snap.data() }, verDoc: vd };
       }
     }
     if (/^\d+$/.test(clean)) {
@@ -443,7 +462,8 @@ export default function ManagerManualBagOrderModal({
           const qSnap = await getDocs(query(collection(db, colName), where('globalOrderNumber', '==', num), limit(1)));
           if (!qSnap.empty) {
             const d = qSnap.docs[0];
-            return { col: colName, data: { id: d.id, _collection: colName, ...d.data() } };
+            const vd = await loadVer(d.id);
+            return { col: colName, data: { id: d.id, _collection: colName, ...d.data() }, verDoc: vd };
           }
         } catch { /* ignore */ }
       }
@@ -589,20 +609,39 @@ export default function ManagerManualBagOrderModal({
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';
       const freshLoaded = await fetchFreshOrderDoc(resolvedOrderId, activeBag.current_collection);
       const freshOrder = freshLoaded?.data || orderDoc;
+      const freshVer = freshLoaded?.verDoc || verDoc || null;
       const targetCol = freshLoaded?.col || orderCollection || activeBag.current_collection || 'cartdetails';
       const batch = writeBatch(db);
       const curSlot = String(form.slot_id || activeBag.slot_id || '').trim().toUpperCase();
       const isFreeTarget = form.status === 'unassigned';
+      const rawSwapCnt = String(form.cloth_count ?? '').trim();
+      const explicitSwapCnt = rawSwapCnt !== '' && Number.isFinite(Number(rawSwapCnt)) && Number(rawSwapCnt) >= 0 ? Math.round(Number(rawSwapCnt)) : null;
+      const syncedFields = freshOrder
+        ? buildBagSyncFieldsFromOrder(freshOrder, freshVer, {
+            bag: activeBag,
+            bagId: newBag.id,
+            collectionName: targetCol,
+            preferredService: activeBag.current_service || splitService || '',
+            preferredLane: form.service_lane || activeBag.service_lane || '',
+            explicitClothCount: explicitSwapCnt ?? activeBag.cloth_count,
+          })
+        : {};
       const newBagBase = {
+        ...syncedFields,
         status: activeBag.status && activeBag.status !== 'unassigned' ? activeBag.status : 'at_store',
         bag_stage: form.bag_stage || activeBag.bag_stage || 'at_store_intake',
-        service_lane: form.service_lane || activeBag.service_lane || 'wash_fold',
+        service_lane: form.service_lane || activeBag.service_lane || syncedFields.service_lane || 'wash_fold',
         slot_id: curSlot || null,
         current_order_id: freshOrder?.id || resolvedOrderId,
         current_collection: targetCol,
-        current_customer_name: form.current_customer_name || activeBag.current_customer_name || freshOrder?.userName || freshOrder?.customerName || '',
-        current_service: activeBag.current_service || splitService || 'Wash & Fold',
-        area_zone: activeBag.area_zone || freshOrder?.area || '',
+        current_customer_name: form.current_customer_name || activeBag.current_customer_name || syncedFields.current_customer_name || freshOrder?.userName || freshOrder?.customerName || '',
+        current_customer_phone: activeBag.current_customer_phone || syncedFields.current_customer_phone || null,
+        current_service: activeBag.current_service || syncedFields.current_service || splitService || 'Wash & Fold',
+        area_zone: activeBag.area_zone || syncedFields.area_zone || freshOrder?.area || '',
+        ...(activeBag.split_note ? { split_note: activeBag.split_note } : {}),
+        ...(Array.isArray(activeBag.bag_notes) && activeBag.bag_notes.length > 0
+          ? { bag_notes: activeBag.bag_notes, latest_bag_note: activeBag.latest_bag_note || activeBag.bag_notes[activeBag.bag_notes.length - 1]?.text || '' }
+          : {}),
         priority_pinned: Boolean(form.priority_pinned),
         priority_pin_note: form.priority_pinned ? form.priority_pin_note || '' : '',
         assigned_worker_id: isFreeTarget ? null : (form.assigned_worker_id || activeBag.assigned_worker_id || null),
@@ -623,8 +662,22 @@ export default function ManagerManualBagOrderModal({
         slot_id: null,
         current_order_id: null,
         current_collection: null,
+        order_global_number: null,
         current_customer_name: null,
+        current_customer_phone: null,
+        area_zone: null,
         current_service: null,
+        cloth_count: null,
+        cloth_count_verified: null,
+        verified_cloth_count: null,
+        order_total_pieces: null,
+        weight_kg: null,
+        order_total_kg: null,
+        service_breakdown: null,
+        order_items_summary: '',
+        split_note: '',
+        bag_notes: [],
+        latest_bag_note: '',
         priority_pinned: false,
         priority_pin_note: '',
         assigned_worker_id: null,
@@ -752,6 +805,7 @@ export default function ManagerManualBagOrderModal({
       const actorEmail = auth.currentUser?.email || 'manager';
       const freshLoaded = await fetchFreshOrderDoc(resolvedOrderId, activeBag.current_collection);
       const freshOrder = freshLoaded?.data || orderDoc;
+      const freshVer = freshLoaded?.verDoc || verDoc || null;
       const targetCol = freshLoaded?.col || orderCollection || activeBag.current_collection || 'cartdetails';
       const batch = writeBatch(db);
       const cleanSlot = String(splitSlotId || '').trim().toUpperCase();
@@ -761,16 +815,27 @@ export default function ManagerManualBagOrderModal({
         rawSplitCnt !== '' && Number.isFinite(Number(rawSplitCnt)) && Number(rawSplitCnt) >= 0
           ? Math.round(Number(rawSplitCnt))
           : null;
+      const syncedSplit = freshOrder
+        ? buildBagSyncFieldsFromOrder(freshOrder, freshVer, {
+            bag: newBag,
+            bagId: newBag.id,
+            collectionName: targetCol,
+            preferredService: splitService.trim() || 'Wash & Fold',
+            preferredLane: chosenLane,
+            explicitClothCount: parsedSplitCnt,
+          })
+        : {};
       const splitBase = {
+        ...syncedSplit,
         status: 'at_store',
         bag_stage: 'at_store_intake',
         service_lane: chosenLane,
         slot_id: cleanSlot || null,
         current_order_id: freshOrder?.id || resolvedOrderId,
         current_collection: targetCol,
-        current_customer_name: activeBag.current_customer_name || freshOrder?.userName || freshOrder?.customerName || '',
-        current_service: splitService.trim() || 'Wash & Fold',
-        area_zone: activeBag.area_zone || freshOrder?.area || '',
+        current_customer_name: activeBag.current_customer_name || syncedSplit.current_customer_name || freshOrder?.userName || freshOrder?.customerName || '',
+        current_service: splitService.trim() || syncedSplit.current_service || 'Wash & Fold',
+        area_zone: activeBag.area_zone || syncedSplit.area_zone || freshOrder?.area || '',
         split_note: splitNote.trim(),
         ...(parsedSplitCnt !== null
           ? { cloth_count: parsedSplitCnt, cloth_count_verified: parsedSplitCnt, verified_cloth_count: parsedSplitCnt }
@@ -890,7 +955,13 @@ export default function ManagerManualBagOrderModal({
       const freshPrev = prevLoaded?.data || orderDoc;
       const freshPrevCol = prevLoaded?.col || orderCollection || 'cartdetails';
       const freshTarget = targetLoaded?.data || foundTargetOrder;
+      const freshTargetVer = targetLoaded?.verDoc || null;
       const freshTargetCol = targetLoaded?.col || targetCol;
+      const syncedMove = buildBagSyncFieldsFromOrder(freshTarget, freshTargetVer, {
+        bag: activeBag,
+        bagId: activeBag.id,
+        collectionName: freshTargetCol,
+      });
 
       if (freshPrev?.id) {
         const nextOldBags = (Array.isArray(freshPrev.bags) ? freshPrev.bags : []).filter((x) => (x?.bagId || x?.bag_id) !== activeBag.id);
@@ -906,7 +977,8 @@ export default function ManagerManualBagOrderModal({
       }
       const nextTargetBags = upsertOrderBagEntry(freshTarget.bags, {
         bagId: activeBag.id,
-        service: activeBag.current_service || 'Wash & Fold',
+        service: syncedMove.current_service || activeBag.current_service || 'Wash & Fold',
+        lane: syncedMove.service_lane || activeBag.service_lane || 'wash_fold',
       });
       const nextTargetJuteIds = Array.from(new Set([...(Array.isArray(freshTarget.juteBagIds) ? freshTarget.juteBagIds : []), activeBag.id]));
       batch.set(
@@ -914,13 +986,14 @@ export default function ManagerManualBagOrderModal({
         { bags: nextTargetBags, juteBagIds: nextTargetJuteIds, bagFlow: 'per-order-v2', updatedAt: serverTimestamp() },
         { merge: true },
       );
-      const customerName = freshTarget.userName || freshTarget.customerName || '';
+      const customerName = syncedMove.current_customer_name || freshTarget.userName || freshTarget.customerName || '';
       const moveBase = {
+        ...syncedMove,
         status: activeBag.status && activeBag.status !== 'unassigned' ? activeBag.status : 'at_store',
         current_order_id: freshTarget.id,
         current_collection: freshTargetCol,
         current_customer_name: customerName,
-        area_zone: freshTarget.area || '',
+        area_zone: syncedMove.area_zone || freshTarget.area || '',
       };
       batch.set(
         doc(db, 'jute_bags', activeBag.id),
@@ -1104,20 +1177,48 @@ export default function ManagerManualBagOrderModal({
               null)
           : null;
 
+        const targetSynced =
+          effectiveStatus !== 'unassigned' && targetOrderLoaded?.data
+            ? buildBagSyncFieldsFromOrder(targetOrderLoaded.data, targetOrderLoaded.verDoc || verDoc || null, {
+                bag: activeBag,
+                bagId: activeBag.id,
+                collectionName: targetOrderLoaded.col || activeBag.current_collection || 'cartdetails',
+                preferredService: activeBag.current_service || splitService || '',
+                preferredLane: form.service_lane || activeBag.service_lane || '',
+                explicitClothCount: parsedCnt,
+              })
+            : {};
+
         const bagBase = {
+          ...targetSynced,
           status: effectiveStatus,
           bag_stage: effectiveStage,
-          service_lane: form.service_lane || null,
+          service_lane: form.service_lane || targetSynced.service_lane || null,
           slot_id: finalSlotId || null,
           ...(effectiveStatus === 'unassigned'
-            ? { cloth_count: null, cloth_count_verified: null, verified_cloth_count: null }
+            ? {
+                cloth_count: null,
+                cloth_count_verified: null,
+                verified_cloth_count: null,
+                weight_kg: null,
+                order_total_pieces: null,
+                order_total_kg: null,
+                service_breakdown: null,
+                order_global_number: null,
+                current_customer_phone: null,
+                area_zone: null,
+                order_items_summary: '',
+                split_note: '',
+                bag_notes: [],
+                latest_bag_note: '',
+              }
             : parsedCnt !== null
               ? { cloth_count: parsedCnt, cloth_count_verified: parsedCnt, verified_cloth_count: parsedCnt }
               : {}),
           current_order_id: nextOrderId || null,
           current_collection: targetOrderLoaded?.col || (nextOrderId ? activeBag.current_collection || 'cartdetails' : null),
-          current_customer_name: resolvedCustomerName,
-          current_service: nextOrderId ? (activeBag.current_service || splitService || 'Wash & Fold') : null,
+          current_customer_name: resolvedCustomerName || targetSynced.current_customer_name || null,
+          current_service: nextOrderId ? (activeBag.current_service || targetSynced.current_service || splitService || 'Wash & Fold') : null,
           priority_pinned: effectiveStatus === 'unassigned' ? false : Boolean(form.priority_pinned),
           priority_pin_note: effectiveStatus === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
           ...(effectiveStatus === 'unassigned'
@@ -1455,7 +1556,7 @@ export default function ManagerManualBagOrderModal({
               )}
             </div>
 
-            {/* Inline Swap / Split / Move Order drawer (Strictly Blue Palette - Zero Green) */}
+            {/* Inline Swap / Split / Move Order drawer (Strictly Blue Palette) */}
             {canEdit && bagOpMode && (
               <div style={{ border: '1px solid #93c5fd', background: '#ffffff', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 11, boxShadow: '0 4px 14px rgba(30, 58, 138, 0.08)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid #e2e8f0', paddingBottom: 8 }}>
@@ -2324,6 +2425,38 @@ export default function ManagerManualBagOrderModal({
                           {parsedContents.totalPieces || 0} pcs{parsedContents.weightKg > 0 ? ` · ${parsedContents.weightKg} kg` : ''}
                         </span>
                       </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 5 }}>
+                        {SERVICE_BUCKETS.map((bucket) => {
+                          const bData = parsedContents.serviceBreakdown?.[bucket.key] || { qty: 0, kg: 0 };
+                          const active = (bData.qty || 0) > 0 || (bData.kg || 0) > 0;
+                          return (
+                            <div
+                              key={bucket.key}
+                              style={{
+                                padding: '5px 7px',
+                                borderRadius: 7,
+                                border: `1px solid ${active ? '#bfdbfe' : '#e2e8f0'}`,
+                                background: active ? '#eff6ff' : '#f8fafc',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 1,
+                              }}
+                            >
+                              <span style={{ fontSize: 9.5, fontWeight: 800, color: active ? '#1e40af' : '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {bucket.label}
+                              </span>
+                              <span style={{ fontSize: 11, fontWeight: 900, color: active ? '#1e3a8a' : '#94a3b8' }}>
+                                {bData.qty || 0} pcs{bData.kg > 0 ? ` · ${bData.kg}kg` : ''}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {(parsedContents.serviceBreakdown?.other?.qty > 0 || parsedContents.serviceBreakdown?.other?.kg > 0) && (
+                        <div style={{ background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: 7, padding: '4px 8px', fontSize: 10.5, fontWeight: 700, color: '#3730a3' }}>
+                          Other: {parsedContents.serviceBreakdown.other.qty || 0} pcs{parsedContents.serviceBreakdown.other.kg > 0 ? ` · ${parsedContents.serviceBreakdown.other.kg} kg` : ''}
+                        </div>
+                      )}
                       {parsedContents.lines.length === 0 ? (
                         <div style={{ fontSize: 11, color: '#94a3b8' }}>No itemized services recorded.</div>
                       ) : (

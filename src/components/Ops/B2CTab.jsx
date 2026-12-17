@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
 import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf } from '../../lib/orders';
+import { SERVICE_BUCKETS } from '../../lib/orderBagDetails';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
 export { isSubscriptionRow, stageOf };
 import {
@@ -1149,6 +1150,80 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
           <span className="b2c-metric-lbl">Order Amount</span>
         </div>
       </div>
+
+      {/* 4b. Compulsory 4-Category Segregation Pills */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+          gap: 6,
+          margin: '4px 0 6px',
+        }}
+      >
+        {SERVICE_BUCKETS.map((bucket) => {
+          const entry = row.serviceBreakdown?.[bucket.key] || { qty: 0, kg: 0 };
+          const active = (entry.qty || 0) > 0 || (entry.kg || 0) > 0;
+          return (
+            <div
+              key={bucket.key}
+              style={{
+                padding: '5px 8px',
+                borderRadius: 8,
+                border: `1px solid ${active ? '#bfdbfe' : '#e2e8f0'}`,
+                background: active ? '#eff6ff' : '#f8fafc',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1,
+                minWidth: 0,
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  letterSpacing: '0.02em',
+                  color: active ? '#1e40af' : '#64748b',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {bucket.label}
+              </span>
+              <span
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: 800,
+                  color: active ? '#1e3a8a' : '#94a3b8',
+                }}
+              >
+                {entry.qty || 0} pcs{entry.kg > 0 ? ` · ${fmtKg(entry.kg)}` : ''}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      {(row.serviceBreakdown?.other?.qty > 0 || row.serviceBreakdown?.other?.kg > 0) && (
+        <div style={{ marginBottom: 6 }}>
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '3px 9px',
+              borderRadius: 999,
+              border: '1px solid #c7d2fe',
+              background: '#eef2ff',
+              color: '#3730a3',
+              fontSize: 11,
+              fontWeight: 700,
+            }}
+          >
+            Other: {row.serviceBreakdown.other.qty || 0} pcs
+            {row.serviceBreakdown.other.kg > 0 ? ` · ${fmtKg(row.serviceBreakdown.other.kg)}` : ''}
+          </span>
+        </div>
+      )}
 
       {/* 5. Services Line Items Breakdown */}
       <table className="ops-lines" style={{ margin: '4px 0' }}>
