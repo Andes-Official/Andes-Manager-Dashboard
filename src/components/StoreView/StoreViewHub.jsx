@@ -1777,6 +1777,7 @@ export default function StoreViewHub({
                   <button
                     key={r.code}
                     type="button"
+                    title={`${r.name || r.label || `Rack ${r.code}`} · ${pm.label}`}
                     onClick={() => { setSelectedRack(r.code); setSelectedSlotId(isCrate ? r.code : null); }}
                     style={{
                       position: 'absolute', left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`,
@@ -1810,6 +1811,30 @@ export default function StoreViewHub({
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <span style={{ width: 8, height: 8, borderRadius: 99, background: '#e11d48' }} /> Priority / Offline
               </span>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {racks.map((r) => {
+                const pm = purposeMeta(r.purpose);
+                const active = activeRackObj?.code === r.code;
+                return (
+                  <button
+                    key={r.code}
+                    type="button"
+                    title={`${r.name || r.label || `Rack ${r.code}`} · ${pm.label}`}
+                    onClick={() => { setSelectedRack(r.code); setSelectedSlotId(isCrateRack(r) ? r.code : null); }}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 5,
+                      borderRadius: 8, padding: '4px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer',
+                      border: `1px solid ${active ? '#1d4ed8' : '#e2e8f0'}`,
+                      background: active ? '#1d4ed8' : '#fff',
+                      color: active ? '#fff' : '#334155',
+                    }}
+                  >
+                    <span style={{ width: 8, height: 8, borderRadius: 99, background: r.excluded ? '#ef4444' : pm.color }} />
+                    {r.code}: {pm.label.split(' (')[0]}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

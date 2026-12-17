@@ -66,8 +66,8 @@ export const RACK_PURPOSES = {
   dry_clean_intake: { label: 'Dry Clean Intake (Rack B)', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
   intake_overflow: { label: 'Unprocessed / Intake Overflow (Rack C)', color: '#475569', bg: '#f1f5f9', border: '#cbd5e1' },
   folding_queue: { label: 'Folding Queue (Rack E)', color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe' },
-  ironing_queue: { label: 'Ironing Queue (Rack D)', color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
-  dry_clean_finish: { label: 'Dry Clean Finish / Iron-Only (Rack F)', color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
+  ironing_queue: { label: 'Iron Finishing (Rack D)', color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
+  dry_clean_finish: { label: 'Dry Clean Finish (Rack F)', color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
   dispatch_ready: { label: 'Delivery Dispatch (Area-Wise · Racks G–J)', color: '#1d4ed8', bg: '#dbeafe', border: '#93c5fd' },
   shoes_intake: { label: 'Shoes & Bags Intake (Upper)', color: '#ea580c', bg: '#fff7ed', border: '#fed7aa' },
   shoes_ready: { label: 'Shoes & Bags Ready (Upper)', color: '#c2410c', bg: '#ffedd5', border: '#fdba74' },
@@ -556,13 +556,13 @@ export function recommendBagPlacement({
           : 'Ready for Delivery · Racks G–J');
   } else if (stage === 'ready_for_finishing' || stage === 'in_finishing') {
     purpose = lane === 'wash_fold' ? 'folding_queue' : lane === 'dry_clean' ? 'dry_clean_finish' : 'ironing_queue';
-    reason = lane === 'wash_fold' ? 'Rack E · Folding Queue' : lane === 'dry_clean' ? 'Rack F · Dry Clean Finish' : 'Rack D · Ironing Queue';
+    reason = lane === 'wash_fold' ? 'Rack E · Folding Queue' : lane === 'dry_clean' ? 'Rack F · Dry Clean Finish (Special bag)' : 'Rack D · Iron Finishing';
   } else if (stage === 'pre_treating') {
     purpose = 'dry_clean_intake';
     reason = 'Rack B · Dry Clean Pre-Treatment';
   } else if (stage === 'in_wash_dry') {
-    purpose = lane === 'dry_clean' ? 'dry_clean_intake' : lane === 'shoes' ? 'shoes_intake' : 'washing_intake';
-    reason = lane === 'dry_clean' ? 'Rack B · Dry Clean / Wash' : lane === 'shoes' ? 'Shoes Intake Shelf' : 'Rack A · Washing & Drying';
+    purpose = lane === 'dry_clean' ? 'dry_clean_intake' : lane === 'shoes' ? 'shoes_intake' : lane === 'iron_only' ? 'ironing_queue' : 'washing_intake';
+    reason = lane === 'dry_clean' ? 'Rack B · Dry Clean / Wash' : lane === 'shoes' ? 'Shoes Intake Shelf' : lane === 'iron_only' ? 'Rack D · Iron Finishing' : 'Rack A · Washing & Drying';
   } else if (lane === 'shoes') {
     purpose = 'shoes_intake';
     reason = 'Shoes & Bags Intake (Upper Shelf)';
@@ -571,7 +571,7 @@ export function recommendBagPlacement({
     reason = 'Rack B · Dry Clean Intake';
   } else if (lane === 'iron_only') {
     purpose = 'ironing_queue';
-    reason = 'Rack D · Iron Only Intake';
+    reason = 'Rack D · Iron Finishing';
   }
 
   let best = pickBestSlot({ slots, racks, purpose, area: deliveryArea, strictAreaRack, order, bag });
