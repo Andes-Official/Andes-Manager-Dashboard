@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { addDoc, collection, doc, getDoc, getDocs, limit, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
+import { addDoc, arrayUnion, collection, doc, getDoc, getDocs, limit, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
 import { ArrowRightLeft, Camera, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, Package, Phone, Plus, RefreshCw, Save, Search, Truck, User, X } from 'lucide-react';
 import { auth, db, fetchOrderPhotoUrls } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, parseBagCode, WORKFLOW_LANES } from '../../lib/darkStore';
@@ -337,6 +337,7 @@ export default function ManagerManualBagOrderModal({
         area_zone: activeBag.area_zone || orderDoc?.area || '',
         priority_pinned: Boolean(form.priority_pinned),
         priority_pin_note: form.priority_pinned ? form.priority_pin_note || '' : '',
+        previous_codes: arrayUnion(activeBag.id),
         updated_at: serverTimestamp(),
       };
       batch.set(doc(db, 'jute_bags', newBag.id), newBagPayload, { merge: true });
@@ -637,38 +638,8 @@ export default function ManagerManualBagOrderModal({
       const reason = form.reason.trim() || 'Manual dark store override';
       const batch = writeBatch(db);
       let bagSummary = '';
-
-      if (activeBag) {
-        const prevSlotId = String(activeBag.slot_id || '').trim();
-        const nextSlotId = String(form.slot_id || '').trim();
-        const nextOrderId = form.current_order_id.trim();
-        const bagPatch = {
-          status: form.status || 'unassigned',
-          bag_stage: form.bag_stage || null,
-          service_lane: form.service_lane || null,
-          slot_id: nextSlotId || null,
-          current_order_id: nextOrderId || null,
-          current_customer_name: form.current_customer_name.trim() || null,
-          priority_pinned: Boolean(form.priority_pinned),
-          priority_pin_note: form.priority_pinned ? form.priority_pin_note.trim() : '',
-          updated_at: serverTimestamp(),
-          manual_override_at: serverTimestamp(),
-          manual_override_by: actorEmail,
-        };
-        batch.set(doc(db, 'jute_bags', activeBag.id), bagPatch, { merge: true });
-
-        if (prevSlotId && prevSlotId !== nextSlotId) {
-          const oldSlot = slots.find((s) => s.slotId === prevSlotId);
-          const nextOldIds = (oldSlot?.bagIds || []).filter((id) => id !== activeBag.id);
-          batch.set(doc(db, 'dark_store_slots', prevSlotId), { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
-        }
-        if (nextSlotId && nextSlotId !== prevSlotId) {
-          const newSlot = slots.find((s) => s.slotId === nextSlotId);
-          const nextNewIds = Array.from(new Set([...(newSlot?.bagIds || []), activeBag.id]));
-          batch.set(doc(db, 'dark_store_slots', nextSlotId), { bagIds: nextNewIds, usedUnits: nextNewIds.length, updatedAt: serverTimestamp() }, { merge: true });
-        }
-        bagSummary = `Bag ${bagDisplayCode(activeBag)} (stage=${bagPatch.bag_stage || 'none'}, slot=${bagPatch.slot_id || 'none'})`;
-      }
+      let nextOrderId = form.current_order_id.trim();
+      let bagPatch = null;
 
       const orderChanges = {};
       if (orderDoc && orderDoc.id) {
@@ -681,10 +652,118 @@ export default function ManagerManualBagOrderModal({
         if (form.orderNote.trim() !== String(orderDoc.dark_store_note || '').trim()) {
           orderChanges.dark_store_note = form.orderNote.trim();
         }
-        if (Object.keys(orderChanges).length > 0) {
-          orderChanges.updatedAt = serverTimestamp();
-          batch.set(doc(db, orderCollection || 'cartdetails', orderDoc.id), orderChanges, { merge: true });
+      }
+
+      const loadOrderDoc = async (oid, hintCol) => {
+        if (!oid) return null;
+        if (orderDoc?.id === oid) return { col: orderCollection || 'cartdetails', data: orderDoc };
+        for (const colName of Array.from(new Set([hintCol || 'cartdetails', 'cartdetails', 'hostels_orders'].filter(Boolean)))) {
+          const snap = await getDoc(doc(db, colName, oid));
+          if (snap.exists()) return { col: colName, data: { id: snap.id, ...snap.data() } };
         }
+        return null;
+      };
+
+      let appliedOrderChangesToTarget = false;
+      let appliedOrderChangesToPrev = false;
+
+      if (activeBag) {
+        const prevSlotId = String(activeBag.slot_id || '').trim();
+        const nextSlotId = String(form.slot_id || '').trim();
+        const prevOrderId = String(activeBag.current_order_id || '').trim();
+        nextOrderId = form.status === 'unassigned' ? '' : form.current_order_id.trim();
+        const finalSlotId = form.status === 'unassigned' ? '' : nextSlotId;
+
+        const targetOrderLoaded = nextOrderId
+          ? await loadOrderDoc(nextOrderId, activeBag.current_collection)
+          : null;
+        const prevOrderLoaded =
+          prevOrderId && (prevOrderId !== nextOrderId || form.status === 'unassigned')
+            ? await loadOrderDoc(prevOrderId, activeBag.current_collection)
+            : null;
+
+        bagPatch = {
+          status: form.status || 'unassigned',
+          bag_stage: form.status === 'unassigned' ? null : (form.bag_stage || null),
+          service_lane: form.service_lane || null,
+          slot_id: finalSlotId || null,
+          current_order_id: nextOrderId || null,
+          current_collection: targetOrderLoaded?.col || (nextOrderId ? activeBag.current_collection || 'cartdetails' : null),
+          current_customer_name: nextOrderId ? (form.current_customer_name.trim() || null) : null,
+          current_service: nextOrderId ? (activeBag.current_service || splitService || 'Wash & Fold') : null,
+          priority_pinned: form.status === 'unassigned' ? false : Boolean(form.priority_pinned),
+          priority_pin_note: form.status === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
+          updated_at: serverTimestamp(),
+          manual_override_at: serverTimestamp(),
+          manual_override_by: actorEmail,
+        };
+        batch.set(doc(db, 'jute_bags', activeBag.id), bagPatch, { merge: true });
+
+        if (prevSlotId && prevSlotId !== finalSlotId) {
+          const oldSlot = slots.find((s) => s.slotId === prevSlotId);
+          const nextOldIds = (oldSlot?.bagIds || []).filter((id) => id !== activeBag.id);
+          batch.set(doc(db, 'dark_store_slots', prevSlotId), { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+        if (finalSlotId && finalSlotId !== prevSlotId) {
+          const newSlot = slots.find((s) => s.slotId === finalSlotId);
+          const nextNewIds = Array.from(new Set([...(newSlot?.bagIds || []), activeBag.id]));
+          batch.set(doc(db, 'dark_store_slots', finalSlotId), { bagIds: nextNewIds, usedUnits: nextNewIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+
+        const aliasSet = new Set(
+          [activeBag.id, activeBag.short_code, activeBag.pending_short_code]
+            .filter(Boolean)
+            .map((x) => String(x).trim().toUpperCase())
+        );
+
+        if (prevOrderLoaded?.data?.id) {
+          const pd = prevOrderLoaded.data;
+          const cleanArr = (arr) =>
+            Array.isArray(arr) ? arr.filter((x) => !aliasSet.has(String(x || '').trim().toUpperCase())) : undefined;
+          const prevBags = Array.isArray(pd.bags)
+            ? pd.bags.filter((entry) => !aliasSet.has(String(entry?.bagId || entry?.bag_id || '').trim().toUpperCase()))
+            : [];
+          const prevPatch = {
+            bags: prevBags,
+            juteBagIds: cleanArr(pd.juteBagIds) || [],
+            updatedAt: serverTimestamp(),
+            ...(pd.id === orderDoc?.id ? orderChanges : {}),
+          };
+          if (Array.isArray(pd.deliveryJuteBagIds)) prevPatch.deliveryJuteBagIds = cleanArr(pd.deliveryJuteBagIds);
+          if (Array.isArray(pd.readyBagIds)) prevPatch.readyBagIds = cleanArr(pd.readyBagIds);
+          if (pd.id === orderDoc?.id) appliedOrderChangesToPrev = true;
+          batch.set(doc(db, prevOrderLoaded.col, pd.id), prevPatch, { merge: true });
+        }
+
+        if (targetOrderLoaded?.data?.id && nextOrderId && form.status !== 'unassigned') {
+          const td = targetOrderLoaded.data;
+          const existingBags = Array.isArray(td.bags) ? [...td.bags] : [];
+          if (!existingBags.some((entry) => String(entry?.bagId || entry?.bag_id || '').trim() === activeBag.id)) {
+            existingBags.push({
+              bagId: activeBag.id,
+              service: bagPatch.current_service || 'Wash & Fold',
+            });
+          }
+          const nextJuteIds = Array.from(
+            new Set([...(Array.isArray(td.juteBagIds) ? td.juteBagIds : []), activeBag.id])
+          );
+          const targetPatch = {
+            bags: existingBags,
+            juteBagIds: nextJuteIds,
+            bagFlow: 'per-order-v2',
+            updatedAt: serverTimestamp(),
+            ...(td.id === orderDoc?.id ? orderChanges : {}),
+          };
+          if (td.id === orderDoc?.id) appliedOrderChangesToTarget = true;
+          batch.set(doc(db, targetOrderLoaded.col, td.id), targetPatch, { merge: true });
+        }
+
+        bagSummary = `Bag ${bagDisplayCode(activeBag)} (stage=${bagPatch.bag_stage || 'none'}, slot=${bagPatch.slot_id || 'none'})`;
+      }
+
+      if (orderDoc && orderDoc.id && Object.keys(orderChanges).length > 0 && !appliedOrderChangesToTarget && !appliedOrderChangesToPrev) {
+        orderChanges.updatedAt = serverTimestamp();
+        batch.set(doc(db, orderCollection || 'cartdetails', orderDoc.id), orderChanges, { merge: true });
       }
 
       await batch.commit();
@@ -694,20 +773,22 @@ export default function ManagerManualBagOrderModal({
           action: 'manual_override',
           bag_id: activeBag?.id || null,
           bag_code: activeBag ? bagDisplayCode(activeBag) : null,
-          order_id: form.current_order_id.trim() || resolvedOrderId || null,
+          order_id: nextOrderId || resolvedOrderId || null,
           before: {
             status: activeBag?.status || null,
             bag_stage: activeBag?.bag_stage || null,
             service_lane: activeBag?.service_lane || null,
             slot_id: activeBag?.slot_id || null,
+            current_order_id: activeBag?.current_order_id || null,
             order_status: orderDoc?.status || null,
             zone_status: orderDoc?.zoneStatus || null,
           },
           after: {
-            status: activeBag ? form.status : null,
-            bag_stage: activeBag ? form.bag_stage : null,
-            service_lane: activeBag ? form.service_lane : null,
-            slot_id: activeBag ? (form.slot_id || null) : null,
+            status: bagPatch ? bagPatch.status : null,
+            bag_stage: bagPatch ? bagPatch.bag_stage : null,
+            service_lane: bagPatch ? bagPatch.service_lane : null,
+            slot_id: bagPatch ? bagPatch.slot_id : null,
+            current_order_id: bagPatch ? bagPatch.current_order_id : null,
             order_status: orderChanges.status ?? orderDoc?.status ?? null,
             zone_status: orderChanges.zoneStatus ?? orderDoc?.zoneStatus ?? null,
           },

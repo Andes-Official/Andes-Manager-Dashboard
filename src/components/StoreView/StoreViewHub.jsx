@@ -275,6 +275,8 @@ export default function StoreViewHub({
   const [scanNotice, setScanNotice] = useState(null);
   const [undoToast, setUndoToast] = useState(null);
   const [recentBagTimes, setRecentBagTimes] = useState(() => ({}));
+  const [replacingOldBag, setReplacingOldBag] = useState(null);
+  const [replaceNewCode, setReplaceNewCode] = useState('');
 
   // Per-profile default QR print dimensions (60x60mm, 1mm margin default)
   const profileUid = auth.currentUser?.uid || null;
@@ -950,6 +952,167 @@ export default function StoreViewHub({
 
   const quickCreateAndPrintOne = () => executeCreateBags(1, true);
 
+  const replaceOldBagWithNewCode = async (oldBag, rawNewCode) => {
+    if (!canManageBagQrs || !oldBag?.id) return null;
+    const newCode = parseBagCode(rawNewCode).toUpperCase();
+    if (!newCode || newCode === String(oldBag.id).toUpperCase()) {
+      notify('Enter a different valid new bag QR code.');
+      return null;
+    }
+    const targetBag = bags.find(
+      (b) =>
+        b.id !== oldBag.id &&
+        (String(b.id || '').toUpperCase() === newCode || String(b.short_code || '').toUpperCase() === newCode),
+    );
+    if (
+      targetBag &&
+      bagIsInCirculation(targetBag) &&
+      targetBag.current_order_id &&
+      targetBag.current_order_id !== oldBag.current_order_id
+    ) {
+      notify(`Bag ${newCode} is currently active on Order #${targetBag.current_order_id}. Choose a Free bag or free it first.`);
+      return null;
+    }
+    const actorEmail = auth.currentUser?.email || 'manager';
+    try {
+      const batch = writeBatch(db);
+      if (targetBag) {
+        const targetId = targetBag.id;
+        const mergedLegacy = Array.from(
+          new Set([...(targetBag.legacy_ids || []), ...(oldBag.legacy_ids || []), oldBag.id]),
+        );
+        batch.set(
+          doc(db, 'jute_bags', targetId),
+          {
+            status: oldBag.status || 'unassigned',
+            bag_stage: oldBag.bag_stage || null,
+            service_lane: oldBag.service_lane || targetBag.service_lane || null,
+            slot_id: oldBag.slot_id || null,
+            current_order_id: oldBag.current_order_id || null,
+            current_collection: oldBag.current_collection || null,
+            current_customer_name: oldBag.current_customer_name || null,
+            current_service: oldBag.current_service || null,
+            area_zone: oldBag.area_zone || null,
+            priority_pinned: Boolean(oldBag.priority_pinned),
+            priority_pin_note: oldBag.priority_pin_note || '',
+            short_code: newCode,
+            pending_short_code: null,
+            replaced_bag_id: oldBag.id,
+            legacy_ids: mergedLegacy,
+            pasted_confirmed_at: serverTimestamp(),
+            pasted_confirmed_by: actorEmail,
+            qr_version: 2,
+            updated_at: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        batch.set(
+          doc(db, 'jute_bags', oldBag.id),
+          {
+            retired_legacy_bag: true,
+            replaced_by_bag_id: targetId,
+            migrated_to_code: targetId,
+            status: 'unassigned',
+            bag_stage: null,
+            slot_id: null,
+            current_order_id: null,
+            current_collection: null,
+            current_customer_name: null,
+            current_service: null,
+            priority_pinned: false,
+            priority_pin_note: '',
+            updated_at: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        if (oldBag.slot_id) {
+          const sl = slots.find((s) => s.slotId === oldBag.slot_id);
+          const nextIds = Array.from(
+            new Set([...(sl?.bagIds || []).filter((id) => id !== oldBag.id), targetId]),
+          );
+          batch.set(
+            doc(db, 'dark_store_slots', oldBag.slot_id),
+            { slotId: oldBag.slot_id, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+            { merge: true },
+          );
+        }
+        if (oldBag.current_order_id) {
+          const oid = String(oldBag.current_order_id).trim();
+          const cols = Array.from(new Set([oldBag.current_collection || 'cartdetails', 'cartdetails', 'hostels_orders']));
+          for (const colName of cols) {
+            const oSnap = await getDoc(doc(db, colName, oid));
+            if (oSnap.exists()) {
+              const od = oSnap.data() || {};
+              const repArr = (arr) =>
+                Array.isArray(arr) ? Array.from(new Set(arr.map((x) => (x === oldBag.id ? targetId : x)))) : undefined;
+              const prevBags = Array.isArray(od.bags) ? od.bags : [];
+              let foundInBags = false;
+              const nextBags = prevBags.map((entry) => {
+                if (entry && (entry.bagId === oldBag.id || entry.bag_id === oldBag.id)) {
+                  foundInBags = true;
+                  return { ...entry, bagId: targetId };
+                }
+                return entry;
+              });
+              if (!foundInBags) {
+                nextBags.push({ bagId: targetId, service: oldBag.current_service || 'Wash & Fold' });
+              }
+              const orderPatch = {
+                bags: nextBags,
+                bagFlow: 'per-order-v2',
+                juteBagIds: repArr(od.juteBagIds) || nextBags.map((x) => x.bagId),
+                updatedAt: serverTimestamp(),
+              };
+              if (Array.isArray(od.readyBagIds)) orderPatch.readyBagIds = repArr(od.readyBagIds);
+              if (Array.isArray(od.deliveryJuteBagIds)) orderPatch.deliveryJuteBagIds = repArr(od.deliveryJuteBagIds);
+              batch.set(doc(db, colName, oid), orderPatch, { merge: true });
+              break;
+            }
+          }
+        }
+      } else {
+        const legacyIds = Array.from(new Set([...(oldBag.legacy_ids || []), oldBag.id]));
+        batch.set(
+          doc(db, 'jute_bags', oldBag.id),
+          {
+            short_code: newCode,
+            pending_short_code: null,
+            legacy_ids: legacyIds,
+            pasted_confirmed_at: serverTimestamp(),
+            pasted_confirmed_by: actorEmail,
+            qr_version: 2,
+            updated_at: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      }
+      await batch.commit();
+      const canonicalId = targetBag ? targetBag.id : oldBag.id;
+      await addDoc(collection(db, 'bag_assignment_history'), {
+        event: 'bag_code_replaced',
+        action: 'bag_code_replaced',
+        old_bag_id: oldBag.id,
+        replaced_bag_id: oldBag.id,
+        bag_id: canonicalId,
+        bag_code: newCode,
+        order_id: oldBag.current_order_id || null,
+        slot_id: oldBag.slot_id || null,
+        by: actorEmail,
+        actor_id: actorEmail,
+        actor_app: 'manager_dashboard',
+        timestamp: serverTimestamp(),
+      }).catch(() => {});
+      setRecentBagTimes((prev) => ({ ...prev, [canonicalId]: Date.now() }));
+      setScannedBagRowId(canonicalId);
+      setScanNotice({ type: 'blue', text: `Linked ${oldBag.id} -> ${newCode}` });
+      notify(`Linked old ${oldBag.id} -> new ${newCode}`);
+      return canonicalId;
+    } catch (err) {
+      notify(err?.message || 'Failed to replace old bag code');
+      return null;
+    }
+  };
+
   const handleScanBagSubmit = async (e) => {
     e?.preventDefault?.();
     const raw = parseBagCode(bagSearch).toUpperCase();
@@ -1116,10 +1279,10 @@ export default function StoreViewHub({
       const inCirc = bagIsInCirculation(b);
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
-      if (bagFilter === 'circulation' && !inCirc) return false;
-      if (bagFilter === 'free' && inCirc) return false;
-      if (bagFilter === 'legacy' && (activeShort || pendingShort)) return false;
-      if (bagFilter === 'pending' && !pendingShort) return false;
+      if (bagFilter === 'circulation' && (b.retired_legacy_bag || !inCirc)) return false;
+      if (bagFilter === 'free' && (b.retired_legacy_bag || inCirc)) return false;
+      if (bagFilter === 'legacy' && (b.retired_legacy_bag || activeShort || pendingShort)) return false;
+      if (bagFilter === 'pending' && (b.retired_legacy_bag || !pendingShort)) return false;
       if (inCirc && maxStaleHours > 0) {
         const ms = tsToMs(b.assigned_at || b.updated_at);
         const ageH = ms ? (now - ms) / 3600e3 : 0;
@@ -1130,7 +1293,17 @@ export default function StoreViewHub({
         return false;
       }
       if (!q) return true;
-      return [b.id, b.short_code, b.pending_short_code, b.current_order_id, b.current_customer_name, b.slot_id]
+      return [
+        b.id,
+        b.short_code,
+        b.pending_short_code,
+        b.current_order_id,
+        b.current_customer_name,
+        b.slot_id,
+        b.replaced_bag_id,
+        b.replaced_by_bag_id,
+        ...(Array.isArray(b.legacy_ids) ? b.legacy_ids : []),
+      ]
         .some((v) => String(v || '').toLowerCase().includes(q));
     });
     const mult = bagSortDir === 'asc' ? 1 : -1;
@@ -2375,6 +2548,47 @@ export default function StoreViewHub({
             </div>
           )}
 
+          {replacingOldBag && canManageBagQrs && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!replaceNewCode.trim()) return;
+                const canonicalId = await replaceOldBagWithNewCode(replacingOldBag, replaceNewCode);
+                if (canonicalId) {
+                  setReplacingOldBag(null);
+                  setReplaceNewCode('');
+                }
+              }}
+              style={{
+                display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8,
+                padding: '10px 12px', marginBottom: 12, borderRadius: 12,
+                border: '1px solid #fde68a', background: '#fffbeb', fontSize: 12,
+              }}
+            >
+              <strong style={{ color: '#92400e' }}>
+                Replacing Old <span style={{ fontFamily: 'monospace', textDecoration: 'underline' }}>{replacingOldBag.id}</span> &rarr; New 4-Char QR:
+              </strong>
+              <input
+                autoFocus
+                className="form-input"
+                style={{ margin: 0, flex: '1 1 180px', fontFamily: 'monospace', fontWeight: 900, textTransform: 'uppercase' }}
+                placeholder="Scan or type new code (e.g. K7M2)..."
+                value={replaceNewCode}
+                onChange={(e) => setReplaceNewCode(e.target.value.toUpperCase())}
+              />
+              <button type="submit" className="btn-action-primary" disabled={!replaceNewCode.trim()}>
+                Link &amp; Replace
+              </button>
+              <button
+                type="button"
+                className="jb-btn"
+                onClick={() => { setReplacingOldBag(null); setReplaceNewCode(''); }}
+              >
+                Cancel
+              </button>
+            </form>
+          )}
+
           {showDimSettings && (
             <div style={{ marginBottom: 14, padding: 14, borderRadius: 12, border: '1px solid #cbd5e1', background: '#f8fafc' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, paddingBottom: 10, borderBottom: '1px solid #e2e8f0' }}>
@@ -2513,6 +2727,15 @@ export default function StoreViewHub({
                       })}
                     />
                     <strong style={{ fontFamily: 'monospace' }}>{activeShort || b.id}</strong>
+                    {activeShort && activeShort !== b.id && (
+                      <span className="badge" style={{ background: '#eff6ff', color: '#1d4ed8', fontFamily: 'monospace' }}>Old: {b.id}</span>
+                    )}
+                    {b.replaced_bag_id && (
+                      <span className="badge" style={{ background: '#eef2ff', color: '#3730a3', fontFamily: 'monospace' }}>Old: {b.replaced_bag_id}</span>
+                    )}
+                    {b.retired_legacy_bag && b.replaced_by_bag_id && (
+                      <span className="badge" style={{ background: '#f1f5f9', color: '#475569', fontFamily: 'monospace' }}>Replaced &rarr; {b.replaced_by_bag_id}</span>
+                    )}
                     {inCirc ? <span className="badge badge-amber">In Circulation</span> : <span className="sv-badge-blue">Free</span>}
                     {pendingShort && <span className="badge" style={{ background: '#fef3c7', color: '#92400e', fontFamily: 'monospace' }}>New QR: {pendingShort}</span>}
                     {b.slot_id && <span className="badge" style={{ background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace' }}>{b.slot_id}</span>}
@@ -2560,6 +2783,16 @@ export default function StoreViewHub({
                     {canManageBagQrs && b.pasted_confirmed_at && !pendingShort && (
                       <button type="button" className="jb-btn" style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }} onClick={() => undoConfirmPasted(b, b.short_code || b.id)}>
                         <RotateCcw size={11} /> Undo Paste
+                      </button>
+                    )}
+                    {canManageBagQrs && !b.retired_legacy_bag && (
+                      <button
+                        type="button"
+                        className="jb-btn"
+                        style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
+                        onClick={() => { setReplacingOldBag(b); setReplaceNewCode(''); }}
+                      >
+                        <RefreshCw size={11} /> Replace Old
                       </button>
                     )}
                     {canDeleteBags && (
