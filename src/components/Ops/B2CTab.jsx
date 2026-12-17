@@ -268,10 +268,9 @@ function StatusSheet({ row, onClose }) {
 
 /** Change the pickup / delivery dates and time windows of an open order, with no limits. */
 function EditDetailsSheet({ row, onClose }) {
+  const FIXED_SLOT = '6:00 PM - 10:00 PM';
   const [pickupDate, setPickupDate] = useState(row.pickupDay || '');
   const [dropDate, setDropDate] = useState(row.dropDay || '');
-  const [pickupSlot, setPickupSlot] = useState('');
-  const [dropSlot, setDropSlot] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -279,11 +278,17 @@ function EditDetailsSheet({ row, onClose }) {
     e.preventDefault();
     const patch = {};
     const parts = [];
-    if (pickupDate && pickupDate !== row.pickupDay) { patch.pickupDate = pickupDate; parts.push(`pickup ${row.pickupDay || '—'} → ${pickupDate}`); }
-    if (dropDate && dropDate !== row.dropDay) { patch.dropDate = dropDate; parts.push(`delivery ${row.dropDay || '—'} → ${dropDate}`); }
-    if (pickupSlot.trim()) { patch.pickupSlot = pickupSlot.trim(); parts.push(`pickup time ${pickupSlot.trim()}`); }
-    if (dropSlot.trim()) { patch.dropSlot = dropSlot.trim(); parts.push(`delivery time ${dropSlot.trim()}`); }
-    if (!parts.length) { setError('Change at least one date or time.'); return; }
+    if (pickupDate && pickupDate !== row.pickupDay) {
+      patch.pickupDate = pickupDate;
+      patch.pickupSlot = FIXED_SLOT;
+      parts.push(`pickup ${row.pickupDay || '—'} → ${pickupDate} (${FIXED_SLOT})`);
+    }
+    if (dropDate && dropDate !== row.dropDay) {
+      patch.dropDate = dropDate;
+      patch.dropSlot = FIXED_SLOT;
+      parts.push(`delivery ${row.dropDay || '—'} → ${dropDate} (${FIXED_SLOT})`);
+    }
+    if (!parts.length) { setError('Change pickup or delivery date.'); return; }
     setSaving(true); setError('');
     try {
       await editOrderDetails(row.id, patch, `Edited: ${parts.join(', ')}`);
@@ -300,7 +305,7 @@ function EditDetailsSheet({ row, onClose }) {
       <form onSubmit={save}>
         <div style={{ marginBottom: 14 }}>
           <div className="ops-muted">Order #{row.globalOrderNumber || row.id.slice(-6).toUpperCase()} · Status: {row.orderStatus || '—'}</div>
-          <div className="ops-muted">Changes any date, with no limit. The customer is not asked to confirm. To change the amount use Edit Payment; to change items use Edit.</div>
+          <div className="ops-muted">All pickup and delivery slots run {FIXED_SLOT}. To change amount use Edit Payment; to change items use Edit.</div>
         </div>
         <div className="form-row two-col">
           <div>
@@ -308,8 +313,8 @@ function EditDetailsSheet({ row, onClose }) {
             <input className="form-input" type="date" value={pickupDate} onChange={(e) => setPickupDate(e.target.value)} />
           </div>
           <div>
-            <label className="form-label">Pickup time (optional)</label>
-            <input className="form-input" value={pickupSlot} onChange={(e) => setPickupSlot(e.target.value)} placeholder={typeof row.pickupSlot === 'string' && row.pickupSlot ? row.pickupSlot : '6:00 PM - 10:00 PM'} />
+            <label className="form-label">Pickup time</label>
+            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: '#f8fafc', color: '#475569' }} />
           </div>
         </div>
         <div className="form-row two-col">
@@ -318,8 +323,8 @@ function EditDetailsSheet({ row, onClose }) {
             <input className="form-input" type="date" value={dropDate} onChange={(e) => setDropDate(e.target.value)} />
           </div>
           <div>
-            <label className="form-label">Delivery time (optional)</label>
-            <input className="form-input" value={dropSlot} onChange={(e) => setDropSlot(e.target.value)} placeholder={typeof row.dropSlot === 'string' && row.dropSlot ? row.dropSlot : '6:00 PM - 10:00 PM'} />
+            <label className="form-label">Delivery time</label>
+            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: '#f8fafc', color: '#475569' }} />
           </div>
         </div>
         {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}

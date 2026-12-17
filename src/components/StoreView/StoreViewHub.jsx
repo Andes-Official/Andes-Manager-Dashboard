@@ -720,9 +720,9 @@ export default function StoreViewHub({
     if (!canEditFloorLayout || !slotId) return;
     try {
       await setDoc(doc(db, 'dark_store_slots', slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
-      notify(`Updated Slot ${slotId} areas (${nextAreas.length})`);
+      notify(`Updated Rack ${slotId} areas (${nextAreas.length})`);
     } catch (err) {
-      notify(err?.message || 'Failed to save slot areas');
+      notify(err?.message || 'Failed to save rack areas');
     }
   };
 
@@ -796,6 +796,25 @@ export default function StoreViewHub({
     }
     return m;
   }, [bags]);
+  const orderNumById = useMemo(() => {
+    const m = new Map();
+    for (const o of orders) {
+      const num = o?.globalOrderNumber ?? o?.orderNumber ?? o?.order_number;
+      if (o?.id && num != null && String(num).trim() !== '' && String(num).trim() !== '0') {
+        m.set(String(o.id).trim(), String(num).trim());
+      }
+    }
+    return m;
+  }, [orders]);
+  const bagOrderTag = (b) => {
+    const direct = b?.order_number ?? b?.globalOrderNumber;
+    if (direct != null && String(direct).trim() !== '' && String(direct).trim() !== '0') {
+      return `#${String(direct).trim()}`;
+    }
+    const oid = String(b?.current_order_id || '').trim();
+    const mapped = oid ? orderNumById.get(oid) : '';
+    return mapped ? `#${mapped}` : '';
+  };
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 30000);
@@ -927,8 +946,18 @@ export default function StoreViewHub({
     const cleanTarget = String(targetSlotId || '').trim().toUpperCase();
     if (!cleanTarget) return;
     if (slots.length > 0 && !slots.some((s) => s.slotId === cleanTarget)) {
-      window.alert(`Slot "${cleanTarget}" does not exist on the floor map.`);
+      window.alert(`Rack "${cleanTarget}" does not exist on the floor map.`);
       return;
+    }
+    const isCrate = cleanTarget === 'CR1' || cleanTarget === 'CR2';
+    const occCount = (bagsBySlot.get(cleanTarget) || []).filter((x) => x.id !== bag.id).length;
+    if (!isCrate && occCount >= 3) {
+      window.alert(`Rack ${cleanTarget} already holds ${occCount} bags (maximum 3 allowed even for extreme cases).`);
+      return;
+    }
+    if (!isCrate && occCount >= 1) {
+      const ok = window.confirm(`Rack ${cleanTarget} already holds ${occCount} bag(s) (standard is 1 per rack). Place anyway for extreme case?`);
+      if (!ok) return;
     }
     try {
       await runTransaction(db, async (tx) => {
@@ -1771,7 +1800,7 @@ export default function StoreViewHub({
                   : rSlots.reduce((sum, s) => sum + (bagsBySlot.get(s.slotId) || []).length, 0);
                 const cap = isCrate
                   ? (crateSlot?.excluded ? 0 : Number(crateSlot?.capacity ?? r.defaultCapacity ?? 25))
-                  : rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 2)), 0);
+                  : rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 1)), 0);
                 const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
                 const active = activeRackObj?.code === r.code;
                 return (
@@ -1924,7 +1953,7 @@ export default function StoreViewHub({
                   {SHELF_ORDER.map((shelf) => {
                     const row = [1, 2, 3].map((sec) => {
                       const sid = `${activeRackObj.code}${shelf}${sec}`;
-                      return (slotsByRack.get(activeRackObj.code) || []).find((s) => s.slotId === sid) || { slotId: sid, shelf, section: sec, capacity: 2 };
+                      return (slotsByRack.get(activeRackObj.code) || []).find((s) => s.slotId === sid) || { slotId: sid, shelf, section: sec, capacity: 1 };
                     });
                     const shelfAreas = row[0]?.areas || [];
                     return (
@@ -1948,7 +1977,7 @@ export default function StoreViewHub({
                                     rackCode: activeRackObj.code,
                                     shelf,
                                     title: `Assign Areas · Rack ${activeRackObj.code} ${shelf === 'U' ? 'Top (U)' : `Shelf ${shelf}`}`,
-                                    subtitle: `Sets areas for slots ${activeRackObj.code}${shelf}1–${activeRackObj.code}${shelf}3.`,
+                                    subtitle: `Sets areas for racks ${activeRackObj.code}${shelf}1–${activeRackObj.code}${shelf}3.`,
                                     initialAreas: shelfAreas.length > 0 ? shelfAreas : (Array.isArray(activeRackObj.areas) ? activeRackObj.areas : []),
                                   })
                                 }
@@ -1977,7 +2006,7 @@ export default function StoreViewHub({
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 900, fontFamily: 'monospace' }}>
                                   <span>{sl.slotId}</span>
-                                  <span>{blocked ? 'OFF' : `${sBags.length}/${sl.capacity ?? 2}`}</span>
+                                  <span>{blocked ? 'OFF' : `${sBags.length}/${sl.capacity ?? 1}`}</span>
                                 </div>
                                 <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
                                   {sBags.length === 0 ? (
@@ -2002,7 +2031,7 @@ export default function StoreViewHub({
                   <div style={{ marginTop: 14, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
                       <div>
-                        <div style={{ fontSize: 13, fontWeight: 800 }}>Slot {selectedSlotObj.slotId} ({selectedSlotBags.length} bags)</div>
+                        <div style={{ fontSize: 13, fontWeight: 800 }}>Rack {selectedSlotObj.slotId} ({selectedSlotBags.length} bags)</div>
                         {selectedSlotObj.areas?.length > 0 && (
                           <div style={{ fontSize: 11, color: '#1d4ed8', fontWeight: 700 }}>
                             Areas: {selectedSlotObj.areas.join(', ')}
@@ -2020,13 +2049,13 @@ export default function StoreViewHub({
                               rackCode: selectedSlotObj.rackCode,
                               shelf: selectedSlotObj.shelf,
                               slotId: selectedSlotObj.slotId,
-                              title: `Assign Areas · Slot ${selectedSlotObj.slotId}`,
-                              subtitle: 'Pins specific areas to this exact slot section.',
+                              title: `Assign Areas · Rack ${selectedSlotObj.slotId}`,
+                              subtitle: 'Pins specific areas to this exact rack section.',
                               initialAreas: Array.isArray(selectedSlotObj.areas) ? selectedSlotObj.areas : [],
                             })
                           }
                         >
-                          <MapPin size={11} /> Slot Areas ({selectedSlotObj.areas?.length || 0})
+                          <MapPin size={11} /> Rack Areas ({selectedSlotObj.areas?.length || 0})
                         </button>
                       )}
                     </div>
@@ -2055,7 +2084,7 @@ export default function StoreViewHub({
                                 onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '1px 6px', fontFamily: 'monospace', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
                               >
-                                #{b.current_order_id}
+                                {bagOrderTag(b) || 'Order'}
                                 {(orderBagCounts.get(String(b.current_order_id).trim()) || 0) > 1 && (
                                   <span style={{ background: '#4f46e5', color: '#fff', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
                                     {orderBagCounts.get(String(b.current_order_id).trim())} bags
@@ -2191,7 +2220,7 @@ export default function StoreViewHub({
             <input
               className="form-input"
               style={{ margin: 0, width: 220, flex: '1 1 180px' }}
-              placeholder="Search bag code, slot, order, customer..."
+              placeholder="Search bag code, rack, order, customer..."
               value={pqSearch}
               onChange={(e) => setPqSearch(e.target.value)}
             />
@@ -2204,7 +2233,7 @@ export default function StoreViewHub({
               <option value="score">Sort: Priority Score</option>
               <option value="age">Sort: Age / Delay (hrs)</option>
               <option value="code">Sort: Bag Code</option>
-              <option value="slot">Sort: Rack / Slot</option>
+              <option value="slot">Sort: Rack</option>
               <option value="customer">Sort: Customer Name</option>
               <option value="lane">Sort: Lane</option>
               <option value="stage">Sort: Stage</option>
@@ -2301,7 +2330,9 @@ export default function StoreViewHub({
                           )}
                         </div>
                         <div style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
-                          <strong>{b.current_customer_name || 'Customer'}</strong> · Order <span style={{ fontFamily: 'monospace' }}>{b.current_order_id}</span> · Age {Math.round(b.ageHours)}h
+                          <strong>{b.current_customer_name || 'Customer'}</strong>
+                          {bagOrderTag(b) ? <> · Order <span style={{ fontFamily: 'monospace' }}>{bagOrderTag(b)}</span></> : null}
+                          {' '}· Age {Math.round(b.ageHours)}h
                         </div>
                       </div>
                     </div>
@@ -2503,7 +2534,7 @@ export default function StoreViewHub({
                     <span className="sv-badge-blue">{stageMeta(lookedUpBag.bag_stage).label}</span>
                     {lookedUpBag.slot_id && (
                       <span style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 900, background: '#1e3a8a', color: '#dbeafe', padding: '3px 8px', borderRadius: 6 }}>
-                        Slot {lookedUpBag.slot_id}
+                        Rack {lookedUpBag.slot_id}
                       </span>
                     )}
                     {lookedUpBag.priority_pinned && (
@@ -2579,7 +2610,7 @@ export default function StoreViewHub({
                         title="Click to toggle Order Contents & All Linked Bags"
                       >
                         <Layers size={12} />
-                        Order #{lookedUpOrder?.globalOrderNumber || lookedUpBag.current_order_id}
+                        Order {lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number ? `#${lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number}` : 'Details'}
                         {lookedUpLinkedBags.length > 0 && (
                           <span style={{ fontFamily: 'sans-serif', fontSize: 10, background: '#1d4ed8', color: '#fff', borderRadius: 99, padding: '1px 6px' }}>
                             {lookedUpLinkedBags.length} bag{lookedUpLinkedBags.length === 1 ? '' : 's'}
@@ -2622,7 +2653,7 @@ export default function StoreViewHub({
                         className="jb-btn"
                         onClick={() => setMoveBagModal({ bag: lookedUpBag, slot: lookedUpBag.slot_id || '' })}
                       >
-                        <MoveRight size={13} /> Move Slot
+                        <MoveRight size={13} /> Move Rack
                       </button>
                       <button type="button" className="jb-btn" onClick={() => togglePinBag(lookedUpBag, !lookedUpBag.priority_pinned)}>
                         <Star size={13} /> {lookedUpBag.priority_pinned ? 'Unpin' : 'Pin Priority'}
@@ -2832,7 +2863,7 @@ export default function StoreViewHub({
                 onChange={(e) => setBagSortBy(e.target.value)}
               >
                 <option value="code">Sort: Bag Code</option>
-                <option value="slot">Sort: Slot</option>
+                <option value="slot">Sort: Rack</option>
                 <option value="age">Sort: Age (hrs)</option>
                 <option value="customer">Sort: Customer</option>
               </select>
@@ -3196,7 +3227,7 @@ export default function StoreViewHub({
                             onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
                             style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '1px 6px', fontFamily: 'monospace', fontSize: 11, fontWeight: 800, fontStyle: 'normal', cursor: 'pointer' }}
                           >
-                            #{b.current_order_id}
+                            {bagOrderTag(b) || 'Order'}
                             {(orderBagCounts.get(String(b.current_order_id).trim()) || 0) > 1 && (
                               <span style={{ background: '#4f46e5', color: '#fff', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
                                 {orderBagCounts.get(String(b.current_order_id).trim())} bags
@@ -3738,7 +3769,7 @@ export default function StoreViewHub({
               <button type="button" className="modal-close" onClick={() => setMoveBagModal(null)}><X size={16} /></button>
             </div>
             <div className="modal-body">
-              <label className="form-label">Target Rack Slot (e.g. A12, D22, G11)</label>
+              <label className="form-label">Target Rack (e.g. A12, D22, G11)</label>
               <input
                 className="form-input"
                 autoFocus
@@ -3749,7 +3780,7 @@ export default function StoreViewHub({
             </div>
             <div className="modal-foot">
               <button type="button" className="btn-ghost" onClick={() => setMoveBagModal(null)}>Cancel</button>
-              <button type="submit" className="btn-action-primary">Move Slot</button>
+              <button type="submit" className="btn-action-primary">Move Rack</button>
             </div>
           </form>
         </div>

@@ -1600,11 +1600,11 @@ export default function ManagerManualBagOrderModal({
             </span>
             <div>
               <div style={{ fontSize: 16, fontWeight: 900, color: '#0f172a' }}>
-                {activeBag ? `Override Bag ${bagDisplayCode(activeBag)}` : `Override Order #${orderDoc?.globalOrderNumber || displayOrderId.slice(0, 8)}`}
+                {activeBag ? `Override Bag ${bagDisplayCode(activeBag)}` : `Override Order${orderDoc?.globalOrderNumber ? ` #${orderDoc.globalOrderNumber}` : ''}`}
               </div>
               <div style={{ fontSize: 12, color: '#64748b' }}>
                 {activeBag ? `Bag ID: ${activeBag.id}` : 'No bag linked yet'}
-                {displayOrderId ? ` · Order: ${displayOrderId}${!savedOrderId && !order ? ' (Save below to link)' : ''}` : ''}
+                {orderDoc?.globalOrderNumber ? ` · Order #${orderDoc.globalOrderNumber}` : ''}{displayOrderId && !savedOrderId && !order ? ' (Save below to link)' : ''}
               </div>
             </div>
           </div>
@@ -1616,7 +1616,7 @@ export default function ManagerManualBagOrderModal({
         {!canEdit && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px solid #fde68a', background: '#fffbeb', fontSize: 12, fontWeight: 600, color: '#92400e' }}>
             <Lock size={14} style={{ flexShrink: 0 }} />
-            <span>Read-only preview. Enable &ldquo;Manual Edit Dark Store Orders/Bags&rdquo; on this staff account to edit stages, slots, or order status.</span>
+            <span>Read-only preview. Enable &ldquo;Manual Edit Dark Store Orders/Bags&rdquo; on this staff account to edit stages, racks, or order status.</span>
           </div>
         )}
 
@@ -2045,16 +2045,16 @@ export default function ManagerManualBagOrderModal({
                             </select>
                           </label>
                           <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
-                            Rack Slot (Optional)
+                            Rack (Optional)
                             <select
                               value={splitSlotId}
                               onChange={(e) => setSplitSlotId(e.target.value)}
                               className="form-input"
                               style={{ marginTop: 3, fontFamily: 'monospace', fontWeight: 700 }}
                             >
-                              <option value="">Floor / Unslotted</option>
+                              <option value="">Floor / Unracked</option>
                               {sortedSlots.filter((s) => !s.archivedLegacy && !s.excluded).map((sl) => (
-                                <option key={sl.slotId} value={sl.slotId}>{sl.slotId} ({(sl.bagIds || []).length}/{sl.capacity ?? 2})</option>
+                                <option key={sl.slotId} value={sl.slotId}>{sl.slotId} ({(sl.bagIds || []).length}/{sl.capacity ?? 1})</option>
                               ))}
                             </select>
                           </label>
@@ -2212,12 +2212,12 @@ export default function ManagerManualBagOrderModal({
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: '#ffffff', border: `1px solid ${slotMismatch ? '#f59e0b' : '#cbd5e1'}`, borderRadius: 10, padding: '7px 10px' }}>
                     <div style={{ fontSize: 11.5, color: '#0f172a' }}>
                       <div style={{ fontWeight: 800 }}>
-                        {placementRec?.displayTarget || 'Pick a Slot'}
-                        {curSlotClean ? ` · Current Slot: ${curSlotClean}` : ' · Not on rack yet'}
+                        {placementRec?.displayTarget || 'Pick a Rack'}
+                        {curSlotClean ? ` · Current Rack: ${curSlotClean}` : ' · Not on rack yet'}
                       </div>
                       <div style={{ fontSize: 10.5, fontWeight: 600, color: slotMismatch ? '#b45309' : '#475569' }}>
                         {slotMismatch
-                          ? `Current slot ${curSlotClean} does not match ${placementRec?.reason}`
+                          ? `Current rack ${curSlotClean} does not match ${placementRec?.reason}`
                           : placementRec?.reason}
                       </div>
                     </div>
@@ -2258,7 +2258,7 @@ export default function ManagerManualBagOrderModal({
                               cursor: 'pointer',
                             }}
                           >
-                            Clear Slot ({curSlotClean})
+                            Clear Rack ({curSlotClean})
                           </button>
                         )}
                       </div>
@@ -2384,12 +2384,12 @@ export default function ManagerManualBagOrderModal({
               </label>
 
               <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-                Rack / Crate Slot
+                Rack / Crate
                 <select disabled={!canEdit || saving} value={form.slot_id} onChange={(e) => set({ slot_id: e.target.value })} className="form-input" style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}>
-                  <option value="">Not in slot (Keep in Crate 1 / Crate 2 if free)</option>
+                  <option value="">Not on rack (Keep in Crate 1 / Crate 2 if free)</option>
                   {sortedSlots.map((sl) => (
                     <option key={sl.slotId} value={sl.slotId}>
-                      {sl.slotId} ({(sl.bagIds || []).length}/{sl.capacity ?? 2}{sl.excluded ? ' · OFF' : ''})
+                      {sl.slotId} ({(sl.bagIds || []).length}/{sl.capacity ?? 1}{sl.excluded ? ' · OFF' : ''})
                     </option>
                   ))}
                 </select>
@@ -2673,7 +2673,7 @@ export default function ManagerManualBagOrderModal({
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
-                  Order #{orderDoc?.globalOrderNumber || displayOrderId}
+                  Order {orderDoc?.globalOrderNumber ? `#${orderDoc.globalOrderNumber}` : 'Details'}
                 </span>
                 {linkedBags.length > 0 && (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 99, padding: '2px 8px' }}>

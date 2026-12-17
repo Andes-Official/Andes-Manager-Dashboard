@@ -64,7 +64,7 @@ export function bagIsInCirculation(bag) {
 export const RACK_PURPOSES = {
   washing_intake: { label: 'Wash Intake (Rack A)', color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
   dry_clean_intake: { label: 'Dry Clean Intake (Rack B)', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
-  intake_overflow: { label: 'Unprocessed / Intake Overflow (Rack C)', color: '#475569', bg: '#f1f5f9', border: '#cbd5e1' },
+  intake_overflow: { label: 'Wash & Dry Clean Overflow (Rack C)', color: '#475569', bg: '#f1f5f9', border: '#cbd5e1' },
   folding_queue: { label: 'Folding Queue (Rack E)', color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe' },
   ironing_queue: { label: 'Iron Finishing (Rack D)', color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
   dry_clean_finish: { label: 'Dry Clean Finish (Rack F)', color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
@@ -415,7 +415,7 @@ export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeU
           )
         : false;
       if (matchedArea) anyConfiguredAreaMatch = true;
-      const cap = Number(s.capacity ?? (targetPurpose === 'unassigned_crate' ? 25 : 2));
+      const cap = Number(s.capacity ?? (targetPurpose === 'unassigned_crate' ? 25 : 1));
       const used = Number(s.usedUnits ?? (Array.isArray(s.bagIds) ? s.bagIds.length : 0));
       if (used + sizeUnits <= cap) {
         out.push({ ...s, _matchedArea: matchedArea });

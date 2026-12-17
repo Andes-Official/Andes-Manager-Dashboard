@@ -93,8 +93,8 @@ const LOG_LABELS = {
   block_check_out: 'Finished Shift Block',
   shift_reopened: 'Re-Check-In Allowed',
   signed_out_while_checked_in: 'Signed Out While Checked In',
-  slot_override_rack_full: 'Rack Full · Moved Slot',
-  slot_override_undone: 'Undid Slot Move',
+  slot_override_rack_full: 'Rack Full · Moved Rack',
+  slot_override_undone: 'Undid Rack Move',
   bag_swapped: 'Swapped Bag',
   bag_added_split: 'Added Split Bag',
   bag_moved_order: 'Moved Bag to Order',
@@ -358,7 +358,7 @@ export default function LiveActivityBoard({
         ...myBagEvents.map((ev) => {
           const evKey = ev.event || ev.action || '';
           const titlePrefix = LOG_LABELS[evKey] || stageMeta(ev.event).label || evKey || 'Bag Action';
-          const moveDesc = ev.previous_slot_id && ev.slot_id ? `${ev.previous_slot_id} -> ${ev.slot_id}` : ev.slot_id ? `Slot ${ev.slot_id}` : '';
+          const moveDesc = ev.previous_slot_id && ev.slot_id ? `${ev.previous_slot_id} -> ${ev.slot_id}` : ev.slot_id ? `Rack ${ev.slot_id}` : '';
           const occCount = Array.isArray(ev.slot_occupancy_before) ? ev.slot_occupancy_before.length : 0;
           return {
             id: `bag_${ev.id}`,
@@ -366,9 +366,9 @@ export default function LiveActivityBoard({
             time: ev.timestamp || ev.at,
             title: `${titlePrefix} · ${ev.bag_code || ev.bag_id || ''}`,
             detail: [
-              ev.order_id ? `Order #${ev.order_id}` : '',
+              ev.order_number ? `Order #${ev.order_number}` : '',
               moveDesc,
-              occCount > 0 ? `Slot had ${occCount} bag${occCount === 1 ? '' : 's'}` : '',
+              occCount > 0 ? `Rack had ${occCount} bag${occCount === 1 ? '' : 's'}` : '',
               ev.cloth_count ? `${ev.cloth_count} pcs` : '',
             ]
               .filter(Boolean)
@@ -748,7 +748,7 @@ export default function LiveActivityBoard({
               { id: 'workers', label: `Store Workers (${filteredWorkers.length})` },
               { id: 'riders', label: `Delivery Riders (${filteredRiders.length})` },
               { id: 'both', label: 'Both' },
-              { id: 'audit', label: `Slot & QR Audits (${auditEvents.length})` },
+              { id: 'audit', label: `Rack & QR Audits (${auditEvents.length})` },
             ].map((opt) => (
               <button
                 key={opt.id}
@@ -1033,13 +1033,13 @@ export default function LiveActivityBoard({
                 Rack Full Overrides, Bag Swaps &amp; QR Paste Audits ({selectedDate})
               </div>
               <div style={{ fontSize: 11, color: '#64748b' }}>
-                Tracks every emergency slot override (&ldquo;Rack Full&rdquo;), undo, swap, split, move, and new QR paste across Store App, Rider App, and dashboards.
+                Tracks every emergency rack override (&ldquo;Rack Full&rdquo;), undo, swap, split, move, and new QR paste across Store App, Rider App, and dashboards.
               </div>
             </div>
           </div>
           {auditEvents.length === 0 ? (
             <div style={{ padding: '18px 0', textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>
-              No slot overrides or bag audit events logged for {selectedDate}.
+              No rack overrides or bag audit events logged for {selectedDate}.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -1096,7 +1096,7 @@ export default function LiveActivityBoard({
                         )}
                         {!ev.previous_slot_id && ev.slot_id && (
                           <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#1d4ed8' }}>
-                            Slot {ev.slot_id}
+                            Rack {ev.slot_id}
                           </span>
                         )}
                         {occ.length > 0 && (

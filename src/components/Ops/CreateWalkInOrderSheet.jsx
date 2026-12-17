@@ -33,10 +33,7 @@ const INITIAL_STAGE_OPTIONS = [
 ];
 
 const DELIVERY_SLOTS = [
-  'Morning (9:00 AM - 1:00 PM)',
-  'Afternoon (1:00 PM - 5:00 PM)',
-  'Evening (5:00 PM - 9:00 PM)',
-  'Standard Delivery',
+  '6:00 PM - 10:00 PM',
 ];
 
 const PAYMENT_METHODS = [
@@ -149,9 +146,11 @@ export default function CreateWalkInOrderSheet({
   const [customTotal, setCustomTotal] = useState(() => initialDraft?.customTotal ?? '');
 
   // Delivery Options
-  const [deliverySelected, setDeliverySelected] = useState(() => Boolean(initialDraft?.deliverySelected));
+  const [deliverySelected, setDeliverySelected] = useState(true);
   const [dropDate, setDropDate] = useState(() => initialDraft?.dropDate || TOMORROW_STR());
-  const [dropSlot, setDropSlot] = useState(() => initialDraft?.dropSlot || DELIVERY_SLOTS[0]);
+  const [dropSlot, setDropSlot] = useState(() =>
+    DELIVERY_SLOTS.includes(initialDraft?.dropSlot) ? initialDraft.dropSlot : DELIVERY_SLOTS[0],
+  );
   const [assignedRiderId, setAssignedRiderId] = useState(() => initialDraft?.assignedRiderId || '');
   const [riders, setRiders] = useState([]);
 
@@ -308,7 +307,7 @@ export default function CreateWalkInOrderSheet({
     setPassCovered(false);
     setLines(DEFAULT_LINES);
     setCustomTotal('');
-    setDeliverySelected(false);
+    setDeliverySelected(true);
     setDropDate(TOMORROW_STR());
     setDropSlot(DELIVERY_SLOTS[0]);
     setAssignedRiderId('');
@@ -529,8 +528,8 @@ export default function CreateWalkInOrderSheet({
       return;
     }
 
-    if (deliverySelected && !address.trim()) {
-      setError('Address / location is required when Home Delivery is selected.');
+    if (assignedRiderId && !address.trim()) {
+      setError('Address / location is required when assigning a Delivery Rider.');
       return;
     }
 
@@ -1114,7 +1113,7 @@ export default function CreateWalkInOrderSheet({
 
               <div className="form-row two-col" style={{ margin: 0 }}>
                 <div>
-                  <label className="form-label" style={{ fontSize: 10.5 }}>Rack Slot (Optional)</label>
+                  <label className="form-label" style={{ fontSize: 10.5 }}>Rack (Optional)</label>
                   <select
                     className="form-input"
                     value={sb.slotId}
@@ -1125,7 +1124,7 @@ export default function CreateWalkInOrderSheet({
                       const used = Array.isArray(sl.bagIds) ? sl.bagIds.length : Number(sl.usedUnits || 0);
                       return (
                         <option key={sl.slotId} value={sl.slotId}>
-                          {sl.slotId} ({used}/{sl.capacity ?? 2} used)
+                          {sl.slotId} ({used}/{sl.capacity ?? 1} used)
                         </option>
                       );
                     })}
@@ -1274,86 +1273,60 @@ export default function CreateWalkInOrderSheet({
         <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
           <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
             <Bike size={15} style={{ color: '#4338ca' }} />
-            <span>Fulfillment &amp; Delivery</span>
+            <span>Delivery &amp; Rider</span>
           </h4>
 
-          <div className="form-row">
-            <label className="form-label">Order Fulfillment Method</label>
-            <div className="toggle-seg" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-              <button
-                type="button"
-                className={!deliverySelected ? 'on-yes' : ''}
-                onClick={() => setDeliverySelected(false)}
-              >
-                Store Counter Pickup
-              </button>
-              <button
-                type="button"
-                className={deliverySelected ? 'on-yes' : ''}
-                onClick={() => setDeliverySelected(true)}
-              >
-                Home Delivery
-              </button>
-            </div>
-          </div>
-
-          {deliverySelected ? (
-            <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 12, marginTop: 10 }}>
-              <div className="form-row two-col">
-                <div>
-                  <label className="form-label">Delivery Date *</label>
-                  <input
-                    className="form-input"
-                    type="date"
-                    required
-                    value={dropDate}
-                    onChange={(e) => setDropDate(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="form-label">Delivery Time Slot</label>
-                  <select
-                    className="form-input"
-                    value={dropSlot}
-                    onChange={(e) => setDropSlot(e.target.value)}
-                  >
-                    {DELIVERY_SLOTS.map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                </div>
+          <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 12 }}>
+            <div className="form-row two-col">
+              <div>
+                <label className="form-label">Delivery Date *</label>
+                <input
+                  className="form-input"
+                  type="date"
+                  required
+                  value={dropDate}
+                  onChange={(e) => setDropDate(e.target.value)}
+                />
               </div>
-
-              <div className="form-row" style={{ marginBottom: 0 }}>
-                <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>Directly Assign to Rider</span>
-                  <span className="ops-muted">Reflects on Rider App immediately</span>
-                </label>
+              <div>
+                <label className="form-label">Delivery Time</label>
                 <select
                   className="form-input"
-                  value={assignedRiderId}
-                  onChange={(e) => setAssignedRiderId(e.target.value)}
+                  value={dropSlot}
+                  onChange={(e) => setDropSlot(e.target.value)}
                 >
-                  <option value="">-- No rider assigned (Assign later) --</option>
-                  {riders.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} {r.onDuty ? 'On Duty' : 'Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
-                    </option>
+                  {DELIVERY_SLOTS.map((s) => (
+                    <option key={s} value={s}>{s}</option>
                   ))}
                 </select>
-                {selectedRiderObj && (
-                  <div style={{ marginTop: 6, fontSize: 12, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <CheckCircle2 size={13} />
-                    <span>Assigned to <strong>{selectedRiderObj.name}</strong> as a Delivery Stop.</span>
-                  </div>
-                )}
               </div>
             </div>
-          ) : (
-            <div style={{ background: '#f8fafc', padding: '8px 12px', borderRadius: 6, fontSize: 12, color: '#64748b' }}>
-              Customer will collect clothes directly from the store counter.
+
+            <div className="form-row" style={{ marginBottom: 0 }}>
+              <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Directly Assign to Rider</span>
+                <span className="ops-muted">Reflects on Rider App immediately</span>
+              </label>
+              <select
+                className="form-input"
+                value={assignedRiderId}
+                onChange={(e) => setAssignedRiderId(e.target.value)}
+              >
+                <option value="">-- No rider assigned (Assign later) --</option>
+                {riders.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} {r.onDuty ? 'On Duty' : 'Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
+                  </option>
+                ))}
+              </select>
+              {selectedRiderObj && (
+                <div style={{ marginTop: 6, fontSize: 12, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <CheckCircle2 size={13} />
+                  <span>Assigned to <strong>{selectedRiderObj.name}</strong> as a Delivery Stop.</span>
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
 
         {/* 6. Payment Details */}
