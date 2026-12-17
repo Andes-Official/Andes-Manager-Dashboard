@@ -1,4 +1,5 @@
-import { bagDisplayCode, laneMeta, parseBagCode, stageMeta } from './darkStore';
+import { bagDisplayCode, canonicalServiceDisplay, laneMeta, parseBagCode, resolveLaneForItem, stageMeta } from './darkStore';
+import { extractOrderCoordinates, resolveActivatedArea } from './puneAreas';
 
 const META_SERVICE_KEYS = new Set([
   'name',
@@ -40,7 +41,7 @@ export const SERVICE_BUCKETS = [
   { key: 'dry_clean', label: 'Dry Clean', lane: 'dry_clean' },
 ];
 
-export function classifyServiceBucket(label, groupHint = '', noteHint = '') {
+export function classifyServiceBucket(label, groupHint = '', noteHint = '', serviceIdHint = '') {
   const g = String(groupHint || '').toLowerCase().trim();
   const n = String(noteHint || '').toLowerCase().trim();
   const s = String(label || '').toLowerCase().trim();
@@ -49,24 +50,45 @@ export function classifyServiceBucket(label, groupHint = '', noteHint = '') {
   if (g === 'wash_fold' || g === 'wash_and_fold') return 'wash_and_fold';
   if (g === 'iron' || g === 'iron_only' || g === 'only_iron') return 'only_iron';
   if (g === 'dry_clean' || g === 'dryclean' || n.includes('dry')) return 'dry_clean';
-  if (g === 'shoes' || g === 'footwear') return 'other';
+  if (g === 'shoes' || g === 'footwear' || g === 'bags') return 'other';
+  if (s.startsWith('clothes:')) return 'wash_and_fold';
 
-  if (s.includes('wash') && s.includes('iron')) return 'wash_and_iron';
-  if (s.includes('dry')) return 'dry_clean';
-  if (s.includes('shoe') || s.includes('sneaker') || s.includes('loafer') || s.includes('footwear') || s.includes('boot') || s.includes('slipper') || s.includes('trolley')) {
-    return 'other';
+  const lane = resolveLaneForItem(label, groupHint || noteHint, null, serviceIdHint);
+  switch (lane) {
+    case 'wash_iron':
+      return 'wash_and_iron';
+    case 'iron_only':
+      return 'only_iron';
+    case 'dry_clean':
+      return 'dry_clean';
+    case 'shoes':
+      return 'other';
+    default:
+      return 'wash_and_fold';
   }
-  if (s.includes('wash') || s.includes('fold') || s.includes('laundry')) return 'wash_and_fold';
-  if (s.includes('iron') || s.includes('steam') || s.includes('press')) return 'only_iron';
-  if (n.includes('add-on')) return 'wash_and_fold';
-  return 'other';
+}
+
+function lookupServiceIdFromMap(serviceIds, label) {
+  if (!serviceIds || typeof serviceIds !== 'object') return '';
+  const raw = String(label || '').trim().toLowerCase();
+  const noSpeed = raw.replace(/_(regular|instant|premium|express)$/i, '');
+  const spaced = noSpeed.replace(/[_–]+/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const [k, v] of Object.entries(serviceIds)) {
+    const kl = k.toLowerCase().trim();
+    const kNoSpeed = kl.replace(/_(regular|instant|premium|express)$/i, '');
+    const kSpaced = kNoSpeed.replace(/[_–]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (kl === raw || kNoSpeed === noSpeed || kSpaced === spaced) {
+      return String(v || '').trim();
+    }
+  }
+  return '';
 }
 
 function roundKg(v) {
   return Math.round((toNum(v) || 0) * 100) / 100;
 }
 
-export function buildOrderServiceBreakdownFromLines(lines = [], { fallbackBucket = 'wash_and_fold', totalPieces = 0, weightKg = 0 } = {}) {
+export function buildOrderServiceBreakdownFromLines(lines = [], { fallbackBucket = 'wash_and_fold', totalPieces = 0, weightKg = 0, serviceIds = null } = {}) {
   const out = {
     wash_and_iron: { qty: 0, kg: 0, items: [] },
     wash_and_fold: { qty: 0, kg: 0, items: [] },
@@ -76,7 +98,8 @@ export function buildOrderServiceBreakdownFromLines(lines = [], { fallbackBucket
   };
 
   for (const l of lines || []) {
-    const key = classifyServiceBucket(l.label, l.group, l.note);
+    const sid = l.serviceId || lookupServiceIdFromMap(serviceIds, l.rawLabel || l.label);
+    const key = classifyServiceBucket(l.label, l.group, l.note, sid);
     const b = out[key] || out.other;
     b.qty += Math.max(0, Math.round(toNum(l.qty)));
     b.kg = roundKg(b.kg + Math.max(0, toNum(l.kg)));
@@ -156,7 +179,9 @@ export function parseOrderContents(orderDoc, verDoc = null) {
     const resolvedKg = toNum(kg) > 0 ? toNum(kg) : toNum(pk?.weight ?? pk?.kg ?? 0);
     const resolvedQty = toNum(qty) > 0 ? toNum(qty) : toNum(pk?.count ?? pk?.pieces ?? 0);
     lines.push({
+      rawLabel: String(label || ''),
       label: clean,
+      serviceId: lookupServiceIdFromMap(orderDoc.serviceIds, label),
       group: String(group || '').trim(),
       qty: resolvedQty,
       kg: roundKg(resolvedKg),
@@ -248,11 +273,14 @@ export function parseOrderContents(orderDoc, verDoc = null) {
   const fallbackBucket = classifyServiceBucket(
     orderDoc.service || lines[0]?.label || 'Wash & Fold',
     lines[0]?.group || '',
+    lines[0]?.note || '',
+    lines[0]?.serviceId || lookupServiceIdFromMap(orderDoc.serviceIds, orderDoc.service || ''),
   );
   const serviceBreakdown = buildOrderServiceBreakdownFromLines(lines, {
-    fallbackBucket: fallbackBucket === 'other' ? 'wash_and_fold' : fallbackBucket,
+    fallbackBucket,
     totalPieces,
     weightKg,
+    serviceIds: orderDoc.serviceIds || null,
   });
 
   const amount = toNum(verDoc?.payment?.amount ?? orderDoc.totalCost ?? orderDoc.totalAmount ?? orderDoc.price);
@@ -260,10 +288,19 @@ export function parseOrderContents(orderDoc, verDoc = null) {
   const customerName = String(orderDoc.userName || orderDoc.customerName || verDoc?.customer || '').trim();
   const customerPhone = String(orderDoc.userMobile || orderDoc.phoneNumber || orderDoc.customerNumber || orderDoc.phone || orderDoc.customerPhone || '').trim();
   const hostelLine = [orderDoc.hostel, orderDoc.room ? `Room ${orderDoc.room}` : ''].filter(Boolean).join(' · ');
-  const areaText = String(orderDoc.area || hostelLine || '').trim();
+  const rawAreaText = String(orderDoc.areaKey || orderDoc.area || hostelLine || '').trim();
   const addressText = String(
     orderDoc.location?.address || orderDoc.location?.userEnteredAddress || orderDoc.address || orderDoc.customerAddress || hostelLine || orderDoc.area || '',
   ).trim();
+  const coords = extractOrderCoordinates(orderDoc, null);
+  const resolvedActivated = resolveActivatedArea({
+    areaKey: orderDoc.areaKey || '',
+    text: [rawAreaText, addressText].filter(Boolean).join(', '),
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    allowStoreHqFallback: Boolean(rawAreaText || addressText || coords),
+  });
+  const areaText = resolvedActivated || rawAreaText;
   const pickupRider = String(orderDoc.riderName || orderDoc.pickupRiderName || orderDoc.riderId || '').trim();
   const deliveryRider = String(orderDoc.deliveryRiderName || orderDoc.deliveryRiderId || '').trim();
   const notes = [orderDoc.dark_store_note, orderDoc.specialInstructions, orderDoc.notes, orderDoc.note, orderDoc.pickupNote]
@@ -315,15 +352,46 @@ export function buildBagSyncFieldsFromOrder(
         return { label, lane, key };
       }
     }
+    if ((compactBreakdown.other?.qty || 0) > 0 || (compactBreakdown.other?.kg || 0) > 0) {
+      const hasShoesLine = parsed.lines.some((l) => resolveLaneForItem(l.label, l.group, null, l.serviceId) === 'shoes');
+      if (hasShoesLine) return { label: 'Shoes & Bags', lane: 'shoes', key: 'other' };
+    }
     return { label: parsed.lines[0]?.label || 'Wash & Fold', lane: 'wash_fold', key: 'wash_and_fold' };
   })();
 
-  const serviceName = String(
-    preferredService || matchingOrderBagEntry?.service || bag?.current_service || bucketFromBreakdown.label || 'Wash & Fold',
+  const preferredOrEntry = String(preferredService || matchingOrderBagEntry?.service || '').trim();
+  const effectiveLaneHint = String(preferredLane || matchingOrderBagEntry?.lane || bag?.service_lane || '').trim();
+  const existingBagSvc = String(bag?.current_service || '').trim();
+  const existingBagSvcLane = existingBagSvc ? resolveLaneForItem(existingBagSvc, '', null, lookupServiceIdFromMap(orderDoc?.serviceIds, existingBagSvc)) : '';
+  const existingMatchesHint = existingBagSvc && (!effectiveLaneHint || existingBagSvcLane === effectiveLaneHint);
+
+  let serviceName = String(
+    preferredOrEntry ||
+      (existingMatchesHint ? existingBagSvc : '') ||
+      (effectiveLaneHint ? canonicalServiceDisplay(effectiveLaneHint) : '') ||
+      bucketFromBreakdown.label ||
+      'Wash & Fold',
   ).trim();
-  const bucketKey = classifyServiceBucket(serviceName, '', '');
-  const laneFromBucket = SERVICE_BUCKETS.find((b) => b.key === bucketKey)?.lane || (bucketKey === 'other' ? 'shoes' : 'wash_fold');
-  const serviceLane = String(preferredLane || matchingOrderBagEntry?.lane || laneFromBucket).trim();
+  const bucketKey = classifyServiceBucket(
+    serviceName,
+    '',
+    '',
+    lookupServiceIdFromMap(orderDoc?.serviceIds, serviceName),
+  );
+  const laneFromSvc = resolveLaneForItem(
+    serviceName,
+    '',
+    null,
+    lookupServiceIdFromMap(orderDoc?.serviceIds, serviceName),
+  );
+  const serviceLane = String(
+    bag?.lane_overridden_by_manager === true && bag?.service_lane
+      ? bag.service_lane
+      : (preferredLane || matchingOrderBagEntry?.lane || laneFromSvc || 'wash_fold'),
+  ).trim();
+  if (['wash_fold', 'wash_iron', 'iron_only', 'dry_clean', 'shoes'].includes(serviceName.toLowerCase())) {
+    serviceName = canonicalServiceDisplay(serviceLane);
+  }
 
   const linkedOrderBagCount = Array.isArray(orderDoc?.juteBagIds)
     ? Math.max(1, orderDoc.juteBagIds.length)

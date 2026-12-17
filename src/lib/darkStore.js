@@ -1,5 +1,5 @@
 import QRCode from 'qrcode';
-import { areaMatches } from './puneAreas';
+import { areaMatches, directActivatedMatch, extractOrderCoordinates, resolveActivatedArea } from './puneAreas';
 
 export const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -132,6 +132,154 @@ export function stageMeta(id) {
   return BAG_STAGES.find((s) => s.id === id) || { id: id || 'unknown', label: id || 'In System', color: '#64748b' };
 }
 
+const SHOES_AND_BAGS_RX =
+  /\b(shoe|shoes|footwear|sneaker|sneakers|loafer|loafers|sandal|sandals|crocs|birkenstock|birkenstocks|boot|boots|slipper|slippers|backpack|backpacks|trolley|trolleys|handbag|hand\s*bag|laptop\s*bag|leather[\s/]*luxury\s*bag|leather\s*bag|luxury\s*bag|travel[\s/]*duffl?e\s*bag|travel\s*bag|duffl?e\s*bag)\b/i;
+
+const DRY_CLEAN_GARMENT_RX =
+  /\b(apron|bathrobe|blazer|blazers|blouse|cushion\s*cover|cushion\s*covers|dhoti|door\s*mat|doormat|dupatta|hanky|handkerchief|hoodie|jacket|jerkin|jeans|joggers|kurta|kurti|lehenga|lahenga|gloves|muffler|pagdi|pajama|pyjama|pillow\s*cover|pillow\s*covers|salwar|saree|sharara|shawl|sherwani|shirt\s*\/\s*pant|shirt\s+pant|single\s+blanket|quilt|skirt|suit|sweater|t[\s-]*shirt|t[\s-]*shirts|top|tops|trouser|trousers|coat|carpet|ladies\s*suit|silk|combo\s*deal)\b/i;
+
+const VALID_LANE_IDS = new Set(['wash_fold', 'wash_iron', 'iron_only', 'dry_clean', 'shoes']);
+
+export function canonicalServiceDisplay(laneId) {
+  switch (laneId) {
+    case 'wash_fold':
+      return 'Wash & Fold';
+    case 'wash_iron':
+      return 'Wash & Iron';
+    case 'iron_only':
+      return 'Iron Only';
+    case 'dry_clean':
+      return 'Dry Clean';
+    case 'shoes':
+      return 'Shoes & Bags';
+    default:
+      return 'Wash & Fold';
+  }
+}
+
+export function resolveLaneForItem(itemName, category = '', laneRules = null, serviceIdHint = '') {
+  const raw = String(itemName || '')
+    .trim()
+    .replace(/_(regular|instant|premium|express|fast)$/i, '')
+    .trim();
+  const n = raw.toLowerCase().replace(/\s+/g, ' ').trim();
+  const spaced = n
+    .replace(/[_–-]+/g, ' ')
+    .replace(/\s+and\s+/g, ' & ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cat = String(category || '').trim().toLowerCase();
+  const overrides = laneRules?.itemOverrides || {};
+
+  // 1. Direct canonical lane IDs & bag category labels
+  if (n === 'dry_clean' || n === 'dryclean' || spaced === 'dry clean' || spaced === 'dry cleaning') {
+    return 'dry_clean';
+  }
+  if (n === 'wash_iron' || spaced === 'wash & iron' || spaced === 'wash iron') {
+    return 'wash_iron';
+  }
+  if (n === 'wash_fold' || spaced === 'wash & fold' || spaced === 'wash fold' || spaced === 'wash & dry' || spaced === 'wash') {
+    return 'wash_fold';
+  }
+  if (
+    n === 'iron_only' ||
+    n === 'only_iron' ||
+    spaced === 'iron only' ||
+    spaced === 'only iron' ||
+    spaced === 'steam iron' ||
+    spaced === 'steam press' ||
+    spaced === 'iron' ||
+    spaced === 'ironing'
+  ) {
+    return 'iron_only';
+  }
+  if (n === 'shoes' || spaced === 'shoes & bags' || spaced === 'footwear' || spaced === 'bags') {
+    return 'shoes';
+  }
+
+  // 2. Explicit overrides from dark_store_config/lane_rules
+  if (overrides[n]) return overrides[n];
+  if (overrides[spaced]) return overrides[spaced];
+
+  // 3. Bracketed / prefixed sub-services (before garment keywords!)
+  if (/\(dry\s*clean\)/i.test(n) || spaced.includes('dry clean') || n.includes('dryclean') || n.includes('dry_clean')) {
+    return 'dry_clean';
+  }
+  if (/\(wash\s*&\s*iron\)/i.test(n) || (spaced.includes('wash') && spaced.includes('iron'))) {
+    return 'wash_iron';
+  }
+  if (/\(wash(\s*&\s*fold|\s*&\s*dry)?\)/i.test(n) || spaced.includes('wash & fold') || spaced.includes('wash & dry')) {
+    return 'wash_fold';
+  }
+  const isIronExplicit =
+    (n.startsWith('iron_') ||
+      n.startsWith('iron ') ||
+      n.startsWith('iron–') ||
+      n.startsWith('iron-') ||
+      spaced.startsWith('iron ') ||
+      spaced.includes('ironing') ||
+      spaced.includes('iron only') ||
+      spaced.includes('only iron') ||
+      spaced.includes('steam iron') ||
+      spaced.includes('steam press')) &&
+    !spaced.includes('wash') &&
+    !spaced.includes('dry');
+  if (isIronExplicit) return 'iron_only';
+  if (spaced.includes('curtain') || spaced.includes('starch')) return 'dry_clean';
+  if (spaced.includes('peticoat') || spaced.includes('petticoat')) return 'wash_iron';
+
+  // 4. Shoes & Bags
+  if (cat === 'shoes' || cat === 'footwear' || cat === 'bags') return 'shoes';
+  if (SHOES_AND_BAGS_RX.test(spaced) && !spaced.includes('paper bag') && !spaced.includes('jute bag')) {
+    return 'shoes';
+  }
+
+  // 5. ServiceId & catalog category check
+  const sid = String(serviceIdHint || '').trim().toLowerCase();
+  if (sid.startsWith('dryclean') || sid.endsWith('_dry_clean')) return 'dry_clean';
+  if (sid.endsWith('_wash_iron')) return 'wash_iron';
+  if (sid.endsWith('_wash')) return 'wash_fold';
+  if (sid.startsWith('w53cfdicnddjvk8rzpda')) return 'iron_only';
+
+  const defaults = laneRules?.categoryDefaults || {};
+  if (cat && cat !== 'general' && defaults[cat]) return defaults[cat];
+  if (cat === 'dry cleaning' || cat === 'premium' || cat === 'premiumgeneral' || cat === 'premiumothers') {
+    return 'dry_clean';
+  }
+
+  // 6. Offline dry-clean garment fallback (all active dry-cleaning catalog items)
+  if (spaced === 'shirts') return 'wash_fold';
+  if (DRY_CLEAN_GARMENT_RX.test(n) || DRY_CLEAN_GARMENT_RX.test(spaced)) return 'dry_clean';
+
+  if (defaults[cat]) return defaults[cat];
+  return 'wash_fold';
+}
+
+export function resolveEffectiveBagLane(bag = null, order = null, laneRules = null) {
+  const rawSaved = String(bag?.service_lane || '').trim();
+  if (bag?.lane_overridden_by_manager === true && VALID_LANE_IDS.has(rawSaved)) {
+    return rawSaved;
+  }
+  const bagIdUpper = String(bag?.id || bag?.bag_id || '').trim().toUpperCase();
+  const shortUpper = String(bag?.short_code || bag?.pending_short_code || '').trim().toUpperCase();
+  const matchingEntry = Array.isArray(order?.bags)
+    ? order.bags.find((b) => {
+        const id = String(b?.bagId || b?.bag_id || '').trim().toUpperCase();
+        return id && (id === bagIdUpper || (shortUpper && id === shortUpper));
+      })
+    : null;
+  const orderBagSvc = String(matchingEntry?.service || (Array.isArray(matchingEntry?.services) ? matchingEntry.services[0] : '') || '').trim();
+  const explicitSvc = String(bag?.current_service || orderBagSvc || '').trim();
+  if (explicitSvc) {
+    const derived = resolveLaneForItem(explicitSvc, '', laneRules);
+    if (!rawSaved || !VALID_LANE_IDS.has(rawSaved)) return derived;
+    if (rawSaved === 'wash_fold' && derived !== 'wash_fold') return derived;
+  }
+  if (VALID_LANE_IDS.has(rawSaved)) return rawSaved;
+  if (order?.service) return resolveLaneForItem(order.service, '', laneRules);
+  return 'wash_fold';
+}
+
 export function extractOrderDeliveryArea(order, bag) {
   const parts = [];
   const seen = new Set();
@@ -145,6 +293,7 @@ export function extractOrderDeliveryArea(order, bag) {
     }
   };
   if (order) {
+    pushVal(order.areaKey);
     pushVal(order.area);
     const del = order.deliveryAddress;
     if (del && typeof del === 'object') {
@@ -173,9 +322,23 @@ export function extractOrderDeliveryArea(order, bag) {
   return parts.join(', ');
 }
 
-export function matchDeliveryRackForArea(racks = [], deliveryLocation = '') {
+export function matchDeliveryRackForArea(racks = [], deliveryLocation = '', opts = {}) {
   const cleanLoc = String(deliveryLocation || '').trim();
-  if (!cleanLoc || !Array.isArray(racks)) return null;
+  const { order = null, bag = null, allowStoreHqFallback = false } = opts || {};
+  const areaKey = String(order?.areaKey || '').trim();
+  const coords = extractOrderCoordinates(order, bag);
+  if ((!cleanLoc && !areaKey && !coords) || !Array.isArray(racks)) return null;
+
+  const resolvedCanonical = resolveActivatedArea({
+    areaKey,
+    text: cleanLoc,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    racks,
+    allowStoreHqFallback,
+  });
+  const queryText = resolvedCanonical || cleanLoc;
+
   for (const r of racks) {
     if (!r || r.excluded) continue;
     if (r.purpose !== 'dispatch_ready') continue;
@@ -184,8 +347,11 @@ export function matchDeliveryRackForArea(racks = [], deliveryLocation = '') {
     const rackLabel = String(r.label || r.name || `Rack ${rackCode}`).trim();
     const rAreas = Array.isArray(r.areas) ? r.areas : [];
     for (const candidate of rAreas) {
-      if (areaMatches(candidate, cleanLoc)) {
-        return { rackCode, rackLabel, matchedArea: candidate };
+      if (
+        (resolvedCanonical && (directActivatedMatch(candidate) || candidate).toLowerCase() === resolvedCanonical.toLowerCase()) ||
+        areaMatches(candidate, queryText)
+      ) {
+        return { rackCode, rackLabel, matchedArea: resolvedCanonical || candidate };
       }
     }
     if (r.shelfOverrides && typeof r.shelfOverrides === 'object') {
@@ -193,8 +359,11 @@ export function matchDeliveryRackForArea(racks = [], deliveryLocation = '') {
         if (String(shelfKey).toUpperCase() === 'U') continue;
         const sAreas = Array.isArray(cfg?.areas) ? cfg.areas : [];
         for (const candidate of sAreas) {
-          if (areaMatches(candidate, cleanLoc)) {
-            return { rackCode, rackLabel, matchedArea: candidate };
+          if (
+            (resolvedCanonical && (directActivatedMatch(candidate) || candidate).toLowerCase() === resolvedCanonical.toLowerCase()) ||
+            areaMatches(candidate, queryText)
+          ) {
+            return { rackCode, rackLabel, matchedArea: resolvedCanonical || candidate };
           }
         }
       }
@@ -203,9 +372,20 @@ export function matchDeliveryRackForArea(racks = [], deliveryLocation = '') {
   return null;
 }
 
-export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeUnits = 1, preferBottom = false, strictAreaRack = false }) {
+export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeUnits = 1, preferBottom = false, strictAreaRack = false, order = null, bag = null }) {
   const rackMap = new Map((racks || []).map((r) => [String(r.code || '').toUpperCase(), r]));
   const areaClean = String(area || '').trim();
+  const areaKey = String(order?.areaKey || '').trim();
+  const coords = extractOrderCoordinates(order, bag);
+  const resolvedCanonical = resolveActivatedArea({
+    areaKey,
+    text: areaClean,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    racks,
+    allowStoreHqFallback: (purpose === 'dispatch_ready' || purpose === 'shoes_ready') && Boolean(areaClean || areaKey || coords),
+  });
+  const effectiveAreaQuery = resolvedCanonical || areaClean;
 
   const slotEffectiveAreas = (s) => {
     if (Array.isArray(s.areas) && s.areas.length > 0) return s.areas;
@@ -215,7 +395,11 @@ export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeU
     return Array.isArray(rack?.areas) ? rack.areas : [];
   };
 
-  let anyConfiguredAreaMatch = Boolean(strictAreaRack && areaClean && matchDeliveryRackForArea(racks, areaClean));
+  let anyConfiguredAreaMatch = Boolean(
+    strictAreaRack &&
+      (effectiveAreaQuery || coords) &&
+      matchDeliveryRackForArea(racks, effectiveAreaQuery, { order, bag })
+  );
 
   const findForPurpose = (targetPurpose) => {
     const out = [];
@@ -225,7 +409,13 @@ export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeU
       const rack = rackMap.get(String(s.rackCode || '').toUpperCase());
       if (rack?.excluded || s.excluded) continue;
       if (s.purpose !== targetPurpose) continue;
-      const matchedArea = areaClean ? slotEffectiveAreas(s).some((x) => areaMatches(x, areaClean)) : false;
+      const matchedArea = effectiveAreaQuery
+        ? slotEffectiveAreas(s).some((x) =>
+            resolvedCanonical
+              ? (directActivatedMatch(x) || x).toLowerCase() === resolvedCanonical.toLowerCase()
+              : areaMatches(x, effectiveAreaQuery)
+          )
+        : false;
       if (matchedArea) anyConfiguredAreaMatch = true;
       const cap = Number(s.capacity ?? (targetPurpose === 'unassigned_crate' ? 25 : 2));
       const used = Number(s.usedUnits ?? (Array.isArray(s.bagIds) ? s.bagIds.length : 0));
@@ -237,7 +427,7 @@ export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeU
   };
 
   let eligible = findForPurpose(purpose);
-  if (strictAreaRack && areaClean && anyConfiguredAreaMatch) {
+  if (strictAreaRack && effectiveAreaQuery && anyConfiguredAreaMatch) {
     eligible = eligible.filter((s) => s._matchedArea);
   }
   if (!eligible.length && (purpose === 'washing_intake' || purpose === 'dry_clean_intake')) {
@@ -246,10 +436,15 @@ export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeU
   if (!eligible.length) return null;
 
   eligible.sort((a, b) => {
-    if (areaClean) {
+    if (effectiveAreaQuery) {
       const aMatch = a._matchedArea ? 0 : 1;
       const bMatch = b._matchedArea ? 0 : 1;
       if (aMatch !== bMatch) return aMatch - bMatch;
+    }
+    if (purpose === 'shoes_intake') {
+      const aB = String(a.rackCode || '').toUpperCase() === 'B' ? 0 : 1;
+      const bB = String(b.rackCode || '').toUpperCase() === 'B' ? 0 : 1;
+      if (aB !== bB) return aB - bB;
     }
     if (preferBottom) {
       const aBot = a.shelf === '1' ? 0 : 1;
@@ -296,10 +491,20 @@ export function recommendBagPlacement({
   }
 
   const stage = String(stageOverride ?? bag?.bag_stage ?? '').trim();
-  const lane = String(laneOverride ?? bag?.service_lane ?? 'wash_fold').trim() || 'wash_fold';
+  const lane = String(laneOverride || resolveEffectiveBagLane(bag, order)).trim() || 'wash_fold';
   const orderStatus = String(order?.zoneStatus || order?.status || '').toLowerCase();
-  const deliveryArea = extractOrderDeliveryArea(order, bag);
-  const deliveryMatch = matchDeliveryRackForArea(racks, deliveryArea);
+  const rawDeliveryArea = extractOrderDeliveryArea(order, bag);
+  const coords = extractOrderCoordinates(order, bag);
+  const resolvedCanonicalArea = resolveActivatedArea({
+    areaKey: order?.areaKey || '',
+    text: rawDeliveryArea,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    racks,
+    allowStoreHqFallback: Boolean(rawDeliveryArea || coords || order),
+  });
+  const deliveryArea = resolvedCanonicalArea || rawDeliveryArea;
+  const deliveryMatch = matchDeliveryRackForArea(racks, deliveryArea, { order, bag, allowStoreHqFallback: true });
   const deliveryRack = deliveryMatch?.rackCode || '';
   const deliveryAreaMatched = deliveryMatch?.matchedArea || '';
 
@@ -371,7 +576,7 @@ export function recommendBagPlacement({
     reason = 'Rack D · Iron Only Intake';
   }
 
-  let best = pickBestSlot({ slots, racks, purpose, area: deliveryArea, strictAreaRack });
+  let best = pickBestSlot({ slots, racks, purpose, area: deliveryArea, strictAreaRack, order, bag });
   if (!best && purpose === 'dispatch_ready' && deliveryMatch) {
     return {
       slotId: '',
@@ -389,8 +594,8 @@ export function recommendBagPlacement({
     };
   }
   if (!best && purpose !== 'dispatch_ready') {
-    best = pickBestSlot({ slots, racks, purpose: 'intake_overflow', area: deliveryArea }) ||
-      pickBestSlot({ slots, racks, purpose: 'washing_intake', area: deliveryArea });
+    best = pickBestSlot({ slots, racks, purpose: 'intake_overflow', area: deliveryArea, order, bag }) ||
+      pickBestSlot({ slots, racks, purpose: 'washing_intake', area: deliveryArea, order, bag });
   }
 
   const slotId = best?.slotId || '';

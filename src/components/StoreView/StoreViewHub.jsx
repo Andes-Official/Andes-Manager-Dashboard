@@ -82,6 +82,7 @@ import {
   BAG_STAGES,
   bagDisplayCode,
   bagIsInCirculation,
+  canonicalServiceDisplay,
   computeQrLabelMetrics,
   DEFAULT_QR_PRINT_DIMS,
   DEFAULT_QUEUE_POLICY,
@@ -1001,6 +1002,8 @@ export default function StoreViewHub({
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         service_lane: newLane,
+        current_service: canonicalServiceDisplay(newLane),
+        lane_overridden_by_manager: true,
         updated_at: serverTimestamp(),
       }, { merge: true });
       notify(`Re-tagged ${bagDisplayCode(bag)} -> ${laneMeta(newLane).label}`);

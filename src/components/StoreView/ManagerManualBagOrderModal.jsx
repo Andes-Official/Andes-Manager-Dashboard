@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, Camera, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Truck, User, X } from 'lucide-react';
 import { auth, db, fetchOrderPhotoUrls } from '../../firebase';
-import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
+import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import { buildBagSyncFieldsFromOrder, parseOrderContents, resolveOrderLinkedBags, SERVICE_BUCKETS } from '../../lib/orderBagDetails';
 
 const BAG_STATUSES = [
@@ -1237,6 +1237,7 @@ export default function ManagerManualBagOrderModal({
               })
             : {};
 
+        const laneExplicitlyChanged = Boolean(form.service_lane && form.service_lane !== (activeBag.service_lane || ''));
         const bagBase = {
           ...targetSynced,
           status: effectiveStatus,
@@ -1255,18 +1256,28 @@ export default function ManagerManualBagOrderModal({
                 order_global_number: null,
                 current_customer_phone: null,
                 area_zone: null,
+                area_lat: null,
+                area_lng: null,
+                lane_overridden_by_manager: false,
                 order_items_summary: '',
                 split_note: '',
                 bag_notes: [],
                 latest_bag_note: '',
               }
-            : parsedCnt !== null
-              ? { cloth_count: parsedCnt, cloth_count_verified: parsedCnt, verified_cloth_count: parsedCnt }
-              : {}),
+            : {
+                ...(parsedCnt !== null
+                  ? { cloth_count: parsedCnt, cloth_count_verified: parsedCnt, verified_cloth_count: parsedCnt }
+                  : {}),
+                ...(laneExplicitlyChanged ? { lane_overridden_by_manager: true } : {}),
+              }),
           current_order_id: nextOrderId || null,
           current_collection: targetOrderLoaded?.col || (nextOrderId ? activeBag.current_collection || 'cartdetails' : null),
           current_customer_name: resolvedCustomerName || targetSynced.current_customer_name || null,
-          current_service: nextOrderId ? (activeBag.current_service || targetSynced.current_service || splitService || 'Wash & Fold') : null,
+          current_service: nextOrderId
+            ? (laneExplicitlyChanged
+                ? canonicalServiceDisplay(form.service_lane)
+                : (activeBag.current_service || targetSynced.current_service || splitService || 'Wash & Fold'))
+            : null,
           priority_pinned: effectiveStatus === 'unassigned' ? false : Boolean(form.priority_pinned),
           priority_pin_note: effectiveStatus === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
           ...(effectiveStatus === 'unassigned'
