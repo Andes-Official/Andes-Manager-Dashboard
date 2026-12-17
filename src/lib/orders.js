@@ -281,13 +281,14 @@ export function getEstimatedItemWeight(name) {
   return 0;
 }
 
-/** 5 standard order / lead types: other, whatsapp, user app, walk in, website */
+/** Standard order / lead types: other, whatsapp, user app, walk in, call, website */
 export const LEAD_SOURCE_TYPES = [
   { id: 'all', label: 'All Leads' },
   { id: 'user_app', label: 'User App' },
   { id: 'website', label: 'Website' },
   { id: 'whatsapp', label: 'WhatsApp' },
   { id: 'walk_in', label: 'Walk In' },
+  { id: 'call', label: 'Phone Call' },
   { id: 'other', label: 'Other' },
 ];
 
@@ -296,7 +297,9 @@ export function getOrderLeadSource(order) {
   // 1. Explicit leadSource / orderSource / source field (set by Rider app or system)
   const raw = String(order.leadSource || order.orderSource || order.source || '').toLowerCase().trim();
   if (raw === 'whatsapp') return 'whatsapp';
-  if (raw === 'walk in' || raw === 'walk_in' || raw === 'walkin') return 'walk_in';
+  if (raw === 'walk in' || raw === 'walk_in' || raw === 'walkin' || raw === 'outlet') return 'walk_in';
+  if (raw === 'call' || raw === 'phone_call' || raw === 'phone' || raw === 'phone call') return 'call';
+  if (raw === 'online_missed' || raw === 'missed_online') return 'user_app';
   if (raw === 'website' || raw === 'web') return 'website';
   if (raw === 'user app' || raw === 'user_app' || raw === 'app') return 'user_app';
   if (raw === 'other') return 'other';
@@ -304,6 +307,9 @@ export function getOrderLeadSource(order) {
   // 2. Detection from order location / selectionSource
   const locSource = String(order.location?.selectionSource || '').toLowerCase();
   if (locSource === 'website' || order.selectionSource === 'website') return 'website';
+  if (locSource === 'outlet' || locSource === 'walk_in') return 'walk_in';
+  if (locSource === 'call' || locSource === 'phone_call') return 'call';
+  if (locSource === 'whatsapp') return 'whatsapp';
 
   // 3. User app orders vs rider-created orders without leadSource
   if (order.riderId && !order.paymentMethod && !order.paymentData) {

@@ -1,14 +1,36 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CheckCircle2, X, Loader2, Plus, Trash2, Bike, MapPin, Phone,
-  User, Calendar, Clock, CreditCard, Sparkles, AlertCircle
+  User, CreditCard, Sparkles, AlertCircle, Search, Package, Crown, RotateCcw, QrCode
 } from 'lucide-react';
 import { Sheet, fmtKg } from './shared';
 import { calculateB2cPrice, SERVICE_GROUPS, groupOf } from '../../lib/orders';
-import { fetchActiveRiders, createWalkInOrder } from '../../firebase';
+import {
+  fetchActiveRiders,
+  createWalkInOrder,
+  searchCustomersAndSubscriptions,
+  fetchCreateOrderBagContext,
+  fetchPricesCatalog,
+} from '../../firebase';
+import { bagDisplayCode, bagIsInCirculation, parseBagCode, WORKFLOW_LANES } from '../../lib/darkStore';
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 const isKgGroup = (group) => group === 'wash_fold' || group === 'wash_iron';
+
+const DRAFT_STORAGE_KEY = 'andes_manager_create_order_draft_v1';
+
+const CHANNEL_OPTIONS = [
+  { id: 'walk_in', label: 'Walk-in (Counter)', sub: 'Dropped at store' },
+  { id: 'online_missed', label: 'Missed Online', sub: 'App order recovery' },
+  { id: 'phone_call', label: 'Phone Call', sub: 'Booked over call' },
+  { id: 'whatsapp', label: 'WhatsApp', sub: 'Booked on WhatsApp' },
+];
+
+const INITIAL_STAGE_OPTIONS = [
+  { id: 'reached store', label: 'At Store (Intake)' },
+  { id: 'pending', label: 'Pending Pickup' },
+  { id: 'ready for delivery', label: 'Ready for Delivery' },
+];
 
 const DELIVERY_SLOTS = [
   'Morning (9:00 AM - 1:00 PM)',
@@ -17,70 +39,410 @@ const DELIVERY_SLOTS = [
   'Standard Delivery',
 ];
 
+const PAYMENT_METHODS = [
+  { id: 'upi', label: 'UPI (GPay / PhonePe / Paytm)' },
+  { id: 'cod', label: 'Cash on Counter / COD' },
+  { id: 'card', label: 'Credit / Debit Card' },
+  { id: 'online', label: 'Online / App Payment' },
+  { id: 'wallet', label: 'Store Credit / Subscription Pass' },
+];
+
 const TOMORROW_STR = () => {
   const d = new Date();
   d.setDate(d.getDate() + 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, onCreated }) {
-  // 1. Customer Details
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [address, setAddress] = useState('');
+const DEFAULT_LINES = [{ name: 'Wash & Fold', group: 'wash_fold', kg: '', qty: 10, rate: 79 }];
 
-  // 2. Services Lines
-  const [lines, setLines] = useState([
-    { name: 'Wash & Fold', group: 'wash_fold', kg: '', qty: 10, rate: 79 },
-  ]);
-  const [customTotal, setCustomTotal] = useState('');
+function laneForServiceName(name, fallbackGroup = '') {
+  const lower = String(name || '').toLowerCase();
+  if (lower.includes('dry') || fallbackGroup === 'dry_clean') return 'dry_clean';
+  if (lower.includes('shoe') || lower.includes('bag') || fallbackGroup === 'shoes') return 'shoes';
+  if ((lower.includes('wash') && lower.includes('iron')) || fallbackGroup === 'wash_iron') return 'wash_iron';
+  if (lower.includes('iron') || lower.includes('steam') || fallbackGroup === 'iron') return 'iron_only';
+  return 'wash_fold';
+}
 
-  // 3. Delivery Options
-  const [deliverySelected, setDeliverySelected] = useState(false);
-  const [dropDate, setDropDate] = useState(TOMORROW_STR);
-  const [dropSlot, setDropSlot] = useState(DELIVERY_SLOTS[0]);
-  const [assignedRiderId, setAssignedRiderId] = useState('');
+function readDraft() {
+  try {
+    const raw = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(data) {
+  try {
+    window.sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearDraftStorage() {
+  try {
+    window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function makeBagEntry(bagObj, serviceName = 'Wash & Fold', clothCount = '') {
+  const id = String(bagObj?.id || bagObj?.bagId || '').trim();
+  const code = bagDisplayCode(bagObj) || id;
+  return {
+    bagId: id,
+    bagCode: code,
+    service: serviceName || 'Wash & Fold',
+    lane: laneForServiceName(serviceName),
+    slotId: String(bagObj?.slot_id || '').trim(),
+    clothCount: clothCount === undefined || clothCount === null ? '' : String(clothCount),
+  };
+}
+
+export default function CreateWalkInOrderSheet({
+  onClose,
+  pricesCatalog: passedPricesCatalog = {},
+  onCreated,
+  initialBag = null,
+  freeBags: passedFreeBags = null,
+  slots: passedSlots = null,
+  recentRows = [],
+}) {
+  const initialDraft = useMemo(() => readDraft(), []);
+
+  // Source & Initial Stage
+  const [orderChannelType, setOrderChannelType] = useState(
+    () => initialDraft?.orderChannelType || (initialBag ? 'walk_in' : 'walk_in'),
+  );
+  const [initialOrderStatus, setInitialOrderStatus] = useState(
+    () => initialDraft?.initialOrderStatus || 'reached store',
+  );
+
+  // Customer Details + Subscription Backlinking
+  const [customerName, setCustomerName] = useState(() => initialDraft?.customerName || '');
+  const [customerPhone, setCustomerPhone] = useState(() => initialDraft?.customerPhone || '');
+  const [address, setAddress] = useState(() => initialDraft?.address || '');
+  const [userId, setUserId] = useState(() => initialDraft?.userId || '');
+
+  const [subscriptionLinked, setSubscriptionLinked] = useState(() => Boolean(initialDraft?.subscriptionLinked));
+  const [subscriptionId, setSubscriptionId] = useState(() => initialDraft?.subscriptionId || '');
+  const [subscriptionPlanId, setSubscriptionPlanId] = useState(() => initialDraft?.subscriptionPlanId || '');
+  const [subscriptionPlanLabel, setSubscriptionPlanLabel] = useState(() => initialDraft?.subscriptionPlanLabel || '');
+  const [subscriptionPlan, setSubscriptionPlan] = useState(() => initialDraft?.subscriptionPlan || null);
+  const [passCovered, setPassCovered] = useState(() => Boolean(initialDraft?.passCovered));
+
+  // Customer search autocomplete
+  const [custQuery, setCustQuery] = useState('');
+  const [custResults, setCustResults] = useState([]);
+  const [searchingCust, setSearchingCust] = useState(false);
+  const [showCustDropdown, setShowCustDropdown] = useState(false);
+
+  // Services Lines
+  const [lines, setLines] = useState(() =>
+    Array.isArray(initialDraft?.lines) && initialDraft.lines.length > 0 ? initialDraft.lines : DEFAULT_LINES,
+  );
+  const [customTotal, setCustomTotal] = useState(() => initialDraft?.customTotal ?? '');
+
+  // Delivery Options
+  const [deliverySelected, setDeliverySelected] = useState(() => Boolean(initialDraft?.deliverySelected));
+  const [dropDate, setDropDate] = useState(() => initialDraft?.dropDate || TOMORROW_STR());
+  const [dropSlot, setDropSlot] = useState(() => initialDraft?.dropSlot || DELIVERY_SLOTS[0]);
+  const [assignedRiderId, setAssignedRiderId] = useState(() => initialDraft?.assignedRiderId || '');
   const [riders, setRiders] = useState([]);
-  const [loadingRiders, setLoadingRiders] = useState(false);
 
-  // 4. Payment Details
-  const [paymentStatus, setPaymentStatus] = useState('paid');
-  const [paymentMethod, setPaymentMethod] = useState('upi');
-  const [paymentNotes, setPaymentNotes] = useState('Paid at store counter');
+  // Payment Details (blank paymentNotes by default so nothing needs cutting!)
+  const [paymentStatus, setPaymentStatus] = useState(() => initialDraft?.paymentStatus || 'paid');
+  const [paymentMethod, setPaymentMethod] = useState(() => initialDraft?.paymentMethod || 'upi');
+  const [paymentNotes, setPaymentNotes] = useState(() => initialDraft?.paymentNotes || '');
 
-  // Form State
+  // Catalog & Bag Resources
+  const [catalog, setCatalog] = useState(passedPricesCatalog || {});
+  const [rawBags, setRawBags] = useState(() => (Array.isArray(passedFreeBags) ? passedFreeBags : []));
+  const [rawSlots, setRawSlots] = useState(() => (Array.isArray(passedSlots) ? passedSlots : []));
+  const [loadingBags, setLoadingBags] = useState(!Array.isArray(passedFreeBags));
+
+  // Linked Bags Selection
+  const [selectedBags, setSelectedBags] = useState(() => {
+    const saved = Array.isArray(initialDraft?.selectedBags) ? initialDraft.selectedBags : [];
+    if (initialBag?.id) {
+      const hasIt = saved.some((b) => b.bagId === initialBag.id);
+      if (!hasIt) return [makeBagEntry(initialBag, initialDraft?.lines?.[0]?.name || 'Wash & Fold'), ...saved];
+    }
+    return saved;
+  });
+  const [bagScanInput, setBagScanInput] = useState('');
+  const [bagPickerFilter, setBagPickerFilter] = useState('');
+  const [bagScanFeedback, setBagScanFeedback] = useState(null);
+  const bagScanInputRef = useRef(null);
+
+  // Form Submit State
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  // Load active riders for assignment
+  // Load riders, bag resources & catalog if missing
   useEffect(() => {
-    setLoadingRiders(true);
     fetchActiveRiders()
-      .then((list) => {
-        setRiders(list);
-        setLoadingRiders(false);
-      })
-      .catch((err) => {
-        console.error('Failed to load riders:', err);
-        setLoadingRiders(false);
-      });
+      .then((list) => setRiders(list))
+      .catch((err) => console.error('Failed to load riders:', err));
+
+    if (!passedPricesCatalog || Object.keys(passedPricesCatalog).length === 0) {
+      fetchPricesCatalog()
+        .then((cat) => { if (cat && Object.keys(cat).length) setCatalog(cat); })
+        .catch(() => {});
+    }
+
+    if (!Array.isArray(passedFreeBags) || !Array.isArray(passedSlots)) {
+      setLoadingBags(true);
+      fetchCreateOrderBagContext()
+        .then(({ bags, slots }) => {
+          if (!Array.isArray(passedFreeBags)) setRawBags(bags);
+          if (!Array.isArray(passedSlots)) setRawSlots(slots);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingBags(false));
+    }
   }, []);
+
+  // Merge initialBag if opened cleanly on top of existing draft
+  useEffect(() => {
+    if (!initialBag?.id) return;
+    setSelectedBags((prev) => {
+      if (prev.some((b) => b.bagId === initialBag.id)) return prev;
+      return [...prev, makeBagEntry(initialBag, lines[0]?.name || 'Wash & Fold')];
+    });
+    setInitialOrderStatus('reached store');
+  }, [initialBag?.id]);
+
+  // Auto-persist form draft to sessionStorage so NO entered information is ever lost
+  useEffect(() => {
+    writeDraft({
+      orderChannelType,
+      initialOrderStatus,
+      customerName,
+      customerPhone,
+      address,
+      userId,
+      subscriptionLinked,
+      subscriptionId,
+      subscriptionPlanId,
+      subscriptionPlanLabel,
+      subscriptionPlan,
+      passCovered,
+      lines,
+      customTotal,
+      deliverySelected,
+      dropDate,
+      dropSlot,
+      assignedRiderId,
+      paymentStatus,
+      paymentMethod,
+      paymentNotes,
+      selectedBags,
+    });
+  }, [
+    orderChannelType,
+    initialOrderStatus,
+    customerName,
+    customerPhone,
+    address,
+    userId,
+    subscriptionLinked,
+    subscriptionId,
+    subscriptionPlanId,
+    subscriptionPlanLabel,
+    subscriptionPlan,
+    passCovered,
+    lines,
+    customTotal,
+    deliverySelected,
+    dropDate,
+    dropSlot,
+    assignedRiderId,
+    paymentStatus,
+    paymentMethod,
+    paymentNotes,
+    selectedBags,
+  ]);
+
+  // Live customer & subscription search
+  useEffect(() => {
+    if (!showCustDropdown && !custQuery.trim()) return undefined;
+    let cancelled = false;
+    setSearchingCust(true);
+    const timer = window.setTimeout(() => {
+      searchCustomersAndSubscriptions(custQuery, recentRows)
+        .then((res) => {
+          if (!cancelled) setCustResults(res);
+        })
+        .catch(() => {
+          if (!cancelled) setCustResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingCust(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [custQuery, showCustDropdown, recentRows]);
+
+  const handleClearForm = () => {
+    clearDraftStorage();
+    setOrderChannelType(initialBag ? 'walk_in' : 'walk_in');
+    setInitialOrderStatus('reached store');
+    setCustomerName('');
+    setCustomerPhone('');
+    setAddress('');
+    setUserId('');
+    setSubscriptionLinked(false);
+    setSubscriptionId('');
+    setSubscriptionPlanId('');
+    setSubscriptionPlanLabel('');
+    setSubscriptionPlan(null);
+    setPassCovered(false);
+    setLines(DEFAULT_LINES);
+    setCustomTotal('');
+    setDeliverySelected(false);
+    setDropDate(TOMORROW_STR());
+    setDropSlot(DELIVERY_SLOTS[0]);
+    setAssignedRiderId('');
+    setPaymentStatus('paid');
+    setPaymentMethod('upi');
+    setPaymentNotes('');
+    setSelectedBags(initialBag?.id ? [makeBagEntry(initialBag, 'Wash & Fold')] : []);
+    setError('');
+    setBagScanFeedback(null);
+  };
+
+  const applySelectedCustomer = (c) => {
+    setCustomerName(c.name || customerName);
+    if (c.phone) setCustomerPhone(c.phone);
+    if (c.address) setAddress(c.address);
+    setUserId(c.isRealUserId === false ? '' : (c.uid || ''));
+    if (c.hasActiveSub || c.subscriptionId || c.subscriptionPlanId) {
+      setSubscriptionLinked(true);
+      setSubscriptionId(c.subscriptionId || c.subscriptionPlanId || '');
+      setSubscriptionPlanId(c.subscriptionPlanId || c.subscriptionId || '');
+      setSubscriptionPlanLabel(c.subscriptionPlanLabel || c.subscriptionPlanId || 'Active Subscription');
+      setSubscriptionPlan(c.subscriptionPlan || null);
+      setPassCovered(Boolean(c.hasActiveSub));
+      if (c.hasActiveSub && customTotal === '') {
+        setCustomTotal('0');
+      }
+    }
+    setShowCustDropdown(false);
+    setCustQuery('');
+  };
+
+  // Available Free Jute Bags
+  const freeBagsList = useMemo(() => {
+    const selectedSet = new Set(selectedBags.map((b) => b.bagId));
+    return (rawBags || [])
+      .filter((b) => !bagIsInCirculation(b) && !b.retired_legacy_bag && !selectedSet.has(b.id))
+      .sort((a, b) => bagDisplayCode(a).localeCompare(bagDisplayCode(b)));
+  }, [rawBags, selectedBags]);
+
+  const filteredFreeBags = useMemo(() => {
+    const q = bagPickerFilter.trim().toLowerCase();
+    if (!q) return freeBagsList;
+    return freeBagsList.filter((b) => {
+      const code = bagDisplayCode(b).toLowerCase();
+      const id = String(b.id || '').toLowerCase();
+      return code.includes(q) || id.includes(q);
+    });
+  }, [freeBagsList, bagPickerFilter]);
+
+  const availableSlots = useMemo(() => {
+    return (rawSlots || [])
+      .filter((s) => !s.excluded)
+      .sort((a, b) => {
+        const ua = Array.isArray(a.bagIds) ? a.bagIds.length : Number(a.usedUnits || 0);
+        const ub = Array.isArray(b.bagIds) ? b.bagIds.length : Number(b.usedUnits || 0);
+        if ((ua === 0) !== (ub === 0)) return ua === 0 ? -1 : 1;
+        return String(a.slotId || '').localeCompare(String(b.slotId || ''));
+      });
+  }, [rawSlots]);
+
+  const handleAddBagObj = (bagObj) => {
+    if (!bagObj?.id) return;
+    if (selectedBags.some((b) => b.bagId === bagObj.id)) {
+      setBagScanFeedback({ tone: 'info', text: `Bag ${bagDisplayCode(bagObj)} is already attached below.` });
+      return;
+    }
+    const defaultService = lines[0]?.name || 'Wash & Fold';
+    setSelectedBags((prev) => [...prev, makeBagEntry(bagObj, defaultService)]);
+    if (initialOrderStatus === 'pending') {
+      setInitialOrderStatus('reached store');
+    }
+    setBagScanInput('');
+    setBagScanFeedback({ tone: 'blue', text: `Attached Bag ${bagDisplayCode(bagObj)}.` });
+  };
+
+  const handleBagScanKeyDown = (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rawVal = String(e.currentTarget.value || bagScanInput || '').trim();
+    if (!rawVal) return;
+    const parsed = parseBagCode(rawVal).replace(/\s+/g, '').toUpperCase();
+    const exactMatch = (rawBags || []).find((b) => {
+      const codes = [b.id, b.short_code, b.pending_short_code, ...(Array.isArray(b.legacy_ids) ? b.legacy_ids : [])]
+        .filter(Boolean)
+        .map((x) => String(x).replace(/\s+/g, '').toUpperCase());
+      return codes.includes(parsed);
+    });
+    if (!exactMatch) {
+      setBagScanFeedback({ tone: 'rose', text: `No jute bag found matching "${parsed || rawVal}".` });
+      return;
+    }
+    if (bagIsInCirculation(exactMatch)) {
+      setBagScanFeedback({
+        tone: 'rose',
+        text: `Bag ${bagDisplayCode(exactMatch)} is already in use (${exactMatch.current_customer_name || exactMatch.current_order_id}). Pick or free it first.`,
+      });
+      return;
+    }
+    handleAddBagObj(exactMatch);
+  };
+
+  const updateLinkedBag = (idx, field, val) => {
+    setSelectedBags((prev) =>
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        const next = { ...item, [field]: val };
+        if (field === 'service') {
+          next.lane = laneForServiceName(val);
+        }
+        return next;
+      }),
+    );
+  };
+
+  const removeLinkedBag = (bagId) => {
+    setSelectedBags((prev) => prev.filter((b) => b.bagId !== bagId));
+  };
 
   // Distinct service choices from catalog
   const serviceOptions = useMemo(() => {
-    const list = Object.values(pricesCatalog).map((p) => ({
+    const list = Object.values(catalog || {}).map((p) => ({
       name: p.name,
       group: groupOf(p.name),
       rate: p.pricePerKg > 0 ? p.pricePerKg : p.price || 0,
       isKg: p.pricePerKg > 0 || String(p.unit || '').toLowerCase().includes('kg'),
     }));
 
-    // Ensure core services are always present
     const core = [
       { name: 'Wash & Fold', group: 'wash_fold', rate: 79, isKg: true },
       { name: 'Wash & Iron', group: 'wash_iron', rate: 99, isKg: true },
       { name: 'Dry Cleaning', group: 'dry_clean', rate: 120, isKg: false },
       { name: 'Only Iron', group: 'iron', rate: 25, isKg: false },
+      { name: 'Shoes & Bags', group: 'shoes', rate: 150, isKg: false },
     ];
 
     const names = new Set(list.map((s) => s.name.toLowerCase()));
@@ -89,7 +451,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
     });
 
     return list;
-  }, [pricesCatalog]);
+  }, [catalog]);
 
   const updateLine = (index, field, value) => {
     setLines((prev) =>
@@ -104,7 +466,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
           }
         }
         return updated;
-      })
+      }),
     );
   };
 
@@ -121,16 +483,15 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
     setLines(lines.filter((_, i) => i !== index));
   };
 
-  // Live bill calculation
   const dummyOrder = useMemo(() => ({
     ratePerKg: 79,
-    deliveryCharge: deliverySelected ? 0 : 0,
+    deliveryCharge: 0,
     convenienceFee: 0,
-  }), [deliverySelected]);
+  }), []);
 
   const priceInfo = useMemo(() => {
-    return calculateB2cPrice(dummyOrder, lines, pricesCatalog);
-  }, [dummyOrder, lines, pricesCatalog]);
+    return calculateB2cPrice(dummyOrder, lines, catalog);
+  }, [dummyOrder, lines, catalog]);
 
   const finalAmount = customTotal !== '' && !isNaN(Number(customTotal))
     ? Number(customTotal)
@@ -143,11 +504,19 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
     return riders.find((r) => r.id === assignedRiderId) || null;
   }, [riders, assignedRiderId]);
 
+  const handleChannelChange = (chId) => {
+    setOrderChannelType(chId);
+    if (chId === 'walk_in') {
+      setInitialOrderStatus('reached store');
+    } else if (selectedBags.length === 0) {
+      setInitialOrderStatus('pending');
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
-    // Validations
     const trimmedName = customerName.trim();
     if (!trimmedName) {
       setError('Please enter the customer name.');
@@ -155,13 +524,13 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
     }
 
     const cleanPhone = customerPhone.replace(/\D/g, '');
-    if (cleanPhone.length < 10) {
-      setError('Please enter a valid 10-digit phone number.');
+    if (cleanPhone.length > 0 && cleanPhone.length < 10) {
+      setError('Phone number should be at least 10 digits (or leave it completely blank if unknown).');
       return;
     }
 
     if (deliverySelected && !address.trim()) {
-      setError('Delivery address is required when Home Delivery is selected.');
+      setError('Address / location is required when Home Delivery is selected.');
       return;
     }
 
@@ -170,9 +539,10 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
       return;
     }
 
-    const hasWeightOrClothes = lines.some((l) => Number(l.kg) > 0 || Number(l.qty) > 0);
+    const hasWeightOrClothes = lines.some((l) => Number(l.kg) > 0 || Number(l.qty) > 0)
+      || selectedBags.some((b) => Number(b.clothCount) > 0);
     if (!hasWeightOrClothes) {
-      setError('Please enter weight or clothes count for the service items.');
+      setError('Please enter clothes count or weight for the order.');
       return;
     }
 
@@ -182,11 +552,21 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
         customerName: trimmedName,
         customerPhone: cleanPhone,
         address: address.trim(),
+        userId,
+        orderChannelType,
+        initialOrderStatus,
+        subscriptionLinked,
+        subscriptionId: subscriptionId.trim(),
+        subscriptionPlanId: subscriptionPlanId.trim(),
+        subscriptionPlanLabel: subscriptionPlanLabel.trim(),
+        subscriptionPlan,
+        passCovered,
         lines,
         deliverySelected,
         dropDate: deliverySelected ? dropDate : null,
         dropSlot: deliverySelected ? dropSlot : null,
         assignedRider: deliverySelected ? selectedRiderObj : null,
+        linkedBags: selectedBags,
         payment: {
           status: paymentStatus,
           method: paymentMethod,
@@ -195,38 +575,254 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
         },
       });
 
+      clearDraftStorage();
       if (onCreated) {
-        onCreated(created.id);
+        onCreated(created);
       }
       onClose();
     } catch (err) {
-      console.error('Failed to create walk-in order:', err);
-      setError(err.message || 'Failed to create order. Please check inputs.');
+      console.error('Failed to create order:', err);
+      setError(err?.message || 'Failed to create order. Please check inputs.');
       setSaving(false);
     }
   };
 
-  const PAYMENT_METHODS = [
-    { id: 'upi', label: 'UPI (GPay / PhonePe / Paytm)' },
-    { id: 'cod', label: 'Cash on Counter / COD' },
-    { id: 'card', label: 'Credit / Debit Card' },
-    { id: 'online', label: 'Online / App Payment' },
-    { id: 'wallet', label: 'Store Credit / Wallet' },
-  ];
+  const hasDraftData = Boolean(
+    customerName || customerPhone || address || paymentNotes || customTotal || selectedBags.length > 0 || subscriptionLinked,
+  );
 
   return (
-    <Sheet title="Create Walk-in Order" onClose={onClose}>
-      <form onSubmit={handleSubmit} style={{ paddingBottom: 24 }}>
-        <p className="ops-hint" style={{ marginTop: -4, marginBottom: 16 }}>
-          Walk-in orders are brought directly to the store counter and have <strong>no pickup stop</strong>.
-        </p>
+    <Sheet
+      title={selectedBags.length > 0 ? `Create & Link ${selectedBags.length} Bag${selectedBags.length > 1 ? 's' : ''}` : 'Create Order'}
+      onClose={onClose}
+      preventBackdropClose={true}
+    >
+      <form
+        onSubmit={handleSubmit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && e.target?.tagName === 'INPUT') {
+            e.preventDefault();
+          }
+        }}
+        style={{ paddingBottom: 24 }}
+      >
+        {/* Top Safety & Draft Strip */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '8px 10px',
+            marginBottom: 14,
+            borderRadius: 10,
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            fontSize: 11.5,
+            color: '#1e3a8a',
+          }}
+        >
+          <span>
+            <strong>Safe Draft:</strong> Highlighting or switching won&apos;t erase inputs. Use Close (X) to dismiss.
+          </span>
+          {hasDraftData && (
+            <button
+              type="button"
+              onClick={handleClearForm}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '4px 8px',
+                borderRadius: 7,
+                border: '1px solid #93c5fd',
+                background: '#ffffff',
+                color: '#1d4ed8',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <RotateCcw size={11} /> Clear Form
+            </button>
+          )}
+        </div>
 
-        {/* 1. Customer Information */}
+        {/* 1. Order Source & Initial Stage */}
+        <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 14 }}>
+          <label className="form-label" style={{ marginBottom: 6 }}>Order Source *</label>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, marginBottom: 12 }}>
+            {CHANNEL_OPTIONS.map((opt) => {
+              const active = orderChannelType === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleChannelChange(opt.id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '9px 11px',
+                    borderRadius: 10,
+                    border: active ? '2px solid #1d4ed8' : '1px solid #cbd5e1',
+                    background: active ? '#eff6ff' : '#ffffff',
+                    color: active ? '#1e3a8a' : '#334155',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 800 }}>{opt.label}</div>
+                  <div style={{ fontSize: 10.5, opacity: 0.75 }}>{opt.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <label className="form-label" style={{ marginBottom: 6 }}>Initial Order Stage</label>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+            {INITIAL_STAGE_OPTIONS.map((st) => {
+              const active = initialOrderStatus === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setInitialOrderStatus(st.id)}
+                  style={{
+                    padding: '7px 8px',
+                    borderRadius: 8,
+                    border: active ? '1.5px solid #1d4ed8' : '1px solid #cbd5e1',
+                    background: active ? '#1d4ed8' : '#f8fafc',
+                    color: active ? '#ffffff' : '#334155',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. Customer Search, Details & Subscription Backlink */}
         <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
           <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
             <User size={15} style={{ color: '#2563eb' }} />
-            <span>Customer Details</span>
+            <span>Customer &amp; Subscription Lookup</span>
           </h4>
+
+          {/* Search existing customer / subscription */}
+          <div style={{ position: 'relative', marginBottom: 12 }}>
+            <div style={{ position: 'relative' }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#2563eb', pointerEvents: 'none' }} />
+              <input
+                className="form-input"
+                style={{ paddingLeft: 32, paddingRight: 70, background: '#f8fafc', borderColor: '#bfdbfe' }}
+                placeholder="Search customer or subscription (Name, Phone, Address, Sub ID)..."
+                value={custQuery}
+                onFocus={() => setShowCustDropdown(true)}
+                onChange={(e) => {
+                  setCustQuery(e.target.value);
+                  setShowCustDropdown(true);
+                }}
+              />
+              {showCustDropdown && (
+                <button
+                  type="button"
+                  onClick={() => setShowCustDropdown(false)}
+                  style={{
+                    position: 'absolute',
+                    right: 8,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    border: 'none',
+                    background: '#e2e8f0',
+                    borderRadius: 6,
+                    padding: '3px 7px',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: '#334155',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Close
+                </button>
+              )}
+            </div>
+
+            {showCustDropdown && (
+              <div
+                style={{
+                  marginTop: 6,
+                  maxHeight: 220,
+                  overflowY: 'auto',
+                  borderRadius: 10,
+                  border: '1px solid #bfdbfe',
+                  background: '#ffffff',
+                  boxShadow: '0 10px 24px rgba(15, 23, 42, 0.12)',
+                }}
+              >
+                {searchingCust ? (
+                  <div style={{ padding: 12, fontSize: 12, color: '#64748b', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Loader2 size={13} className="spin" /> Searching customers &amp; subscriptions...
+                  </div>
+                ) : custResults.length === 0 ? (
+                  <div style={{ padding: 12, fontSize: 12, color: '#64748b' }}>
+                    No saved match found. Fill customer details below directly.
+                  </div>
+                ) : (
+                  custResults.map((c, idx) => (
+                    <button
+                      key={`${c.uid}_${idx}`}
+                      type="button"
+                      onClick={() => applySelectedCustomer(c)}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '9px 12px',
+                        border: 'none',
+                        borderBottom: '1px solid #f1f5f9',
+                        background: '#ffffff',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 800, color: '#0f172a' }}>
+                          {c.name || 'Unnamed Customer'}
+                          {c.phone ? <span style={{ fontWeight: 600, color: '#475569', marginLeft: 6 }}>{c.phone}</span> : <span style={{ fontSize: 10.5, color: '#64748b', marginLeft: 6 }}>(No phone)</span>}
+                        </div>
+                        {c.address && (
+                          <div style={{ fontSize: 11, color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 340 }}>
+                            {c.address}
+                          </div>
+                        )}
+                      </div>
+                      {c.hasActiveSub && (
+                        <span
+                          style={{
+                            flexShrink: 0,
+                            padding: '2px 7px',
+                            borderRadius: 6,
+                            background: '#eef2ff',
+                            border: '1px solid #c7d2fe',
+                            color: '#4338ca',
+                            fontSize: 10,
+                            fontWeight: 800,
+                          }}
+                        >
+                          SUB · {c.subscriptionPlanLabel || c.subscriptionPlanId || 'ACTIVE'}
+                        </span>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="form-row two-col">
             <div>
@@ -234,41 +830,324 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
               <input
                 className="form-input"
                 required
-                autoFocus
                 placeholder="e.g. Rahul Sharma"
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
               />
             </div>
             <div>
-              <label className="form-label">Phone Number *</label>
+              <label className="form-label">
+                Phone Number <span className="ops-muted">(Optional)</span>
+              </label>
               <input
                 className="form-input"
-                required
                 type="tel"
-                placeholder="10-digit mobile number"
+                placeholder="Leave blank if known by name/address"
                 value={customerPhone}
                 onChange={(e) => setCustomerPhone(e.target.value)}
               />
             </div>
           </div>
 
-          <div className="form-row" style={{ marginBottom: 0 }}>
+          <div className="form-row">
             <label className="form-label">
-              Address <span className="ops-muted">(Optional for walk-in; required if Home Delivery is selected)</span>
+              Address / Area <span className="ops-muted">(Helps remember walk-ins without phone; required for delivery)</span>
             </label>
             <textarea
               className="form-input"
               rows={2}
-              placeholder="e.g. Flat 302, Blue Ridge Society, Baner, Pune"
+              placeholder="e.g. Flat 302, Blue Ridge Society, Hinjawadi"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               style={{ resize: 'vertical' }}
             />
           </div>
+
+          {/* Subscription Backlink Box */}
+          <div
+            style={{
+              borderRadius: 10,
+              border: subscriptionLinked ? '1.5px solid #4338ca' : '1px solid #cbd5e1',
+              background: subscriptionLinked ? '#eef2ff' : '#f8fafc',
+              padding: 10,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 800, color: '#1e1b4b' }}>
+                <Crown size={14} style={{ color: '#4338ca' }} />
+                <span>Backlink Customer Subscription</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !subscriptionLinked;
+                  setSubscriptionLinked(next);
+                  if (next && customTotal === '') setCustomTotal('0');
+                }}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 7,
+                  border: subscriptionLinked ? '1px solid #4338ca' : '1px solid #93c5fd',
+                  background: subscriptionLinked ? '#4338ca' : '#ffffff',
+                  color: subscriptionLinked ? '#ffffff' : '#1d4ed8',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {subscriptionLinked ? 'Linked ON' : '+ Link Sub'}
+              </button>
+            </div>
+
+            {subscriptionLinked && (
+              <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="form-row two-col" style={{ margin: 0 }}>
+                  <div>
+                    <label className="form-label" style={{ fontSize: 11 }}>Subscription / Plan ID</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. plan_andes_pass_monthly"
+                      value={subscriptionId}
+                      onChange={(e) => {
+                        setSubscriptionId(e.target.value);
+                        if (!subscriptionPlanId) setSubscriptionPlanId(e.target.value);
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label" style={{ fontSize: 11 }}>Plan Label</label>
+                    <input
+                      className="form-input"
+                      placeholder="e.g. Andes Pass 20 KG"
+                      value={subscriptionPlanLabel}
+                      onChange={(e) => setSubscriptionPlanLabel(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: '#312e81', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={passCovered}
+                    onChange={(e) => {
+                      setPassCovered(e.target.checked);
+                      if (e.target.checked && customTotal === '') setCustomTotal('0');
+                    }}
+                  />
+                  Covered under active subscription (₹0 pass billing unless custom amount entered)
+                </label>
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* 2. Services & Quantities */}
+        {/* 3. Link Jute Bag(s) Now (Optional 1-step Create & Link) */}
+        <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Package size={15} style={{ color: '#1d4ed8' }} />
+              <span>Link Jute Bag(s) Now</span>
+            </h4>
+            <span
+              style={{
+                padding: '2px 8px',
+                borderRadius: 99,
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                color: '#1d4ed8',
+                fontSize: 11,
+                fontWeight: 800,
+              }}
+            >
+              {loadingBags ? 'Loading...' : `${freeBagsList.length} Free Bags`}
+            </span>
+          </div>
+
+          <p className="ops-hint" style={{ marginTop: 0, marginBottom: 8, fontSize: 11.5 }}>
+            Scan or select 1 or more free jute bags to create the order and put them live in Store &amp; Worker App in one click.
+          </p>
+
+          {/* Scanner input */}
+          <div style={{ position: 'relative', marginBottom: 8 }}>
+            <QrCode size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#1d4ed8', pointerEvents: 'none' }} />
+            <input
+              ref={bagScanInputRef}
+              className="form-input"
+              style={{ paddingLeft: 32, paddingRight: 88, fontFamily: 'monospace', fontWeight: 700, background: '#f8fafc', borderColor: '#93c5fd' }}
+              placeholder="Scan bag QR or type code (e.g. XQN2) + Enter..."
+              value={bagScanInput}
+              onChange={(e) => {
+                setBagScanInput(e.target.value);
+                setBagPickerFilter(e.target.value);
+                setBagScanFeedback(null);
+              }}
+              onKeyDown={handleBagScanKeyDown}
+            />
+            <span
+              style={{
+                position: 'absolute',
+                right: 8,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                background: '#dbeafe',
+                color: '#1e3a8a',
+                padding: '2px 6px',
+                borderRadius: 5,
+                fontSize: 9.5,
+                fontWeight: 800,
+              }}
+            >
+              Scanner Ready
+            </span>
+          </div>
+
+          {bagScanFeedback && (
+            <div
+              style={{
+                marginBottom: 8,
+                padding: '6px 10px',
+                borderRadius: 8,
+                fontSize: 11.5,
+                fontWeight: 700,
+                background: bagScanFeedback.tone === 'rose' ? '#fee2e2' : '#eff6ff',
+                color: bagScanFeedback.tone === 'rose' ? '#b91c1c' : '#1e3a8a',
+                border: `1px solid ${bagScanFeedback.tone === 'rose' ? '#fecaca' : '#bfdbfe'}`,
+              }}
+            >
+              {bagScanFeedback.text}
+            </div>
+          )}
+
+          {/* Quick Free Bag Selector */}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 92, overflowY: 'auto', padding: 6, background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0', marginBottom: 10 }}>
+            {filteredFreeBags.length === 0 ? (
+              <span style={{ fontSize: 11.5, color: '#64748b', padding: 2 }}>
+                {loadingBags ? 'Loading free bags...' : 'No matching free bags available.'}
+              </span>
+            ) : (
+              filteredFreeBags.slice(0, 30).map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => handleAddBagObj(b)}
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: 7,
+                    border: '1px solid #bfdbfe',
+                    background: '#ffffff',
+                    color: '#1e3a8a',
+                    fontFamily: 'monospace',
+                    fontSize: 11.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  + {bagDisplayCode(b)}
+                </button>
+              ))
+            )}
+          </div>
+
+          {/* Attached Bags List */}
+          {selectedBags.map((sb, idx) => (
+            <div
+              key={sb.bagId}
+              style={{
+                background: '#eff6ff',
+                border: '1.5px solid #93c5fd',
+                borderRadius: 10,
+                padding: 10,
+                marginBottom: 8,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: 7,
+                      background: '#0b1329',
+                      color: '#60a5fa',
+                      fontFamily: 'monospace',
+                      fontWeight: 900,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {sb.bagCode}
+                  </span>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1e3a8a' }}>
+                    Linked Bag #{idx + 1}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeLinkedBag(sb.bagId)}
+                  style={{ border: 'none', background: '#dbeafe', borderRadius: 6, padding: '4px 6px', color: '#1e3a8a', cursor: 'pointer' }}
+                  title="Unlink this bag"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              <div className="form-row two-col" style={{ marginBottom: 8 }}>
+                <div>
+                  <label className="form-label" style={{ fontSize: 10.5 }}>Bag Service</label>
+                  <input
+                    className="form-input"
+                    value={sb.service}
+                    onChange={(e) => updateLinkedBag(idx, 'service', e.target.value)}
+                    placeholder="e.g. Wash & Fold"
+                  />
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: 10.5 }}>Workflow Lane</label>
+                  <select
+                    className="form-input"
+                    value={sb.lane}
+                    onChange={(e) => updateLinkedBag(idx, 'lane', e.target.value)}
+                  >
+                    {WORKFLOW_LANES.map((ln) => (
+                      <option key={ln.id} value={ln.id}>{ln.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="form-row two-col" style={{ margin: 0 }}>
+                <div>
+                  <label className="form-label" style={{ fontSize: 10.5 }}>Rack Slot (Optional)</label>
+                  <select
+                    className="form-input"
+                    value={sb.slotId}
+                    onChange={(e) => updateLinkedBag(idx, 'slotId', e.target.value)}
+                  >
+                    <option value="">Store Intake (No rack yet)</option>
+                    {availableSlots.map((sl) => {
+                      const used = Array.isArray(sl.bagIds) ? sl.bagIds.length : Number(sl.usedUnits || 0);
+                      return (
+                        <option key={sl.slotId} value={sl.slotId}>
+                          {sl.slotId} ({used}/{sl.capacity ?? 2} used)
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: 10.5 }}>Clothes in This Bag (Optional)</label>
+                  <input
+                    className="form-input"
+                    type="number"
+                    min="0"
+                    placeholder="e.g. 12 pcs"
+                    value={sb.clothCount}
+                    onChange={(e) => updateLinkedBag(idx, 'clothCount', e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* 4. Services & Quantities */}
         <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -278,7 +1157,6 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
             <span className="ops-muted" style={{ fontSize: 12 }}>Auto rates applied</span>
           </div>
 
-          {/* Quick Metrics Summary Strip */}
           <div className="b2c-metrics-grid" style={{ marginBottom: 12, background: '#f8fafc', padding: 8, borderRadius: 8 }}>
             <div className="b2c-metric-cell">
               <span className="b2c-metric-val">{totalKg > 0 ? fmtKg(totalKg) : '0 kg'}</span>
@@ -290,7 +1168,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
             </div>
             <div className="b2c-metric-cell">
               <span className="b2c-metric-val b2c-price-highlight">₹{finalAmount}</span>
-              <span className="b2c-metric-lbl">Total Bill</span>
+              <span className="b2c-metric-lbl">{passCovered ? 'Pass / Extra' : 'Total Bill'}</span>
             </div>
           </div>
 
@@ -325,7 +1203,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
               <div className="form-row two-col" style={{ margin: 0 }}>
                 <div>
                   <label className="form-label" style={{ fontSize: 11 }}>
-                    {isKgGroup(l.group) ? 'Weight in KG *' : 'Weight (kg, optional)'}
+                    {isKgGroup(l.group) ? 'Weight in KG' : 'Weight (kg, optional)'}
                   </label>
                   <input
                     className="form-input"
@@ -342,7 +1220,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
                   <input
                     className="form-input"
                     type="number"
-                    min="1"
+                    min="0"
                     placeholder="e.g. 8"
                     value={l.qty}
                     onChange={(e) => updateLine(i, 'qty', e.target.value)}
@@ -361,7 +1239,6 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
             <Plus size={13} /> Add another service
           </button>
 
-          {/* Pricing breakdown box */}
           <div className="b2c-price-calc-box" style={{ marginTop: 12 }}>
             <div className="b2c-price-calc-row">
               <span>Standard Per-Kg Rate:</span>
@@ -379,7 +1256,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
 
           <div className="form-row" style={{ marginTop: 10, marginBottom: 0 }}>
             <label className="form-label">
-              Custom Bill Override <span className="ops-muted">(Optional — leave empty to use auto ₹{priceInfo.total})</span>
+              Custom Bill Override <span className="ops-muted">(Optional — leave blank for auto ₹{priceInfo.total})</span>
             </label>
             <input
               className="form-input"
@@ -393,11 +1270,11 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
           </div>
         </div>
 
-        {/* 3. Delivery & Rider Assignment */}
+        {/* 5. Delivery & Rider Assignment */}
         <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
           <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Bike size={15} style={{ color: '#7c3aed' }} />
-            <span>Fulfillment & Delivery</span>
+            <Bike size={15} style={{ color: '#4338ca' }} />
+            <span>Fulfillment &amp; Delivery</span>
           </h4>
 
           <div className="form-row">
@@ -408,7 +1285,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
                 className={!deliverySelected ? 'on-yes' : ''}
                 onClick={() => setDeliverySelected(false)}
               >
-                Store Pickup
+                Store Counter Pickup
               </button>
               <button
                 type="button"
@@ -421,7 +1298,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
           </div>
 
           {deliverySelected ? (
-            <div style={{ background: '#f5f3ff', border: '1px solid #ddd6fe', borderRadius: 8, padding: 12, marginTop: 10 }}>
+            <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 12, marginTop: 10 }}>
               <div className="form-row two-col">
                 <div>
                   <label className="form-label">Delivery Date *</label>
@@ -447,7 +1324,6 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
                 </div>
               </div>
 
-              {/* Direct Rider Assignment */}
               <div className="form-row" style={{ marginBottom: 0 }}>
                 <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>Directly Assign to Rider</span>
@@ -461,12 +1337,12 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
                   <option value="">-- No rider assigned (Assign later) --</option>
                   {riders.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.name} {r.onDuty ? '🔵 On Duty' : '⚪ Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
+                      {r.name} {r.onDuty ? 'On Duty' : 'Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
                     </option>
                   ))}
                 </select>
                 {selectedRiderObj && (
-                  <div style={{ marginTop: 6, fontSize: 12, color: '#6d28d9', display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <div style={{ marginTop: 6, fontSize: 12, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: 4 }}>
                     <CheckCircle2 size={13} />
                     <span>Assigned to <strong>{selectedRiderObj.name}</strong> as a Delivery Stop.</span>
                   </div>
@@ -475,12 +1351,12 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
             </div>
           ) : (
             <div style={{ background: '#f8fafc', padding: '8px 12px', borderRadius: 6, fontSize: 12, color: '#64748b' }}>
-              Customer will collect clothes directly from the store counter. No rider pickup or delivery will be scheduled.
+              Customer will collect clothes directly from the store counter.
             </div>
           )}
         </div>
 
-        {/* 4. Payment Details */}
+        {/* 6. Payment Details */}
         <div style={{ marginBottom: 18 }}>
           <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
             <CreditCard size={15} style={{ color: '#0284c7' }} />
@@ -495,7 +1371,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
                 className={paymentStatus === 'paid' ? 'on-yes' : ''}
                 onClick={() => setPaymentStatus('paid')}
               >
-                <CheckCircle2 size={14} /> Paid at Counter
+                <CheckCircle2 size={14} /> Paid
               </button>
               <button
                 type="button"
@@ -538,7 +1414,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
             <label className="form-label">Payment Notes (optional)</label>
             <input
               className="form-input"
-              placeholder="e.g. Paid in cash at counter / GPay ref 12345"
+              placeholder="Optional: e.g. Paid cash at counter / GPay ref 12345"
               value={paymentNotes}
               onChange={(e) => setPaymentNotes(e.target.value)}
             />
@@ -559,7 +1435,11 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
           style={{ width: '100%', padding: '12px', fontSize: 15, fontWeight: 700 }}
         >
           {saving ? <Loader2 size={18} className="spin" /> : null}
-          <span>Create Walk-in Order (₹{finalAmount})</span>
+          <span>
+            {selectedBags.length > 0
+              ? `Create & Link ${selectedBags.length} Bag${selectedBags.length > 1 ? 's' : ''} (₹${finalAmount})`
+              : `Create Order (₹${finalAmount})`}
+          </span>
         </button>
       </form>
     </Sheet>

@@ -3,6 +3,7 @@ import {
   getFirestore,
   collection,
   doc,
+  addDoc,
   onSnapshot,
   query,
   orderBy,
@@ -980,32 +981,254 @@ export async function fetchActiveRiders() {
   }
 }
 
+const ORDER_CHANNEL_META = {
+  walk_in: {
+    source: 'walk_in',
+    leadSource: 'walk_in',
+    orderSource: 'walk_in',
+    orderChannel: 'Walk-in',
+    selectionSource: 'outlet',
+    isWalkIn: true,
+    missedOnlineRecovery: false,
+    defaultHasPickup: false,
+    reasonLabel: 'Walk-in order created at store counter',
+  },
+  online_missed: {
+    source: 'user_app',
+    leadSource: 'user_app',
+    orderSource: 'online_missed',
+    orderChannel: 'App',
+    selectionSource: 'app',
+    isWalkIn: false,
+    missedOnlineRecovery: true,
+    defaultHasPickup: true,
+    reasonLabel: 'Missed online order recovered manually',
+  },
+  phone_call: {
+    source: 'call',
+    leadSource: 'call',
+    orderSource: 'call',
+    orderChannel: 'Call',
+    selectionSource: 'call',
+    isWalkIn: false,
+    missedOnlineRecovery: false,
+    defaultHasPickup: true,
+    reasonLabel: 'Phone call order created manually',
+  },
+  whatsapp: {
+    source: 'whatsapp',
+    leadSource: 'whatsapp',
+    orderSource: 'whatsapp',
+    orderChannel: 'WhatsApp',
+    selectionSource: 'whatsapp',
+    isWalkIn: false,
+    missedOnlineRecovery: false,
+    defaultHasPickup: true,
+    reasonLabel: 'WhatsApp order created manually',
+  },
+};
+
+const WORKER_BAG_CODE_PREFIX = (bag, bagId) => String(bag?.bagCode || bag?.short_code || bagId || '').trim().toUpperCase();
+
+let subscribersSearchCache = { ts: 0, list: null, promise: null };
+
 /**
- * Creates a new Walk-in B2C Order.
- * Walk-in orders have NO pickup stop. They start directly at 'ready for delivery'
- * (at the laundry facility).
- * If deliverySelected is true and assignedRider is provided, it assigns the delivery
- * directly to the rider so it reflects immediately on their Rider App.
- * Also initializes managerVerifications document so the order is immediately verified
- * and reflected across all B2C metrics.
+ * Search existing customers & subscribers (by Name, Phone, Address, Email, or Subscription ID).
+ * Combines live subscriber data (`managerSubscribers` + `users` queries) with dashboard orders.
+ */
+export async function searchCustomersAndSubscriptions(rawQuery, recentRows = []) {
+  const qText = String(rawQuery || '').trim().toLowerCase();
+  const digits = qText.replace(/\D/g, '');
+  const now = Date.now();
+
+  if (!subscribersSearchCache.list || now - subscribersSearchCache.ts > 120000) {
+    if (!subscribersSearchCache.promise) {
+      subscribersSearchCache.promise = (async () => {
+        try {
+          const [subList, userSnap] = await Promise.all([
+            fetchSubscribers({ light: false }).catch(() => []),
+            getDocs(query(collection(db, 'users'), limit(400))).catch(() => null),
+          ]);
+          const merged = new Map();
+          const upsert = (uid, data) => {
+            if (!uid) return;
+            const prev = merged.get(uid) || {};
+            merged.set(uid, { ...prev, ...data, uid });
+          };
+          (userSnap?.docs || []).forEach((d) => {
+            const u = d.data() || {};
+            const plan = u.subscriptionPlan && typeof u.subscriptionPlan === 'object' ? u.subscriptionPlan : null;
+            const rawEmail = String(u.primaryEmail || u.email || '').trim();
+            upsert(d.id, {
+              uid: d.id,
+              name: String(u.name || u.fullName || u.userName || u.displayName || '').trim(),
+              phone: String(u.mobile || u.phone || u.phoneNumber || u.mobileNumber || '').trim(),
+              email: rawEmail.toLowerCase().endsWith('@laundry.app') ? '' : rawEmail,
+              address: String(u.defaultAddress || u.address || [u.room, u.society || u.hostel].filter(Boolean).join(', ') || '').trim(),
+              hasActiveSub: Boolean(u.subscriptionActive),
+              subscriptionId: String(u.subscriptionId || u.subscriptionPlanId || plan?.planId || plan?.id || '').trim(),
+              subscriptionPlanId: String(u.subscriptionPlanId || plan?.planId || plan?.id || '').trim(),
+              subscriptionPlanLabel: String(plan?.label || plan?.name || u.subscriptionPlanLabel || u.subscriptionPlanId || '').trim(),
+              subscriptionPlan: plan,
+              subscriptionExpiryDate: u.subscriptionExpiryDate || u.subscriptionExpiry || null,
+            });
+          });
+          (subList || []).forEach((s) => {
+            const uid = String(s.uid || s.userId || s.id || '').trim();
+            if (!uid) return;
+            const plan = s.subscriptionPlan && typeof s.subscriptionPlan === 'object' ? s.subscriptionPlan : null;
+            const rawAddr = Array.isArray(s.addresses) && s.addresses.length
+              ? (typeof s.addresses[0] === 'string' ? s.addresses[0] : s.addresses[0]?.address || '')
+              : (s.defaultAddress || s.address || '');
+            upsert(uid, {
+              uid,
+              name: String(s.name || s.userName || '').trim(),
+              phone: String(s.mobile || s.phone || s.phoneNumber || '').trim(),
+              email: String(s.email || s.primaryEmail || '').trim(),
+              address: String(rawAddr || '').trim(),
+              hasActiveSub: Boolean(s.subscriptionActive ?? s.active ?? true),
+              subscriptionId: String(s.subscriptionId || s.subscriptionPlanId || s.planId || plan?.planId || '').trim(),
+              subscriptionPlanId: String(s.subscriptionPlanId || s.planId || plan?.planId || '').trim(),
+              subscriptionPlanLabel: String(s.planLabel || s.subscriptionPlanLabel || plan?.label || plan?.name || s.subscriptionPlanId || '').trim(),
+              subscriptionPlan: plan || (s.subscriptionPlanId ? { planId: s.subscriptionPlanId, label: s.planLabel || s.subscriptionPlanLabel || s.subscriptionPlanId } : null),
+              subscriptionExpiryDate: s.subscriptionExpiryDate || s.expiryDate || null,
+            });
+          });
+          subscribersSearchCache.list = [...merged.values()];
+          subscribersSearchCache.ts = Date.now();
+        } finally {
+          subscribersSearchCache.promise = null;
+        }
+      })();
+    }
+    await subscribersSearchCache.promise;
+  }
+
+  // Exact indexed lookup when query looks like a mobile number or UID and cache missed
+  const resultsMap = new Map();
+  const addCandidate = (c, sourceTag) => {
+    const key = String(c.uid || `${c.phone || ''}_${c.name || ''}_${c.address || ''}`).trim().toLowerCase();
+    if (!key) return;
+    const prev = resultsMap.get(key);
+    resultsMap.set(key, prev ? { ...c, ...prev, hasActiveSub: Boolean(prev.hasActiveSub || c.hasActiveSub), subscriptionId: prev.subscriptionId || c.subscriptionId || '', subscriptionPlanId: prev.subscriptionPlanId || c.subscriptionPlanId || '', subscriptionPlanLabel: prev.subscriptionPlanLabel || c.subscriptionPlanLabel || '' } : { ...c, sourceTag });
+  };
+
+  (subscribersSearchCache.list || []).forEach((c) => addCandidate(c, 'user'));
+  (recentRows || []).forEach((r) => {
+    const name = String(r.customer || r.userName || r.raw?.userName || r.raw?.customerName || '').trim();
+    const phone = String(r.phone || r.raw?.userMobile || r.raw?.phoneNumber || '').trim();
+    const addr = String(r.area || r.address || r.raw?.address || r.raw?.location?.address || '').trim();
+    const uid = String(r.userId || r.raw?.userId || '').trim();
+    if (!name && !phone) return;
+    addCandidate({
+      uid: uid || `order_${phone || name}`,
+      isRealUserId: Boolean(uid),
+      name,
+      phone,
+      email: String(r.raw?.userEmail || r.raw?.email || '').trim(),
+      address: addr,
+      hasActiveSub: Boolean(r.isSubscription || r.raw?.subscriptionOrder || r.raw?.usesSubscription),
+      subscriptionId: String(r.raw?.subscriptionId || r.raw?.subscriptionPlanId || '').trim(),
+      subscriptionPlanId: String(r.raw?.subscriptionPlanId || '').trim(),
+      subscriptionPlanLabel: String(r.raw?.subscriptionPlanLabel || r.raw?.subscriptionPlan?.label || '').trim(),
+      subscriptionPlan: r.raw?.subscriptionPlan || null,
+    }, 'order');
+  });
+
+  if (!qText && resultsMap.size > 0) {
+    return [...resultsMap.values()]
+      .filter((c) => c.hasActiveSub || c.name)
+      .sort((a, b) => Number(Boolean(b.hasActiveSub)) - Number(Boolean(a.hasActiveSub)))
+      .slice(0, 12);
+  }
+
+  const matches = [];
+  for (const c of resultsMap.values()) {
+    const hay = [
+      c.name,
+      c.phone,
+      c.address,
+      c.email,
+      c.subscriptionId,
+      c.subscriptionPlanId,
+      c.subscriptionPlanLabel,
+      c.uid,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const phoneDigits = String(c.phone || '').replace(/\D/g, '');
+    const hit = hay.includes(qText) || (digits.length >= 4 && phoneDigits.includes(digits));
+    if (hit) matches.push(c);
+  }
+
+  matches.sort((a, b) => {
+    const aSub = a.hasActiveSub ? 1 : 0;
+    const bSub = b.hasActiveSub ? 1 : 0;
+    if (aSub !== bSub) return bSub - aSub;
+    const aStart = String(a.name || '').toLowerCase().startsWith(qText) ? 1 : 0;
+    const bStart = String(b.name || '').toLowerCase().startsWith(qText) ? 1 : 0;
+    return bStart - aStart;
+  });
+
+  return matches.slice(0, 20);
+}
+
+/** Fetches Free / all jute bags + dark_store_slots when Create Order is opened outside Store View. */
+export async function fetchCreateOrderBagContext() {
+  const [bagSnap, slotSnap] = await Promise.all([
+    getDocs(collection(db, 'jute_bags')).catch(() => null),
+    getDocs(collection(db, 'dark_store_slots')).catch(() => null),
+  ]);
+  const bags = (bagSnap?.docs || []).map((d) => ({ id: d.id, ...d.data() }));
+  const slots = (slotSnap?.docs || []).map((d) => ({ slotId: d.id, ...d.data() }));
+  return { bags, slots };
+}
+
+/**
+ * Unified B2C Manual Order Creation (Walk-in / Missed Online / Phone Call / WhatsApp)
+ * with optional Phone Number, Subscription Backlinking, and atomic 1-step Jute Bag linking.
  */
 export async function createWalkInOrder({
   customerName,
-  customerPhone,
+  customerPhone = '',
   address = '',
+  userId = '',
+  orderChannelType = 'walk_in',
+  initialOrderStatus = '',
+  subscriptionLinked = false,
+  subscriptionId = '',
+  subscriptionPlanId = '',
+  subscriptionPlanLabel = '',
+  subscriptionPlan = null,
+  passCovered = false,
   lines = [],
   deliverySelected = false,
   dropDate = null,
   dropSlot = null,
   assignedRider = null,
+  linkedBags = [],
   payment = { status: 'paid', method: 'cod', amount: 0, notes: '' },
 }) {
-  const orderId = `walkin_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const ch = ORDER_CHANNEL_META[orderChannelType] || ORDER_CHANNEL_META.walk_in;
+  const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+  const trimmedName = String(customerName || '').trim();
+  const trimmedAddress = String(address || '').trim();
+  const cleanBags = Array.isArray(linkedBags)
+    ? linkedBags.filter((b) => b && String(b.bagId || b.id || '').trim())
+    : [];
+
+  const orderId = ch.isWalkIn
+    ? `walkin_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`
+    : `manual_${ch.source}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const cartRef = doc(db, 'cartdetails', orderId);
   const verRef = doc(verCol, orderId);
 
   const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
   const orderNum = Math.floor(100000 + Math.random() * 900000);
+
+  const resolvedOrderStatus = initialOrderStatus
+    || (cleanBags.length > 0 || ch.isWalkIn ? 'reached store' : 'pending');
 
   const cleanLines = (lines || []).map((l) => ({
     name: l.name || 'Service',
@@ -1019,6 +1242,17 @@ export async function createWalkInOrder({
   const totalClothes = cleanLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
   const finalPrice = Number(payment.amount) || 0;
   const isPaid = payment.status === 'paid';
+  const primaryServiceName = cleanLines[0]?.name || 'Wash & Fold';
+  const primaryGroup = cleanLines[0]?.group || 'wash_fold';
+  const defaultLane = primaryGroup === 'dry_clean'
+    ? 'dry_clean'
+    : primaryGroup === 'wash_iron'
+      ? 'wash_iron'
+      : primaryGroup === 'iron'
+        ? 'iron_only'
+        : primaryGroup === 'shoes'
+          ? 'shoes'
+          : 'wash_fold';
 
   const perKgDetails = {};
   const serviceItems = cleanLines.map((l) => {
@@ -1036,24 +1270,56 @@ export async function createWalkInOrder({
     };
   });
 
+  const isSubLinked = Boolean(subscriptionLinked || String(subscriptionId || subscriptionPlanId || '').trim());
+  const resolvedSubId = String(subscriptionId || subscriptionPlanId || '').trim();
+  const resolvedSubPlanId = String(subscriptionPlanId || subscriptionId || '').trim();
+  const resolvedSubLabel = String(subscriptionPlanLabel || resolvedSubPlanId || '').trim();
+  const cleanUid = String(userId || '').trim();
+
+  const linkedBagEntries = cleanBags.map((b) => {
+    const bId = String(b.bagId || b.id).trim();
+    const bCode = WORKER_BAG_CODE_PREFIX(b, bId);
+    const parsedCount = b.clothCount !== '' && b.clothCount !== null && b.clothCount !== undefined
+      ? Math.max(0, Math.round(Number(b.clothCount) || 0))
+      : (cleanBags.length === 1 && totalClothes > 0 ? totalClothes : null);
+    return {
+      bagId: bId,
+      bag_id: bId,
+      bagCode: bCode,
+      service: String(b.service || primaryServiceName).trim(),
+      lane: String(b.lane || defaultLane).trim(),
+      slotId: String(b.slotId || '').trim() || null,
+      clothCount: parsedCount,
+      linkedAt: new Date().toISOString(),
+    };
+  });
+
+  const defaultAddrLabel = trimmedAddress || (ch.isWalkIn ? 'Store Walk-in' : '');
+  const nowIso = new Date().toISOString();
+  const actorEmail = actor();
+
   const cartPayload = {
     id: orderId,
     globalOrderNumber: orderNum,
-    userName: customerName.trim(),
-    customerName: customerName.trim(),
-    name: customerName.trim(),
-    userMobile: customerPhone.trim(),
-    customerNumber: customerPhone.trim(),
-    phoneNumber: customerPhone.trim(),
+    ...(cleanUid ? { userId: cleanUid } : {}),
+    userName: trimmedName,
+    customerName: trimmedName,
+    name: trimmedName,
+    userMobile: cleanPhone,
+    customerNumber: cleanPhone,
+    phoneNumber: cleanPhone,
+    noPhoneRecorded: !cleanPhone,
     location: {
-      address: address.trim() || 'Store Walk-in',
-      userEnteredAddress: address.trim() || 'Store Walk-in',
-      selectionSource: 'walk_in',
+      address: defaultAddrLabel,
+      userEnteredAddress: defaultAddrLabel,
+      selectionSource: ch.selectionSource,
     },
-    address: address.trim() || 'Store Walk-in',
-    leadSource: 'walk_in',
-    orderSource: 'walk_in',
-    source: 'walk_in',
+    address: defaultAddrLabel,
+    leadSource: ch.leadSource,
+    orderSource: ch.orderSource,
+    orderChannel: ch.orderChannel,
+    source: ch.source,
+    channel: ch.source,
     isInstant: false,
     services: serviceItems,
     perKgDetails,
@@ -1081,11 +1347,28 @@ export async function createWalkInOrder({
     paymentMethod: payment.method || 'cod',
     paymentMethodOnDelivery: payment.method || 'cod',
     paymentDoneOnDelivery: isPaid,
-    // Walk-in order specifics: NO pickup
-    hasPickup: false,
-    isWalkIn: true,
+    hasPickup: resolvedOrderStatus === 'pending' && ch.defaultHasPickup,
+    isWalkIn: ch.isWalkIn,
+    missedOnlineRecovery: ch.missedOnlineRecovery,
     deliverySelected: !!deliverySelected,
-    status: 'ready for delivery',
+    status: resolvedOrderStatus,
+    createdManuallyAt: nowIso,
+    createdManuallyBy: actorEmail,
+    ...(isSubLinked ? {
+      subscriptionOrder: true,
+      usesSubscription: true,
+      isSubscriptionOrder: true,
+      ...(resolvedSubId ? { subscriptionId: resolvedSubId } : {}),
+      ...(resolvedSubPlanId ? { subscriptionPlanId: resolvedSubPlanId } : {}),
+      ...(resolvedSubLabel ? { subscriptionPlanLabel: resolvedSubLabel } : {}),
+      ...(subscriptionPlan ? { subscriptionPlan } : {}),
+      passCovered: Boolean(passCovered),
+    } : {}),
+    ...(linkedBagEntries.length > 0 ? {
+      juteBagIds: linkedBagEntries.map((b) => b.bagId),
+      bags: linkedBagEntries,
+      bagFlow: 'per-order-v2',
+    } : {}),
     ...(deliverySelected ? {
       dropDate: dropDate || today,
       dropDay: dropDate || today,
@@ -1102,7 +1385,7 @@ export async function createWalkInOrder({
       assignmentMethod: 'manual',
       autoAssignLocked: true,
       needsManualAssignment: false,
-      assignedBy: actor(),
+      assignedBy: actorEmail,
       assignedAt: serverTimestamp(),
     } : {
       riderId: null,
@@ -1114,41 +1397,134 @@ export async function createWalkInOrder({
     source: 'b2c',
     orderId,
     pickupDate: today,
-    customer: customerName.trim(),
+    customer: trimmedName,
     status: 'verified',
     lines: cleanLines,
     kg: totalKg,
     clothes: totalClothes,
-    leadSource: 'walk_in',
-    isWalkIn: true,
+    leadSource: ch.leadSource,
+    orderChannel: ch.orderChannel,
+    isWalkIn: ch.isWalkIn,
+    ...(isSubLinked ? { subscriptionOrder: true, subscriptionId: resolvedSubId, subscriptionPlanId: resolvedSubPlanId } : {}),
     verifiedAt: serverTimestamp(),
-    verifiedBy: actor(),
+    verifiedBy: actorEmail,
     payment: {
       status: payment.status || 'paid',
       method: payment.method || 'cod',
       amount: finalPrice,
-      notes: payment.notes || 'Walk-in order created by manager',
-      updatedAt: new Date().toISOString(),
-      updatedBy: actor(),
+      notes: String(payment.notes || '').trim() || ch.reasonLabel,
+      updatedAt: nowIso,
+      updatedBy: actorEmail,
     },
     history: [{
       action: 'create',
-      at: new Date().toISOString(),
-      by: actor(),
-      reason: 'Walk-in order created by manager at store counter',
+      at: nowIso,
+      by: actorEmail,
+      reason: `${ch.reasonLabel}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
     }],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-    updatedBy: actor(),
+    updatedBy: actorEmail,
   };
 
-  await runTransaction(db, async (tx) => {
-    tx.set(cartRef, cartPayload);
-    tx.set(verRef, verPayload);
+  // Pre-read chosen slots so usedUnits & bagIds stay exact inside the atomic writeBatch
+  const uniqueSlots = [...new Set(linkedBagEntries.map((b) => b.slotId).filter(Boolean))];
+  const slotDataById = {};
+  if (uniqueSlots.length > 0) {
+    const slotSnaps = await Promise.all(
+      uniqueSlots.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+    );
+    slotSnaps.forEach((s) => {
+      if (s?.exists()) slotDataById[s.id] = s.data() || {};
+    });
+  }
+
+  const batch = writeBatch(db);
+  batch.set(cartRef, cartPayload);
+  batch.set(verRef, verPayload);
+
+  const bagStageOnLink = resolvedOrderStatus === 'ready for delivery'
+    ? 'ready_for_dispatch'
+    : 'at_store_intake';
+
+  const slotAddedBags = {};
+  linkedBagEntries.forEach((lb) => {
+    const bagPatch = {
+      status: 'at_store',
+      bag_stage: bagStageOnLink,
+      assigned_at: serverTimestamp(),
+      assigned_by: actorEmail,
+      current_order_id: orderId,
+      current_customer_name: trimmedName,
+      current_customer_phone: cleanPhone || null,
+      current_service: lb.service,
+      service_lane: lb.lane,
+      slot_id: lb.slotId || '',
+      cloth_count: lb.clothCount,
+      updated_at: serverTimestamp(),
+      updated_by: actorEmail,
+    };
+    batch.set(doc(db, 'jute_bags', lb.bagId), bagPatch, { merge: true });
+    if (lb.slotId) {
+      if (!slotAddedBags[lb.slotId]) slotAddedBags[lb.slotId] = [];
+      slotAddedBags[lb.slotId].push(lb.bagId);
+    }
   });
 
-  return { id: orderId, globalOrderNumber: orderNum };
+  Object.entries(slotAddedBags).forEach(([sid, addedIds]) => {
+    const curIds = Array.isArray(slotDataById[sid]?.bagIds) ? slotDataById[sid].bagIds : [];
+    const nextIds = [...new Set([...curIds, ...addedIds])];
+    batch.set(
+      doc(db, 'dark_store_slots', sid),
+      {
+        bagIds: nextIds,
+        usedUnits: nextIds.length,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+  });
+
+  await batch.commit();
+
+  // Fire-and-forget audit logs
+  if (linkedBagEntries.length > 0) {
+    Promise.all(
+      linkedBagEntries.map((lb) =>
+        addDoc(collection(db, 'bag_assignment_history'), {
+          event: 'create_and_link_order',
+          action: 'create_and_link_order',
+          bag_id: lb.bagId,
+          bag_code: lb.bagCode,
+          order_id: orderId,
+          slot_id: lb.slotId || null,
+          service_lane: lb.lane,
+          service: lb.service,
+          cloth_count: lb.clothCount,
+          order_channel: ch.source,
+          by: actorEmail,
+          actor_id: actorEmail,
+          portal: 'manager',
+          at: serverTimestamp(),
+          timestamp: serverTimestamp(),
+        }).catch(() => {}),
+      ),
+    ).catch(() => {});
+  }
+
+  addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
+    action: 'create_manual_order',
+    portal: 'manager',
+    by: actorEmail,
+    details: `Created ${ch.orderChannel} Order #${orderNum} (${trimmedName})${isSubLinked ? ` [Sub: ${resolvedSubId || resolvedSubPlanId}]` : ''}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
+    at: serverTimestamp(),
+    atMs: Date.now(),
+  }).catch(() => {});
+
+  return { id: orderId, globalOrderNumber: orderNum, linkedBags: linkedBagEntries };
 }
+
+export const createManualOrder = createWalkInOrder;
 
 /* ---- B2B: manager-entered batches (`managerB2bEntries`) ---- */
 

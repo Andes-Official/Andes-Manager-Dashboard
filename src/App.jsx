@@ -21,6 +21,7 @@ import {
 
 // Lazy-load heavy tabs & Store View so initial load stays tiny and switching stays fast.
 const StoreViewHub = lazyWithRetry(() => import('./components/StoreView/StoreViewHub'));
+const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/CreateWalkInOrderSheet'));
 const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
 const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
 const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
@@ -345,7 +346,8 @@ export default function App() {
   const [b2cSearch, setB2cSearch] = useState('');
   const [subsLight, setSubsLight] = useState(null); // everyone who bought a plan (amounts only)
   const [adding, setAdding] = useState(false);
-  const [addingWalkIn, setAddingWalkIn] = useState(false);
+  const [createOrderModal, setCreateOrderModal] = useState({ open: false, initialBag: null, bags: null, slots: null });
+  const [orderCreatedBanner, setOrderCreatedBanner] = useState(null);
   const [hostels, setHostels] = useState([]);
   const [properties, setProperties] = useState([]);
   const [loginEmail, setLoginEmail] = useState('');
@@ -737,9 +739,12 @@ export default function App() {
     <button className="btn-action-primary" onClick={() => setAdding(true)}>
       <Plus size={16} /><span>Add B2B entry</span>
     </button>
-  ) : tab === 'b2c' && isRegularView ? (
-    <button className="btn-action-primary" onClick={() => setAddingWalkIn(true)}>
-      <Plus size={16} /><span>Create Walk-in Order</span>
+  ) : (tab === 'b2c' || tab === 'overview') ? (
+    <button
+      className="btn-action-primary"
+      onClick={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
+    >
+      <Plus size={16} /><span>Create Order</span>
     </button>
   ) : null;
 
@@ -877,7 +882,15 @@ export default function App() {
             <h1>Andes Now Store · Live Floor Cockpit</h1>
             <p>Everything from the Store app + interactive ground-floor B2C rack map</p>
           </div>
-          <div className="header-actions">
+          <div className="header-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-action-primary"
+              style={{ background: '#1e3a8a', borderColor: '#1e3a8a' }}
+              onClick={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
+            >
+              <Plus size={16} /><span>Create Order</span>
+            </button>
             <button type="button" className="btn-action-primary" onClick={() => setWorkspaceMode('manager')}>
               Switch to Manager View
             </button>
@@ -978,6 +991,9 @@ export default function App() {
                 onSectionChange={setSvSection}
                 selectedRack={svRack}
                 onRackChange={setSvRack}
+                onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
+                  setCreateOrderModal({ open: true, initialBag, bags, slots })
+                }
               />
             ) : (
             <>
@@ -1010,8 +1026,6 @@ export default function App() {
                 initialFilter={b2cFilter}
                 stage={isSubOrdersView ? b2cStage.slice(4) : b2cStage}
                 onStageChange={(s) => setB2cStage(isSubOrdersView ? `sub-${s}` : s)}
-                addingWalkIn={addingWalkIn}
-                onAddWalkInClose={() => setAddingWalkIn(false)}
               />
             ) : tab === 'issues' ? (
               <IssuesTab clients={hostels} canDelete={permissions.canDelete} />
@@ -1029,10 +1043,71 @@ export default function App() {
       </main>
 
       {/* Mobile Floating Action Button (FAB) */}
-      {workspaceMode === 'manager' && !data.loading && (tab === 'b2b' || (tab === 'b2c' && isRegularView)) && (
-        <button className="fab" onClick={() => (tab === 'b2b' ? setAdding(true) : setAddingWalkIn(true))}>
-          <Plus size={20} /> <span>{tab === 'b2b' ? 'Add B2B entry' : 'Walk-in Order'}</span>
+      {(workspaceMode === 'store' || (!data.loading && (tab === 'b2b' || tab === 'b2c' || tab === 'overview'))) && (
+        <button
+          className="fab"
+          onClick={() => {
+            if (workspaceMode === 'manager' && tab === 'b2b') setAdding(true);
+            else setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null });
+          }}
+        >
+          <Plus size={20} /> <span>{workspaceMode === 'manager' && tab === 'b2b' ? 'Add B2B entry' : 'Create Order'}</span>
         </button>
+      )}
+
+      {orderCreatedBanner && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 20,
+            left: 20,
+            zIndex: 9500,
+            background: '#0b1329',
+            color: '#fff',
+            borderRadius: 12,
+            padding: '10px 14px',
+            boxShadow: '0 14px 32px rgba(15, 23, 42, 0.3)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            fontSize: 12.5,
+            fontWeight: 700,
+          }}
+        >
+          <span>{orderCreatedBanner}</span>
+          <button
+            type="button"
+            onClick={() => setOrderCreatedBanner(null)}
+            style={{ background: 'transparent', border: 'none', color: '#93c5fd', cursor: 'pointer', padding: 2 }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {createOrderModal.open && (
+        <Suspense fallback={null}>
+          <CreateWalkInOrderSheet
+            initialBag={createOrderModal.initialBag}
+            freeBags={createOrderModal.bags}
+            slots={createOrderModal.slots}
+            recentRows={data.b2cRows}
+            onCreated={(created) => {
+              const ordNum = created?.globalOrderNumber ? `#${created.globalOrderNumber}` : '';
+              const bagTxt = created?.linkedBags?.length
+                ? ` · Linked ${created.linkedBags.map((b) => b.bagCode).join(', ')}`
+                : '';
+              setOrderCreatedBanner(`Order ${ordNum} created${bagTxt}`);
+              window.setTimeout(() => setOrderCreatedBanner(null), 5000);
+              if (workspaceMode === 'manager' && created?.id) {
+                setFocusId(created.id);
+                setTab('b2c');
+                setB2cFilter('all');
+              }
+            }}
+            onClose={() => setCreateOrderModal({ open: false, initialBag: null, bags: null, slots: null })}
+          />
+        </Suspense>
       )}
 
       {/* Post-deletion quick report banner */}

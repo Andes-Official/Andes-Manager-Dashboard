@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { X, CheckCircle2, Pencil, Ban, RotateCcw, Loader2, History, Lock, Trash2 } from 'lucide-react';
 
 export const todayStr = () => {
@@ -44,13 +44,25 @@ export function EmptyState({ title, sub }) {
   );
 }
 
-export function Sheet({ title, onClose, children }) {
+export function Sheet({ title, onClose, preventBackdropClose = false, children }) {
+  const startedOnBackdropRef = useRef(false);
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        startedOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const startedOnBackdrop = startedOnBackdropRef.current;
+        startedOnBackdropRef.current = false;
+        if (preventBackdropClose) return;
+        if (startedOnBackdrop && e.target === e.currentTarget) onClose?.();
+      }}
+    >
+      <div className="modal-sheet" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">{title}</div>
-          <button className="icon-btn" onClick={onClose}><X size={18} /></button>
+          <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
         </div>
         <div className="modal-body">{children}</div>
       </div>

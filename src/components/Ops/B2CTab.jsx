@@ -11,7 +11,6 @@ import {
   fmtKg, fmtDay, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
 } from './shared';
-import CreateWalkInOrderSheet from './CreateWalkInOrderSheet';
 import CustomerDrawer from './CustomerDrawer';
 
 // The red "N Active Orders Delayed" banner is hidden for now. Set to true to show it again.
@@ -1243,7 +1242,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
   );
 }
 
-export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, addingWalkIn = false, onAddWalkInClose }) {
+export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange }) {
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
   const [editing, setEditing] = useState(null);
@@ -1296,11 +1295,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     () => buildB2cSearchIndex(allRows, { fmtDay, groupLabel, leadLabels, stageOf, isSubscriptionRow }),
     [allRows],
   );
-  // The page header's "Create Walk-in Order" button opens the sheet.
-  const isCreatingWalkIn = addingWalkIn;
-  const handleCloseWalkIn = () => {
-    if (onAddWalkInClose) onAddWalkInClose();
-  };
 
   useEffect(() => {
     fetchPricesCatalog().then(setPricesCatalog).catch((err) => console.error('fetchPricesCatalog error:', err));
@@ -1648,16 +1642,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
           customer={selectedCustomer}
           categories={categoriesMap}
           onClose={() => setSelectedCustomer(null)}
-        />
-      )}
-      {isCreatingWalkIn && (
-        <CreateWalkInOrderSheet
-          pricesCatalog={pricesCatalog}
-          onCreated={(newId) => {
-            setLastEditedId(newId);
-            setFilter('all');
-          }}
-          onClose={handleCloseWalkIn}
         />
       )}
     </div>

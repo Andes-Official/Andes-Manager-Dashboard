@@ -87,6 +87,7 @@ export default function ManagerManualBagOrderModal({
   onClose,
   onSaved,
   onSelectBag,
+  onCreateOrderForBag,
 }) {
   const [selectedBagId, setSelectedBagId] = useState(() => bag?.id || '');
   useEffect(() => {
@@ -141,6 +142,7 @@ export default function ManagerManualBagOrderModal({
     reason: '',
   }));
   const formDirtyRef = useRef(false);
+  const startedOnBackdropRef = useRef(false);
   const targetBagInputRef = useRef(null);
   const [bagNotes, setBagNotes] = useState(() => (Array.isArray(activeBag?.bag_notes) ? activeBag.bag_notes : []));
   const [noteInput, setNoteInput] = useState('');
@@ -1294,7 +1296,14 @@ export default function ManagerManualBagOrderModal({
         justifyContent: 'center',
         padding: 16,
       }}
-      onClick={() => !saving && onClose?.()}
+      onMouseDown={(e) => {
+        startedOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const ok = startedOnBackdropRef.current && e.target === e.currentTarget;
+        startedOnBackdropRef.current = false;
+        if (ok && !saving) onClose?.();
+      }}
     >
       <form
         onSubmit={handleSave}
@@ -1303,6 +1312,7 @@ export default function ManagerManualBagOrderModal({
             e.preventDefault();
           }
         }}
+        onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
@@ -1378,6 +1388,21 @@ export default function ManagerManualBagOrderModal({
               </span>
               {canEdit && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {!resolvedOrderId && onCreateOrderForBag && (
+                    <button
+                      type="button"
+                      onClick={() => onCreateOrderForBag(activeBag)}
+                      className="jb-btn"
+                      style={{
+                        borderColor: '#1d4ed8',
+                        background: '#1d4ed8',
+                        color: '#ffffff',
+                        fontWeight: 800,
+                      }}
+                    >
+                      <Plus size={11} /> Create &amp; Link Order
+                    </button>
+                  )}
                   {resolvedOrderId && (
                     <>
                       <button

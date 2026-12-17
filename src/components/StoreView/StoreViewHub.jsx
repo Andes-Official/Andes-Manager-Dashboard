@@ -184,6 +184,7 @@ export default function StoreViewHub({
   onSectionChange,
   selectedRack: controlledRack,
   onRackChange,
+  onOpenCreateOrder,
 }) {
   const [localSection, setLocalSection] = useState('floor');
   const section = controlledSection || localSection;
@@ -3563,6 +3564,10 @@ export default function StoreViewHub({
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
           onSelectBag={(nb) => setOverrideTarget({ bag: nb })}
+          onCreateOrderForBag={(bObj) => {
+            setOverrideTarget(null);
+            onOpenCreateOrder?.({ initialBag: bObj, bags, slots });
+          }}
         />
       )}
 
