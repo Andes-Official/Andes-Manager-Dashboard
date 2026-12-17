@@ -202,8 +202,9 @@ export default function StoreViewHub({
   const canEditFloorLayout = Boolean(!isViewer && (isAdmin || permissions?.canEditFloorLayout));
   const canEditOrdersBags = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStoreOrders));
   const canManageBagQrs = Boolean(!isViewer && (isAdmin || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
-  const canEditWorkerPolicies = Boolean(!isViewer && (isAdmin || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore));
-  const canResetWorkerPins = Boolean(!isViewer && (isAdmin || permissions?.canResetWorkerPins || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore));
+  const canEditEmployeeLogs = Boolean(!isViewer && isAdmin);
+  const canEditWorkerPolicies = Boolean(!isViewer && isAdmin);
+  const canResetWorkerPins = Boolean(!isViewer && isAdmin);
   const canManageQueuePolicy = Boolean(!isViewer && (isAdmin || permissions?.canManageQueuePolicy));
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)
@@ -3366,7 +3367,7 @@ export default function StoreViewHub({
           onDateChange={setBoardDate}
           isToday={boardDate === todayIst()}
           loadingHistory={boardLoading}
-          canEdit={canEditStoreConfig}
+          canEdit={canEditEmployeeLogs}
           onEditWorkerBreak={(w) => setBreakModalWorker(w)}
           onReopenShift={reopenWorkerShift}
           onDismissSignOutWarning={dismissSignOutWarning}
@@ -3379,8 +3380,13 @@ export default function StoreViewHub({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
           {/* Worker Shifts & PIN Reset */}
           <div className="panel" style={{ padding: 16 }}>
-            <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <UserCheck size={16} /> Store Workers &amp; Today&apos;s Shifts
+              {!canEditEmployeeLogs && (
+                <span style={{ fontSize: 10, fontWeight: 800, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 8px', borderRadius: 99 }}>
+                  VIEW-ONLY
+                </span>
+              )}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {workers.map((w) => {
@@ -3668,7 +3674,7 @@ export default function StoreViewHub({
         />
       )}
 
-      {breakModalWorker && (
+      {breakModalWorker && canEditWorkerPolicies && (
         <WorkerBreakPolicyModal
           worker={breakModalWorker}
           onClose={() => setBreakModalWorker(null)}
@@ -3676,7 +3682,7 @@ export default function StoreViewHub({
         />
       )}
 
-      {pinResetModal && (
+      {pinResetModal && canResetWorkerPins && (
         <div className="modal-overlay" onClick={() => setPinResetModal(null)}>
           <form
             className="modal-card"

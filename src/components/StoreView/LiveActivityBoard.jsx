@@ -712,6 +712,11 @@ export default function LiveActivityBoard({
                   History · {selectedDate}
                 </span>
               )}
+              {!canEdit && (
+                <span style={{ fontSize: 10, fontWeight: 800, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 8px', borderRadius: 99 }}>
+                  VIEW-ONLY
+                </span>
+              )}
               {loadingHistory && <span style={{ fontSize: 11, color: '#64748b' }}>Loading date…</span>}
             </div>
             <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
@@ -1136,6 +1141,11 @@ export default function LiveActivityBoard({
                   </span>
                   <strong style={{ fontSize: 16, color: '#0f172a' }}>{activeEntity.name}</strong>
                   <span className="sv-badge-blue">{activeEntity.type === 'worker' ? activeEntity.roleLabel : 'Delivery Rider'}</span>
+                  {!canEdit && (
+                    <span style={{ fontSize: 10, fontWeight: 800, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 7px', borderRadius: 99 }}>
+                      VIEW-ONLY
+                    </span>
+                  )}
                 </div>
                 <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 4 }}>
                   {activeEntity.type === 'worker'
