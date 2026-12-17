@@ -38,6 +38,7 @@ import {
   Layers,
   MapPin,
   MessageSquareWarning,
+  MoreVertical,
   MoveRight,
   Package,
   Phone,
@@ -63,6 +64,8 @@ import {
   fetchOrderPhotoUrls,
   fetchUserProfile,
 } from '../../firebase';
+import { normalizeAreaKey } from '../../lib/puneAreas';
+import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { buildB2cRow } from '../../lib/orders';
 import {
@@ -291,7 +294,23 @@ export default function StoreViewHub({
 
   // Revealed worker PINs
   const [revealedPins, setRevealedPins] = useState(() => new Set());
-  const [confirmStoreAction, setConfirmStoreAction] = useState(null); // { kind: 'delete_bag' | 'reopen_shift', target }
+  const [confirmStoreAction, setConfirmStoreAction] = useState(null); // { kind: 'delete_bag' | 'reopen_shift' | 'undo_paste', target }
+  const [openBagMenuId, setOpenBagMenuId] = useState('');
+  const [areaPickerState, setAreaPickerState] = useState(null);
+
+  useEffect(() => {
+    if (!openBagMenuId) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpenBagMenuId('');
+    };
+    const onClick = () => setOpenBagMenuId('');
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('click', onClick);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('click', onClick);
+    };
+  }, [openBagMenuId]);
 
   const notify = (msg) => {
     setToast(msg);
@@ -531,6 +550,113 @@ export default function StoreViewHub({
     }
     return m;
   }, [slots]);
+
+  const archivedSlotSet = useMemo(
+    () => new Set(slots.filter((s) => s?.archivedLegacy).map((s) => s.slotId)),
+    [slots],
+  );
+  const archivedCount = archivedSlotSet.size;
+  const archivedBagsToRelocate = useMemo(() => {
+    const out = [];
+    const seen = new Set();
+    for (const s of slots) {
+      if (!s?.archivedLegacy) continue;
+      for (const bid of s.bagIds || []) {
+        const b = bags.find((x) => x.id === bid);
+        seen.add(bid);
+        out.push({ bagId: bid, slotId: s.slotId, bag: b || { id: bid, slot_id: s.slotId } });
+      }
+    }
+    for (const b of bags) {
+      if (b.slot_id && archivedSlotSet.has(b.slot_id) && !seen.has(b.id)) {
+        out.push({ bagId: b.id, slotId: b.slot_id, bag: b });
+      }
+    }
+    return out;
+  }, [slots, bags, archivedSlotSet]);
+
+  const areaClaimMap = useMemo(() => {
+    const map = new Map();
+    if (!areaPickerState) return map;
+    for (const r of racks) {
+      if (areaPickerState.mode === 'rack' && r.code === areaPickerState.rackCode) continue;
+      for (const a of r.areas || []) {
+        const k = normalizeAreaKey(a);
+        if (k && !map.has(k)) map.set(k, `Rack ${r.code}`);
+      }
+      for (const [sh, ov] of Object.entries(r.shelfOverrides || {})) {
+        if (areaPickerState.mode === 'shelf' && r.code === areaPickerState.rackCode && sh === areaPickerState.shelf) continue;
+        for (const a of ov?.areas || []) {
+          const k = normalizeAreaKey(a);
+          if (k && !map.has(k)) map.set(k, `Rack ${r.code} Shelf ${sh}`);
+        }
+      }
+    }
+    return map;
+  }, [racks, areaPickerState]);
+
+  const saveRackAreas = async (rackCode, nextAreas, { applyAllShelves = false } = {}) => {
+    if (!canEditStoreConfig) return;
+    try {
+      const updatedRacks = racks.map((r) => {
+        if (r.code !== rackCode) return r;
+        const nextOv = { ...(r.shelfOverrides || {}) };
+        if (applyAllShelves) {
+          for (const sh of Object.keys(nextOv)) {
+            if (nextOv[sh]?.areas) nextOv[sh] = { ...nextOv[sh], areas: [] };
+          }
+        }
+        return { ...r, areas: nextAreas, shelfOverrides: nextOv };
+      });
+      await setDoc(doc(db, 'dark_store_config', 'layout'), { racks: updatedRacks, updatedAt: serverTimestamp() }, { merge: true });
+      const rackObj = racks.find((r) => r.code === rackCode);
+      const shelfOv = rackObj?.shelfOverrides || {};
+      const targetSlots = slots.filter((s) => !s?.archivedLegacy && s.rackCode === rackCode && s.shelf !== 'U');
+      const batch = writeBatch(db);
+      for (const s of targetSlots) {
+        const hasCustom = Array.isArray(shelfOv?.[s.shelf]?.areas) && shelfOv[s.shelf].areas.length > 0;
+        if (applyAllShelves || !hasCustom) {
+          batch.set(doc(db, 'dark_store_slots', s.slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      await batch.commit();
+      notify(`Updated Rack ${rackCode} areas (${nextAreas.length})`);
+    } catch (err) {
+      notify(err?.message || 'Failed to save rack areas');
+    }
+  };
+
+  const saveShelfAreas = async (rackCode, shelf, nextAreas) => {
+    if (!canEditStoreConfig) return;
+    try {
+      const updatedRacks = racks.map((r) => {
+        if (r.code !== rackCode) return r;
+        const ov = { ...(r.shelfOverrides || {}) };
+        ov[shelf] = { ...(ov[shelf] || {}), areas: nextAreas };
+        return { ...r, shelfOverrides: ov };
+      });
+      await setDoc(doc(db, 'dark_store_config', 'layout'), { racks: updatedRacks, updatedAt: serverTimestamp() }, { merge: true });
+      const shelfSlots = (slotsByRack.get(rackCode) || []).filter((s) => s.shelf === shelf);
+      const batch = writeBatch(db);
+      for (const s of shelfSlots) {
+        batch.set(doc(db, 'dark_store_slots', s.slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
+      }
+      await batch.commit();
+      notify(`Updated Rack ${rackCode} Shelf ${shelf} areas`);
+    } catch (err) {
+      notify(err?.message || 'Failed to save shelf areas');
+    }
+  };
+
+  const saveSlotAreas = async (slotId, nextAreas) => {
+    if (!canEditStoreConfig || !slotId) return;
+    try {
+      await setDoc(doc(db, 'dark_store_slots', slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
+      notify(`Updated Slot ${slotId} areas (${nextAreas.length})`);
+    } catch (err) {
+      notify(err?.message || 'Failed to save slot areas');
+    }
+  };
 
   const existingCodes = useMemo(() => {
     const set = new Set();
@@ -1476,7 +1602,40 @@ export default function StoreViewHub({
 
       {/* 1. FLOOR MAP & RACKS */}
       {section === 'floor' && (
-        <div className="sv-floor-grid">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {archivedBagsToRelocate.length > 0 ? (
+            <div style={{ border: '1px solid #f59e0b', background: '#fffbeb', borderRadius: 12, padding: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#92400e' }}>
+                  <AlertTriangle size={14} color="#d97706" />
+                  <span>{archivedBagsToRelocate.length} bag{archivedBagsToRelocate.length === 1 ? '' : 's'} linked to archived old racks</span>
+                </div>
+                <span style={{ fontSize: 11, color: '#92400e', fontWeight: 600 }}>Move to active Racks A–J</span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                {archivedBagsToRelocate.map((item) => (
+                  <div key={`${item.slotId}-${item.bagId}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: '#fff', border: '1px solid #fde68a', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
+                    <strong style={{ fontFamily: 'monospace', color: '#0f172a' }}>{bagDisplayCode(item.bag)}</strong>
+                    <span style={{ background: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: 6, fontWeight: 700, fontSize: 10 }}>Old {item.slotId}</span>
+                    <button
+                      type="button"
+                      onClick={() => setOverrideTarget({ bag: item.bag })}
+                      style={{ border: 'none', background: '#2563eb', color: '#fff', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
+                    >
+                      Move to New Rack
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : archivedCount > 0 ? (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #e2e8f0', background: '#f8fafc', borderRadius: 10, padding: '7px 12px', fontSize: 11, fontWeight: 700, color: '#64748b' }}>
+              <span>{archivedCount} legacy AB slots archived · empty (0 live orders)</span>
+              <span style={{ background: '#e2e8f0', color: '#475569', padding: '2px 8px', borderRadius: 6, fontSize: 10 }}>Archive intact</span>
+            </div>
+          ) : null}
+
+          <div className="sv-floor-grid">
           <div className="panel" style={{ padding: 14, minWidth: 0 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
               <div>
@@ -1552,11 +1711,40 @@ export default function StoreViewHub({
           <div className="panel" style={{ padding: 16 }}>
             {activeRackObj ? (
               <>
-                <div style={{ marginBottom: 12 }}>
-                  <div style={{ fontSize: 15, fontWeight: 900, color: '#0f172a' }}>{activeRackObj.name}</div>
-                  <div style={{ fontSize: 11, color: '#64748b' }}>
-                    {purposeMeta(activeRackObj.purpose).label} · Top (U): {purposeMeta(activeRackObj.upperPurpose || activeRackObj.purpose).label}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 15, fontWeight: 900, color: '#0f172a' }}>{activeRackObj.name}</div>
+                    <div style={{ fontSize: 11, color: '#64748b' }}>
+                      {purposeMeta(activeRackObj.purpose).label} · Top (U): {purposeMeta(activeRackObj.upperPurpose || activeRackObj.purpose).label}
+                    </div>
+                    {Array.isArray(activeRackObj.areas) && activeRackObj.areas.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                        {activeRackObj.areas.map((a) => (
+                          <span key={a} style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '1px 6px' }}>
+                            {a}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
+                  {canEditStoreConfig && (
+                    <button
+                      type="button"
+                      className="jb-btn"
+                      style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                      onClick={() =>
+                        setAreaPickerState({
+                          mode: 'rack',
+                          rackCode: activeRackObj.code,
+                          title: `Assign Areas · Rack ${activeRackObj.code}`,
+                          subtitle: 'Applies to shelves 1–4 of this rack (unless a shelf has its own override).',
+                          initialAreas: Array.isArray(activeRackObj.areas) ? activeRackObj.areas : [],
+                        })
+                      }
+                    >
+                      <MapPin size={11} /> Rack Areas ({Array.isArray(activeRackObj.areas) ? activeRackObj.areas.length : 0})
+                    </button>
+                  )}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {SHELF_ORDER.map((shelf) => {
@@ -1564,15 +1752,37 @@ export default function StoreViewHub({
                       const sid = `${activeRackObj.code}${shelf}${sec}`;
                       return (slotsByRack.get(activeRackObj.code) || []).find((s) => s.slotId === sid) || { slotId: sid, shelf, section: sec, capacity: 2 };
                     });
+                    const shelfAreas = row[0]?.areas || [];
                     return (
                       <div key={shelf} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 8 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                           <span style={{ fontSize: 10, fontWeight: 900, background: '#0f172a', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
                             {shelf === 'U' ? 'TOP (U)' : `Shelf ${shelf}`}
                           </span>
-                          {row[0]?.areas?.length > 0 && (
-                            <span style={{ fontSize: 10, fontWeight: 700, color: '#1d4ed8' }}>{row[0].areas.join(', ')}</span>
-                          )}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            {shelfAreas.length > 0 && (
+                              <span style={{ fontSize: 10, fontWeight: 700, color: '#1d4ed8' }}>{shelfAreas.join(', ')}</span>
+                            )}
+                            {canEditStoreConfig && (
+                              <button
+                                type="button"
+                                className="jb-btn"
+                                style={{ padding: '2px 7px', fontSize: 10, borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                                onClick={() =>
+                                  setAreaPickerState({
+                                    mode: 'shelf',
+                                    rackCode: activeRackObj.code,
+                                    shelf,
+                                    title: `Assign Areas · Rack ${activeRackObj.code} ${shelf === 'U' ? 'Top (U)' : `Shelf ${shelf}`}`,
+                                    subtitle: `Sets areas for slots ${activeRackObj.code}${shelf}1–${activeRackObj.code}${shelf}3.`,
+                                    initialAreas: shelfAreas.length > 0 ? shelfAreas : (Array.isArray(activeRackObj.areas) ? activeRackObj.areas : []),
+                                  })
+                                }
+                              >
+                                <MapPin size={10} /> Shelf Areas ({shelfAreas.length || activeRackObj.areas?.length || 0})
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
                           {row.map((sl) => {
@@ -1615,7 +1825,36 @@ export default function StoreViewHub({
 
                 {selectedSlotObj && (
                   <div style={{ marginTop: 14, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
-                    <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8 }}>Slot {selectedSlotObj.slotId} ({selectedSlotBags.length} bags)</div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 800 }}>Slot {selectedSlotObj.slotId} ({selectedSlotBags.length} bags)</div>
+                        {selectedSlotObj.areas?.length > 0 && (
+                          <div style={{ fontSize: 11, color: '#1d4ed8', fontWeight: 700 }}>
+                            Areas: {selectedSlotObj.areas.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                      {canEditStoreConfig && (
+                        <button
+                          type="button"
+                          className="jb-btn"
+                          style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                          onClick={() =>
+                            setAreaPickerState({
+                              mode: 'slot',
+                              rackCode: selectedSlotObj.rackCode,
+                              shelf: selectedSlotObj.shelf,
+                              slotId: selectedSlotObj.slotId,
+                              title: `Assign Areas · Slot ${selectedSlotObj.slotId}`,
+                              subtitle: 'Pins specific areas to this exact slot section.',
+                              initialAreas: Array.isArray(selectedSlotObj.areas) ? selectedSlotObj.areas : [],
+                            })
+                          }
+                        >
+                          <MapPin size={11} /> Slot Areas ({selectedSlotObj.areas?.length || 0})
+                        </button>
+                      )}
+                    </div>
                     {selectedSlotBags.length === 0 ? (
                       <div style={{ fontSize: 12, color: '#94a3b8' }}>No bags on this shelf section.</div>
                     ) : selectedSlotBags.map((b) => (
@@ -1668,6 +1907,7 @@ export default function StoreViewHub({
               <div style={{ color: '#64748b', fontSize: 13 }}>Loading store layout…</div>
             )}
           </div>
+        </div>
         </div>
       )}
 
@@ -2707,7 +2947,7 @@ export default function StoreViewHub({
             </div>
           )}
 
-          <div className="jb-list" style={{ maxHeight: 520 }}>
+          <div className="jb-list" style={{ maxHeight: 520, paddingBottom: 88 }}>
             {filteredBags.map((b) => {
               const inCirc = bagIsInCirculation(b);
               const activeShort = isShortCode(b.id) ? b.id : (b.pasted_confirmed_at ? b.short_code : null);
@@ -2761,18 +3001,18 @@ export default function StoreViewHub({
                       </>
                     ) : 'Ready for pickup'}
                   </em>
-                  <span className="jb-actions" onClick={(e) => e.stopPropagation()}>
+                  <span className="jb-actions" style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
                     <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
-                      <Edit3 size={11} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
+                      <Edit3 size={11} /> {canEditOrdersBags ? 'Inspect' : 'View'}
                     </button>
                     {canManageBagQrs && !activeShort && !pendingShort && (
                       <button type="button" className="jb-btn" onClick={() => generateBagQr(b)}>
-                        <RefreshCw size={11} /> Gen 4-Char QR
+                        <RefreshCw size={11} /> 4-Char QR
                       </button>
                     )}
                     {printable && (
                       <button type="button" className="jb-btn" onClick={() => setStickerModal([b])}>
-                        <Printer size={11} /> Print QR
+                        <Printer size={11} /> Print
                       </button>
                     )}
                     {canManageBagQrs && pendingShort && (
@@ -2780,25 +3020,80 @@ export default function StoreViewHub({
                         <CheckCircle2 size={11} /> Pasted?
                       </button>
                     )}
-                    {canManageBagQrs && b.pasted_confirmed_at && !pendingShort && (
-                      <button type="button" className="jb-btn" style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }} onClick={() => undoConfirmPasted(b, b.short_code || b.id)}>
-                        <RotateCcw size={11} /> Undo Paste
-                      </button>
-                    )}
-                    {canManageBagQrs && !b.retired_legacy_bag && (
-                      <button
-                        type="button"
-                        className="jb-btn"
-                        style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
-                        onClick={() => { setReplacingOldBag(b); setReplaceNewCode(''); }}
-                      >
-                        <RefreshCw size={11} /> Replace Old
-                      </button>
-                    )}
-                    {canDeleteBags && (
-                      <button type="button" className="jb-btn danger" disabled={inCirc} onClick={() => deleteBag(b)}>
-                        <Trash2 size={11} />
-                      </button>
+                    {(canManageBagQrs || canDeleteBags) && (
+                      <>
+                        <button
+                          type="button"
+                          className="jb-btn"
+                          style={{ padding: '4px 6px' }}
+                          title="More bag actions"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenBagMenuId((cur) => (cur === b.id ? '' : b.id));
+                          }}
+                        >
+                          <MoreVertical size={12} />
+                        </button>
+                        {openBagMenuId === b.id && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              right: 0,
+                              top: '100%',
+                              marginTop: 4,
+                              zIndex: 50,
+                              width: 175,
+                              background: '#fff',
+                              border: '1px solid #cbd5e1',
+                              borderRadius: 10,
+                              boxShadow: '0 12px 28px rgba(15,23,42,0.18)',
+                              padding: 4,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 2,
+                            }}
+                          >
+                            {canManageBagQrs && b.pasted_confirmed_at && !pendingShort && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenBagMenuId('');
+                                  setConfirmStoreAction({ kind: 'undo_paste', target: b });
+                                }}
+                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#b45309', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
+                              >
+                                <RotateCcw size={11} /> Undo Paste
+                              </button>
+                            )}
+                            {canManageBagQrs && !b.retired_legacy_bag && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenBagMenuId('');
+                                  setReplacingOldBag(b);
+                                  setReplaceNewCode('');
+                                }}
+                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1d4ed8', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
+                              >
+                                <RefreshCw size={11} /> Replace Old Bag
+                              </button>
+                            )}
+                            {canDeleteBags && (
+                              <button
+                                type="button"
+                                disabled={inCirc}
+                                onClick={() => {
+                                  setOpenBagMenuId('');
+                                  deleteBag(b);
+                                }}
+                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: inCirc ? '#94a3b8' : '#dc2626', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: inCirc ? 'not-allowed' : 'pointer', textAlign: 'left' }}
+                              >
+                                <Trash2 size={11} /> Delete Bag
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </>
                     )}
                   </span>
                 </div>
@@ -3339,7 +3634,9 @@ export default function StoreViewHub({
           title={
             confirmStoreAction.kind === 'delete_bag'
               ? `Delete Jute Bag ${confirmStoreAction.target.id}`
-              : `Allow ${confirmStoreAction.target.name} to Re-Check In?`
+              : confirmStoreAction.kind === 'undo_paste'
+                ? `Undo Paste on ${confirmStoreAction.target.short_code || confirmStoreAction.target.id}?`
+                : `Allow ${confirmStoreAction.target.name} to Re-Check In?`
           }
           consequences={
             confirmStoreAction.kind === 'delete_bag'
@@ -3347,23 +3644,56 @@ export default function StoreViewHub({
                   `Permanently removes jute bag ${confirmStoreAction.target.id} from Firestore and clears its slot.`,
                   'Logged in Deletion Reports with your audit reason.',
                 ]
-              : [
-                  `Unlocks today's checked-out state for ${confirmStoreAction.target.name} so they can re-check in with their PIN.`,
-                  'Previously completed work minutes and bags today remain preserved.',
-                ]
+              : confirmStoreAction.kind === 'undo_paste'
+                ? [
+                    `Reverts ${confirmStoreAction.target.id} back to Pending Paste (${confirmStoreAction.target.short_code || ''}).`,
+                    'Only confirm if the new QR sticker was not physically pasted yet.',
+                  ]
+                : [
+                    `Unlocks today's checked-out state for ${confirmStoreAction.target.name} so they can re-check in with their PIN.`,
+                    'Previously completed work minutes and bags today remain preserved.',
+                  ]
           }
           requireReason={confirmStoreAction.kind === 'delete_bag'}
           defaultReason={confirmStoreAction.kind === 'delete_bag' ? 'Damaged / junk bag' : ''}
           requireKeyword={confirmStoreAction.kind === 'delete_bag' ? 'DELETE' : ''}
-          confirmLabel={confirmStoreAction.kind === 'delete_bag' ? 'Delete bag' : 'Allow re-check-in'}
+          confirmLabel={
+            confirmStoreAction.kind === 'delete_bag'
+              ? 'Delete bag'
+              : confirmStoreAction.kind === 'undo_paste'
+                ? 'Confirm Undo Paste'
+                : 'Allow re-check-in'
+          }
           onConfirm={(reason) =>
             confirmStoreAction.kind === 'delete_bag'
               ? executeDeleteBag(confirmStoreAction.target, reason)
-              : executeReopenWorkerShift(confirmStoreAction.target)
+              : confirmStoreAction.kind === 'undo_paste'
+                ? undoConfirmPasted(confirmStoreAction.target, confirmStoreAction.target.short_code || confirmStoreAction.target.id)
+                : executeReopenWorkerShift(confirmStoreAction.target)
           }
           onClose={() => setConfirmStoreAction(null)}
         />
       )}
+
+      <ManagerAreaPickerModal
+        open={Boolean(areaPickerState)}
+        title={areaPickerState?.title || 'Assign Areas'}
+        subtitle={areaPickerState?.subtitle}
+        initialAreas={areaPickerState?.initialAreas || []}
+        claimedByOther={areaClaimMap}
+        showApplyAllShelvesOption={areaPickerState?.mode === 'rack'}
+        onSave={async (nextAreas, { applyAllShelves }) => {
+          if (!areaPickerState) return;
+          if (areaPickerState.mode === 'rack') {
+            await saveRackAreas(areaPickerState.rackCode, nextAreas, { applyAllShelves });
+          } else if (areaPickerState.mode === 'shelf') {
+            await saveShelfAreas(areaPickerState.rackCode, areaPickerState.shelf, nextAreas);
+          } else if (areaPickerState.mode === 'slot') {
+            await saveSlotAreas(areaPickerState.slotId, nextAreas);
+          }
+        }}
+        onClose={() => setAreaPickerState(null)}
+      />
     </div>
   );
 }

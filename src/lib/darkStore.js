@@ -58,8 +58,9 @@ export function bagIsInCirculation(bag) {
 }
 
 export const RACK_PURPOSES = {
-  washing_intake: { label: 'Wash Intake (Racks A & B)', color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
-  dry_clean_intake: { label: 'Dry Clean Intake (Rack C)', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
+  washing_intake: { label: 'Wash Intake (Rack A)', color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
+  dry_clean_intake: { label: 'Dry Clean Intake (Rack B)', color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
+  intake_overflow: { label: 'Unprocessed / Intake Overflow (Rack C)', color: '#475569', bg: '#f1f5f9', border: '#cbd5e1' },
   folding_queue: { label: 'Folding Queue (Rack E)', color: '#4f46e5', bg: '#eef2ff', border: '#c7d2fe' },
   ironing_queue: { label: 'Ironing Queue (Rack D)', color: '#6d28d9', bg: '#f5f3ff', border: '#ddd6fe' },
   dry_clean_finish: { label: 'Dry Clean Finish / Iron-Only (Rack F)', color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
