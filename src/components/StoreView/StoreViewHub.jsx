@@ -23,7 +23,6 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  Camera,
   CheckCircle2,
   Clock,
   Coffee,
@@ -61,7 +60,6 @@ import {
   auth,
   db,
   fetchCustomerWalletSummary,
-  fetchOrderPhotoUrls,
   fetchUserProfile,
 } from '../../firebase';
 import { normalizeAreaKey } from '../../lib/puneAreas';
@@ -291,9 +289,6 @@ export default function StoreViewHub({
   const [scanInput, setScanInput] = useState('');
   const [lookedUpBagId, setLookedUpBagId] = useState('');
   const [lookedUpOrderFallback, setLookedUpOrderFallback] = useState(null);
-  const [lookedUpPhotos, setLookedUpPhotos] = useState([]);
-  const [lookedUpPhotosLoading, setLookedUpPhotosLoading] = useState(false);
-  const [lightboxUrl, setLightboxUrl] = useState(null);
   const [showCustomerHover, setShowCustomerHover] = useState(false);
   const [hoverPreview, setHoverPreview] = useState(null);
   const [drawerRow, setDrawerRow] = useState(null);
@@ -841,27 +836,6 @@ export default function StoreViewHub({
       });
     return () => { active = false; };
   }, [lookedUpBag?.current_order_id, lookedUpBag?.current_collection, orders]);
-
-  useEffect(() => {
-    let active = true;
-    if (!lookedUpOrder?.id) {
-      setLookedUpPhotos([]);
-      setLookedUpPhotosLoading(false);
-      return undefined;
-    }
-    setLookedUpPhotosLoading(true);
-    fetchOrderPhotoUrls(lookedUpOrder)
-      .then((urls) => {
-        if (active) setLookedUpPhotos(urls || []);
-      })
-      .catch(() => {
-        if (active) setLookedUpPhotos([]);
-      })
-      .finally(() => {
-        if (active) setLookedUpPhotosLoading(false);
-      });
-    return () => { active = false; };
-  }, [lookedUpOrder]);
 
   useEffect(() => {
     if (section !== 'scan') return undefined;
@@ -2795,33 +2769,6 @@ export default function StoreViewHub({
                       </div>
                     </div>
                   )}
-
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
-                      <Camera size={13} /> Order &amp; Rider Photos ({lookedUpPhotosLoading ? '…' : lookedUpPhotos.length})
-                    </div>
-                    {lookedUpPhotosLoading ? (
-                      <div style={{ fontSize: 11, color: '#64748b', marginTop: 6 }}>Loading order photos…</div>
-                    ) : lookedUpPhotos.length === 0 ? (
-                      <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>No pickup or wash photos attached yet.</div>
-                    ) : (
-                      <div className="sv-photo-grid">
-                        {lookedUpPhotos.map((item, idx) => {
-                          const src = typeof item === 'string' ? item : item?.url;
-                          if (!src) return null;
-                          return (
-                            <img
-                              key={src}
-                              src={src}
-                              alt={typeof item === 'object' && item?.tag ? item.tag : `Order photo ${idx + 1}`}
-                              className="sv-photo-thumb"
-                              onClick={() => setLightboxUrl(src)}
-                            />
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
                 </div>
               )}
             </div>
@@ -3852,24 +3799,6 @@ export default function StoreViewHub({
               <button type="submit" className="btn-action-primary">Create &amp; Preview Stickers</button>
             </div>
           </form>
-        </div>
-      )}
-
-      {lightboxUrl && (
-        <div className="sv-lightbox" onClick={() => setLightboxUrl(null)}>
-          <button
-            type="button"
-            onClick={() => setLightboxUrl(null)}
-            style={{ position: 'absolute', top: 18, right: 18, border: 'none', background: '#1e293b', color: '#fff', borderRadius: 99, padding: 8, cursor: 'pointer' }}
-          >
-            <X size={20} />
-          </button>
-          <img
-            src={lightboxUrl}
-            alt="Full size order"
-            style={{ maxWidth: '92vw', maxHeight: '86vh', borderRadius: 12, boxShadow: '0 20px 50px rgba(0,0,0,0.5)' }}
-            onClick={(e) => e.stopPropagation()}
-          />
         </div>
       )}
 

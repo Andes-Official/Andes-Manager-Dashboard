@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
-import { AlertTriangle, ArrowRightLeft, Camera, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Truck, User, X } from 'lucide-react';
-import { auth, db, fetchOrderPhotoUrls } from '../../firebase';
+import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Truck, User, X } from 'lucide-react';
+import { auth, db } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import {
   buildBagSyncFieldsFromOrder,
@@ -163,9 +163,6 @@ export default function ManagerManualBagOrderModal({
   const [sendingNote, setSendingNote] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [orderPhotos, setOrderPhotos] = useState([]);
-  const [photosLoading, setPhotosLoading] = useState(false);
-  const [lightboxUrl, setLightboxUrl] = useState(null);
   // Swap / Add Split Bag / Move Order & lookup state
   const [bagOpMode, setBagOpMode] = useState(''); // '' | 'swap' | 'split' | 'move_order'
   const [targetBagSearch, setTargetBagSearch] = useState('');
@@ -333,28 +330,6 @@ export default function ManagerManualBagOrderModal({
     const t = window.setTimeout(() => targetBagInputRef.current?.focus(), 40);
     return () => window.clearTimeout(t);
   }, [bagOpMode]);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!orderDoc?.id) {
-      setOrderPhotos([]);
-      return undefined;
-    }
-    setPhotosLoading(true);
-    fetchOrderPhotoUrls(orderDoc)
-      .then((urls) => {
-        if (!cancelled) setOrderPhotos(urls || []);
-      })
-      .catch(() => {
-        if (!cancelled) setOrderPhotos([]);
-      })
-      .finally(() => {
-        if (!cancelled) setPhotosLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [orderDoc]);
 
   const sortedSlots = useMemo(
     () =>
@@ -2913,33 +2888,6 @@ export default function ManagerManualBagOrderModal({
                     Floor / Override Note
                     <input disabled={!canEdit || saving} value={form.orderNote} onChange={(e) => set({ orderNote: e.target.value })} placeholder="Optional note for skipped stage or manual fix" className="form-input" style={{ marginTop: 4 }} />
                   </label>
-
-                  <div style={{ gridColumn: '1 / -1', marginTop: 4, paddingTop: 10, borderTop: '1px solid #e2e8f0' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
-                      <Camera size={13} /> Order &amp; Rider Photos ({photosLoading ? '…' : orderPhotos.length})
-                    </div>
-                    {photosLoading ? (
-                      <div style={{ fontSize: 11, color: '#64748b', marginTop: 6 }}>Loading uploaded photos…</div>
-                    ) : orderPhotos.length === 0 ? (
-                      <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>No pickup or laundry photos attached to this order yet.</div>
-                    ) : (
-                      <div className="sv-photo-grid">
-                        {orderPhotos.map((item, idx) => {
-                          const src = typeof item === 'string' ? item : item?.url;
-                          if (!src) return null;
-                          return (
-                            <img
-                              key={src}
-                              src={src}
-                              alt={typeof item === 'object' && item?.tag ? item.tag : `Order ${idx + 1}`}
-                              className="sv-photo-thumb"
-                              onClick={() => setLightboxUrl(src)}
-                            />
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
                 </div>
               </div>
             )}
@@ -2967,23 +2915,6 @@ export default function ManagerManualBagOrderModal({
         </div>
       </form>
     </div>
-    {lightboxUrl && (
-      <div className="sv-lightbox" onClick={() => setLightboxUrl(null)}>
-        <button
-          type="button"
-          onClick={() => setLightboxUrl(null)}
-          style={{ position: 'absolute', top: 18, right: 18, border: 'none', background: '#1e293b', color: '#fff', borderRadius: 99, padding: 8, cursor: 'pointer' }}
-        >
-          <X size={20} />
-        </button>
-        <img
-          src={lightboxUrl}
-          alt="Full size order"
-          style={{ maxWidth: '92vw', maxHeight: '86vh', borderRadius: 12, boxShadow: '0 20px 50px rgba(0,0,0,0.5)' }}
-          onClick={(e) => e.stopPropagation()}
-        />
-      </div>
-    )}
     </>
   );
 }
