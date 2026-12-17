@@ -287,27 +287,55 @@ export function parseOrderContents(orderDoc, verDoc = null) {
           if (named) {
             pushLine(named, qty || (toNum(kg) ? 0 : 1), kg, item.category || tag, grp);
           } else {
+            const zeroKeys = [];
+            let pushedPositive = false;
             for (const [k, v] of Object.entries(item)) {
               if (META_SERVICE_KEYS.has(k)) continue;
               if (v && typeof v === 'object') {
                 pushLine(k, v.quantity ?? v.qty ?? v.count ?? 1, v.kg ?? v.weightKg ?? 0, tag, v.group || '');
+                pushedPositive = true;
               } else {
                 const n = toNum(v);
-                if (n > 0) pushLine(k, n, 0, tag);
+                if (n > 0) {
+                  pushLine(k, n, 0, tag);
+                  pushedPositive = true;
+                } else if (perKgDetails[k] || perKgDetails[cleanServiceLabel(k)]) {
+                  pushLine(k, 0, 0, tag);
+                  pushedPositive = true;
+                } else if (v === 0 && cleanServiceLabel(k)) {
+                  zeroKeys.push(k);
+                }
               }
+            }
+            if (!pushedPositive) {
+              for (const k of zeroKeys) pushLine(k, 0, 0, tag);
             }
           }
         }
       }
     } else if (typeof raw === 'object') {
+      const zeroKeys = [];
+      let pushedPositive = false;
       for (const [k, v] of Object.entries(raw)) {
         if (META_SERVICE_KEYS.has(k)) continue;
         if (v && typeof v === 'object') {
           pushLine(v.name || k, v.quantity ?? v.qty ?? v.pieces ?? v.count ?? 1, v.kg ?? v.weightKg ?? 0, v.category || tag, v.group || '');
+          pushedPositive = true;
         } else {
           const n = toNum(v);
-          if (n > 0) pushLine(k, n, 0, tag);
+          if (n > 0) {
+            pushLine(k, n, 0, tag);
+            pushedPositive = true;
+          } else if (perKgDetails[k] || perKgDetails[cleanServiceLabel(k)]) {
+            pushLine(k, 0, 0, tag);
+            pushedPositive = true;
+          } else if (v === 0 && cleanServiceLabel(k)) {
+            zeroKeys.push(k);
+          }
         }
+      }
+      if (!pushedPositive) {
+        for (const k of zeroKeys) pushLine(k, 0, 0, tag);
       }
     } else if (typeof raw === 'string' && raw.trim()) {
       pushLine(raw, 1, 0, tag);
@@ -337,6 +365,24 @@ export function parseOrderContents(orderDoc, verDoc = null) {
     }
     ingestCollection(orderDoc.items);
     ingestCollection(orderDoc.dryCleaningItems, 'Dry Clean');
+    if (lines.length === 0 && Object.keys(perKgDetails).length > 0) {
+      for (const [k, v] of Object.entries(perKgDetails)) {
+        if (META_SERVICE_KEYS.has(k) || !cleanServiceLabel(k)) continue;
+        const pk = v && typeof v === 'object' ? v : {};
+        pushLine(k, pk.count ?? pk.pieces ?? pk.qty ?? 0, pk.weight ?? pk.kg ?? 0);
+      }
+    }
+    if (lines.length === 0 && orderDoc.service_breakdown && typeof orderDoc.service_breakdown === 'object') {
+      for (const bKey of ['wash_and_iron', 'wash_and_fold', 'only_iron', 'dry_clean', 'other']) {
+        const cell = orderDoc.service_breakdown[bKey];
+        if (!cell || typeof cell !== 'object') continue;
+        const q = toNum(cell.qty ?? cell.pieces);
+        const w = toNum(cell.kg ?? cell.weight);
+        if (q > 0 || w > 0) {
+          pushLine(BUCKET_DISPLAY_LABEL[bKey] || 'Wash & Fold', q, w, 'Order Breakdown', bKey);
+        }
+      }
+    }
   }
 
   const finalized = isOrderPickupFinalized(orderDoc);
@@ -362,7 +408,7 @@ export function parseOrderContents(orderDoc, verDoc = null) {
     }
   }
 
-  if (lines.length === 0 && !finalized && orderDoc.service) {
+  if (lines.length === 0 && !enforceAccepted && orderDoc.service) {
     pushLine(orderDoc.service, toNum(orderDoc.clothesCount) || toNum(verDoc?.clothes) || 1, 0);
   }
   if (orderDoc.clothes && typeof orderDoc.clothes === 'string' && orderDoc.clothes.trim() && !enforceAccepted) {
@@ -400,10 +446,10 @@ export function parseOrderContents(orderDoc, verDoc = null) {
     : 0;
 
   const fallbackBucket = classifyServiceBucket(
-    lines[0]?.label || (!finalized ? orderDoc.service : '') || 'Wash & Fold',
+    lines[0]?.label || (!enforceAccepted ? orderDoc.service : '') || 'Wash & Fold',
     lines[0]?.group || '',
     lines[0]?.note || '',
-    lines[0]?.serviceId || lookupServiceIdFromMap(orderDoc.serviceIds, (!finalized ? orderDoc.service : '') || ''),
+    lines[0]?.serviceId || lookupServiceIdFromMap(orderDoc.serviceIds, (!enforceAccepted ? orderDoc.service : '') || ''),
   );
   const serviceBreakdown = buildOrderServiceBreakdownFromLines(lines, {
     fallbackBucket,
@@ -490,7 +536,13 @@ export function buildBagSyncFieldsFromOrder(
       const hasShoesLine = parsed.lines.some((l) => resolveLaneForItem(l.label, l.group, null, l.serviceId) === 'shoes');
       if (hasShoesLine) return { label: 'Shoes & Bags', lane: 'shoes', key: 'other' };
     }
-    return { label: parsed.lines[0]?.label || 'Wash & Fold', lane: 'wash_fold', key: 'wash_and_fold' };
+    const firstLine = parsed.lines[0];
+    if (firstLine?.label) {
+      const firstLane = resolveLaneForItem(firstLine.label, firstLine.group || '', null, firstLine.serviceId || '');
+      const firstKey = classifyServiceBucket(firstLine.label, firstLine.group || '', firstLine.note || '', firstLine.serviceId || '');
+      return { label: canonicalServiceDisplay(firstLane), lane: firstLane, key: firstKey };
+    }
+    return { label: 'Wash & Fold', lane: 'wash_fold', key: 'wash_and_fold' };
   })();
 
   const preferredOrEntry = String(preferredService || matchingOrderBagEntry?.service || '').trim();
@@ -586,6 +638,131 @@ export function buildBagSyncFieldsFromOrder(
     service_breakdown: compactBreakdown,
     order_items_summary: itemsSummary || '',
   };
+}
+
+function mapNormalizedOrderStageToken(token) {
+  switch (token) {
+    case 'out for delivery':
+    case 'delivery partner on the way':
+    case 'delivered':
+    case 'delivered at next door':
+    case 'completed':
+      return { bagStatus: 'out_for_delivery', bagStage: 'out_for_delivery' };
+    case 'rescheduled return':
+      return { bagStatus: 'at_store', bagStage: 'rescheduled_return' };
+    case 'ready for delivery':
+    case 'ready for dispatch':
+    case 'ready on delivery rack':
+      return { bagStatus: 'at_store', bagStage: 'ready_for_dispatch' };
+    case 'ironing':
+    case 'folding':
+    case 'ironing folding':
+    case 'ironing & folding':
+    case 'in finishing':
+    case 'packing':
+      return { bagStatus: 'at_store', bagStage: 'in_finishing' };
+    case 'ready for finishing':
+    case 'drying complete':
+    case 'finishing queue':
+      return { bagStatus: 'at_store', bagStage: 'ready_for_finishing' };
+    case 'sun drying':
+      return { bagStatus: 'at_store', bagStage: 'sun_drying' };
+    case 'pre treating':
+    case 'pre treatment':
+    case 'dry clean pre treatment':
+      return { bagStatus: 'at_store', bagStage: 'pre_treating' };
+    case 'washing':
+    case 'drying':
+    case 'in wash dry':
+    case 'washing & drying':
+    case 'processing':
+    case 'in progress':
+      return { bagStatus: 'at_store', bagStage: 'in_wash_dry' };
+    case 'reached store':
+    case 'reached laundry facility':
+    case 'reached laundry':
+    case 'intake':
+    case 'at store':
+    case 'at store intake':
+    case 'at laundry':
+    case 'tagging intake':
+    case 'sorting pre wash':
+      return { bagStatus: 'at_store', bagStage: 'at_store_intake' };
+    case 'picked up':
+    case 'order picked up':
+    case 'pickup':
+    case 'pickup done':
+    case 'order placed':
+    case 'pending':
+    case 'pickup pending':
+    case 'pending pickup':
+    case 'pickup scheduled':
+    case 'scheduled':
+    case 'confirmed':
+    case 'booked':
+    case 'placed':
+    case 'rider on the way':
+    case 'pickup on the way':
+      return { bagStatus: 'assigned', bagStage: 'picked_up' };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Derives canonical `jute_bags` status & bag_stage from an order's `zoneStatus`
+ * (checked first) or `status`.
+ */
+export function deriveBagStageAndStatusFromOrder(orderDoc) {
+  const norm = (val) => String(val || '').toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const fromZone = mapNormalizedOrderStageToken(norm(orderDoc?.zoneStatus));
+  if (fromZone) return fromZone;
+  const fromStatus = mapNormalizedOrderStageToken(norm(orderDoc?.status));
+  if (fromStatus) return fromStatus;
+  return { bagStatus: 'at_store', bagStage: 'at_store_intake' };
+}
+
+/**
+ * Builds the full modal form patch when looking up or attaching an order to a bag,
+ * ensuring service lane, piece count, bag stage/status, crate cleanup, and order
+ * status/zone/note fields all populate instead of staying at defaults.
+ */
+export function buildOrderLookupFormPatch(
+  orderDoc,
+  verDoc = null,
+  { activeBag = null, collectionName = 'cartdetails', currentSlotId = '' } = {},
+) {
+  const isSameSavedOrder = Boolean(
+    activeBag?.current_order_id &&
+      orderDoc?.id &&
+      String(activeBag.current_order_id).trim() === String(orderDoc.id).trim(),
+  );
+  const synced = buildBagSyncFieldsFromOrder(orderDoc, verDoc, {
+    bag: isSameSavedOrder ? activeBag : null,
+    bagId: activeBag?.id || '',
+    collectionName: collectionName || orderDoc?._collection || 'cartdetails',
+    preferredService: '',
+    preferredLane: '',
+  });
+  const derived = deriveBagStageAndStatusFromOrder(orderDoc);
+  const cleanSlot = String(currentSlotId || '').trim().toUpperCase();
+  const nextSlotId = cleanSlot === 'CR1' || cleanSlot === 'CR2' ? '' : String(currentSlotId || '').trim();
+
+  const formPatch = {
+    current_order_id: String(orderDoc?.id || '').trim(),
+    current_customer_name: synced.current_customer_name || orderDoc?.userName || orderDoc?.customerName || '',
+    current_service: synced.current_service || '',
+    service_lane: synced.service_lane || 'wash_fold',
+    cloth_count: synced.cloth_count !== undefined && synced.cloth_count !== null ? String(synced.cloth_count) : '',
+    status: derived.bagStatus,
+    bag_stage: derived.bagStage,
+    slot_id: nextSlotId,
+    orderStatus: orderDoc?.status || '',
+    orderZoneStatus: orderDoc?.zoneStatus || '',
+    orderNote: orderDoc?.dark_store_note || '',
+  };
+
+  return { synced, derived, formPatch };
 }
 
 export function resolveOrderLinkedBags(orderId, orderDoc, allBags = []) {
