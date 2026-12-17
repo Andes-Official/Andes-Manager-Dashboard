@@ -543,7 +543,7 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
           <div className="ops-muted">
             {fmtDay(entry.date)} · Batch {entry.batchNo}
           </div>
-          <span className="badge badge-green">
+          <span className="badge badge-sky">
             <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
             Paid · B2B
           </span>
@@ -670,7 +670,7 @@ function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onD
 
       <div className="ops-payment-wrap">
         <div className="ops-payment-info">
-          <span className="badge badge-green">
+          <span className="badge badge-sky">
             <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
             Paid · B2B
           </span>

@@ -102,7 +102,7 @@ export default function JuteBagsSection() {
                 <div key={b.id} className="jb-row">
                   <span>
                     <strong>{b.id}</strong>{' '}
-                    {inUse ? <span className="badge badge-amber">In use</span> : <span className="badge badge-green">Free</span>}
+                    {inUse ? <span className="badge badge-amber">In use</span> : <span className="badge badge-sky">Free</span>}
                   </span>
                   <em>
                     {inUse

@@ -343,7 +343,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
         <Tile tone="blue" label="Total Issues Logged" value={metrics.total} icon={<AlertCircle size={20} />} sub="B2B & B2C operations" />
         <Tile tone="amber" label="Pending Action" value={metrics.pending} icon={<Clock size={20} />} sub="Awaiting resolution" />
         <Tile tone="red" label="Critical / High" value={metrics.critical} icon={<AlertTriangle size={20} />} sub="Requires immediate review" />
-        <Tile tone="green" label="Resolved" value={metrics.resolved} icon={<CheckCircle2 size={20} />} sub="Closed & settled" />
+        <Tile tone="sky" label="Resolved" value={metrics.resolved} icon={<CheckCircle2 size={20} />} sub="Closed & settled" />
       </div>
 
       {/* 2. CONTROLS BAR: FILTERS & REPORT BUTTON */}
@@ -399,7 +399,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                 style={{
                   background: '#fff',
                   borderRadius: 14,
-                  border: isCritical ? '1px solid #fca5a5' : isResolved ? '1px solid #bbf7d0' : '1px solid #e2e8f0',
+                  border: isCritical ? '1px solid #fca5a5' : isResolved ? '1px solid #bae6fd' : '1px solid #e2e8f0',
                   boxShadow: '0 2px 8px rgba(15,23,42,0.04)',
                   padding: 16,
                   display: 'flex',
@@ -451,9 +451,9 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                       fontWeight: 700,
                       padding: '3px 9px',
                       borderRadius: 12,
-                      background: isResolved ? '#ecfdf5' : item.status === 'checking' ? '#eff6ff' : '#fffbeb',
-                      color: isResolved ? '#059669' : item.status === 'checking' ? '#2563eb' : '#d97706',
-                      border: isResolved ? '1px solid #a7f3d0' : item.status === 'checking' ? '1px solid #bfdbfe' : '1px solid #fde68a',
+                      background: isResolved ? '#e0f2fe' : item.status === 'checking' ? '#eff6ff' : '#fffbeb',
+                      color: isResolved ? '#0369a1' : item.status === 'checking' ? '#2563eb' : '#d97706',
+                      border: isResolved ? '1px solid #bae6fd' : item.status === 'checking' ? '1px solid #bfdbfe' : '1px solid #fde68a',
                     }}
                   >
                     {isResolved ? 'Resolved' : item.status === 'checking' ? 'Checking' : 'Pending'}
@@ -502,11 +502,11 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
 
                 {/* Admin Solution Notes (if any) */}
                 {item.solution && (
-                  <div style={{ background: '#ecfdf5', padding: '10px 12px', borderRadius: 8, border: '1px solid #a7f3d0' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#047857', marginBottom: 3 }}>
+                  <div style={{ background: '#e0f2fe', padding: '10px 12px', borderRadius: 8, border: '1px solid #bae6fd' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#0369a1', marginBottom: 3 }}>
                       <CheckCircle2 size={13} /> Admin Resolution Notes:
                     </div>
-                    <div style={{ fontSize: 12, color: '#065f46', lineHeight: 1.4 }}>
+                    <div style={{ fontSize: 12, color: '#1e3a8a', lineHeight: 1.4 }}>
                       {item.solution}
                     </div>
                   </div>
@@ -563,7 +563,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                     style={{
                       fontSize: 12,
                       fontWeight: 600,
-                      color: isResolved ? '#64748b' : '#059669',
+                      color: isResolved ? '#64748b' : '#0284c7',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 6,

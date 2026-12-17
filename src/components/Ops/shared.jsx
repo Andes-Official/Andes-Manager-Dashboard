@@ -127,7 +127,7 @@ export function Tile({ tone = 'blue', icon, label, value, sub }) {
 
 const STATUS = {
   pending: { tone: 'gray', label: 'To verify' },
-  verified: { tone: 'green', label: 'Verified' },
+  verified: { tone: 'sky', label: 'Verified' },
   changed: { tone: 'amber', label: 'Changed by rider — re-verify' },
   cancelled: { tone: 'red', label: 'Cancelled' },
 };

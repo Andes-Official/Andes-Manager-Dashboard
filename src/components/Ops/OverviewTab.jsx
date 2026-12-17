@@ -11,7 +11,7 @@ function Totals({ kg, clothes, revenue }) {
     <div className="overview-widgets-grid ops-grid-3">
       <Tile tone="blue" icon={<Package size={16} />} label="KG processed" value={fmtKg(kg)} />
       <Tile tone="purple" icon={<Shirt size={16} />} label="Clothes processed" value={clothes} />
-      <Tile tone="green" icon={<IndianRupee size={16} />} label="Total Revenue" value={rupees(revenue)} />
+      <Tile tone="sky" icon={<IndianRupee size={16} />} label="Total Revenue" value={rupees(revenue)} />
     </div>
   );
 }
@@ -57,7 +57,7 @@ export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, subsc
             sub={t.mismatched > 0 ? `${t.mismatched} bag difference${t.mismatched === 1 ? '' : 's'}${bagText}` : t.awaiting > 0 ? `${t.awaiting} still to confirm` : 'Nothing waiting'}
             subTone={t.mismatched > 0 ? 'bad' : t.awaiting > 0 ? 'warn' : ''}
             onClick={() => onGo('b2c', null, t.mismatched > 0 ? 'bagdiff' : 'awaiting')} />
-          <BigTile tone="green" label="Deliveries completed" value={t.delivered} sub="Delivered in these dates"
+          <BigTile tone="sky" label="Deliveries completed" value={t.delivered} sub="Delivered in these dates"
             onClick={() => onGo('b2c', null, 'delivered')} />
           <BigTile tone="amber" label="Money collected" value={`₹${t.collected.toLocaleString('en-IN')}`}
             sub={t.due > 0 ? `₹${t.due.toLocaleString('en-IN')} still due` : 'Nothing due'}

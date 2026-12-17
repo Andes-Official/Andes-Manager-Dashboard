@@ -661,7 +661,7 @@ function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
             </div>
           )}
           {priceInfo.discounts > 0 && (
-            <div className="b2c-price-calc-row" style={{ color: '#047857' }}>
+            <div className="b2c-price-calc-row" style={{ color: '#0369a1' }}>
               <span>Discounts Applied:</span>
               <span>-₹{priceInfo.discounts}</span>
             </div>
@@ -674,7 +674,7 @@ function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
           )}
           <div className="b2c-price-calc-total">
             <span>Calculated Total:</span>
-            <span style={{ fontSize: 17, color: '#047857' }}>
+            <span style={{ fontSize: 17, color: '#0369a1' }}>
               ₹{priceInfo.total} <span style={{ fontSize: 12, fontWeight: 400, color: '#64748b' }}>(was ₹{row.payment.amount})</span>
             </span>
           </div>
@@ -873,7 +873,7 @@ function ReceiptStrip({ row }) {
     short: `${Math.abs(row.bagDiff)} bag${Math.abs(row.bagDiff) === 1 ? '' : 's'} missing`,
     extra: `${row.bagDiff} extra bag${row.bagDiff === 1 ? '' : 's'} at store`,
   }[row.receiptState];
-  const tone = row.receiptState === 'ok' ? 'badge-green' : row.receiptState === 'pending' ? 'badge-amber' : 'badge-red';
+  const tone = row.receiptState === 'ok' ? 'badge-sky' : row.receiptState === 'pending' ? 'badge-amber' : 'badge-red';
   const changing = !!row.receipt;
 
   const start = () => { setBags(row.receipt ? String(row.receipt.bags) : String(row.pickedBags || '')); setReason(''); setError(''); setOpen(true); };
@@ -992,7 +992,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button type="button" className="b2c-id-pill" onClick={copyId} title="Click to copy full Order ID">
             <Highlight text={orderNumber} tokens={searchTokens} />
-            {copied ? <Check size={12} color="#16a34a" /> : <Copy size={12} style={{ opacity: 0.6 }} />}
+            {copied ? <Check size={12} color="#1d4ed8" /> : <Copy size={12} style={{ opacity: 0.6 }} />}
           </button>
           <PriorityToggle row={row} />
           {rescheduleLegFor(row.orderStatus) && (
@@ -1034,7 +1034,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
             </span>
           )}
           {isJustEdited && (
-            <span className="badge badge-green" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            <span className="badge badge-sky" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
               <Sparkles size={11} /> Saved & Verified
             </span>
           )}
@@ -1079,7 +1079,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
           {row.leadSource && (
             <select
               className={`badge channel-select ${
-                row.leadSource === 'whatsapp' ? 'badge-green' :
+                row.leadSource === 'whatsapp' ? 'badge-sky' :
                 row.leadSource === 'website' ? 'badge-blue' :
                 row.leadSource === 'user_app' ? 'badge-purple' :
                 row.leadSource === 'walk_in' ? 'badge-amber' : 'badge-gray'
@@ -1113,7 +1113,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
           {typeof row.pickupSlot === 'string' && row.pickupSlot && <span className="ops-muted">({row.pickupSlot})</span>}
         </span>
         <span className="b2c-schedule-item">
-          <Clock size={12} style={{ color: '#059669' }} />
+          <Clock size={12} style={{ color: '#0284c7' }} />
           <span>Drop: <strong>{row.dropDay ? fmtDay(row.dropDay) : 'Standard'}</strong></span>
           {typeof row.dropSlot === 'string' && row.dropSlot && <span className="ops-muted">({row.dropSlot})</span>}
         </span>
@@ -1185,7 +1185,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
       <div className="ops-payment-wrap">
         <div className="ops-payment-info" style={{ flexWrap: 'wrap', gap: 6 }}>
           <span className={`badge ${
-            row.payment.status === 'paid' ? 'badge-green' :
+            row.payment.status === 'paid' ? 'badge-sky' :
             row.payment.status === 'failed' ? 'badge-red' : 'badge-amber'
           }`}>
             <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
@@ -1200,7 +1200,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
               title={`Click to copy Payment ID: ${row.payment.paymentId}`}
             >
               <span>Pay ID: <Highlight text={row.payment.paymentId} tokens={searchTokens} /></span>
-              {copiedPayId ? <Check size={11} color="#16a34a" /> : <Copy size={11} style={{ opacity: 0.6 }} />}
+              {copiedPayId ? <Check size={11} color="#1d4ed8" /> : <Copy size={11} style={{ opacity: 0.6 }} />}
             </button>
           )}
           {row.payment.walletUsed > 0 && (
@@ -1504,36 +1504,43 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
         </div>
       )}
 
-      {!isSearching && (
-        <div className="chip-row scroll">
-          {B2C_STATUS_FILTERS.map((f) => (
-            <button key={f.id} className={`chip ${filter === f.id ? 'chip-active' : ''}`} onClick={() => setFilter(f.id)}>
-              {f.label} ({counts[f.id] ?? 0})
-            </button>
-          ))}
-          {(filter === 'awaiting' || filter === 'bagdiff') && (
-            <button
-              type="button"
-              className="chip chip-active"
-              onClick={() => setFilter('all')}
-              title="Clear sub-filter"
-            >
-              {filter === 'awaiting' ? 'Awaiting clothes/bill' : 'Bag/weight mismatch'} ×
-            </button>
-          )}
+      <div className="b2c-filter-group">
+        {!isSearching && (
+          <div className="b2c-filter-row">
+            <span className="b2c-filter-lbl">Status</span>
+            <div className="chip-row scroll">
+              {B2C_STATUS_FILTERS.map((f) => (
+                <button key={f.id} className={`chip ${filter === f.id ? 'chip-active' : ''}`} onClick={() => setFilter(f.id)}>
+                  {f.label} ({counts[f.id] ?? 0})
+                </button>
+              ))}
+              {(filter === 'awaiting' || filter === 'bagdiff') && (
+                <button
+                  type="button"
+                  className="chip chip-active"
+                  onClick={() => setFilter('all')}
+                  title="Clear sub-filter"
+                >
+                  {filter === 'awaiting' ? 'Awaiting clothes/bill' : 'Bag/weight mismatch'} ×
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="b2c-filter-row">
+          <span className="b2c-filter-lbl">Channel</span>
+          <div className="chip-row scroll">
+            {LEAD_SOURCE_TYPES.map((l) => (
+              <button
+                key={l.id}
+                className={`chip ${leadFilter === l.id ? 'chip-active' : ''}`}
+                onClick={() => setLeadFilter(l.id)}
+              >
+                {l.label} ({leadCounts[l.id] ?? 0})
+              </button>
+            ))}
+          </div>
         </div>
-      )}
-      <div className="chip-row scroll" style={{ marginTop: 8 }}>
-        <span className="ops-muted" style={{ alignSelf: 'center', fontSize: 12, marginRight: 4 }}>Channel:</span>
-        {LEAD_SOURCE_TYPES.map((l) => (
-          <button
-            key={l.id}
-            className={`chip ${leadFilter === l.id ? 'chip-active' : ''}`}
-            onClick={() => setLeadFilter(l.id)}
-          >
-            {l.label} ({leadCounts[l.id] ?? 0})
-          </button>
-        ))}
       </div>
 
       {allRows.length === 0 ? (

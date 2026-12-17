@@ -43,6 +43,9 @@ export default function ManagerManualBagOrderModal({
   bags = [],
   slots = [],
   orders = [],
+  workers = [],
+  todayShifts = [],
+  user = null,
   canEdit = false,
   onClose,
   onSaved,
@@ -68,6 +71,9 @@ export default function ManagerManualBagOrderModal({
     cloth_count: rawInitialCount !== undefined && rawInitialCount !== null && rawInitialCount !== '' ? String(rawInitialCount) : '',
     current_order_id: bag?.current_order_id || order?.id || '',
     current_customer_name: bag?.current_customer_name || order?.userName || order?.customerName || '',
+    assigned_worker_id: bag?.assigned_worker_id || '',
+    assigned_worker_name: bag?.assigned_worker_name || '',
+    assigned_worker_role: bag?.assigned_worker_role || '',
     priority_pinned: Boolean(bag?.priority_pinned),
     priority_pin_note: bag?.priority_pin_note || '',
     orderStatus: order?.status || '',
@@ -151,6 +157,19 @@ export default function ManagerManualBagOrderModal({
     [resolvedOrderId, orderDoc, bags],
   );
 
+  const groupedWorkers = useMemo(() => {
+    const onFloorIds = new Set(
+      (todayShifts || [])
+        .filter((s) => s?.workerId && s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks')
+        .map((s) => String(s.workerId)),
+    );
+    const active = (workers || []).filter((w) => w?.id && String(w.status || 'active').toLowerCase() !== 'inactive');
+    const byName = (a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id));
+    const onFloor = active.filter((w) => onFloorIds.has(String(w.id))).sort(byName);
+    const offShift = active.filter((w) => !onFloorIds.has(String(w.id))).sort(byName);
+    return { onFloor, offShift, all: [...onFloor, ...offShift] };
+  }, [workers, todayShifts]);
+
   useEffect(() => {
     if (!activeBag) return;
     const rawCount = activeBag.cloth_count ?? activeBag.cloth_count_verified ?? activeBag.verified_cloth_count;
@@ -173,6 +192,9 @@ export default function ManagerManualBagOrderModal({
       cloth_count: rawCount !== undefined && rawCount !== null && rawCount !== '' ? String(rawCount) : '',
       current_order_id: activeBag.current_order_id || order?.id || '',
       current_customer_name: activeBag.current_customer_name || order?.userName || order?.customerName || '',
+      assigned_worker_id: activeBag.assigned_worker_id || '',
+      assigned_worker_name: activeBag.assigned_worker_name || '',
+      assigned_worker_role: activeBag.assigned_worker_role || '',
       priority_pinned: Boolean(activeBag.priority_pinned),
       priority_pin_note: activeBag.priority_pin_note || '',
     }));
@@ -337,9 +359,10 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     setError('');
     try {
-      const actorEmail = auth.currentUser?.email || 'manager';
+      const actorEmail = user?.email || auth.currentUser?.email || 'manager';
       const batch = writeBatch(db);
       const curSlot = String(form.slot_id || activeBag.slot_id || '').trim().toUpperCase();
+      const isFreeTarget = form.status === 'unassigned';
       const newBagPayload = {
         status: activeBag.status && activeBag.status !== 'unassigned' ? activeBag.status : 'at_store',
         bag_stage: form.bag_stage || activeBag.bag_stage || 'at_store_intake',
@@ -352,6 +375,10 @@ export default function ManagerManualBagOrderModal({
         area_zone: activeBag.area_zone || orderDoc?.area || '',
         priority_pinned: Boolean(form.priority_pinned),
         priority_pin_note: form.priority_pinned ? form.priority_pin_note || '' : '',
+        assigned_worker_id: isFreeTarget ? null : (form.assigned_worker_id || activeBag.assigned_worker_id || null),
+        assigned_worker_name: isFreeTarget ? null : (form.assigned_worker_name || activeBag.assigned_worker_name || null),
+        assigned_worker_role: isFreeTarget ? null : (form.assigned_worker_role || activeBag.assigned_worker_role || null),
+        assigned_worker_at: isFreeTarget ? null : (activeBag.assigned_worker_at || (form.assigned_worker_id ? serverTimestamp() : null)),
         previous_codes: arrayUnion(activeBag.id),
         updated_at: serverTimestamp(),
       };
@@ -368,6 +395,10 @@ export default function ManagerManualBagOrderModal({
           current_service: null,
           priority_pinned: false,
           priority_pin_note: '',
+          assigned_worker_id: null,
+          assigned_worker_name: null,
+          assigned_worker_role: null,
+          assigned_worker_at: null,
           updated_at: serverTimestamp(),
         },
         { merge: true },
@@ -672,6 +703,9 @@ export default function ManagerManualBagOrderModal({
       cloth_count: '',
       current_order_id: '',
       current_customer_name: '',
+      assigned_worker_id: '',
+      assigned_worker_name: '',
+      assigned_worker_role: '',
       priority_pinned: false,
       priority_pin_note: '',
       reason: form.reason || 'Released / cleared bag manually',
@@ -684,7 +718,7 @@ export default function ManagerManualBagOrderModal({
     setError('');
     setSaving(true);
     try {
-      const actorEmail = auth.currentUser?.email || 'manager';
+      const actorEmail = user?.email || auth.currentUser?.email || 'manager';
       const reason = form.reason.trim() || 'Manual dark store override';
       const batch = writeBatch(db);
       let bagSummary = '';
@@ -751,6 +785,21 @@ export default function ManagerManualBagOrderModal({
           current_service: nextOrderId ? (activeBag.current_service || splitService || 'Wash & Fold') : null,
           priority_pinned: form.status === 'unassigned' ? false : Boolean(form.priority_pinned),
           priority_pin_note: form.status === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
+          ...(form.status === 'unassigned'
+            ? {
+                assigned_worker_id: null,
+                assigned_worker_name: null,
+                assigned_worker_role: null,
+                assigned_worker_at: null,
+              }
+            : {
+                assigned_worker_id: form.assigned_worker_id || null,
+                assigned_worker_name: form.assigned_worker_name || null,
+                assigned_worker_role: form.assigned_worker_role || null,
+                ...(form.assigned_worker_id !== (activeBag.assigned_worker_id || '')
+                  ? { assigned_worker_at: form.assigned_worker_id ? serverTimestamp() : null }
+                  : {}),
+              }),
           updated_at: serverTimestamp(),
           manual_override_at: serverTimestamp(),
           manual_override_by: actorEmail,
@@ -838,6 +887,8 @@ export default function ManagerManualBagOrderModal({
             service_lane: activeBag?.service_lane || null,
             slot_id: activeBag?.slot_id || null,
             current_order_id: activeBag?.current_order_id || null,
+            assigned_worker_id: activeBag?.assigned_worker_id || null,
+            assigned_worker_name: activeBag?.assigned_worker_name || null,
             order_status: orderDoc?.status || null,
             zone_status: orderDoc?.zoneStatus || null,
           },
@@ -847,6 +898,8 @@ export default function ManagerManualBagOrderModal({
             service_lane: bagPatch ? bagPatch.service_lane : null,
             slot_id: bagPatch ? bagPatch.slot_id : null,
             current_order_id: bagPatch ? bagPatch.current_order_id : null,
+            assigned_worker_id: bagPatch ? bagPatch.assigned_worker_id : null,
+            assigned_worker_name: bagPatch ? bagPatch.assigned_worker_name : null,
             order_status: orderChanges.status ?? orderDoc?.status ?? null,
             zone_status: orderChanges.zoneStatus ?? orderDoc?.zoneStatus ?? null,
           },
@@ -1244,6 +1297,76 @@ export default function ManagerManualBagOrderModal({
                   className="form-input"
                   style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}
                 />
+              </label>
+
+              <label style={{ fontSize: 11, fontWeight: 700, color: '#1e3a8a' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span>Assigned Worker</span>
+                  {canEdit && !saving && form.assigned_worker_id && (
+                    <button
+                      type="button"
+                      onClick={() => set({ assigned_worker_id: '', assigned_worker_name: '', assigned_worker_role: '' })}
+                      style={{
+                        border: '1px solid #bfdbfe',
+                        background: '#eff6ff',
+                        color: '#1d4ed8',
+                        borderRadius: 6,
+                        padding: '1px 7px',
+                        fontSize: 10,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <select
+                  disabled={!canEdit || saving || form.status === 'unassigned'}
+                  value={form.assigned_worker_id}
+                  onChange={(e) => {
+                    const wid = e.target.value;
+                    const foundW = groupedWorkers.all.find((w) => String(w.id) === wid);
+                    set({
+                      assigned_worker_id: wid,
+                      assigned_worker_name: foundW?.name || '',
+                      assigned_worker_role: foundW?.store_role || foundW?.role || '',
+                    });
+                  }}
+                  className="form-input"
+                  style={{
+                    marginTop: 4,
+                    fontWeight: 700,
+                    borderColor: form.assigned_worker_id ? '#93c5fd' : undefined,
+                    background: form.assigned_worker_id ? '#eff6ff' : undefined,
+                    color: form.assigned_worker_id ? '#1e3a8a' : undefined,
+                  }}
+                >
+                  <option value="">Unassigned (Auto-Partition)</option>
+                  {groupedWorkers.onFloor.length > 0 && (
+                    <optgroup label="On Floor Today">
+                      {groupedWorkers.onFloor.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({w.store_role || w.role || 'staff'})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {groupedWorkers.offShift.length > 0 && (
+                    <optgroup label="Off Shift / Other">
+                      {groupedWorkers.offShift.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({w.store_role || w.role || 'staff'})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {form.assigned_worker_id && !groupedWorkers.all.some((w) => String(w.id) === String(form.assigned_worker_id)) && (
+                    <option value={form.assigned_worker_id}>
+                      {form.assigned_worker_name || form.assigned_worker_id}
+                    </option>
+                  )}
+                </select>
               </label>
             </div>
 

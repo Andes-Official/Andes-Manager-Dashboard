@@ -144,19 +144,26 @@ export function mgrRevokeReasonMessage(reason) {
   return 'Your password was changed or reset. For security, all active sessions were signed out. Please sign in with your new password.';
 }
 
+let isSigningInMgr = false;
+
 export async function signIn(email, password) {
-  await setPersistence(auth, browserLocalPersistence).catch(() => {});
-  const cred = await signInWithEmailAndPassword(auth, email, password);
-  setMgrForcedLogoutNotice('');
+  isSigningInMgr = true;
   try {
-    const snap = await getDoc(doc(db, 'b2b_managers', cred.user.uid));
-    const revokedAt = snap.exists() ? Number(snap.data()?.session_revoked_at || 0) : 0;
-    writeMgrAuthAck(cred.user.uid, revokedAt);
-  } catch {
-    // subscribeStaffSession will verify fresh ID token if ack was not written.
+    await setPersistence(auth, browserLocalPersistence).catch(() => {});
+    const cred = await signInWithEmailAndPassword(auth, email, password);
+    setMgrForcedLogoutNotice('');
+    try {
+      const snap = await getDoc(doc(db, 'b2b_managers', cred.user.uid));
+      const revokedAt = snap.exists() ? Number(snap.data()?.session_revoked_at || 0) : 0;
+      writeMgrAuthAck(cred.user.uid, revokedAt);
+    } catch {
+      // subscribeStaffSession will verify fresh ID token if ack was not written.
+    }
+    logMgrStaffActivity('login', 'Signed in to Manager Dashboard');
+    return cred;
+  } finally {
+    isSigningInMgr = false;
   }
-  logMgrStaffActivity('login', 'Signed in to Manager Dashboard');
-  return cred;
 }
 
 export async function signOut(opts = {}) {
@@ -200,6 +207,10 @@ export function subscribeStaffSession(user, { onRevoked, onAccessChange } = {}) 
       return;
     }
     const revokedAt = Number(d.session_revoked_at || 0);
+    if (isSigningInMgr) {
+      writeMgrAuthAck(uid, revokedAt);
+      return;
+    }
     const ack = readMgrAuthAck(uid);
     if (revokedAt > 0) {
       if (ack === null) {
@@ -347,7 +358,7 @@ function buildDefaultPermissions(role, adminPermissions = false) {
 
 function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
   const defaults = buildDefaultPermissions(role, adminPermissions);
-  if (role === 'admin' || role === 'dashboardAdmin' || role === 'developer' || adminPermissions) {
+  if (role === 'admin' || role === 'dashboardAdmin' || adminPermissions) {
     return defaults;
   }
   const src = rawPerms && typeof rawPerms === 'object' ? rawPerms : {};
@@ -360,7 +371,7 @@ function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
   const darkStoreSubFallback = (key) => {
     if (typeof src[key] === 'boolean') return src[key];
     if (typeof claims[key] === 'boolean') return claims[key];
-    return typeof src.canEditDarkStore === 'boolean' ? src.canEditDarkStore : defaults[key];
+    return Boolean(canEditDarkStore && defaults[key]);
   };
   return {
     canDelete: pick('canDelete'),
@@ -458,6 +469,7 @@ export async function resolveManagerAccess(user) {
     // fall through to claims fallback
   }
 
+  if (claims.disabled === true) return denied('disabled');
   const claimRole = String(claims.role || '');
   const staffRole = String(claims.staffRole || claimRole);
   const claimPortals = Array.isArray(claims.portals) ? claims.portals : [];

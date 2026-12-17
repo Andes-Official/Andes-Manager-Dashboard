@@ -63,6 +63,36 @@ const STORE_SIDEBAR_SECTIONS = [
   { id: 'live_board', label: 'Live Activity Board', icon: Columns3 },
   { id: 'ops', label: 'Workers & Shifts', icon: WashingMachine },
 ];
+
+const EMPTY_PERMISSIONS = {
+  canDelete: false,
+  canExportData: false,
+  canEditDarkStore: false,
+  canEditDarkStoreOrders: false,
+  canManageWallets: false,
+  canEditFloorLayout: false,
+  canManageBagQrs: false,
+  canEditWorkerPolicies: false,
+  canResetWorkerPins: false,
+  canManageQueuePolicy: false,
+  canManageRiders: false,
+  canManageStaff: false,
+};
+
+const FULL_PERMISSIONS = {
+  canDelete: true,
+  canExportData: true,
+  canEditDarkStore: true,
+  canEditDarkStoreOrders: true,
+  canManageWallets: true,
+  canEditFloorLayout: true,
+  canManageBagQrs: true,
+  canEditWorkerPolicies: true,
+  canResetWorkerPins: true,
+  canManageQueuePolicy: true,
+  canManageRiders: true,
+  canManageStaff: true,
+};
 const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 
 const SEARCH_HISTORY_KEY = 'andes_mgr_b2c_search_history_v1';
@@ -294,12 +324,12 @@ export default function App() {
         },
         stage: validStages.has(stageParam) ? stageParam : 'placed',
         filter: filterParam,
-        sv: sp.get('sv') || '',
+        sv: sp.get('sv') || 'floor',
         rack: sp.get('rack') || '',
       };
     } catch {
       const today = todayStr();
-      return { mode: 'manager', tab: 'overview', range: { from: today, to: today }, stage: 'placed', filter: 'all', sv: '', rack: '' };
+      return { mode: 'manager', tab: 'overview', range: { from: today, to: today }, stage: 'placed', filter: 'all', sv: 'floor', rack: '' };
     }
   };
   const initialUrl = useMemo(() => readUrlState(), []);
@@ -382,14 +412,15 @@ export default function App() {
     isAdmin: false,
     isDeveloper: false,
     role: '',
-    permissions: { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false },
+    permissions: { ...EMPTY_PERMISSIONS },
   });
-  const isAdmin = Boolean(user && (isAllowedUser(user) || accessState.isAdmin || accessState.isDeveloper));
+  const isViewer = accessState.role === 'admin_viewer';
+  const isAdmin = Boolean(user && (isAllowedUser(user) || accessState.isAdmin));
   const permissions = useMemo(() => {
     if (user && isAllowedUser(user)) {
-      return { canDelete: true, canExportData: true, canEditDarkStore: true, canEditDarkStoreOrders: true, canManageWallets: true };
+      return { ...FULL_PERMISSIONS };
     }
-    return accessState.permissions || { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false };
+    return accessState.permissions || { ...EMPTY_PERMISSIONS };
   }, [user, accessState.permissions]);
   const canUseApp = Boolean(user && (isAllowedUser(user) || isManagerUser(user) || accessState.allowed));
   const data = useRangeData(range, canUseApp && workspaceMode === 'manager');
@@ -413,7 +444,7 @@ export default function App() {
           isAdmin: false,
           isDeveloper: false,
           role: '',
-          permissions: { canDelete: false, canExportData: false, canEditDarkStore: false, canEditDarkStoreOrders: false, canManageWallets: false },
+          permissions: { ...EMPTY_PERMISSIONS },
         });
         if (pendingAuthErrorRef.current) {
           setAuthError(pendingAuthErrorRef.current);
@@ -462,12 +493,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onVisible = async () => {
+    const verifyToken = async (minIntervalMs = 60000) => {
       if (document.visibilityState !== 'visible') return;
       const curUser = auth.currentUser;
       if (!curUser) return;
       const now = Date.now();
-      if (now - lastTokenCheckRef.current < 60000) return;
+      if (now - lastTokenCheckRef.current < minIntervalMs) return;
       lastTokenCheckRef.current = now;
       try {
         await curUser.getIdToken(true);
@@ -487,8 +518,13 @@ export default function App() {
         }
       }
     };
+    const onVisible = () => { verifyToken(60000); };
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    const intervalId = window.setInterval(() => { verifyToken(4.5 * 60 * 1000); }, 5 * 60 * 1000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   /* B2B client names (only load when on B2B, Overview, Issues, or Add modal) */
@@ -717,32 +753,25 @@ export default function App() {
             <img className="sidebar-logo-img" src="/andes-logo.png" alt="Andes" />
           </div>
 
-          <div style={{ padding: '0 12px 12px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, background: 'rgba(255,255,255,0.08)', padding: 4, borderRadius: 12 }}>
+          <div className="sidebar-mode-wrap">
+            <div className="sidebar-mode-switch">
               <button
                 type="button"
+                className={`sidebar-mode-btn ${workspaceMode === 'manager' ? 'active' : ''}`}
                 onClick={() => setWorkspaceMode('manager')}
-                style={{
-                  border: 'none', borderRadius: 9, padding: '7px 6px', fontSize: 11, fontWeight: 800, cursor: 'pointer',
-                  background: workspaceMode === 'manager' ? '#2563eb' : 'transparent',
-                  color: workspaceMode === 'manager' ? '#ffffff' : '#94a3b8',
-                  boxShadow: workspaceMode === 'manager' ? '0 4px 12px rgba(37, 99, 235, 0.28)' : 'none',
-                }}
+                title="Manager View"
               >
-                Manager
+                <LayoutDashboard size={13} />
+                <span>Manager</span>
               </button>
               <button
                 type="button"
+                className={`sidebar-mode-btn ${workspaceMode === 'store' ? 'active' : ''}`}
                 onClick={() => setWorkspaceMode('store')}
-                style={{
-                  border: 'none', borderRadius: 9, padding: '7px 6px', fontSize: 11, fontWeight: 800, cursor: 'pointer',
-                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4,
-                  background: workspaceMode === 'store' ? '#2563eb' : 'transparent',
-                  color: workspaceMode === 'store' ? '#ffffff' : '#94a3b8',
-                  boxShadow: workspaceMode === 'store' ? '0 4px 12px rgba(37, 99, 235, 0.28)' : 'none',
-                }}
+                title="Store View"
               >
-                <Store size={12} /> Store
+                <Store size={13} />
+                <span>Store</span>
               </button>
             </div>
           </div>
@@ -798,6 +827,15 @@ export default function App() {
         </div>
 
         <div className="sidebar-profile">
+          {user?.email && (
+            <div className="sidebar-user-card" title={`${user.email} (${isAdmin ? 'Admin' : (accessState.role || 'manager')})`}>
+              <div className="sidebar-user-email">{user.email}</div>
+              <div className="sidebar-user-role">
+                {(isAdmin ? 'ADMIN' : String(accessState.role || 'manager').toUpperCase())}
+                {accessState.isDeveloper && isAdmin ? ' · DEV' : ''}
+              </div>
+            </div>
+          )}
           <button
             className="menu-item"
             onClick={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
@@ -845,7 +883,7 @@ export default function App() {
             </button>
           </div>
         </header>
-        ) : tab !== 'overview' && (
+        ) : (
         <header className="main-header">
           <div className="main-title-wrap">
             <h1>{current.title}</h1>
@@ -875,6 +913,20 @@ export default function App() {
             >
               <ShieldAlert size={16} />
             </button>
+            <button
+              className="icon-btn"
+              onClick={() => setPrintSettingsModalOpen(true)}
+              title="Print Settings"
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => setPasswordModalOpen(true)}
+              title="Change Password"
+            >
+              <KeyRound size={16} />
+            </button>
             <button className="icon-btn" onClick={handleSignOut} title="Sign out"><LogOut size={16} /></button>
           </div>
         </div>
@@ -896,6 +948,21 @@ export default function App() {
             ))}
           </nav>
         )}
+        {workspaceMode === 'store' && (
+          <nav className="mobile-tabs mobile-subtabs" style={{ overflowX: 'auto' }}>
+            {STORE_SIDEBAR_SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={`mobile-tab-btn ${svSection === s.id ? 'active' : ''}`}
+                style={{ whiteSpace: 'nowrap', padding: '8px 10px' }}
+                onClick={() => setSvSection(s.id)}
+              >
+                {s.label}
+              </button>
+            ))}
+          </nav>
+        )}
 
         {/* Active Tab Panel */}
         <div className="tab-content-panel">
@@ -904,6 +971,8 @@ export default function App() {
             {workspaceMode === 'store' ? (
               <StoreViewHub
                 isAdmin={isAdmin}
+                isViewer={isViewer}
+                user={user}
                 permissions={permissions}
                 section={svSection}
                 onSectionChange={setSvSection}
@@ -920,7 +989,7 @@ export default function App() {
                 totalLoaded={data.b2cRows.length}
               />
             )}
-            {isDayTab && <RangeBar range={range} hideDates={tab === 'overview'} onChange={(r) => { setRange(r); setFocusId(null); }} />}
+            {isDayTab && <RangeBar range={range} hideDates={false} onChange={(r) => { setRange(r); setFocusId(null); }} />}
             {isDayTab && data.error && <div className="form-error" style={{ marginBottom: 12 }}>{data.error}</div>}
             {isDayTab && data.loading ? (
               <div className="loading-state"><Loader2 size={22} className="spin" /><span>Loading {rangeLabel(range)}…</span></div>
@@ -960,9 +1029,9 @@ export default function App() {
       </main>
 
       {/* Mobile Floating Action Button (FAB) */}
-      {workspaceMode === 'manager' && tab === 'b2b' && !data.loading && (
-        <button className="fab" onClick={() => setAdding(true)}>
-          <Plus size={20} /> <span>Add B2B entry</span>
+      {workspaceMode === 'manager' && !data.loading && (tab === 'b2b' || (tab === 'b2c' && isRegularView)) && (
+        <button className="fab" onClick={() => (tab === 'b2b' ? setAdding(true) : setAddingWalkIn(true))}>
+          <Plus size={20} /> <span>{tab === 'b2b' ? 'Add B2B entry' : 'Walk-in Order'}</span>
         </button>
       )}
 

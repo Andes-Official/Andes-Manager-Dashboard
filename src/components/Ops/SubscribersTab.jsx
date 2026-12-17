@@ -29,7 +29,7 @@ function SubscriberCard({ s, onOpenCustomer }) {
           >
             {s.name || 'Customer'}
           </button>
-          <span className={`badge ${s.active ? 'badge-green' : 'badge-gray'}`}>{s.active ? 'Active' : 'Expired'}</span>
+          <span className={`badge ${s.active ? 'badge-sky' : 'badge-gray'}`}>{s.active ? 'Active' : 'Expired'}</span>
         </div>
         <span className="badge badge-purple">{planText(s)} · {rupees(s.amount)}</span>
       </div>
@@ -162,7 +162,7 @@ export default function SubscribersTab() {
     <div>
       <div className="overview-widgets-grid ops-grid-3" style={{ marginBottom: 14 }}>
         <Tile tone="blue" icon={<Users size={16} />} label="Subscribers" value={subs.length} sub={`${active} active`} />
-        <Tile tone="green" icon={<IndianRupee size={16} />} label="Subscription revenue" value={rupees(revenue)} sub="Plan amounts paid" />
+        <Tile tone="sky" icon={<IndianRupee size={16} />} label="Subscription revenue" value={rupees(revenue)} sub="Plan amounts paid" />
         <Tile tone="purple" icon={<ShoppingBag size={16} />} label="Orders on plans" value={orders} sub="Since each plan started" />
       </div>
 

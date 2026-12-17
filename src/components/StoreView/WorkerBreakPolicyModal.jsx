@@ -116,7 +116,7 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
     setErr('');
     try {
       const clean = normalizeBreakPolicyPayload(policy);
-      await onSave(worker, clean);
+      await onSave(worker, { ...clean, _policyOnly: true });
       onClose?.();
     } catch (e2) {
       setErr(e2?.message || 'Could not update break policy.');

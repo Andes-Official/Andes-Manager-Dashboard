@@ -120,7 +120,7 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
             <span>·</span>
             <span>{row.clothes} pcs</span>
             <span>·</span>
-            <span className={`badge ${row.payment.status === 'paid' ? 'badge-green' : row.payment.status === 'failed' ? 'badge-red' : 'badge-amber'}`} style={{ padding: '1px 7px', fontSize: 10 }}>
+            <span className={`badge ${row.payment.status === 'paid' ? 'badge-sky' : row.payment.status === 'failed' ? 'badge-red' : 'badge-amber'}`} style={{ padding: '1px 7px', fontSize: 10 }}>
               {row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Unpaid'} · {row.payment.methodLabel}
             </span>
           </div>
@@ -139,7 +139,7 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
                 title={`Copy Payment ID: ${row.payment.paymentId}`}
               >
                 Pay ID: {row.payment.paymentId}
-                {copiedPayId ? <Check size={10} color="#16a34a" /> : <Copy size={10} style={{ opacity: 0.6 }} />}
+                {copiedPayId ? <Check size={10} color="#1d4ed8" /> : <Copy size={10} style={{ opacity: 0.6 }} />}
               </span>
             </div>
           )}
@@ -189,7 +189,7 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
             )}
             {typeof row.dropSlot === 'string' && row.dropSlot && (
               <span className="b2c-schedule-item">
-                <Clock size={12} style={{ color: '#059669' }} /> Drop: {row.dropSlot}
+                <Clock size={12} style={{ color: '#0284c7' }} /> Drop: {row.dropSlot}
               </span>
             )}
             {walletUsed > 0 && (
@@ -203,7 +203,7 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
               </span>
             )}
             {couponDisc > 0 && (
-              <span className="badge badge-green">
+              <span className="badge badge-sky">
                 Discount: -₹{couponDisc}{order.couponCode ? ` (${order.couponCode})` : ''}
               </span>
             )}
@@ -725,7 +725,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                       )}
                     </div>
                     {walletState.wallet?.firstOrderBonusCredited && (
-                      <span className="badge badge-green">First-order bonus credited</span>
+                      <span className="badge badge-sky">First-order bonus credited</span>
                     )}
                   </div>
 

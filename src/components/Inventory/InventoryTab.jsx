@@ -452,7 +452,7 @@ export default function InventoryTab() {
           {dirty
             ? <span className="badge badge-amber">Unsaved changes</span>
             : savedAt
-              ? <span className="badge badge-green">Saved {savedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span>
+              ? <span className="badge badge-sky">Saved {savedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span>
               : <span className="badge badge-gray">Not logged yet</span>}
           <button className="btn-action-primary" onClick={handleSave} disabled={saving || !dirty}>
             {saving ? <Loader2 size={16} className="spin" /> : <Save size={16} />}
@@ -478,7 +478,7 @@ export default function InventoryTab() {
       <div className="overview-widgets-grid ops-grid-3">
         <Widget tone="red" icon={<AlertTriangle size={18} />} label="Low stock" value={lowItems.length}
           sub={lowItems.length ? lowItems.slice(0, 3).join(', ') + (lowItems.length > 3 ? ` +${lowItems.length - 3}` : '') : 'All stocked'} />
-        <Widget tone="green" icon={<Sparkles size={18} />} label="Cleanliness" value={`${cleanDone}/${CLEANLINESS_AREAS.length}`} sub="areas cleaned" />
+        <Widget tone="sky" icon={<Sparkles size={18} />} label="Cleanliness" value={`${cleanDone}/${CLEANLINESS_AREAS.length}`} sub="areas cleaned" />
         <Widget tone="blue" icon={<Zap size={18} />} label="Electricity" value={units === null ? '—' : `${units} units`} sub={units !== null ? 'Units consumed' : 'Readings pending'} />
       </div>
 
@@ -576,7 +576,7 @@ export default function InventoryTab() {
                   <strong>{fmtDay(h.id)}</strong>
                   <span>Clean {clean}/{CLEANLINESS_AREAS.length}</span>
                   <span>{h.electricity?.units ?? '—'} units</span>
-                  {low ? <span className="badge badge-amber">{low} low</span> : <span className="badge badge-green">Stocked</span>}
+                  {low ? <span className="badge badge-amber">{low} low</span> : <span className="badge badge-sky">Stocked</span>}
                 </button>
               );
             })}

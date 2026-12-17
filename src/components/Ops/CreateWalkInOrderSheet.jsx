@@ -260,7 +260,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
             <textarea
               className="form-input"
               rows={2}
-              placeholder="e.g. Flat 302, Green Acres Society, Baner, Pune"
+              placeholder="e.g. Flat 302, Blue Ridge Society, Baner, Pune"
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               style={{ resize: 'vertical' }}
@@ -272,7 +272,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
         <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Sparkles size={15} style={{ color: '#059669' }} />
+              <Sparkles size={15} style={{ color: '#0369a1' }} />
               <span>Services Opted For</span>
             </h4>
             <span className="ops-muted" style={{ fontSize: 12 }}>Auto rates applied</span>
@@ -373,7 +373,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
             </div>
             <div className="b2c-price-calc-total">
               <span>Calculated Order Bill:</span>
-              <strong style={{ fontSize: 16, color: '#059669' }}>₹{priceInfo.total}</strong>
+              <strong style={{ fontSize: 16, color: '#0369a1' }}>₹{priceInfo.total}</strong>
             </div>
           </div>
 
@@ -461,7 +461,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
                   <option value="">-- No rider assigned (Assign later) --</option>
                   {riders.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.name} {r.onDuty ? '🟢 On Duty' : '⚪ Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
+                      {r.name} {r.onDuty ? '🔵 On Duty' : '⚪ Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
                     </option>
                   ))}
                 </select>
@@ -529,7 +529,7 @@ export default function CreateWalkInOrderSheet({ onClose, pricesCatalog = {}, on
                 min="0"
                 value={finalAmount}
                 readOnly
-                style={{ background: '#f8fafc', fontWeight: 700, color: '#059669' }}
+                style={{ background: '#f8fafc', fontWeight: 700, color: '#1d4ed8' }}
               />
             </div>
           </div>

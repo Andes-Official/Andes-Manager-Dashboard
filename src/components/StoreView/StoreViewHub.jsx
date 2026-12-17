@@ -177,6 +177,8 @@ function fmtWorkedMins(mins) {
 
 export default function StoreViewHub({
   isAdmin,
+  isViewer = false,
+  user = null,
   permissions = {},
   section: controlledSection,
   onSectionChange,
@@ -193,13 +195,14 @@ export default function StoreViewHub({
   const [toast, setToast] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
 
-  const canDeleteBags = Boolean(isAdmin || permissions?.canDelete);
-  const canEditStoreConfig = Boolean(isAdmin || permissions?.canEditDarkStore);
-  const canEditOrdersBags = Boolean(isAdmin || permissions?.canEditDarkStoreOrders);
-  const canManageBagQrs = Boolean(isAdmin || permissions?.canManageBagQrs || permissions?.canEditDarkStore);
-  const canEditWorkerPolicies = Boolean(isAdmin || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore);
-  const canResetWorkerPins = Boolean(isAdmin || permissions?.canResetWorkerPins || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore);
-  const canManageQueuePolicy = Boolean(isAdmin || permissions?.canManageQueuePolicy);
+  const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
+  const canEditStoreConfig = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStore));
+  const canEditFloorLayout = Boolean(!isViewer && (isAdmin || permissions?.canEditFloorLayout));
+  const canEditOrdersBags = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStoreOrders));
+  const canManageBagQrs = Boolean(!isViewer && (isAdmin || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
+  const canEditWorkerPolicies = Boolean(!isViewer && (isAdmin || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore));
+  const canResetWorkerPins = Boolean(!isViewer && (isAdmin || permissions?.canResetWorkerPins || permissions?.canEditWorkerPolicies || permissions?.canEditDarkStore));
+  const canManageQueuePolicy = Boolean(!isViewer && (isAdmin || permissions?.canManageQueuePolicy));
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)
   const [layout, setLayout] = useState(null);
@@ -208,6 +211,7 @@ export default function StoreViewHub({
   const [slots, setSlots] = useState([]);
   const [bags, setBags] = useState([]);
   const [orders, setOrders] = useState([]);
+  const [coreLoaded, setCoreLoaded] = useState({ bags: false, orders: false, shifts: false });
   const [complaints, setComplaints] = useState([]);
   const [machineLogs, setMachineLogs] = useState([]);
   const [workers, setWorkers] = useState([]);
@@ -342,12 +346,25 @@ export default function StoreViewHub({
       const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
       list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' }));
       setBags(list);
-    }, onSubErr('jute bags')));
+      setCoreLoaded((prev) => (prev.bags ? prev : { ...prev, bags: true }));
+    }, (err) => {
+      setCoreLoaded((prev) => (prev.bags ? prev : { ...prev, bags: true }));
+      onSubErr('jute bags')(err);
+    }));
     unsubs.push(onSnapshot(
       query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
-      (s) => setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-      onSubErr('worker shifts'),
+      (s) => {
+        setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setCoreLoaded((prev) => (prev.shifts ? prev : { ...prev, shifts: true }));
+      },
+      (err) => {
+        setCoreLoaded((prev) => (prev.shifts ? prev : { ...prev, shifts: true }));
+        onSubErr('worker shifts')(err);
+      },
     ));
+    unsubs.push(onSnapshot(collection(db, 'salary_workers'), (s) => {
+      setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+    }, () => {}));
     unsubs.push(onSnapshot(
       query(collection(db, 'normal_complaint'), limit(40)),
       (s) => {
@@ -359,13 +376,22 @@ export default function StoreViewHub({
     ));
     unsubs.push(onSnapshot(
       query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(300)),
-      (s) => setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (s) => {
+        setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+        setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
+      },
       () => {
         if (!active || cartFallbackUnsub) return;
         cartFallbackUnsub = onSnapshot(
           query(collection(db, 'cartdetails'), limit(300)),
-          (s) => setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
-          onSubErr('orders'),
+          (s) => {
+            setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+            setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
+          },
+          (err) => {
+            setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
+            onSubErr('orders')(err);
+          },
         );
       },
     ));
@@ -376,13 +402,10 @@ export default function StoreViewHub({
     };
   }, []);
 
-  // Lazy-attach machine logs & workers on Ops or Live Activity Board tab
+  // Lazy-attach machine logs & activity logs on Ops or Live Activity Board tab
   useEffect(() => {
     if (section !== 'ops' && section !== 'live_board') return undefined;
     const unsubs = [
-      onSnapshot(collection(db, 'salary_workers'), (s) => {
-        setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
-      }, () => {}),
       onSnapshot(
         query(collection(db, 'worker_activity_logs'), where('date', '==', todayIst())),
         (s) => {
@@ -596,7 +619,7 @@ export default function StoreViewHub({
   }, [racks, areaPickerState]);
 
   const saveRackAreas = async (rackCode, nextAreas, { applyAllShelves = false } = {}) => {
-    if (!canEditStoreConfig) return;
+    if (!canEditFloorLayout) return;
     try {
       const updatedRacks = racks.map((r) => {
         if (r.code !== rackCode) return r;
@@ -627,7 +650,7 @@ export default function StoreViewHub({
   };
 
   const saveShelfAreas = async (rackCode, shelf, nextAreas) => {
-    if (!canEditStoreConfig) return;
+    if (!canEditFloorLayout) return;
     try {
       const updatedRacks = racks.map((r) => {
         if (r.code !== rackCode) return r;
@@ -649,7 +672,7 @@ export default function StoreViewHub({
   };
 
   const saveSlotAreas = async (slotId, nextAreas) => {
-    if (!canEditStoreConfig || !slotId) return;
+    if (!canEditFloorLayout || !slotId) return;
     try {
       await setDoc(doc(db, 'dark_store_slots', slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
       notify(`Updated Slot ${slotId} areas (${nextAreas.length})`);
@@ -915,6 +938,10 @@ export default function StoreViewHub({
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         bag_stage: newStage,
+        assigned_worker_id: null,
+        assigned_worker_name: null,
+        assigned_worker_role: null,
+        assigned_worker_at: null,
         updated_at: serverTimestamp(),
         last_scanned_by: auth.currentUser?.email || 'manager',
         last_scanned_at: serverTimestamp(),
@@ -1121,6 +1148,10 @@ export default function StoreViewHub({
             area_zone: oldBag.area_zone || null,
             priority_pinned: Boolean(oldBag.priority_pinned),
             priority_pin_note: oldBag.priority_pin_note || '',
+            assigned_worker_id: oldBag.assigned_worker_id || null,
+            assigned_worker_name: oldBag.assigned_worker_name || null,
+            assigned_worker_role: oldBag.assigned_worker_role || null,
+            assigned_worker_at: oldBag.assigned_worker_at || null,
             short_code: newCode,
             pending_short_code: null,
             replaced_bag_id: oldBag.id,
@@ -1147,6 +1178,10 @@ export default function StoreViewHub({
             current_service: null,
             priority_pinned: false,
             priority_pin_note: '',
+            assigned_worker_id: null,
+            assigned_worker_name: null,
+            assigned_worker_role: null,
+            assigned_worker_at: null,
             updated_at: serverTimestamp(),
           },
           { merge: true },
@@ -1386,8 +1421,9 @@ export default function StoreViewHub({
   };
 
   const saveWorkerBreakPolicy = async (w, cleanPolicy) => {
+    const { _policyOnly, ...policyFields } = cleanPolicy || {};
     await updateDoc(doc(db, 'salary_workers', w.id), {
-      ...cleanPolicy,
+      ...policyFields,
       updatedAt: serverTimestamp(),
     });
     notify(`Updated break policy for ${w.name}`);
@@ -1543,12 +1579,12 @@ export default function StoreViewHub({
       {/* KPI summary banner (mirrors andes_now_store Dashboard cards, blue/indigo/slate) */}
       <div className="sv-kpi-grid">
         {[
-          { label: 'Unprocessed B2C', val: unprocessedOrders.length, color: '#2563eb', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
-          { label: 'Ready for Delivery', val: readyOrders.length, color: '#1d4ed8', onClick: () => { setSection('orders'); setOrderView('ready'); } },
-          { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, color: '#d97706', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
-          { label: 'Footwear / 2-Day', val: footwearOrders.length, color: '#4f46e5', onClick: () => setSection('footwear') },
-          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, color: '#3b82f6', onClick: () => setSection('ops') },
-          { label: 'Normal Complaints', val: complaints.length, color: '#dc2626', onClick: () => setSection('ops') },
+          { label: 'Unprocessed B2C', val: unprocessedOrders.length, loaded: coreLoaded.orders, color: '#2563eb', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
+          { label: 'Ready for Delivery', val: readyOrders.length, loaded: coreLoaded.orders, color: '#1d4ed8', onClick: () => { setSection('orders'); setOrderView('ready'); } },
+          { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, loaded: coreLoaded.bags, color: '#d97706', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
+          { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, color: '#4f46e5', onClick: () => setSection('footwear') },
+          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, color: '#3b82f6', onClick: () => setSection('ops') },
+          { label: 'Normal Complaints', val: complaints.length, loaded: coreLoaded.orders, color: '#dc2626', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}
@@ -1557,14 +1593,18 @@ export default function StoreViewHub({
             onClick={k.onClick}
             style={{ borderLeft: `4px solid ${k.color}` }}
           >
-            <div style={{ fontSize: 22, fontWeight: 900, color: '#0f172a', lineHeight: 1.1 }}>{k.val}</div>
+            {k.loaded ? (
+              <div style={{ fontSize: 22, fontWeight: 900, color: '#0f172a', lineHeight: 1.1 }}>{k.val}</div>
+            ) : (
+              <div className="sv-kpi-skeleton" aria-label="Loading" />
+            )}
             <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', marginTop: 4 }}>{k.label}</div>
           </button>
         ))}
       </div>
 
-      {/* Store View Sub-Navigation (wraps cleanly, zero horizontal scrollbar) */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%', boxSizing: 'border-box' }}>
+      {/* Store View Sub-Navigation (shown on mobile fallback if needed, hidden on desktop where sidebar holds sections) */}
+      <div className="sv-desktop-subnav-hide" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, width: '100%', boxSizing: 'border-box' }}>
         {STORE_SECTIONS.map((s) => {
           const Icon = s.icon;
           const active = section === s.id;
@@ -1642,7 +1682,7 @@ export default function StoreViewHub({
                 <div style={{ fontSize: 14, fontWeight: 800, color: '#0f172a' }}>{layout?.floorLabel || 'Ground Floor · B2C Section'}</div>
                 <div style={{ fontSize: 11, color: '#64748b' }}>Click any rack to view shelves (1–4 + Top U) and bags</div>
               </div>
-              {!isAdmin && <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b', background: '#f1f5f9', padding: '3px 8px', borderRadius: 8 }}>Layout managed by Admin</span>}
+              {!canEditFloorLayout && <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b', background: '#f1f5f9', padding: '3px 8px', borderRadius: 8 }}>Layout managed by Admin</span>}
             </div>
             <div style={{ position: 'relative', width: '100%', maxWidth: 390, margin: '0 auto', aspectRatio: '4 / 4.6', maxHeight: 470, border: '2px solid #0f172a', borderRadius: 14, background: '#f8fafc', overflow: 'hidden' }}>
               {landmarks.map((lm) => {
@@ -1727,7 +1767,7 @@ export default function StoreViewHub({
                       </div>
                     )}
                   </div>
-                  {canEditStoreConfig && (
+                  {canEditFloorLayout && (
                     <button
                       type="button"
                       className="jb-btn"
@@ -1763,7 +1803,7 @@ export default function StoreViewHub({
                             {shelfAreas.length > 0 && (
                               <span style={{ fontSize: 10, fontWeight: 700, color: '#1d4ed8' }}>{shelfAreas.join(', ')}</span>
                             )}
-                            {canEditStoreConfig && (
+                            {canEditFloorLayout && (
                               <button
                                 type="button"
                                 className="jb-btn"
@@ -1834,7 +1874,7 @@ export default function StoreViewHub({
                           </div>
                         )}
                       </div>
-                      {canEditStoreConfig && (
+                      {canEditFloorLayout && (
                         <button
                           type="button"
                           className="jb-btn"
@@ -1867,6 +1907,11 @@ export default function StoreViewHub({
                           <strong style={{ fontFamily: 'monospace', fontSize: 13 }}>{bagDisplayCode(b)}</strong>{' '}
                           <span style={{ fontSize: 10, fontWeight: 700, background: laneMeta(b.service_lane).color, color: '#fff', padding: '2px 6px', borderRadius: 5 }}>{laneMeta(b.service_lane).label}</span>{' '}
                           <span style={{ fontSize: 11, color: '#475569' }}>{stageMeta(b.bag_stage).label}</span>
+                          {(b.assigned_worker_name || b.assigned_worker_id) && (
+                            <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '1px 6px', borderRadius: 5, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
+                            </span>
+                          )}
                           <div style={{ fontSize: 11, color: '#334155', marginTop: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                             <span>{b.current_customer_name || 'Customer'}</span>
                             {b.current_order_id && (
@@ -2104,6 +2149,11 @@ export default function StoreViewHub({
                           )}
                           <span style={{ fontSize: 10, fontWeight: 800, background: lm.color, color: '#fff', padding: '2px 7px', borderRadius: 6 }}>{lm.label}</span>
                           <span style={{ fontSize: 10, fontWeight: 700, background: '#fff', border: '1px solid #e2e8f0', color: '#475569', padding: '2px 7px', borderRadius: 6 }}>{sm.label}</span>
+                          {(b.assigned_worker_name || b.assigned_worker_id) && (
+                            <span style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '2px 7px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
+                            </span>
+                          )}
                           {b.isDelayed && (
                             <span style={{ fontSize: 10, fontWeight: 900, background: '#dc2626', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
                               DELAYED ({Math.round(b.ageHours)}h)
@@ -2476,6 +2526,7 @@ export default function StoreViewHub({
                   <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
                     <div>Pickup Rider: <strong>{lookedUpOrder?.riderName || lookedUpOrder?.riderId || '—'}</strong></div>
                     <div>Delivery Rider: <strong>{lookedUpOrder?.deliveryRiderName || lookedUpOrder?.deliveryRiderId || '—'}</strong></div>
+                    <div>Assigned Worker: <strong>{lookedUpBag.assigned_worker_name || lookedUpBag.assigned_worker_id || 'Unassigned'}</strong></div>
                     <div>
                       Bag Pieces / Status:{' '}
                       <strong>
@@ -2992,6 +3043,11 @@ export default function StoreViewHub({
                       <span className="badge" style={{ background: '#f1f5f9', color: '#475569', fontFamily: 'monospace' }}>Replaced &rarr; {b.replaced_by_bag_id}</span>
                     )}
                     {inCirc ? <span className="badge badge-amber">In Circulation</span> : <span className="sv-badge-blue">Free</span>}
+                    {inCirc && (b.assigned_worker_name || b.assigned_worker_id) && (
+                      <span className="badge" style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
+                      </span>
+                    )}
                     {pendingShort && <span className="badge" style={{ background: '#fef3c7', color: '#92400e', fontFamily: 'monospace' }}>New QR: {pendingShort}</span>}
                     {b.slot_id && <span className="badge" style={{ background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace' }}>{b.slot_id}</span>}
                   </div>
@@ -3462,6 +3518,9 @@ export default function StoreViewHub({
           bags={bags}
           slots={slots}
           orders={orders}
+          workers={workers}
+          todayShifts={todayShifts}
+          user={user}
           canEdit={canEditOrdersBags}
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
