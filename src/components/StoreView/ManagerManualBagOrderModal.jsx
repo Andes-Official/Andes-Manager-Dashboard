@@ -1088,7 +1088,7 @@ export default function ManagerManualBagOrderModal({
     set({
       status: 'unassigned',
       bag_stage: '',
-      slot_id: '',
+      slot_id: form.slot_id === 'CR1' || form.slot_id === 'CR2' ? form.slot_id : '',
       cloth_count: '',
       current_order_id: '',
       current_customer_name: '',
@@ -1151,7 +1151,8 @@ export default function ManagerManualBagOrderModal({
           effectiveStatus === 'unassigned'
             ? null
             : form.bag_stage || (rawOrderInput && form.status === 'unassigned' ? 'at_store_intake' : null);
-        const finalSlotId = effectiveStatus === 'unassigned' ? '' : nextSlotId;
+        const isCrateSlot = nextSlotId === 'CR1' || nextSlotId === 'CR2';
+        const finalSlotId = effectiveStatus === 'unassigned' ? (isCrateSlot ? nextSlotId : '') : nextSlotId;
 
         const targetOrderLoaded =
           effectiveStatus !== 'unassigned' && rawOrderInput
@@ -2059,7 +2060,7 @@ export default function ManagerManualBagOrderModal({
                       set({
                         status: 'unassigned',
                         bag_stage: '',
-                        slot_id: '',
+                        slot_id: form.slot_id === 'CR1' || form.slot_id === 'CR2' ? form.slot_id : '',
                         assigned_worker_id: '',
                         assigned_worker_name: '',
                         assigned_worker_role: '',
@@ -2091,15 +2092,43 @@ export default function ManagerManualBagOrderModal({
               </label>
 
               <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-                Rack Slot
+                Rack / Crate Slot
                 <select disabled={!canEdit || saving} value={form.slot_id} onChange={(e) => set({ slot_id: e.target.value })} className="form-input" style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}>
-                  <option value="">Unassigned / Floor</option>
+                  <option value="">Not in slot (Keep in Crate 1 / Crate 2 if free)</option>
                   {sortedSlots.map((sl) => (
                     <option key={sl.slotId} value={sl.slotId}>
                       {sl.slotId} ({(sl.bagIds || []).length}/{sl.capacity ?? 2}{sl.excluded ? ' · OFF' : ''})
                     </option>
                   ))}
                 </select>
+                {form.status === 'unassigned' && (
+                  <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: '6px 8px', fontSize: 10.5, fontWeight: 700, color: '#1e3a8a' }}>
+                    <span>Unassigned Bag: Put in Crate 1 (CR1) or Crate 2 (CR2)</span>
+                    <span style={{ display: 'inline-flex', gap: 4 }}>
+                      {['CR1', 'CR2'].map((cid) => (
+                        <button
+                          key={cid}
+                          type="button"
+                          disabled={!canEdit || saving}
+                          onClick={() => set({ slot_id: cid })}
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: 6,
+                            fontFamily: 'monospace',
+                            fontSize: 10,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            border: form.slot_id === cid ? '1px solid #1d4ed8' : '1px solid #93c5fd',
+                            background: form.slot_id === cid ? '#1d4ed8' : '#ffffff',
+                            color: form.slot_id === cid ? '#ffffff' : '#1e40af',
+                          }}
+                        >
+                          {cid === 'CR1' ? 'Crate 1' : 'Crate 2'}
+                        </button>
+                      ))}
+                    </span>
+                  </div>
+                )}
               </label>
 
               <div style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>

@@ -70,6 +70,7 @@ export const RACK_PURPOSES = {
   dispatch_ready: { label: 'Delivery Dispatch (Area-Wise · Racks G–J)', color: '#1d4ed8', bg: '#dbeafe', border: '#93c5fd' },
   shoes_intake: { label: 'Shoes & Bags Intake (Upper)', color: '#ea580c', bg: '#fff7ed', border: '#fed7aa' },
   shoes_ready: { label: 'Shoes & Bags Ready (Upper)', color: '#c2410c', bg: '#ffedd5', border: '#fdba74' },
+  unassigned_crate: { label: 'Unassigned Bags Crate (Crate 1 / Crate 2)', color: '#1e40af', bg: '#eff6ff', border: '#93c5fd' },
   overflow: { label: 'Overflow / Hold', color: '#475569', bg: '#f8fafc', border: '#cbd5e1' },
 };
 

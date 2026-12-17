@@ -584,7 +584,17 @@ export default function StoreViewHub({
     }
   };
 
-  const racks = layout?.racks || [];
+  const isCrateRack = (r) =>
+    Boolean(r && (r.kind === 'crate' || r.purpose === 'unassigned_crate' || r.code === 'CR1' || r.code === 'CR2'));
+  const racks = useMemo(() => {
+    const base = layout?.racks || [];
+    const codes = new Set(base.map((r) => r.code));
+    const defaultCrates = [
+      { id: 'CR1', code: 'CR1', name: 'Crate 1 · Unassigned Bags', kind: 'crate', purpose: 'unassigned_crate', upperPurpose: 'unassigned_crate', x: 27, y: 81.5, w: 12.5, h: 10, shelves: ['1'], sections: [1], defaultCapacity: 25, excluded: false },
+      { id: 'CR2', code: 'CR2', name: 'Crate 2 · Unassigned Bags', kind: 'crate', purpose: 'unassigned_crate', upperPurpose: 'unassigned_crate', x: 40.5, y: 81.5, w: 12.5, h: 10, shelves: ['1'], sections: [1], defaultCapacity: 25, excluded: false },
+    ];
+    return [...base, ...defaultCrates.filter((c) => !codes.has(c.code))];
+  }, [layout?.racks]);
   const landmarks = layout?.landmarks || [];
 
   const bagsBySlot = useMemo(() => {
@@ -1747,26 +1757,37 @@ export default function StoreViewHub({
               })}
               {racks.map((r) => {
                 const pm = purposeMeta(r.purpose);
+                const isCrate = isCrateRack(r);
+                const crateSlot = isCrate ? slots.find((s) => s.slotId === r.code) : null;
                 const rSlots = slotsByRack.get(r.code) || [];
-                const used = rSlots.reduce((sum, s) => sum + (bagsBySlot.get(s.slotId) || []).length, 0);
-                const cap = rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 2)), 0);
+                const used = isCrate
+                  ? Math.max((bagsBySlot.get(r.code) || []).length, Number(crateSlot?.usedUnits || 0))
+                  : rSlots.reduce((sum, s) => sum + (bagsBySlot.get(s.slotId) || []).length, 0);
+                const cap = isCrate
+                  ? (crateSlot?.excluded ? 0 : Number(crateSlot?.capacity ?? r.defaultCapacity ?? 25))
+                  : rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 2)), 0);
                 const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
                 const active = activeRackObj?.code === r.code;
                 return (
                   <button
                     key={r.code}
                     type="button"
-                    onClick={() => { setSelectedRack(r.code); setSelectedSlotId(null); }}
+                    onClick={() => { setSelectedRack(r.code); setSelectedSlotId(isCrate ? r.code : null); }}
                     style={{
                       position: 'absolute', left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`,
-                      borderRadius: 10, border: `2px solid ${active ? '#2563eb' : r.excluded ? '#ef4444' : pm.border}`,
+                      borderRadius: 10, border: `2px ${isCrate ? 'dashed' : 'solid'} ${active ? '#2563eb' : r.excluded ? '#ef4444' : pm.border}`,
                       background: r.excluded ? '#fef2f2' : pm.bg,
                       boxShadow: active ? '0 0 0 3px rgba(37, 99, 235, 0.35)' : 'none',
-                      cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 4,
+                      cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 3,
                     }}
                   >
-                    <strong style={{ fontSize: 13, color: r.excluded ? '#b91c1c' : pm.color }}>{r.code}{r.excluded ? ' · OFF' : ''}</strong>
-                    <span style={{ fontSize: 9, fontWeight: 700, color: '#334155' }}>{used}/{cap} bags</span>
+                    <strong style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? '#b91c1c' : pm.color, lineHeight: 1.1 }}>
+                      {isCrate ? (r.code === 'CR2' ? 'Crate 2' : r.code === 'CR1' ? 'Crate 1' : r.code) : r.code}
+                      {r.excluded ? ' · OFF' : ''}
+                    </strong>
+                    <span style={{ fontSize: 9, fontWeight: 700, color: '#334155' }}>
+                      {isCrate ? `${r.code} · ${used}/${cap}` : `${used}/${cap} bags`}
+                    </span>
                     {!r.excluded && cap > 0 && (
                       <div className="sv-cap-bar" style={{ maxWidth: '88%' }}>
                         <div className="sv-cap-fill" style={{ width: `${pct}%` }} />
@@ -1806,7 +1827,7 @@ export default function StoreViewHub({
                       </div>
                     )}
                   </div>
-                  {canEditFloorLayout && (
+                  {canEditFloorLayout && !isCrateRack(activeRackObj) && (
                     <button
                       type="button"
                       className="jb-btn"
@@ -1825,6 +1846,49 @@ export default function StoreViewHub({
                     </button>
                   )}
                 </div>
+                {isCrateRack(activeRackObj) ? (
+                  (() => {
+                    const crateSlot = slots.find((s) => s.slotId === activeRackObj.code) || {
+                      slotId: activeRackObj.code,
+                      capacity: activeRackObj.defaultCapacity || 25,
+                    };
+                    const crateBags = bagsBySlot.get(activeRackObj.code) || [];
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 700, color: '#1e3a8a' }}>
+                          Free / Unassigned bags go in <strong>Crate 1 (CR1)</strong> or <strong>Crate 2 (CR2)</strong> — not Racks A–J.
+                        </div>
+                        <div style={{ border: '1.5px dashed #93c5fd', background: '#f8fafc', borderRadius: 12, padding: 12 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                            <strong style={{ fontFamily: 'monospace', fontSize: 13, color: '#0f172a' }}>{activeRackObj.name}</strong>
+                            <span style={{ fontSize: 11, fontWeight: 800, color: '#1d4ed8', background: '#eff6ff', padding: '2px 8px', borderRadius: 6 }}>
+                              {crateBags.length}/{crateSlot.capacity ?? 25} empty bags
+                            </span>
+                          </div>
+                          {crateBags.length === 0 ? (
+                            <div style={{ fontSize: 12, color: '#64748b', padding: '10px 0' }}>
+                              No unassigned bags in {activeRackObj.code} yet.
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                              {crateBags.map((b) => (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  onClick={() => openManualModal(b)}
+                                  className="jb-btn"
+                                  style={{ fontFamily: 'monospace', fontWeight: 800 }}
+                                >
+                                  {bagDisplayCode(b)}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {SHELF_ORDER.map((shelf) => {
                     const row = [1, 2, 3].map((sec) => {
@@ -1901,6 +1965,7 @@ export default function StoreViewHub({
                     );
                   })}
                 </div>
+                )}
 
                 {selectedSlotObj && (
                   <div style={{ marginTop: 14, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
@@ -2433,7 +2498,7 @@ export default function StoreViewHub({
                         }}
                       >
                         <User size={14} />
-                        {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || 'Unassigned / Free Bag'}
+                        {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || 'Unassigned / Free Bag (Keep in Crate 1 or 2)'}
                         <ExternalLink size={12} />
                       </button>
                       {showCustomerHover && (lookedUpOrder || lookedUpBag.current_customer_name) && (
@@ -2547,7 +2612,7 @@ export default function StoreViewHub({
                       <div>Amount: <strong>₹{Number(lookedUpOrder.totalCost || lookedUpOrder.totalAmount || 0).toLocaleString('en-IN')}</strong> · {lookedUpOrder.paymentStatus || lookedUpOrder.paymentMethod || '—'}</div>
                     </div>
                   ) : (
-                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>No active order linked to this jute bag.</div>
+                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>No active order linked — keep empty bag in Crate 1 (CR1) or Crate 2 (CR2).</div>
                   )}
                 </div>
 
