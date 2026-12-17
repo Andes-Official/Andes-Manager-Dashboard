@@ -2476,7 +2476,17 @@ export default function StoreViewHub({
                   <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
                     <div>Pickup Rider: <strong>{lookedUpOrder?.riderName || lookedUpOrder?.riderId || '—'}</strong></div>
                     <div>Delivery Rider: <strong>{lookedUpOrder?.deliveryRiderName || lookedUpOrder?.deliveryRiderId || '—'}</strong></div>
-                    <div>Bag Pieces / Status: <strong>{lookedUpBag.verified_cloth_count ?? '—'} pcs · {lookedUpBag.status || '—'}</strong></div>
+                    <div>
+                      Bag Pieces / Status:{' '}
+                      <strong>
+                        {lookedUpBag.cloth_count ?? lookedUpBag.cloth_count_verified ?? lookedUpBag.verified_cloth_count ?? '—'} pcs · {lookedUpBag.status || '—'}
+                      </strong>
+                    </div>
+                    {lookedUpBag.latest_bag_note && (
+                      <div style={{ marginTop: 4, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 6, padding: '3px 7px', fontSize: 11, color: '#1e3a8a', fontWeight: 600 }}>
+                        Note ({lookedUpBag.latest_bag_note_role || 'staff'}): {lookedUpBag.latest_bag_note}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2548,6 +2558,11 @@ export default function StoreViewHub({
                                 >
                                   <span style={{ fontFamily: 'monospace', fontWeight: 900 }}>{lb.displayCode}</span>
                                   {lb.service && <span style={{ opacity: 0.85 }}>· {lb.service}</span>}
+                                  {lb.clothCount != null && (
+                                    <span style={{ fontSize: 10, fontWeight: 800, background: isCur ? 'rgba(96,165,250,0.22)' : '#eff6ff', color: isCur ? '#bfdbfe' : '#1d4ed8', padding: '1px 5px', borderRadius: 4 }}>
+                                      {lb.clothCount} pcs
+                                    </span>
+                                  )}
                                   {lb.slot_id && (
                                     <span style={{ fontFamily: 'monospace', fontSize: 10, background: isCur ? 'rgba(96,165,250,0.2)' : '#1e3a8a', color: isCur ? '#93c5fd' : '#dbeafe', padding: '1px 5px', borderRadius: 4 }}>
                                       {lb.slot_id}

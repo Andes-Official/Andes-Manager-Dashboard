@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { addDoc, arrayUnion, collection, doc, getDoc, getDocs, limit, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
-import { ArrowRightLeft, Camera, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, Package, Phone, Plus, RefreshCw, Save, Search, Truck, User, X } from 'lucide-react';
+import { addDoc, arrayUnion, collection, doc, getDoc, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { ArrowRightLeft, Camera, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Truck, User, X } from 'lucide-react';
 import { auth, db, fetchOrderPhotoUrls } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, parseBagCode, WORKFLOW_LANES } from '../../lib/darkStore';
 import { parseOrderContents, resolveOrderLinkedBags } from '../../lib/orderBagDetails';
@@ -59,11 +59,13 @@ export default function ManagerManualBagOrderModal({
   const [orderCollection, setOrderCollection] = useState('cartdetails');
   const [orderDetailsOpen, setOrderDetailsOpen] = useState(true);
   const [orderLoading, setOrderLoading] = useState(Boolean(!order && resolvedOrderId));
+  const rawInitialCount = bag?.cloth_count ?? bag?.cloth_count_verified ?? bag?.verified_cloth_count;
   const [form, setForm] = useState(() => ({
     status: bag?.status || 'unassigned',
     bag_stage: bag?.bag_stage || '',
     service_lane: bag?.service_lane || WORKFLOW_LANES[0].id,
     slot_id: bag?.slot_id || '',
+    cloth_count: rawInitialCount !== undefined && rawInitialCount !== null && rawInitialCount !== '' ? String(rawInitialCount) : '',
     current_order_id: bag?.current_order_id || order?.id || '',
     current_customer_name: bag?.current_customer_name || order?.userName || order?.customerName || '',
     priority_pinned: Boolean(bag?.priority_pinned),
@@ -73,6 +75,9 @@ export default function ManagerManualBagOrderModal({
     orderNote: order?.dark_store_note || '',
     reason: '',
   }));
+  const [bagNotes, setBagNotes] = useState(() => (Array.isArray(bag?.bag_notes) ? bag.bag_notes : []));
+  const [noteInput, setNoteInput] = useState('');
+  const [sendingNote, setSendingNote] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [orderPhotos, setOrderPhotos] = useState([]);
@@ -148,12 +153,15 @@ export default function ManagerManualBagOrderModal({
 
   useEffect(() => {
     if (!activeBag) return;
+    const rawCount = activeBag.cloth_count ?? activeBag.cloth_count_verified ?? activeBag.verified_cloth_count;
     setError('');
     setBagOpMode('');
     setTargetBagSearch('');
     setSelectedFreeBagId('');
     setTargetOrderInput('');
     setFoundTargetOrder(null);
+    setNoteInput('');
+    setBagNotes(Array.isArray(activeBag.bag_notes) ? activeBag.bag_notes : []);
     setSplitService(activeBag.current_service || 'Wash & Fold');
     setSplitLane(activeBag.service_lane || 'wash_fold');
     setForm((prev) => ({
@@ -162,12 +170,19 @@ export default function ManagerManualBagOrderModal({
       bag_stage: activeBag.bag_stage || '',
       service_lane: activeBag.service_lane || WORKFLOW_LANES[0].id,
       slot_id: activeBag.slot_id || '',
+      cloth_count: rawCount !== undefined && rawCount !== null && rawCount !== '' ? String(rawCount) : '',
       current_order_id: activeBag.current_order_id || order?.id || '',
       current_customer_name: activeBag.current_customer_name || order?.userName || order?.customerName || '',
       priority_pinned: Boolean(activeBag.priority_pinned),
       priority_pin_note: activeBag.priority_pin_note || '',
     }));
   }, [activeBag?.id, order?.id]);
+
+  useEffect(() => {
+    if (Array.isArray(activeBag?.bag_notes)) {
+      setBagNotes(activeBag.bag_notes);
+    }
+  }, [activeBag?.bag_notes]);
 
   useEffect(() => {
     let cancelled = false;
@@ -614,12 +629,47 @@ export default function ManagerManualBagOrderModal({
     }
   };
 
+  const handleSendBagNote = async () => {
+    const cleanText = noteInput.trim();
+    if (!canEdit || !activeBag || !cleanText || sendingNote) return;
+    setSendingNote(true);
+    setError('');
+    try {
+      const actorEmail = auth.currentUser?.email || 'manager';
+      const authorName = String(auth.currentUser?.displayName || actorEmail || 'Manager').trim();
+      const entry = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        text: cleanText,
+        authorName,
+        authorRole: 'manager',
+        authorId: String(auth.currentUser?.uid || actorEmail),
+        createdAtMs: Date.now(),
+      };
+      await updateDoc(doc(db, 'jute_bags', activeBag.id), {
+        bag_notes: arrayUnion(entry),
+        latest_bag_note: cleanText,
+        latest_bag_note_by: authorName,
+        latest_bag_note_role: 'manager',
+        latest_bag_note_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+      setBagNotes((prev) => [...prev, entry]);
+      setNoteInput('');
+      onSaved?.(`Added note on bag ${bagDisplayCode(activeBag)}`);
+    } catch (e) {
+      setError(e?.message || 'Could not send bag note.');
+    } finally {
+      setSendingNote(false);
+    }
+  };
+
   const handleQuickFreeBag = () => {
     if (!canEdit || !activeBag) return;
     set({
       status: 'unassigned',
       bag_stage: '',
       slot_id: '',
+      cloth_count: '',
       current_order_id: '',
       current_customer_name: '',
       priority_pinned: false,
@@ -682,11 +732,19 @@ export default function ManagerManualBagOrderModal({
             ? await loadOrderDoc(prevOrderId, activeBag.current_collection)
             : null;
 
+        const rawCnt = String(form.cloth_count ?? '').trim();
+        const parsedCnt = rawCnt !== '' && Number.isFinite(Number(rawCnt)) && Number(rawCnt) >= 0 ? Math.round(Number(rawCnt)) : null;
+
         bagPatch = {
           status: form.status || 'unassigned',
           bag_stage: form.status === 'unassigned' ? null : (form.bag_stage || null),
           service_lane: form.service_lane || null,
           slot_id: finalSlotId || null,
+          ...(form.status === 'unassigned'
+            ? { cloth_count: null, cloth_count_verified: null, verified_cloth_count: null }
+            : parsedCnt !== null
+              ? { cloth_count: parsedCnt, cloth_count_verified: parsedCnt, verified_cloth_count: parsedCnt }
+              : {}),
           current_order_id: nextOrderId || null,
           current_collection: targetOrderLoaded?.col || (nextOrderId ? activeBag.current_collection || 'cartdetails' : null),
           current_customer_name: nextOrderId ? (form.current_customer_name.trim() || null) : null,
@@ -1093,6 +1151,7 @@ export default function ManagerManualBagOrderModal({
                 {[
                   ['at_store_intake', 'Intake', 'at_store'],
                   ['in_wash_dry', 'Wash/Dry', 'at_store'],
+                  ['sun_drying', 'Sun Drying', 'at_store'],
                   ['ready_for_finishing', 'To Finish', 'at_store'],
                   ['in_finishing', 'Iron/Fold', 'at_store'],
                   ['ready_for_dispatch', 'Ready on Rack', 'at_store'],
@@ -1103,7 +1162,13 @@ export default function ManagerManualBagOrderModal({
                     <button
                       key={stId}
                       type="button"
-                      onClick={() => set({ bag_stage: stId, status: bagSt })}
+                      onClick={() =>
+                        set({
+                          bag_stage: stId,
+                          status: bagSt,
+                          ...(stId === 'sun_drying' ? { slot_id: '' } : {}),
+                        })
+                      }
                       style={{
                         borderRadius: 8,
                         border: `1px solid ${active ? '#1d4ed8' : '#cbd5e1'}`,
@@ -1166,6 +1231,20 @@ export default function ManagerManualBagOrderModal({
                 Customer Name
                 <input disabled={!canEdit || saving} value={form.current_customer_name} onChange={(e) => set({ current_customer_name: e.target.value })} className="form-input" style={{ marginTop: 4 }} />
               </label>
+
+              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                Items / Clothes in This Bag
+                <input
+                  type="number"
+                  min="0"
+                  disabled={!canEdit || saving}
+                  value={form.cloth_count}
+                  onChange={(e) => set({ cloth_count: e.target.value })}
+                  placeholder="Piece count in this bag"
+                  className="form-input"
+                  style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}
+                />
+              </label>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, alignItems: 'center' }}>
@@ -1181,6 +1260,81 @@ export default function ManagerManualBagOrderModal({
                 className="form-input"
                 style={{ margin: 0 }}
               />
+            </div>
+
+            {/* Two-Way Bag Notes (Manager <-> Rider) - Strictly Blue Aesthetic */}
+            <div style={{ background: '#ffffff', border: '1px solid #bfdbfe', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                  <MessageSquare size={12} color="#1d4ed8" /> Bag Notes (Manager &lt;-&gt; Rider) ({bagNotes.length})
+                </span>
+                {activeBag?.latest_bag_note && (
+                  <span style={{ fontSize: 10.5, color: '#64748b', fontWeight: 600 }}>
+                    Latest: {activeBag.latest_bag_note}
+                  </span>
+                )}
+              </div>
+              {bagNotes.length === 0 ? (
+                <div style={{ fontSize: 11, color: '#64748b' }}>
+                  No notes on this bag yet. Add instructions for store staff or the delivery rider.
+                </div>
+              ) : (
+                <div style={{ maxHeight: 135, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {[...bagNotes]
+                    .sort((a, b) => Number(b?.createdAtMs || 0) - Number(a?.createdAtMs || 0))
+                    .map((n, idx) => {
+                      const role = String(n?.authorRole || 'staff').toLowerCase();
+                      const isRider = role === 'rider';
+                      const isMgr = role === 'manager' || role === 'admin';
+                      const badgeBg = isRider ? '#e0f2fe' : isMgr ? '#eff6ff' : '#f1f5f9';
+                      const badgeColor = isRider ? '#0369a1' : isMgr ? '#1e3a8a' : '#334155';
+                      const badgeBorder = isRider ? '#bae6fd' : isMgr ? '#bfdbfe' : '#cbd5e1';
+                      const timeStr = n?.createdAtMs
+                        ? new Date(Number(n.createdAtMs)).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+                        : '';
+                      return (
+                        <div key={n?.id || idx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '6px 9px', fontSize: 11.5 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span style={{ background: badgeBg, color: badgeColor, border: `1px solid ${badgeBorder}`, borderRadius: 5, padding: '1px 6px', fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase' }}>
+                                {role}
+                              </span>
+                              <span style={{ fontWeight: 800, color: '#0f172a' }}>{n?.authorName || 'Staff'}</span>
+                            </div>
+                            {timeStr && <span style={{ fontSize: 10, color: '#64748b' }}>{timeStr}</span>}
+                          </div>
+                          <div style={{ marginTop: 3, color: '#1e293b', lineHeight: 1.35 }}>{n?.text}</div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+              {canEdit && (
+                <div style={{ display: 'flex', gap: 6, paddingTop: 2 }}>
+                  <input
+                    value={noteInput}
+                    onChange={(e) => setNoteInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSendBagNote();
+                      }
+                    }}
+                    placeholder="Write a note visible to Managers, Store & Riders…"
+                    className="form-input"
+                    style={{ flex: 1, margin: 0, background: '#f8fafc' }}
+                  />
+                  <button
+                    type="button"
+                    disabled={sendingNote || !noteInput.trim()}
+                    onClick={handleSendBagNote}
+                    className="btn-action-primary"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}
+                  >
+                    <Send size={12} /> {sendingNote ? 'Sending…' : 'Add Note'}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1331,6 +1485,14 @@ export default function ManagerManualBagOrderModal({
                               >
                                 <span style={{ fontFamily: 'monospace', fontWeight: 900 }}>{lb.displayCode}</span>
                                 {lb.service && <span style={{ opacity: 0.85 }}>· {lb.service}</span>}
+                                {lb.clothCount != null && (
+                                  <span style={{ fontSize: 10, fontWeight: 800, background: isCur ? 'rgba(96,165,250,0.22)' : '#eff6ff', color: isCur ? '#bfdbfe' : '#1d4ed8', padding: '1px 5px', borderRadius: 4 }}>
+                                    {lb.clothCount} pcs
+                                  </span>
+                                )}
+                                {lb.latestBagNote && (
+                                  <MessageSquare size={10} color={isCur ? '#93c5fd' : '#1d4ed8'} title={lb.latestBagNote} />
+                                )}
                                 {lb.slot_id && (
                                   <span style={{ fontFamily: 'monospace', fontSize: 10, background: isCur ? 'rgba(96,165,250,0.2)' : '#1e3a8a', color: isCur ? '#93c5fd' : '#dbeafe', padding: '1px 5px', borderRadius: 4 }}>
                                     {lb.slot_id}

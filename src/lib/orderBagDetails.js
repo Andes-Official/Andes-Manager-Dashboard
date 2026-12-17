@@ -27,6 +27,12 @@ function toNum(v) {
   return Number.isFinite(n) ? n : 0;
 }
 
+function toPositiveIntOrNull(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+}
+
 export function parseOrderContents(orderDoc) {
   if (!orderDoc || typeof orderDoc !== 'object') {
     return {
@@ -206,6 +212,26 @@ export function resolveOrderLinkedBags(orderId, orderDoc, allBags = []) {
       releasedSet.has(upper) ||
       releasedSet.has(String(id).toUpperCase());
 
+    const clothCount =
+      toPositiveIntOrNull(
+        matched?.cloth_count ??
+          matched?.cloth_count_verified ??
+          matched?.verified_cloth_count,
+      ) ??
+      prev.clothCount ??
+      null;
+    const rawBagNotes = Array.isArray(matched?.bag_notes)
+      ? matched.bag_notes
+      : Array.isArray(prev.bagNotes)
+        ? prev.bagNotes
+        : [];
+    const latestBagNote = String(
+      matched?.latest_bag_note ||
+        (rawBagNotes.length ? rawBagNotes[rawBagNotes.length - 1]?.text : '') ||
+        prev.latestBagNote ||
+        '',
+    ).trim();
+
     merged.set(key, {
       id,
       displayCode,
@@ -218,6 +244,9 @@ export function resolveOrderLinkedBags(orderId, orderDoc, allBags = []) {
       laneColor: lm ? lm.color : '#475569',
       slot_id: matched?.slot_id || prev.slot_id || '',
       service: extra.service || prev.service || matched?.current_service || '',
+      clothCount,
+      bagNotes: rawBagNotes,
+      latestBagNote,
       isReady,
       isReleased,
       isDeliveryBag: Boolean(prev.isDeliveryBag) || deliverySet.has(upper) || deliverySet.has(String(id).toUpperCase()),
