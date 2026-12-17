@@ -750,14 +750,32 @@ export default function StoreViewHub({
   );
 
   const footwearOrders = useMemo(() => {
+    const shoeBagOrderIds = new Set();
+    for (const b of bags) {
+      if (!bagIsInCirculation(b)) continue;
+      const oid = String(b?.current_order_id || '').trim();
+      if (!oid) continue;
+      const lane = String(b?.service_lane || '').toLowerCase().trim();
+      const svc = String(b?.current_service || '').toLowerCase().trim();
+      const slot = String(b?.slot_id || b?.rack_slot || '').trim().toUpperCase();
+      if (
+        lane === 'shoes' ||
+        svc.includes('shoe') ||
+        svc.includes('footwear') ||
+        /^[A-Z]U\d+$/.test(slot)
+      ) {
+        shoeBagOrderIds.add(oid);
+      }
+    }
     return orders.filter((o) => {
       const st = String(o.status || '').toLowerCase().trim();
       if (['delivered', 'completed', 'cancelled', 'archived'].includes(st)) return false;
+      if (shoeBagOrderIds.has(o.id)) return true;
       if (o.hasShoes || o.shoeStage || (o.shoePairs && o.shoePairs > 0)) return true;
       const raw = JSON.stringify(o.services || o.bags || '').toLowerCase();
       return /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/.test(raw);
     });
-  }, [orders]);
+  }, [orders, bags]);
 
   const lookedUpBag = useMemo(() => {
     if (!lookedUpBagId) return null;
@@ -3302,7 +3320,15 @@ export default function StoreViewHub({
                 const createdMs = typeof o.createdAt?.toMillis === 'function' ? o.createdAt.toMillis() : Date.now();
                 const ageHrs = Math.round((Date.now() - createdMs) / 3600e3);
                 const overdue = ageHrs > 48;
-                const linkedBag = bags.find((b) => b.current_order_id === o.id) || null;
+                const linkedBag =
+                  bags.find((b) => {
+                    if (b.current_order_id !== o.id || !bagIsInCirculation(b)) return false;
+                    const lane = String(b.service_lane || '').toLowerCase().trim();
+                    const slot = String(b.slot_id || b.rack_slot || '').trim().toUpperCase();
+                    return lane === 'shoes' || /^[A-Z]U\d+$/.test(slot);
+                  }) ||
+                  bags.find((b) => b.current_order_id === o.id) ||
+                  null;
                 return (
                   <div
                     key={o.id}
