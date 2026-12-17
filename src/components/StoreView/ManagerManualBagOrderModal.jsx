@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, Camera, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Truck, User, X } from 'lucide-react';
 import { auth, db, fetchOrderPhotoUrls } from '../../firebase';
-import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, isShortCode, parseBagCode, WORKFLOW_LANES } from '../../lib/darkStore';
+import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import { buildBagSyncFieldsFromOrder, parseOrderContents, resolveOrderLinkedBags, SERVICE_BUCKETS } from '../../lib/orderBagDetails';
 
 const BAG_STATUSES = [
@@ -78,6 +78,7 @@ export default function ManagerManualBagOrderModal({
   order = null,
   bags = [],
   slots = [],
+  racks = [],
   orders = [],
   workers = [],
   todayShifts = [],
@@ -347,6 +348,20 @@ export default function ManagerManualBagOrderModal({
         .filter((s) => !s?.archivedLegacy)
         .sort((a, b) => String(a.slotId || '').localeCompare(String(b.slotId || ''), undefined, { numeric: true })),
     [slots],
+  );
+
+  const placementRec = useMemo(
+    () =>
+      recommendBagPlacement({
+        bag: activeBag,
+        order: orderDoc,
+        slots: sortedSlots,
+        racks,
+        stageOverride: form.bag_stage,
+        laneOverride: form.service_lane,
+        statusOverride: form.status,
+      }),
+    [activeBag, orderDoc, sortedSlots, racks, form.bag_stage, form.service_lane, form.status],
   );
 
   const allFreeBags = useMemo(() => {
@@ -1115,15 +1130,41 @@ export default function ManagerManualBagOrderModal({
       let bagPatch = null;
 
       const orderChanges = {};
+      const bagStageChanged = activeBag && bagPatch && bagPatch.bag_stage !== (activeBag.bag_stage || null);
+      const nextBagIsReady = bagPatch?.bag_stage === 'ready_for_dispatch' || bagPatch?.bag_stage === 'rescheduled_return';
       if (orderDoc && orderDoc.id) {
         if (form.orderStatus && form.orderStatus !== orderDoc.status) {
           orderChanges.status = form.orderStatus;
+        } else if (bagStageChanged && activeBag?.current_order_id === orderDoc.id) {
+          const curOrderSt = String(orderDoc.zoneStatus || orderDoc.status || '').toLowerCase().trim();
+          const isTerminal = ['cancelled', 'canceled', 'delivered', 'delivered_at_next_door', 'completed'].includes(curOrderSt);
+          if (!isTerminal) {
+            if (nextBagIsReady && curOrderSt !== 'ready for delivery') {
+              orderChanges.status = 'ready for delivery';
+              orderChanges.zoneStatus = 'ready for delivery';
+              orderChanges.readyForDeliveryAt = serverTimestamp();
+            } else if (!nextBagIsReady && bagPatch?.bag_stage && bagPatch.bag_stage !== 'out_for_delivery' && curOrderSt === 'ready for delivery') {
+              orderChanges.status = 'reached laundry facility';
+              orderChanges.zoneStatus = 'reached laundry facility';
+            }
+          }
         }
-        if ((form.orderZoneStatus || '') !== (orderDoc.zoneStatus || '')) {
+        if ((form.orderZoneStatus || '') !== (orderDoc.zoneStatus || '') && !orderChanges.zoneStatus) {
           orderChanges.zoneStatus = form.orderZoneStatus || null;
         }
         if (form.orderNote.trim() !== String(orderDoc.dark_store_note || '').trim()) {
           orderChanges.dark_store_note = form.orderNote.trim();
+        }
+        if (bagStageChanged && activeBag?.id && bagPatch?.bag_stage !== 'out_for_delivery') {
+          const prevReady = Array.isArray(orderDoc.readyBagIds) ? orderDoc.readyBagIds : [];
+          const prevDel = Array.isArray(orderDoc.deliveryJuteBagIds) ? orderDoc.deliveryJuteBagIds : [];
+          if (nextBagIsReady) {
+            orderChanges.readyBagIds = Array.from(new Set([...prevReady, activeBag.id]));
+            orderChanges.deliveryJuteBagIds = Array.from(new Set([...prevDel, activeBag.id]));
+          } else {
+            orderChanges.readyBagIds = prevReady.filter((x) => x !== activeBag.id);
+            orderChanges.deliveryJuteBagIds = prevDel.filter((x) => x !== activeBag.id);
+          }
         }
       }
 
@@ -1996,6 +2037,115 @@ export default function ManagerManualBagOrderModal({
                 )}
               </div>
             )}
+
+            {/* Unified Process & Delivery Rack Overview */}
+            {activeBag && (() => {
+              const stageOrder = {
+                at_store_intake: 0,
+                picked_up: 0,
+                pre_treating: 1,
+                in_wash_dry: 1,
+                ready_for_finishing: 2,
+                in_finishing: 2,
+                sun_drying: 2,
+                ready_for_dispatch: 3,
+                rescheduled_return: 3,
+                out_for_delivery: 4,
+              };
+              const activeStep = stageOrder[form.bag_stage || 'at_store_intake'] ?? 0;
+              const curSlotClean = String(form.slot_id || '').trim().toUpperCase();
+              const sugSlotClean = String(placementRec?.slotId || '').trim().toUpperCase();
+              const targetRackPrefix = String(placementRec?.matchedRack || '').trim().toUpperCase();
+              const slotMismatch = !placementRec?.noRackNeeded && curSlotClean && targetRackPrefix && !curSlotClean.startsWith(targetRackPrefix);
+              return (
+                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 900, color: '#1e3a8a' }}>
+                      Process &amp; Rack Placement
+                    </div>
+                    {placementRec?.deliveryRack && (
+                      <span style={{ fontSize: 11, fontWeight: 800, background: '#1e3a8a', color: '#ffffff', borderRadius: 999, padding: '2px 9px' }}>
+                        {placementRec.deliveryAreaMatched || 'Delivery Area'} &rarr; Rack {placementRec.deliveryRack}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 4 }}>
+                    {['Intake', 'Wash/Prep', 'Finish', 'Ready Rack', 'Delivery'].map((lbl, idx) => (
+                      <div
+                        key={lbl}
+                        style={{
+                          textAlign: 'center',
+                          padding: '4px 2px',
+                          borderRadius: 8,
+                          fontSize: 10,
+                          fontWeight: 800,
+                          border: idx === activeStep ? '1px solid #1d4ed8' : '1px solid #cbd5e1',
+                          background: idx === activeStep ? '#1d4ed8' : idx < activeStep ? '#dbeafe' : '#ffffff',
+                          color: idx === activeStep ? '#ffffff' : idx < activeStep ? '#1e3a8a' : '#64748b',
+                        }}
+                      >
+                        {idx + 1}. {lbl}
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: '#ffffff', border: `1px solid ${slotMismatch ? '#f59e0b' : '#cbd5e1'}`, borderRadius: 10, padding: '7px 10px' }}>
+                    <div style={{ fontSize: 11.5, color: '#0f172a' }}>
+                      <div style={{ fontWeight: 800 }}>
+                        {placementRec?.displayTarget || 'Pick a Slot'}
+                        {curSlotClean ? ` · Current Slot: ${curSlotClean}` : ' · Not on rack yet'}
+                      </div>
+                      <div style={{ fontSize: 10.5, fontWeight: 600, color: slotMismatch ? '#b45309' : '#475569' }}>
+                        {slotMismatch
+                          ? `Current slot ${curSlotClean} does not match ${placementRec?.reason}`
+                          : placementRec?.reason}
+                      </div>
+                    </div>
+                    {canEdit && (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {sugSlotClean && curSlotClean !== sugSlotClean && (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => set({ slot_id: sugSlotClean })}
+                            style={{
+                              borderRadius: 8,
+                              border: '1px solid #1d4ed8',
+                              background: '#1d4ed8',
+                              color: '#ffffff',
+                              padding: '4px 10px',
+                              fontSize: 11,
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Use {sugSlotClean}
+                          </button>
+                        )}
+                        {placementRec?.noRackNeeded && curSlotClean && (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => set({ slot_id: '' })}
+                            style={{
+                              borderRadius: 8,
+                              border: '1px solid #d97706',
+                              background: '#fffbeb',
+                              color: '#92400e',
+                              padding: '4px 10px',
+                              fontSize: 11,
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Clear Slot ({curSlotClean})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 1-Click Quick Stage Pills */}
             {canEdit && (

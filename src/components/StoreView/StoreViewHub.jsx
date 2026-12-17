@@ -3623,6 +3623,7 @@ export default function StoreViewHub({
           order={overrideTarget.order || null}
           bags={bags}
           slots={slots}
+          racks={racks}
           orders={orders}
           workers={workers}
           todayShifts={todayShifts}

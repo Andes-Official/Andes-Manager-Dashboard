@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import { areaMatches } from './puneAreas';
 
 export const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -129,6 +130,284 @@ export function laneMeta(id) {
 
 export function stageMeta(id) {
   return BAG_STAGES.find((s) => s.id === id) || { id: id || 'unknown', label: id || 'In System', color: '#64748b' };
+}
+
+export function extractOrderDeliveryArea(order, bag) {
+  const parts = [];
+  const seen = new Set();
+  const pushVal = (v) => {
+    const s = String(v || '').trim();
+    if (!s) return;
+    const low = s.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      parts.push(s);
+    }
+  };
+  if (order) {
+    pushVal(order.area);
+    const del = order.deliveryAddress;
+    if (del && typeof del === 'object') {
+      pushVal(del.area);
+      pushVal(del.addressLine);
+      pushVal(del.address);
+      pushVal(del.userEnteredAddress);
+      pushVal(del.pincode);
+    } else if (typeof del === 'string') {
+      pushVal(del);
+    }
+    const loc = order.location;
+    if (loc && typeof loc === 'object') {
+      pushVal(loc.area);
+      pushVal(loc.userEnteredAddress);
+      pushVal(loc.address);
+      pushVal(loc.pincode);
+    }
+    pushVal(order.address);
+    pushVal(order.customerAddress);
+    pushVal(order.pincode);
+  }
+  if (bag) {
+    pushVal(bag.area_zone);
+  }
+  return parts.join(', ');
+}
+
+export function matchDeliveryRackForArea(racks = [], deliveryLocation = '') {
+  const cleanLoc = String(deliveryLocation || '').trim();
+  if (!cleanLoc || !Array.isArray(racks)) return null;
+  for (const r of racks) {
+    if (!r || r.excluded) continue;
+    if (r.purpose !== 'dispatch_ready') continue;
+    const rackCode = String(r.code || '').trim().toUpperCase();
+    if (!rackCode) continue;
+    const rackLabel = String(r.label || r.name || `Rack ${rackCode}`).trim();
+    const rAreas = Array.isArray(r.areas) ? r.areas : [];
+    for (const candidate of rAreas) {
+      if (areaMatches(candidate, cleanLoc)) {
+        return { rackCode, rackLabel, matchedArea: candidate };
+      }
+    }
+    if (r.shelfOverrides && typeof r.shelfOverrides === 'object') {
+      for (const [shelfKey, cfg] of Object.entries(r.shelfOverrides)) {
+        if (String(shelfKey).toUpperCase() === 'U') continue;
+        const sAreas = Array.isArray(cfg?.areas) ? cfg.areas : [];
+        for (const candidate of sAreas) {
+          if (areaMatches(candidate, cleanLoc)) {
+            return { rackCode, rackLabel, matchedArea: candidate };
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeUnits = 1, preferBottom = false, strictAreaRack = false }) {
+  const rackMap = new Map((racks || []).map((r) => [String(r.code || '').toUpperCase(), r]));
+  const areaClean = String(area || '').trim();
+
+  const slotEffectiveAreas = (s) => {
+    if (Array.isArray(s.areas) && s.areas.length > 0) return s.areas;
+    const rack = rackMap.get(String(s.rackCode || '').toUpperCase());
+    const shelfOvAreas = rack?.shelfOverrides?.[s.shelf]?.areas;
+    if (Array.isArray(shelfOvAreas) && shelfOvAreas.length > 0) return shelfOvAreas;
+    return Array.isArray(rack?.areas) ? rack.areas : [];
+  };
+
+  let anyConfiguredAreaMatch = Boolean(strictAreaRack && areaClean && matchDeliveryRackForArea(racks, areaClean));
+
+  const findForPurpose = (targetPurpose) => {
+    const out = [];
+    for (const s of slots || []) {
+      if (!s || s.archivedLegacy) continue;
+      if (targetPurpose !== 'unassigned_crate' && (s.purpose === 'unassigned_crate' || s.kind === 'crate')) continue;
+      const rack = rackMap.get(String(s.rackCode || '').toUpperCase());
+      if (rack?.excluded || s.excluded) continue;
+      if (s.purpose !== targetPurpose) continue;
+      const matchedArea = areaClean ? slotEffectiveAreas(s).some((x) => areaMatches(x, areaClean)) : false;
+      if (matchedArea) anyConfiguredAreaMatch = true;
+      const cap = Number(s.capacity ?? (targetPurpose === 'unassigned_crate' ? 25 : 2));
+      const used = Number(s.usedUnits ?? (Array.isArray(s.bagIds) ? s.bagIds.length : 0));
+      if (used + sizeUnits <= cap) {
+        out.push({ ...s, _matchedArea: matchedArea });
+      }
+    }
+    return out;
+  };
+
+  let eligible = findForPurpose(purpose);
+  if (strictAreaRack && areaClean && anyConfiguredAreaMatch) {
+    eligible = eligible.filter((s) => s._matchedArea);
+  }
+  if (!eligible.length && (purpose === 'washing_intake' || purpose === 'dry_clean_intake')) {
+    eligible = findForPurpose('intake_overflow');
+  }
+  if (!eligible.length) return null;
+
+  eligible.sort((a, b) => {
+    if (areaClean) {
+      const aMatch = a._matchedArea ? 0 : 1;
+      const bMatch = b._matchedArea ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+    }
+    if (preferBottom) {
+      const aBot = a.shelf === '1' ? 0 : 1;
+      const bBot = b.shelf === '1' ? 0 : 1;
+      if (aBot !== bBot) return aBot - bBot;
+    }
+    const aUsed = Number(a.usedUnits ?? (a.bagIds?.length || 0));
+    const bUsed = Number(b.usedUnits ?? (b.bagIds?.length || 0));
+    if (aUsed !== bUsed) return aUsed - bUsed;
+    return String(a.slotId).localeCompare(String(b.slotId), undefined, { numeric: true });
+  });
+
+  return eligible[0];
+}
+
+export function recommendBagPlacement({
+  bag = null,
+  order = null,
+  slots = [],
+  racks = [],
+  stageOverride,
+  laneOverride,
+  statusOverride,
+}) {
+  const status = String(statusOverride ?? bag?.status ?? 'unassigned').trim().toLowerCase();
+  const orderId = String(bag?.current_order_id || order?.id || '').trim();
+  if (status === 'unassigned' || (!order && !orderId)) {
+    const crateSlot = pickBestSlot({ slots, racks, purpose: 'unassigned_crate' });
+    const slotId = crateSlot?.slotId || 'CR1';
+    return {
+      slotId,
+      displayTarget: slotId === 'CR2' ? 'Crate 2 (CR2)' : 'Crate 1 (CR1)',
+      purpose: 'unassigned_crate',
+      targetStage: '',
+      lane: '',
+      reason: `Unassigned Bag · Keep in ${slotId === 'CR2' ? 'Crate 2 (CR2)' : 'Crate 1 (CR1)'}`,
+      area: '',
+      deliveryRack: '',
+      deliveryAreaMatched: '',
+      matchedRack: slotId,
+      matchedRackFull: false,
+      noRackNeeded: false,
+    };
+  }
+
+  const stage = String(stageOverride ?? bag?.bag_stage ?? '').trim();
+  const lane = String(laneOverride ?? bag?.service_lane ?? 'wash_fold').trim() || 'wash_fold';
+  const orderStatus = String(order?.zoneStatus || order?.status || '').toLowerCase();
+  const deliveryArea = extractOrderDeliveryArea(order, bag);
+  const deliveryMatch = matchDeliveryRackForArea(racks, deliveryArea);
+  const deliveryRack = deliveryMatch?.rackCode || '';
+  const deliveryAreaMatched = deliveryMatch?.matchedArea || '';
+
+  if (stage === 'out_for_delivery' || status === 'out_for_delivery') {
+    return {
+      slotId: '',
+      displayTarget: 'With Delivery Rider',
+      purpose: 'dispatch_ready',
+      targetStage: 'out_for_delivery',
+      lane,
+      reason: deliveryRack
+        ? `Out for Delivery · Rider carrying (Delivery Rack ${deliveryRack})`
+        : 'Out for Delivery · With Delivery Rider (no store rack)',
+      area: deliveryArea,
+      deliveryRack,
+      deliveryAreaMatched,
+      matchedRack: '',
+      matchedRackFull: false,
+      noRackNeeded: true,
+    };
+  }
+
+  if (stage === 'sun_drying') {
+    return {
+      slotId: '',
+      displayTarget: 'Sun Drying Area',
+      purpose: 'shoes_ready',
+      targetStage: 'sun_drying',
+      lane,
+      reason: 'Out for Sun Drying · No store shelf occupied',
+      area: deliveryArea,
+      deliveryRack,
+      deliveryAreaMatched,
+      matchedRack: '',
+      matchedRackFull: false,
+      noRackNeeded: true,
+    };
+  }
+
+  let purpose = 'washing_intake';
+  let strictAreaRack = false;
+  let reason = `Rack A · Wash Intake (${laneMeta(lane).label})`;
+
+  if (stage === 'ready_for_dispatch' || stage === 'rescheduled_return' || (!stage && orderStatus.includes('ready for delivery'))) {
+    purpose = lane === 'shoes' ? 'shoes_ready' : 'dispatch_ready';
+    strictAreaRack = purpose === 'dispatch_ready';
+    reason = lane === 'shoes'
+      ? 'Shoes Ready Shelf'
+      : (deliveryRack
+          ? `Ready for Delivery · ${deliveryAreaMatched || deliveryArea} -> Rack ${deliveryRack}`
+          : 'Ready for Delivery · Racks G–J');
+  } else if (stage === 'ready_for_finishing' || stage === 'in_finishing') {
+    purpose = lane === 'wash_fold' ? 'folding_queue' : lane === 'dry_clean' ? 'dry_clean_finish' : 'ironing_queue';
+    reason = lane === 'wash_fold' ? 'Rack E · Folding Queue' : lane === 'dry_clean' ? 'Rack F · Dry Clean Finish' : 'Rack D · Ironing Queue';
+  } else if (stage === 'pre_treating') {
+    purpose = 'dry_clean_intake';
+    reason = 'Rack B · Dry Clean Pre-Treatment';
+  } else if (stage === 'in_wash_dry') {
+    purpose = lane === 'dry_clean' ? 'dry_clean_intake' : lane === 'shoes' ? 'shoes_intake' : 'washing_intake';
+    reason = lane === 'dry_clean' ? 'Rack B · Dry Clean / Wash' : lane === 'shoes' ? 'Shoes Intake Shelf' : 'Rack A · Washing & Drying';
+  } else if (lane === 'shoes') {
+    purpose = 'shoes_intake';
+    reason = 'Shoes & Bags Intake (Upper Shelf)';
+  } else if (lane === 'dry_clean') {
+    purpose = 'dry_clean_intake';
+    reason = 'Rack B · Dry Clean Intake';
+  } else if (lane === 'iron_only') {
+    purpose = 'ironing_queue';
+    reason = 'Rack D · Iron Only Intake';
+  }
+
+  let best = pickBestSlot({ slots, racks, purpose, area: deliveryArea, strictAreaRack });
+  if (!best && purpose === 'dispatch_ready' && deliveryMatch) {
+    return {
+      slotId: '',
+      displayTarget: `Rack ${deliveryRack} (Full)`,
+      purpose,
+      targetStage: stage || 'ready_for_dispatch',
+      lane,
+      reason: `${deliveryAreaMatched || deliveryArea} -> Rack ${deliveryRack} is full · Pick slot on Rack ${deliveryRack}`,
+      area: deliveryArea,
+      deliveryRack,
+      deliveryAreaMatched,
+      matchedRack: deliveryRack,
+      matchedRackFull: true,
+      noRackNeeded: false,
+    };
+  }
+  if (!best && purpose !== 'dispatch_ready') {
+    best = pickBestSlot({ slots, racks, purpose: 'intake_overflow', area: deliveryArea }) ||
+      pickBestSlot({ slots, racks, purpose: 'washing_intake', area: deliveryArea });
+  }
+
+  const slotId = best?.slotId || '';
+  return {
+    slotId,
+    displayTarget: slotId ? `Rack ${slotId}` : '',
+    purpose,
+    targetStage: stage || 'at_store_intake',
+    lane,
+    reason,
+    area: deliveryArea,
+    deliveryRack,
+    deliveryAreaMatched,
+    matchedRack: slotId ? slotId[0] : deliveryRack,
+    matchedRackFull: false,
+    noRackNeeded: false,
+  };
 }
 
 export async function generateQrDataUrl(text, size = 360) {

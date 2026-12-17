@@ -18,7 +18,6 @@ export const WEBSITE_PUNE_AREAS = Object.freeze([
   { name: 'SB Road', lat: 18.5314, lng: 73.8286, pincode: '411016', aliases: ['sb road', 'senapati bapat', 'jw marriott', 'pavillion'], isWebsiteArea: true },
   { name: 'FC Road', lat: 18.5229, lng: 73.8412, pincode: '411004', aliases: ['fc road', 'fergusson college', 'fergusson'], isWebsiteArea: true },
   { name: 'JM Road', lat: 18.5214, lng: 73.8458, pincode: '411004', aliases: ['jm road', 'jangli maharaj'], isWebsiteArea: true },
-  { name: 'Pune University Area', lat: 18.5529, lng: 73.8246, pincode: '411007', aliases: ['pune university', 'sppu', 'university road', 'university circle', 'ganeshkhind'], isWebsiteArea: true },
   { name: 'Bavdhan', lat: 18.5135, lng: 73.7795, pincode: '411021', aliases: ['bavdhan'], isWebsiteArea: true },
 ]);
 
@@ -38,6 +37,19 @@ export const ALL_PUNE_AREAS = Object.freeze([
 
 export const ALL_AREA_NAMES = Object.freeze(ALL_PUNE_AREAS.map((a) => a.name));
 
+const PINCODE_FALLBACK_AREAS = Object.freeze({
+  '411038': 'kothrud',
+  '411052': 'karve nagar',
+  '411058': 'warje',
+  '411021': 'bavdhan',
+  '411004': 'deccan',
+  '411005': 'shivajinagar',
+  '411016': 'sb road',
+  '411041': 'nanded',
+  '411023': 'shivane',
+  '411030': 'sadashiv peth',
+});
+
 export function normalizeAreaKey(raw) {
   const clean = String(raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
   if (!clean) return '';
@@ -46,6 +58,9 @@ export function normalizeAreaKey(raw) {
     if ((area.aliases || []).some((al) => clean === al || clean.includes(al))) {
       return area.name.toLowerCase();
     }
+  }
+  for (const [pin, canon] of Object.entries(PINCODE_FALLBACK_AREAS)) {
+    if (clean.includes(pin)) return canon;
   }
   return clean;
 }
