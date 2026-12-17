@@ -1130,12 +1130,18 @@ export default function ManagerManualBagOrderModal({
       let bagPatch = null;
 
       const orderChanges = {};
-      const bagStageChanged = activeBag && bagPatch && bagPatch.bag_stage !== (activeBag.bag_stage || null);
-      const nextBagIsReady = bagPatch?.bag_stage === 'ready_for_dispatch' || bagPatch?.bag_stage === 'rescheduled_return';
+      const rawOrderInputPreview = form.current_order_id.trim();
+      const previewStatus = rawOrderInputPreview && form.status === 'unassigned' ? 'at_store' : (form.status || 'unassigned');
+      const previewStage =
+        previewStatus === 'unassigned'
+          ? null
+          : form.bag_stage || (rawOrderInputPreview && form.status === 'unassigned' ? 'at_store_intake' : null);
+      const bagStageChanged = Boolean(activeBag && previewStage !== (activeBag.bag_stage || null));
+      const nextBagIsReady = previewStage === 'ready_for_dispatch' || previewStage === 'rescheduled_return';
       if (orderDoc && orderDoc.id) {
         if (form.orderStatus && form.orderStatus !== orderDoc.status) {
           orderChanges.status = form.orderStatus;
-        } else if (bagStageChanged && activeBag?.current_order_id === orderDoc.id) {
+        } else if (bagStageChanged && previewStatus !== 'unassigned' && (activeBag?.current_order_id === orderDoc.id || resolvedOrderId === orderDoc.id)) {
           const curOrderSt = String(orderDoc.zoneStatus || orderDoc.status || '').toLowerCase().trim();
           const isTerminal = ['cancelled', 'canceled', 'delivered', 'delivered_at_next_door', 'completed'].includes(curOrderSt);
           if (!isTerminal) {
@@ -1143,7 +1149,7 @@ export default function ManagerManualBagOrderModal({
               orderChanges.status = 'ready for delivery';
               orderChanges.zoneStatus = 'ready for delivery';
               orderChanges.readyForDeliveryAt = serverTimestamp();
-            } else if (!nextBagIsReady && bagPatch?.bag_stage && bagPatch.bag_stage !== 'out_for_delivery' && curOrderSt === 'ready for delivery') {
+            } else if (!nextBagIsReady && previewStage && previewStage !== 'out_for_delivery' && curOrderSt === 'ready for delivery') {
               orderChanges.status = 'reached laundry facility';
               orderChanges.zoneStatus = 'reached laundry facility';
             }
@@ -1155,7 +1161,7 @@ export default function ManagerManualBagOrderModal({
         if (form.orderNote.trim() !== String(orderDoc.dark_store_note || '').trim()) {
           orderChanges.dark_store_note = form.orderNote.trim();
         }
-        if (bagStageChanged && activeBag?.id && bagPatch?.bag_stage !== 'out_for_delivery') {
+        if (bagStageChanged && activeBag?.id && previewStage !== 'out_for_delivery') {
           const prevReady = Array.isArray(orderDoc.readyBagIds) ? orderDoc.readyBagIds : [];
           const prevDel = Array.isArray(orderDoc.deliveryJuteBagIds) ? orderDoc.deliveryJuteBagIds : [];
           if (nextBagIsReady) {
