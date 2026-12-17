@@ -5,6 +5,7 @@ import {
   Loader2,
   MapPin,
   Navigation,
+  Pencil,
   RefreshCw,
   Search,
   UserCheck,
@@ -46,9 +47,21 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
   const [draftAreas, setDraftAreas] = useState([]);
   const [areaSearch, setAreaSearch] = useState('');
   const [savingAreas, setSavingAreas] = useState(false);
+  const [editingProfileRider, setEditingProfileRider] = useState(null);
+  const [profileForm, setProfileForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    vehicleNumber: '',
+    notes: '',
+    password: '',
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const canEditRiders =
     !isViewer && Boolean(isAdmin || isDeveloper || permissions?.canManageRiders);
+  const canEditRiderDetails =
+    !isViewer && Boolean(isAdmin || isDeveloper);
 
   useEffect(
     () =>
@@ -209,6 +222,73 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     setEditingAreasRider(r);
     setDraftAreas(canonicalizeRiderAreas(r.assignedAreas));
     setAreaSearch('');
+  };
+
+  const openProfileModal = (r) => {
+    setEditingProfileRider(r);
+    setProfileForm({
+      name: r.name || '',
+      phone: r.phone || '',
+      email: r.email || '',
+      vehicleNumber: r.vehicleNumber || '',
+      notes: r.notes || '',
+      password: '',
+    });
+  };
+
+  const saveRiderProfile = async (e) => {
+    e.preventDefault();
+    if (!editingProfileRider || savingProfile || !canEditRiderDetails) return;
+    const cleanName = profileForm.name.trim().replace(/\s+/g, ' ');
+    const cleanEmail = profileForm.email.trim().toLowerCase();
+    const cleanPhone = profileForm.phone
+      .replace(/[\s-]/g, '')
+      .replace(/^(\+91|91)(?=\d{10}$)/, '');
+    const cleanVehicle = profileForm.vehicleNumber.trim().replace(/\s+/g, ' ').toUpperCase();
+    const cleanNotes = profileForm.notes.trim();
+    const cleanPassword = profileForm.password;
+
+    if (cleanName.length < 2 || cleanName.length > 60) {
+      setError("Enter the rider's name (2 to 60 characters).");
+      return;
+    }
+    if (cleanPhone && !/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setError('Enter a valid 10 digit mobile number.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setError('Enter a valid email address.');
+      return;
+    }
+    if (cleanPassword && (cleanPassword.length < 8 || cleanPassword.length > 64)) {
+      setError('The new password must be 8 to 64 characters.');
+      return;
+    }
+
+    setSavingProfile(true);
+    setError('');
+    try {
+      const payload = {
+        riderId: editingProfileRider.id,
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        vehicleNumber: cleanVehicle,
+        notes: cleanNotes,
+      };
+      if (cleanPassword) payload.password = cleanPassword;
+      const res = await callFn('adminUpdateRider', payload);
+      flashNotice(
+        res?.passwordChanged
+          ? `Updated ${cleanName}. Password changed and all active Rider App sessions were signed out.`
+          : `Updated rider details for ${cleanName}.`
+      );
+      setEditingProfileRider(null);
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setSavingProfile(false);
+    }
   };
 
   const saveAreas = async () => {
@@ -592,28 +672,52 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                       </div>
                     </td>
                     <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      {canEditRiders && (
-                        <button
-                          type="button"
-                          onClick={() => openAreaModal(r)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 5,
-                            borderRadius: 9,
-                            border: '1px solid #bfdbfe',
-                            background: '#eff6ff',
-                            color: '#1d4ed8',
-                            padding: '6px 11px',
-                            fontSize: 11.5,
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <MapPin size={12} />
-                          Edit Areas
-                        </button>
-                      )}
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        {canEditRiderDetails && (
+                          <button
+                            type="button"
+                            onClick={() => openProfileModal(r)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              borderRadius: 9,
+                              border: '1px solid #cbd5e1',
+                              background: '#ffffff',
+                              color: '#1e293b',
+                              padding: '6px 11px',
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <Pencil size={12} />
+                            Edit Details
+                          </button>
+                        )}
+                        {canEditRiders && (
+                          <button
+                            type="button"
+                            onClick={() => openAreaModal(r)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              borderRadius: 9,
+                              border: '1px solid #bfdbfe',
+                              background: '#eff6ff',
+                              color: '#1d4ed8',
+                              padding: '6px 11px',
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <MapPin size={12} />
+                            Edit Areas
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -622,6 +726,141 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
           </table>
         )}
       </div>
+
+      {/* Admin / Dev Rider Profile Edit Modal */}
+      {editingProfileRider && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 65,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(15, 23, 42, 0.55)',
+            padding: 16,
+          }}
+          onClick={() => !savingProfile && setEditingProfileRider(null)}
+        >
+          <form
+            className="panel"
+            style={{ width: '100%', maxWidth: 500, background: '#ffffff', borderRadius: 16, overflow: 'hidden', boxShadow: '0 20px 50px rgba(15,23,42,0.22)' }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={saveRiderProfile}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 15, fontWeight: 800, color: '#0f172a' }}>
+                  <Pencil size={15} style={{ color: '#2563eb' }} />
+                  <span>Edit Rider Details · {editingProfileRider.name || 'Rider'}</span>
+                </div>
+                <p style={{ margin: '3px 0 0', fontSize: 11.5, color: '#64748b' }}>
+                  Update rider name, mobile, login email, vehicle info, notes, or password.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingProfile}
+                onClick={() => setEditingProfileRider(null)}
+                style={{ border: 'none', background: 'transparent', color: '#64748b', cursor: 'pointer', padding: 4 }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
+                <div>
+                  <label className="form-label">Full Name *</label>
+                  <input
+                    className="form-input"
+                    required
+                    maxLength={60}
+                    value={profileForm.name}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, name: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Mobile Number</label>
+                  <input
+                    className="form-input"
+                    inputMode="numeric"
+                    placeholder="10 digits"
+                    value={profileForm.phone}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, phone: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Email (Login) *</label>
+                  <input
+                    type="email"
+                    className="form-input"
+                    required
+                    maxLength={120}
+                    value={profileForm.email}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, email: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label className="form-label">Vehicle Number</label>
+                  <input
+                    className="form-input"
+                    maxLength={30}
+                    placeholder="e.g. MH12 AB 1234"
+                    value={profileForm.vehicleNumber}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, vehicleNumber: e.target.value }))}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="form-label">Notes (optional)</label>
+                <input
+                  className="form-input"
+                  maxLength={300}
+                  placeholder="Optional note for admin/ops"
+                  value={profileForm.notes}
+                  onChange={(e) => setProfileForm((p) => ({ ...p, notes: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#92400e', lineHeight: 1.4 }}>
+                  Password Reset Warning: Entering a new password signs out all active Rider App sessions immediately. They must log in again with the new password.
+                </div>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  className="form-input"
+                  maxLength={64}
+                  placeholder="New password (leave blank to keep current)"
+                  value={profileForm.password}
+                  onChange={(e) => setProfileForm((p) => ({ ...p, password: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                <button
+                  type="button"
+                  disabled={savingProfile}
+                  onClick={() => setEditingProfileRider(null)}
+                  style={{ borderRadius: 9, border: '1px solid #e2e8f0', background: '#ffffff', color: '#475569', padding: '8px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="btn-primary"
+                  style={{ padding: '8px 18px', fontSize: 12.5 }}
+                >
+                  {savingProfile ? 'Saving…' : 'Save Details'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Strict 19-System-Area Picker Modal */}
       {editingAreasRider && (

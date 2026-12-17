@@ -311,7 +311,7 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditFloorLayout: true,
       canManageBagQrs: true,
       canEditWorkerPolicies: false,
-      canResetWorkerPins: false,
+      canResetWorkerPins: true,
       canManageQueuePolicy: false,
       canManageRiders: true,
       canManageStaff: false,

@@ -204,7 +204,7 @@ export default function StoreViewHub({
   const canManageBagQrs = Boolean(!isViewer && (isAdmin || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
   const canEditEmployeeLogs = Boolean(!isViewer && isAdmin);
   const canEditWorkerPolicies = Boolean(!isViewer && isAdmin);
-  const canResetWorkerPins = Boolean(!isViewer && isAdmin);
+  const canResetWorkerPins = Boolean(!isViewer && (isAdmin || permissions?.canResetWorkerPins));
   const canManageQueuePolicy = Boolean(!isViewer && (isAdmin || permissions?.canManageQueuePolicy));
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)

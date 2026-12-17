@@ -918,7 +918,10 @@ function ReceiptStrip({ row }) {
 
 function PriorityToggle({ row }) {
   const [busy, setBusy] = useState(false);
-  const on = row.order?.priority === 'high';
+  const on =
+    row.order?.priority === 'high' ||
+    row.order?.priority === true ||
+    row.order?.isPriority === true;
   if (!on && isClosedOrder(row.orderStatus)) return null;
   const toggle = async () => {
     if (!on && !window.confirm('Mark this order as priority? The customer and rider will be notified.')) return;
@@ -935,7 +938,7 @@ function PriorityToggle({ row }) {
       title={on ? 'Remove priority' : 'Mark as priority'}
       style={on ? { background: '#fef3c7', borderColor: '#f59e0b', color: '#92400e', fontWeight: 700 } : undefined}
     >
-      {busy ? <Loader2 size={12} className="spin" /> : <Zap size={12} />} {on ? 'Priority ✓' : 'Mark priority'}
+      {busy ? <Loader2 size={12} className="spin" /> : <Zap size={12} />} {on ? 'Unmark priority' : 'Mark priority'}
     </button>
   );
 }
