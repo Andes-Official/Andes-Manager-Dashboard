@@ -194,6 +194,37 @@ export default function StoreViewHub({
   };
   const [toast, setToast] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
+  const liveOverrideBag = useMemo(
+    () =>
+      overrideTarget?.bag?.id
+        ? bags.find((b) => b.id === overrideTarget.bag.id) || overrideTarget.bag
+        : overrideTarget?.bag || null,
+    [overrideTarget, bags],
+  );
+
+  const patchLocalBags = (patches) => {
+    if (!Array.isArray(patches) || patches.length === 0) return;
+    const byId = new Map(patches.filter((p) => p?.id && p?.patch).map((p) => [p.id, p.patch]));
+    if (byId.size === 0) return;
+    setBags((prev) => {
+      const seen = new Set();
+      const updated = prev.map((b) => {
+        const p = byId.get(b.id);
+        if (!p) return b;
+        seen.add(b.id);
+        return { ...b, ...p };
+      });
+      for (const [id, patch] of byId.entries()) {
+        if (!seen.has(id)) updated.push({ id, ...patch });
+      }
+      return updated;
+    });
+    setOverrideTarget((cur) => {
+      if (!cur?.bag) return cur;
+      const p = byId.get(cur.bag.id);
+      return p ? { ...cur, bag: { ...cur.bag, ...p } } : cur;
+    });
+  };
 
   const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
   const canEditStoreConfig = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStore));
@@ -747,7 +778,7 @@ export default function StoreViewHub({
     const m = new Map();
     for (const b of bags) {
       const oid = String(b?.current_order_id || '').trim();
-      if (oid) m.set(oid, (m.get(oid) || 0) + 1);
+      if (oid && bagIsInCirculation(b)) m.set(oid, (m.get(oid) || 0) + 1);
     }
     return m;
   }, [bags]);
@@ -1435,6 +1466,7 @@ export default function StoreViewHub({
 
   const { filteredBags, staleBagsCount } = useMemo(() => {
     const q = bagSearch.trim().toLowerCase();
+    const qCompact = parseBagCode(bagSearch).replace(/\s+/g, '').toLowerCase();
     const now = Date.now();
     let staleCount = 0;
     const out = bags.filter((b) => {
@@ -1466,7 +1498,12 @@ export default function StoreViewHub({
         b.replaced_by_bag_id,
         ...(Array.isArray(b.legacy_ids) ? b.legacy_ids : []),
       ]
-        .some((v) => String(v || '').toLowerCase().includes(q));
+        .some((v) => {
+          const s = String(v || '').toLowerCase();
+          if (s.includes(q)) return true;
+          if (!qCompact) return false;
+          return s.replace(/\s+/g, '').includes(qCompact);
+        });
     });
     const mult = bagSortDir === 'asc' ? 1 : -1;
     out.sort((a, b) => {
@@ -3513,7 +3550,7 @@ export default function StoreViewHub({
 
       {overrideTarget && (
         <ManagerManualBagOrderModal
-          bag={overrideTarget.bag || null}
+          bag={liveOverrideBag}
           order={overrideTarget.order || null}
           bags={bags}
           slots={slots}
@@ -3522,6 +3559,7 @@ export default function StoreViewHub({
           todayShifts={todayShifts}
           user={user}
           canEdit={canEditOrdersBags}
+          onBagsPatched={patchLocalBags}
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
           onSelectBag={(nb) => setOverrideTarget({ bag: nb })}
