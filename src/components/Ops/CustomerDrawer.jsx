@@ -5,11 +5,12 @@ import {
 } from 'lucide-react';
 import {
   fetchCustomerOrders,
+  fetchOrderById,
   fetchCustomerWalletSummary,
   fetchCustomerWalletTransactions,
   fetchUserProfile,
 } from '../../firebase';
-import { buildB2cRow, SERVICE_GROUPS, num, isCancelledOrder } from '../../lib/orders';
+import { buildB2cRow, isPlaceholderPhone, SERVICE_GROUPS, num, isCancelledOrder } from '../../lib/orders';
 import { fmtDay, fmtKg } from './shared';
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
@@ -76,6 +77,15 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
   const [copiedPayId, setCopiedPayId] = useState(false);
   const row = useMemo(() => buildB2cRow(order, null, categories || {}), [order, categories]);
   const orderNumber = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
+  const orderAddr = String(
+    order.address
+    || order.location?.userEnteredAddress
+    || order.location?.address
+    || order.pickupAddress
+    || order.formattedAddress
+    || order.customerAddress
+    || ''
+  ).trim();
   const cancelled = isCancelledOrder(order);
   const walletUsed = num(order.walletAmountUsed);
   const cashbackAmt = num(order.cashback?.amount);
@@ -115,6 +125,12 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
             Pickup {fmtDay(row.pickupDay)}
             {row.dropDay ? ` · Drop ${fmtDay(row.dropDay)}` : ''}
           </div>
+          {orderAddr && (
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 4, fontSize: 11.5, color: '#475569', marginTop: 3 }}>
+              <MapPin size={11} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
+              <span>{orderAddr}</span>
+            </div>
+          )}
           <div className="cd-order-quick" style={{ flexWrap: 'wrap' }}>
             <span>{row.kg > 0 ? fmtKg(row.kg) : '—'}</span>
             <span>·</span>
@@ -235,7 +251,10 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
 export default function CustomerDrawer({ customer, categories = {}, onClose }) {
   const uid = String(customer?.userId || '').trim();
   const phone = String(customer?.phone || '').trim();
-  const cacheKey = uid || phone || customer?.name || '';
+  const isPlaceholder = !uid && isPlaceholderPhone(phone);
+  const cacheKey = isPlaceholder
+    ? `order_${customer?.orderId || customer?.order?.id || `${customer?.name || ''}_${customer?.address || ''}`}`
+    : (uid || phone || customer?.name || '');
 
   const [tab, setTab] = useState('orders'); // 'orders' | 'wallet'
   const [onlyThisPerson, setOnlyThisPerson] = useState(false);
@@ -260,6 +279,27 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     const cachedOrders = ordersCache.get(cacheKey);
     if (cachedOrders) {
       setOrdersState({ loading: false, ...cachedOrders, error: '' });
+    } else if (isPlaceholder) {
+      if (customer?.order) {
+        const entry = { orders: [customer.order], hasMore: false, limit: 1 };
+        ordersCache.set(cacheKey, entry);
+        setOrdersState({ loading: false, ...entry, error: '' });
+      } else if (customer?.orderId) {
+        setOrdersState((s) => ({ ...s, loading: true, error: '' }));
+        fetchOrderById(customer.orderId)
+          .then((ord) => {
+            if (!alive) return;
+            const entry = { orders: ord ? [ord] : [], hasMore: false, limit: 1 };
+            ordersCache.set(cacheKey, entry);
+            setOrdersState({ loading: false, ...entry, error: '' });
+          })
+          .catch((err) => {
+            if (!alive) return;
+            setOrdersState({ loading: false, orders: [], hasMore: false, limit: 1, error: err?.message || 'Could not load order.' });
+          });
+      } else {
+        setOrdersState({ loading: false, orders: [], hasMore: false, limit: 1, error: '' });
+      }
     } else {
       setOrdersState((s) => ({ ...s, loading: true, error: '' }));
       fetchCustomerOrders({ userId: uid, phone, max: 30 })
@@ -477,6 +517,11 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                 <a href={`tel:${displayPhone}`} className="b2c-cust-phone">
                   <Phone size={12} /> {displayPhone}
                 </a>
+              )}
+              {isPlaceholder && (
+                <span className="badge badge-sky" style={{ fontSize: 10 }}>
+                  Individual order (placeholder phone)
+                </span>
               )}
               {uid && <span className="ops-muted" title={uid}>UID: {uid.slice(0, 8)}…</span>}
             </div>

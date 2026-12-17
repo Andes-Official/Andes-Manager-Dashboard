@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useDeferredValue } from 'react';
 import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
-  Copy, Check, Phone, Calendar, Clock, Sparkles, Bike, Plus, ArrowUpCircle, Trash2, Zap
+  Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
 import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf } from '../../lib/orders';
@@ -1064,6 +1064,9 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
               userId: row.order?.userId || row.order?.uid || '',
               name: row.customer,
               phone: row.phone,
+              address: row.address || '',
+              orderId: row.id,
+              order: row.order,
             })}
             title="View all orders & wallet for this customer"
           >
@@ -1104,6 +1107,24 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
           )}
         </div>
       </div>
+
+      {row.address && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 5,
+            fontSize: 12,
+            color: '#475569',
+            marginTop: 4,
+            marginBottom: 4,
+            lineHeight: 1.35,
+          }}
+        >
+          <MapPin size={12} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
+          <span><Highlight text={row.address} tokens={searchTokens} /></span>
+        </div>
+      )}
 
       {/* 3. Schedule & Slots */}
       <div className="b2c-schedule-strip">

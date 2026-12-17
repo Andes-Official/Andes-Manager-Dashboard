@@ -15,6 +15,14 @@ export const SERVICE_GROUPS = [
 export const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
 export const round1 = (n) => Math.round(num(n) * 10) / 10;
 
+export function isPlaceholderPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits || digits.length < 7) return true;
+  if (/^(\d)\1+$/.test(digits)) return true;
+  if (/^0{5,}/.test(digits)) return true;
+  return false;
+}
+
 const META_KEYS = new Set([
   'piece', 'pieces', 'price', 'total', 'note', 'quantity', 'unit', 'unitName',
   'rate', 'pricePerKg', 'perKg', 'addedAt', 'updatedAt', 'service', 'serviceName', 'name',
@@ -584,6 +592,16 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
 
   const kgTotal = sumKg(lines);
   const clothesTotal = sumQty(lines);
+  const rowAddress = safeString(
+    order.address
+    || order.location?.userEnteredAddress
+    || order.location?.address
+    || order.formattedAddress
+    || order.pickupAddress
+    || order.customerAddress
+    || (typeof order.deliveryAddress === 'string' ? order.deliveryAddress : order.deliveryAddress?.address)
+    || ''
+  );
   const serviceBreakdown = lines.length > 0
     ? buildCompactServiceBreakdown(
       buildOrderServiceBreakdownFromLines(
@@ -619,6 +637,7 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
     payment,
     customer: String(order.customerName || order.userName || order.name || 'Customer').trim(),
     phone: String(order.userMobile || order.customerNumber || order.phoneNumber || ''),
+    address: rowAddress,
     orderStatus: String(order.status || ''),
     rider,
     riderSig: sig,

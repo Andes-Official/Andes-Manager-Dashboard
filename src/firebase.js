@@ -47,6 +47,7 @@ import {
   classifyServiceBucket,
   SERVICE_BUCKETS,
 } from './lib/orderBagDetails';
+import { isPlaceholderPhone } from './lib/orders';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -1213,7 +1214,7 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
     const uid = String(r.userId || r.raw?.userId || '').trim();
     if (!name && !phone) return;
     addCandidate({
-      uid: uid || `order_${phone || name}`,
+      uid: uid || (!isPlaceholderPhone(phone) ? `order_${phone || name}` : `order_${r.id || `${name}_${addr}`}`),
       isRealUserId: Boolean(uid),
       name,
       phone,
@@ -2095,7 +2096,7 @@ export async function fetchCustomerOrders({ userId = '', phone = '', max = 30 } 
     }
   }
 
-  if (mob) {
+  if (mob && !isPlaceholderPhone(mob)) {
     const q = query(collection(db, 'cartdetails'), where('userMobile', '==', mob), limit(max));
     const snap = await getDocs(q);
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => toMs(b) - toMs(a));
@@ -2103,6 +2104,13 @@ export async function fetchCustomerOrders({ userId = '', phone = '', max = 30 } 
   }
 
   return { orders: [], hasMore: false };
+}
+
+export async function fetchOrderById(orderId) {
+  const id = String(orderId || '').trim();
+  if (!id) return null;
+  const snap = await getDoc(doc(db, 'cartdetails', id));
+  return snap.exists() ? { id: snap.id, ...snap.data() } : null;
 }
 
 /** One-shot read of `users/{userId}` (1 single Firestore read) to compare profile identity vs order names. */

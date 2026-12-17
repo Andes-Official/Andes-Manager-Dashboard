@@ -904,18 +904,20 @@ export default function StoreViewHub({
 
   const openBagCustomerDrawer = () => {
     if (!lookedUpBag && !lookedUpOrder) return;
-    const row = lookedUpOrder
-      ? buildB2cRow(lookedUpOrder.id, lookedUpOrder)
-      : {
-          id: lookedUpBag?.current_order_id || lookedUpBag?.id || '',
-          userId: lookedUpBag?.user_id || '',
-          customer: lookedUpBag?.current_customer_name || 'Customer',
-          phone: '',
-          address: lookedUpBag?.area_zone || '',
-          raw: lookedUpBag || {},
-        };
+    const ord = lookedUpOrder || null;
+    const addr = String(
+      ord?.address || ord?.location?.userEnteredAddress || ord?.location?.address || lookedUpBag?.area_zone || ''
+    ).trim();
+    const cust = {
+      userId: String(ord?.userId || ord?.uid || lookedUpBag?.user_id || '').trim(),
+      name: String(ord?.userName || ord?.customerName || lookedUpBag?.current_customer_name || 'Customer').trim(),
+      phone: String(ord?.userMobile || ord?.customerNumber || ord?.phoneNumber || lookedUpBag?.current_customer_phone || '').trim(),
+      address: addr,
+      orderId: ord?.id || lookedUpBag?.current_order_id || '',
+      order: ord,
+    };
     setShowCustomerHover(false);
-    setDrawerRow(row);
+    setDrawerRow(cust);
   };
 
   // Actions
@@ -3807,7 +3809,7 @@ export default function StoreViewHub({
 
       {drawerRow && (
         <CustomerDrawer
-          row={drawerRow}
+          customer={drawerRow}
           onClose={() => setDrawerRow(null)}
         />
       )}
