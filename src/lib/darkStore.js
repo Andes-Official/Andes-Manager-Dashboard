@@ -269,14 +269,12 @@ export function resolveEffectiveBagLane(bag = null, order = null, laneRules = nu
       })
     : null;
   const orderBagSvc = String(matchingEntry?.service || (Array.isArray(matchingEntry?.services) ? matchingEntry.services[0] : '') || '').trim();
-  const explicitSvc = String(bag?.current_service || orderBagSvc || '').trim();
+  const explicitSvc = String(orderBagSvc || bag?.current_service || '').trim();
   if (explicitSvc) {
-    const derived = resolveLaneForItem(explicitSvc, '', laneRules);
-    if (!rawSaved || !VALID_LANE_IDS.has(rawSaved)) return derived;
-    if (rawSaved === 'wash_fold' && derived !== 'wash_fold') return derived;
+    return resolveLaneForItem(explicitSvc, '', laneRules);
   }
   if (VALID_LANE_IDS.has(rawSaved)) return rawSaved;
-  if (order?.service) return resolveLaneForItem(order.service, '', laneRules);
+  if (order?.service && order?.pickupServicesFinalized !== true) return resolveLaneForItem(order.service, '', laneRules);
   return 'wash_fold';
 }
 

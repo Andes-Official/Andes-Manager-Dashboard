@@ -1,0 +1,757 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Loader2,
+  MapPin,
+  Navigation,
+  RefreshCw,
+  Search,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
+import { db, functions } from '../../firebase';
+import { ALL_AREA_NAMES, directActivatedMatch, normalizeAreaKey } from '../../lib/puneAreas';
+
+const SYSTEM_AREA_SET = new Set(ALL_AREA_NAMES);
+
+function canonicalizeRiderAreas(list) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of list || []) {
+    const canon = directActivatedMatch(raw);
+    if (canon && SYSTEM_AREA_SET.has(canon) && !seen.has(canon)) {
+      seen.add(canon);
+      out.push(canon);
+    }
+  }
+  return out;
+}
+
+const errMsg = (e) =>
+  e && e.message ? String(e.message).replace(/^.*?:\s(?=[A-Z])/, '') : 'Request failed.';
+
+export default function RidersTab({ permissions, isAdmin = false, isDeveloper = false, isViewer = false }) {
+  const [riders, setRiders] = useState(null);
+  const [autoAssignConfigOn, setAutoAssignConfigOn] = useState(false);
+  const [search, setSearch] = useState('');
+  const [filterMode, setFilterMode] = useState('all'); // all | on_duty | auto_on | no_region
+  const [busyId, setBusyId] = useState('');
+  const [globalBusy, setGlobalBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [editingAreasRider, setEditingAreasRider] = useState(null);
+  const [draftAreas, setDraftAreas] = useState([]);
+  const [areaSearch, setAreaSearch] = useState('');
+  const [savingAreas, setSavingAreas] = useState(false);
+
+  const canEditRiders =
+    !isViewer && Boolean(isAdmin || isDeveloper || permissions?.canManageRiders);
+
+  useEffect(
+    () =>
+      onSnapshot(
+        query(collection(db, 'riders'), limit(300)),
+        (snap) => {
+          setRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        },
+        (err) => setError(err?.message || 'Could not load riders.')
+      ),
+    []
+  );
+
+  useEffect(
+    () =>
+      onSnapshot(
+        doc(db, 'store_settings', 'config'),
+        (snap) => {
+          setAutoAssignConfigOn(snap.data()?.autoAssignmentEnabled === true);
+        },
+        () => {}
+      ),
+    []
+  );
+
+  const flashNotice = (msg) => {
+    setNotice(msg);
+    window.setTimeout(() => setNotice(''), 6000);
+  };
+
+  const callFn = (name, payload) =>
+    httpsCallable(functions, name)(payload).then((r) => r.data);
+
+  const dispatchRiders = useMemo(
+    () =>
+      (riders || [])
+        .filter((r) => !r.removedAt && r.isActive !== false && r.role !== 'admin' && r.role !== 'riderManager')
+        .sort((a, b) => {
+          if ((a.onDuty === true) !== (b.onDuty === true)) return a.onDuty === true ? -1 : 1;
+          return String(a.name || '').localeCompare(String(b.name || ''));
+        }),
+    [riders]
+  );
+
+  const stats = useMemo(() => {
+    const onDutyCount = dispatchRiders.filter((r) => r.onDuty === true).length;
+    const eligibleAutoCount = dispatchRiders.filter(
+      (r) =>
+        r.onDuty === true &&
+        r.autoAssignEnabled !== false &&
+        canonicalizeRiderAreas(r.assignedAreas).length > 0
+    ).length;
+    const coveredSet = new Set();
+    for (const r of dispatchRiders) {
+      for (const a of canonicalizeRiderAreas(r.assignedAreas)) coveredSet.add(a);
+    }
+    return {
+      total: dispatchRiders.length,
+      onDutyCount,
+      eligibleAutoCount,
+      coveredAreasCount: coveredSet.size,
+    };
+  }, [dispatchRiders]);
+
+  const filteredRiders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return dispatchRiders.filter((r) => {
+      const areas = canonicalizeRiderAreas(r.assignedAreas);
+      if (filterMode === 'on_duty' && r.onDuty !== true) return false;
+      if (filterMode === 'auto_on' && (r.autoAssignEnabled === false || areas.length === 0)) {
+        return false;
+      }
+      if (filterMode === 'no_region' && areas.length > 0) return false;
+      if (!q) return true;
+      return [r.name, r.phone, r.email, ...areas].some((v) =>
+        String(v || '').toLowerCase().includes(q)
+      );
+    });
+  }, [dispatchRiders, filterMode, search]);
+
+  const areaOwnerMap = useMemo(() => {
+    const m = new Map();
+    for (const r of dispatchRiders) {
+      if (editingAreasRider && r.id === editingAreasRider.id) continue;
+      for (const a of canonicalizeRiderAreas(r.assignedAreas)) {
+        if (!m.has(a)) m.set(a, r.name || 'Another rider');
+      }
+    }
+    return m;
+  }, [dispatchRiders, editingAreasRider]);
+
+  const toggleGlobalAutoAssign = async () => {
+    if (!canEditRiders || globalBusy) return;
+    setGlobalBusy(true);
+    setError('');
+    try {
+      const next = !autoAssignConfigOn;
+      await callFn('adminSetAutoAssignment', { enabled: next });
+      flashNotice(`System auto-assignment turned ${next ? 'ON' : 'OFF'}.`);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setGlobalBusy(false);
+    }
+  };
+
+  const runAutoAssignNow = async () => {
+    if (!canEditRiders || globalBusy) return;
+    setGlobalBusy(true);
+    setError('');
+    try {
+      const res = await callFn('adminRetryAssignment', {});
+      flashNotice(
+        `Auto-assign finished: ${res?.assigned ?? 0} assigned, ${res?.remaining ?? 0} waiting.`
+      );
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setGlobalBusy(false);
+    }
+  };
+
+  const toggleRiderDuty = async (r) => {
+    if (!canEditRiders || busyId) return;
+    const next = r.onDuty !== true;
+    setBusyId(r.id);
+    setError('');
+    try {
+      await callFn('setRiderRole', { riderId: r.id, onDuty: next });
+      flashNotice(`${r.name || 'Rider'} marked ${next ? 'On Duty' : 'Off Duty'}.`);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const toggleRiderAutoAssign = async (r) => {
+    if (!canEditRiders || busyId) return;
+    const next = r.autoAssignEnabled === false;
+    setBusyId(r.id);
+    setError('');
+    try {
+      const res = await callFn('setRiderRole', { riderId: r.id, autoAssignEnabled: next });
+      flashNotice(
+        `Auto-assign for ${r.name || 'Rider'}: ${next ? 'Yes' : 'No'}${
+          next && res?.assignedOrders > 0 ? ` (${res.assignedOrders} today's open orders assigned)` : ''
+        }.`
+      );
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const openAreaModal = (r) => {
+    setEditingAreasRider(r);
+    setDraftAreas(canonicalizeRiderAreas(r.assignedAreas));
+    setAreaSearch('');
+  };
+
+  const saveAreas = async () => {
+    if (!editingAreasRider || savingAreas || !canEditRiders) return;
+    setSavingAreas(true);
+    setError('');
+    try {
+      const payload = { riderId: editingAreasRider.id, assignedAreas: draftAreas };
+      if (draftAreas.length === 0) payload.autoAssignEnabled = false;
+      const res = await callFn('setRiderRole', payload);
+      flashNotice(
+        `Updated areas for ${editingAreasRider.name || 'Rider'}${
+          res?.assignedOrders > 0 ? ` (${res.assignedOrders} open orders assigned)` : ''
+        }.`
+      );
+      setEditingAreasRider(null);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setSavingAreas(false);
+    }
+  };
+
+  const filteredSystemAreas = useMemo(() => {
+    const q = areaSearch.trim().toLowerCase();
+    return ALL_AREA_NAMES.filter((name) => !q || name.toLowerCase().includes(q));
+  }, [areaSearch]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {error && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '10px 14px',
+            borderRadius: 12,
+            background: '#fef2f2',
+            border: '1px solid #fecaca',
+            color: '#991b1b',
+            fontSize: 13,
+            fontWeight: 700,
+          }}
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError('')}
+            style={{ border: 'none', background: 'transparent', color: '#991b1b', cursor: 'pointer' }}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          style={{
+            padding: '10px 14px',
+            borderRadius: 12,
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#1e3a8a',
+            fontSize: 13,
+            fontWeight: 700,
+          }}
+        >
+          {notice}
+        </div>
+      )}
+
+      {/* Top System Auto-Assignment Banner */}
+      <div
+        className="panel"
+        style={{
+          padding: 18,
+          background: 'linear-gradient(135deg, #eff6ff 0%, #f8fafc 100%)',
+          border: '1px solid #bfdbfe',
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 14,
+        }}
+      >
+        <div style={{ maxWidth: 640 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <Navigation size={17} style={{ color: '#1d4ed8' }} />
+            <span style={{ fontSize: 15, fontWeight: 800, color: '#0f172a' }}>
+              Area &amp; Proximity Auto-Assignment
+            </span>
+            <span
+              style={{
+                borderRadius: 999,
+                padding: '2px 10px',
+                fontSize: 11,
+                fontWeight: 800,
+                background: autoAssignConfigOn ? '#1d4ed8' : '#e2e8f0',
+                color: autoAssignConfigOn ? '#ffffff' : '#334155',
+              }}
+            >
+              {autoAssignConfigOn ? 'ON' : 'OFF'}
+            </span>
+          </div>
+          <p style={{ marginTop: 6, marginBottom: 0, fontSize: 12.5, color: '#475569', lineHeight: 1.5 }}>
+            Backend resolves every order to our 19 system areas and auto-assigns to eligible on-duty riders configured here (or the nearest configured rider by proximity). Riders with no region or Auto-Assign set to No are never auto-assigned.
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {canEditRiders && (
+            <>
+              <button
+                type="button"
+                disabled={globalBusy}
+                onClick={runAutoAssignNow}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  borderRadius: 10,
+                  border: '1px solid #93c5fd',
+                  background: '#ffffff',
+                  color: '#1d4ed8',
+                  padding: '8px 13px',
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: globalBusy ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <RefreshCw size={13} className={globalBusy ? 'spin' : ''} />
+                Auto-Assign Now
+              </button>
+              <button
+                type="button"
+                disabled={globalBusy}
+                onClick={toggleGlobalAutoAssign}
+                style={{
+                  borderRadius: 10,
+                  border: 'none',
+                  background: autoAssignConfigOn ? '#1e293b' : '#2563eb',
+                  color: '#ffffff',
+                  padding: '8px 14px',
+                  fontSize: 12.5,
+                  fontWeight: 800,
+                  cursor: globalBusy ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {autoAssignConfigOn ? 'Turn Auto-Assign OFF' : 'Turn Auto-Assign ON'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
+        <div className="panel" style={{ padding: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Active Riders</div>
+          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0f172a' }}>{stats.total}</div>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>{stats.onDutyCount} currently on duty</div>
+        </div>
+        <div className="panel" style={{ padding: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Auto-Assign Ready</div>
+          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#1d4ed8' }}>{stats.eligibleAutoCount}</div>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>On duty + regions + Yes</div>
+        </div>
+        <div className="panel" style={{ padding: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Covered System Areas</div>
+          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0f172a' }}>
+            {stats.coveredAreasCount} <span style={{ fontSize: 13, color: '#64748b' }}>/ {ALL_AREA_NAMES.length}</span>
+          </div>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>Rest covered by proximity</div>
+        </div>
+      </div>
+
+      {/* Search & Filter Toolbar */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 340 }}>
+          <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search rider name, phone, area…"
+            className="form-input"
+            style={{ paddingLeft: 32 }}
+          />
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {[
+            ['all', 'All'],
+            ['on_duty', 'On Duty'],
+            ['auto_on', 'Auto-Assign Ready'],
+            ['no_region', 'No Region'],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilterMode(key)}
+              style={{
+                borderRadius: 9,
+                border: filterMode === key ? '1px solid #2563eb' : '1px solid #e2e8f0',
+                background: filterMode === key ? '#eff6ff' : '#ffffff',
+                color: filterMode === key ? '#1d4ed8' : '#475569',
+                padding: '6px 12px',
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Riders Table */}
+      <div className="panel" style={{ overflowX: 'auto' }}>
+        {riders === null ? (
+          <div className="loading-state" style={{ padding: 32 }}>
+            <Loader2 size={18} className="spin" />
+            <span>Loading riders…</span>
+          </div>
+        ) : filteredRiders.length === 0 ? (
+          <div style={{ padding: 32, textAlign: 'center', fontSize: 13, color: '#64748b', fontWeight: 600 }}>
+            No matching riders found.
+          </div>
+        ) : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 13 }}>
+            <thead>
+              <tr style={{ borderBottom: '1px solid #e2e8f0', background: '#f8fafc', fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>
+                <th style={{ padding: '12px 14px' }}>Rider</th>
+                <th style={{ padding: '12px 14px' }}>Duty</th>
+                <th style={{ padding: '12px 14px' }}>System Areas (19 max)</th>
+                <th style={{ padding: '12px 14px' }}>Auto-Assign (Yes / No)</th>
+                <th style={{ padding: '12px 14px', textAlign: 'right' }}>Manage</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRiders.map((r) => {
+                const areas = canonicalizeRiderAreas(r.assignedAreas);
+                const autoToggleOn = r.autoAssignEnabled !== false;
+                const willReceiveAuto = autoToggleOn && r.onDuty === true && areas.length > 0;
+                const isBusy = busyId === r.id;
+                return (
+                  <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                    <td style={{ padding: '12px 14px' }}>
+                      <div style={{ fontWeight: 800, color: '#0f172a' }}>{r.name || 'Rider'}</div>
+                      <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                        {r.phone || r.email || '—'} · {Number(r.activeOrderCount) || 0} open
+                      </div>
+                    </td>
+                    <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                      {canEditRiders ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => toggleRiderDuty(r)}
+                          style={{
+                            borderRadius: 999,
+                            border: r.onDuty ? '1px solid #93c5fd' : '1px solid #cbd5e1',
+                            background: r.onDuty ? '#dbeafe' : '#f1f5f9',
+                            color: r.onDuty ? '#1e40af' : '#475569',
+                            padding: '4px 11px',
+                            fontSize: 11,
+                            fontWeight: 800,
+                            cursor: isBusy ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          {r.onDuty ? 'On Duty' : 'Off Duty'}
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: 11.5, fontWeight: 700, color: r.onDuty ? '#1e40af' : '#64748b' }}>
+                          {r.onDuty ? 'On Duty' : 'Off Duty'}
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ padding: '12px 14px', minWidth: 220 }}>
+                      {areas.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                          {areas.map((a) => (
+                            <span
+                              key={a}
+                              style={{
+                                borderRadius: 7,
+                                border: '1px solid #dbeafe',
+                                background: '#eff6ff',
+                                color: '#1e40af',
+                                padding: '2px 8px',
+                                fontSize: 11,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {a}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            borderRadius: 7,
+                            background: '#fffbeb',
+                            border: '1px solid #fde68a',
+                            color: '#b45309',
+                            padding: '2px 8px',
+                            fontSize: 11,
+                            fontWeight: 700,
+                          }}
+                        >
+                          <AlertTriangle size={11} /> No region (not auto-assigned)
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+                        {canEditRiders ? (
+                          <div
+                            style={{
+                              display: 'inline-flex',
+                              borderRadius: 9,
+                              border: '1px solid #cbd5e1',
+                              background: '#f8fafc',
+                              padding: 2,
+                            }}
+                          >
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => !autoToggleOn && toggleRiderAutoAssign(r)}
+                              style={{
+                                borderRadius: 7,
+                                border: 'none',
+                                padding: '4px 10px',
+                                fontSize: 11,
+                                fontWeight: 800,
+                                cursor: isBusy ? 'not-allowed' : 'pointer',
+                                background: autoToggleOn ? '#2563eb' : 'transparent',
+                                color: autoToggleOn ? '#ffffff' : '#64748b',
+                              }}
+                            >
+                              Yes
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => autoToggleOn && toggleRiderAutoAssign(r)}
+                              style={{
+                                borderRadius: 7,
+                                border: 'none',
+                                padding: '4px 10px',
+                                fontSize: 11,
+                                fontWeight: 800,
+                                cursor: isBusy ? 'not-allowed' : 'pointer',
+                                background: !autoToggleOn ? '#334155' : 'transparent',
+                                color: !autoToggleOn ? '#ffffff' : '#64748b',
+                              }}
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <span style={{ fontWeight: 800, color: autoToggleOn ? '#1d4ed8' : '#475569' }}>
+                            {autoToggleOn ? 'Yes' : 'No'}
+                          </span>
+                        )}
+                        <span style={{ fontSize: 10.5, color: willReceiveAuto ? '#1d4ed8' : '#64748b', fontWeight: 600 }}>
+                          {areas.length === 0
+                            ? 'Skipped (no region)'
+                            : !autoToggleOn
+                              ? 'Manual only'
+                              : r.onDuty
+                                ? 'Receiving auto-assign'
+                                : 'Off duty'}
+                        </span>
+                      </div>
+                    </td>
+                    <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {canEditRiders && (
+                        <button
+                          type="button"
+                          onClick={() => openAreaModal(r)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            borderRadius: 9,
+                            border: '1px solid #bfdbfe',
+                            background: '#eff6ff',
+                            color: '#1d4ed8',
+                            padding: '6px 11px',
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <MapPin size={12} />
+                          Edit Areas
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* Strict 19-System-Area Picker Modal */}
+      {editingAreasRider && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(15, 23, 42, 0.55)',
+            padding: 16,
+          }}
+          onClick={() => !savingAreas && setEditingAreasRider(null)}
+        >
+          <div
+            className="panel"
+            style={{ width: '100%', maxWidth: 540, background: '#ffffff', borderRadius: 16, overflow: 'hidden', boxShadow: '0 20px 50px rgba(15,23,42,0.22)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '16px 20px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 15, fontWeight: 800, color: '#0f172a' }}>
+                  <UserCheck size={16} style={{ color: '#2563eb' }} />
+                  <span>Assign System Areas · {editingAreasRider.name}</span>
+                </div>
+                <p style={{ margin: '3px 0 0', fontSize: 11.5, color: '#64748b' }}>
+                  Only our 19 system areas are selectable. Uncovered areas route to the nearest auto-assign rider by proximity.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingAreas}
+                onClick={() => setEditingAreasRider(null)}
+                style={{ border: 'none', background: 'transparent', color: '#64748b', cursor: 'pointer', padding: 4 }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <input
+                type="text"
+                className="form-input"
+                value={areaSearch}
+                onChange={(e) => setAreaSearch(e.target.value)}
+                placeholder="Search system area…"
+              />
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, maxHeight: 250, overflowY: 'auto', padding: 10, borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                {filteredSystemAreas.map((areaName) => {
+                  const selected = draftAreas.some(
+                    (a) => normalizeAreaKey(a) === normalizeAreaKey(areaName)
+                  );
+                  const otherOwner = areaOwnerMap.get(areaName);
+                  const locked = Boolean(otherOwner && !selected);
+                  return (
+                    <button
+                      key={areaName}
+                      type="button"
+                      disabled={locked}
+                      onClick={() => {
+                        setDraftAreas((prev) =>
+                          selected
+                            ? prev.filter((a) => normalizeAreaKey(a) !== normalizeAreaKey(areaName))
+                            : [...prev, areaName]
+                        );
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        borderRadius: 9,
+                        padding: '6px 11px',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: locked ? 'not-allowed' : 'pointer',
+                        border: selected
+                          ? '1px solid #2563eb'
+                          : '1px solid #cbd5e1',
+                        background: selected
+                          ? '#2563eb'
+                          : locked
+                            ? '#e2e8f0'
+                            : '#ffffff',
+                        color: selected
+                          ? '#ffffff'
+                          : locked
+                            ? '#94a3b8'
+                            : '#1e293b',
+                      }}
+                    >
+                      {selected && <Check size={12} />}
+                      <span>{areaName}</span>
+                      {locked && <span style={{ fontSize: 10.5 }}>· {otherOwner}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {draftAreas.length === 0 && (
+                <div style={{ borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', padding: '8px 12px', fontSize: 12, fontWeight: 700, color: '#b45309' }}>
+                  No system region selected: this rider will NOT receive auto-assigned orders.
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                <button
+                  type="button"
+                  disabled={savingAreas}
+                  onClick={() => setDraftAreas([])}
+                  style={{ borderRadius: 9, border: '1px solid #e2e8f0', background: '#ffffff', color: '#475569', padding: '8px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Clear Regions
+                </button>
+                <button
+                  type="button"
+                  disabled={savingAreas}
+                  onClick={saveAreas}
+                  className="btn-primary"
+                  style={{ padding: '8px 18px', fontSize: 12.5 }}
+                >
+                  {savingAreas ? 'Saving…' : 'Save Areas'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

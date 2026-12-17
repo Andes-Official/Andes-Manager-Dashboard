@@ -17,10 +17,82 @@ const META_SERVICE_KEYS = new Set([
 
 function cleanServiceLabel(raw) {
   return String(raw || '')
-    .replace(/_(regular|instant|premium|express)$/i, '')
+    .replace(/_(regular|instant|premium|express|deal)$/i, '')
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function serviceIdentityKey(raw) {
+  const s = cleanServiceLabel(raw).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (s === 'iron' || s === 'ironing' || s === 'iron only' || s === 'only iron' || s === 'steam iron' || s === 'steam press') {
+    return 'only iron';
+  }
+  if (s === 'dryclean' || s === 'dry clean' || s === 'dry cleaning') return 'dry clean';
+  if (s === 'wash fold' || s === 'wash and fold' || s === 'wash & fold') return 'wash and fold';
+  if (s === 'wash iron' || s === 'wash and iron' || s === 'wash & iron') return 'wash and iron';
+  return s;
+}
+
+const POST_PICKUP_STATUS_SET = new Set([
+  'order picked up',
+  'picked up',
+  'picked_up',
+  'reached laundry facility',
+  'reached_laundry',
+  'tagging intake',
+  'washing',
+  'ironing',
+  'sorting pre-wash',
+  'packing',
+  'ready for delivery',
+  'delivery partner on the way',
+  'out for delivery',
+  'delivered',
+  'delivered_at_next_door',
+  'completed',
+]);
+
+export function isOrderPickupFinalized(orderDoc) {
+  if (!orderDoc || typeof orderDoc !== 'object') return false;
+  if (orderDoc.pickupServicesFinalized === true) return true;
+  const st = String(orderDoc.status || '').toLowerCase().trim();
+  const zst = String(orderDoc.zoneStatus || '').toLowerCase().trim();
+  return POST_PICKUP_STATUS_SET.has(st) || POST_PICKUP_STATUS_SET.has(zst);
+}
+
+const BUCKET_DISPLAY_LABEL = {
+  wash_and_iron: 'Wash & Iron',
+  wash_and_fold: 'Wash & Fold',
+  only_iron: 'Iron Only',
+  dry_clean: 'Dry Clean',
+  other: 'Shoes & Bags',
+};
+
+export function getAcceptedPickupBuckets(orderDoc) {
+  const accepted = new Set();
+  if (!orderDoc || typeof orderDoc !== 'object') return accepted;
+  if (Array.isArray(orderDoc.riderAcceptedCategories)) {
+    for (const c of orderDoc.riderAcceptedCategories) {
+      const label = String(c || '').trim();
+      if (!label) continue;
+      accepted.add(classifyServiceBucket(label));
+    }
+  }
+  if (Array.isArray(orderDoc.bags)) {
+    for (const b of orderDoc.bags) {
+      if (!b || typeof b !== 'object') continue;
+      const svc = String(b.service || '').trim();
+      if (svc) accepted.add(classifyServiceBucket(svc));
+      if (Array.isArray(b.services)) {
+        for (const sub of b.services) {
+          const s = String(sub || '').trim();
+          if (s) accepted.add(classifyServiceBucket(s, '', '', lookupServiceIdFromMap(orderDoc.serviceIds, s)));
+        }
+      }
+    }
+  }
+  return accepted;
 }
 
 function toNum(v) {
@@ -111,21 +183,33 @@ export function buildOrderServiceBreakdownFromLines(lines = [], { fallbackBucket
   let sumQty = Object.values(out).reduce((s, x) => s + x.qty, 0);
   let sumKg = roundKg(Object.values(out).reduce((s, x) => s + x.kg, 0));
 
+  const hasExplicitKgLines =
+    out.wash_and_fold.qty > 0 ||
+    out.wash_and_fold.kg > 0 ||
+    out.wash_and_iron.qty > 0 ||
+    out.wash_and_iron.kg > 0;
+  const allowKgFallback =
+    (lines || []).length === 0 ||
+    hasExplicitKgLines ||
+    fallbackBucket === 'wash_and_fold' ||
+    fallbackBucket === 'wash_and_iron';
+
   if (sumQty === 0 && toNum(totalPieces) > 0) {
     const fb = out[fallbackBucket] || out.wash_and_fold;
     fb.qty = Math.round(toNum(totalPieces));
     sumQty = fb.qty;
   }
-  if (sumKg === 0 && toNum(weightKg) > 0) {
+  const effectiveWeightKg = allowKgFallback ? roundKg(weightKg) : 0;
+  if (sumKg === 0 && toNum(effectiveWeightKg) > 0) {
     const fb = out[fallbackBucket] || out.wash_and_fold;
-    fb.kg = roundKg(weightKg);
+    fb.kg = roundKg(effectiveWeightKg);
     sumKg = fb.kg;
   }
 
   return {
     ...out,
     totalPieces: Math.max(sumQty, Math.round(toNum(totalPieces))),
-    totalKg: Math.max(sumKg, roundKg(weightKg)),
+    totalKg: Math.max(sumKg, effectiveWeightKg),
   };
 }
 
@@ -237,15 +321,51 @@ export function parseOrderContents(orderDoc, verDoc = null) {
     }
   } else {
     ingestCollection(orderDoc.services);
+    const seenPrimaryKeys = new Set(lines.map((l) => serviceIdentityKey(l.rawLabel || l.label)).filter(Boolean));
+    const extraBeforeCount = lines.length;
     ingestCollection(orderDoc.extraServices, 'Add-on');
+    if (seenPrimaryKeys.size > 0 && lines.length > extraBeforeCount) {
+      const keptExtras = [];
+      for (let idx = extraBeforeCount; idx < lines.length; idx += 1) {
+        const key = serviceIdentityKey(lines[idx].rawLabel || lines[idx].label);
+        if (!key || !seenPrimaryKeys.has(key)) {
+          keptExtras.push(lines[idx]);
+          if (key) seenPrimaryKeys.add(key);
+        }
+      }
+      lines.splice(extraBeforeCount, lines.length - extraBeforeCount, ...keptExtras);
+    }
     ingestCollection(orderDoc.items);
     ingestCollection(orderDoc.dryCleaningItems, 'Dry Clean');
   }
 
-  if (lines.length === 0 && orderDoc.service) {
+  const finalized = isOrderPickupFinalized(orderDoc);
+  const acceptedBuckets = getAcceptedPickupBuckets(orderDoc);
+  const enforceAccepted = !Array.isArray(verDoc?.lines) && finalized && acceptedBuckets.size > 0;
+  if (enforceAccepted) {
+    const filtered = lines.filter((l) => {
+      const sid = l.serviceId || lookupServiceIdFromMap(orderDoc.serviceIds, l.rawLabel || l.label);
+      const b = classifyServiceBucket(l.label, l.group, l.note, sid);
+      return acceptedBuckets.has(b);
+    });
+    lines.length = 0;
+    lines.push(...filtered);
+    for (const bucket of acceptedBuckets) {
+      const hasBucket = lines.some((l) => {
+        const sid = l.serviceId || lookupServiceIdFromMap(orderDoc.serviceIds, l.rawLabel || l.label);
+        return classifyServiceBucket(l.label, l.group, l.note, sid) === bucket;
+      });
+      if (!hasBucket) {
+        const fallbackLabel = BUCKET_DISPLAY_LABEL[bucket] || 'Wash & Fold';
+        pushLine(fallbackLabel, 0, 0, 'Rider Accepted', bucket);
+      }
+    }
+  }
+
+  if (lines.length === 0 && !finalized && orderDoc.service) {
     pushLine(orderDoc.service, toNum(orderDoc.clothesCount) || toNum(verDoc?.clothes) || 1, 0);
   }
-  if (orderDoc.clothes && typeof orderDoc.clothes === 'string' && orderDoc.clothes.trim()) {
+  if (orderDoc.clothes && typeof orderDoc.clothes === 'string' && orderDoc.clothes.trim() && !enforceAccepted) {
     const clothesStr = orderDoc.clothes.trim();
     if (!lines.some((l) => l.label.toLowerCase() === clothesStr.toLowerCase())) {
       pushLine(`Clothes: ${clothesStr}`, /^\d+$/.test(clothesStr) ? Number(clothesStr) : 0, 0, 'Hostel Entry');
@@ -259,22 +379,31 @@ export function parseOrderContents(orderDoc, verDoc = null) {
     toNum(orderDoc.totalPieces) ||
     linePieces;
 
-  const weightKg = roundKg(
-    toNum(verDoc?.kg) ||
-      toNum(
-        orderDoc.riderRecordedWeightKg ??
-          orderDoc.clothesWeightKg ??
-          orderDoc.internalWeightKg ??
-          orderDoc.weightKg ??
-          orderDoc.weight,
-      ),
-  );
+  const hasWashBucket = enforceAccepted
+    ? acceptedBuckets.has('wash_and_fold') || acceptedBuckets.has('wash_and_iron')
+    : lines.some((l) => {
+        const b = classifyServiceBucket(l.label, l.group, l.note, l.serviceId);
+        return b === 'wash_and_fold' || b === 'wash_and_iron';
+      }) || lines.length === 0;
+
+  const weightKg = hasWashBucket
+    ? roundKg(
+        toNum(verDoc?.kg) ||
+          toNum(
+            orderDoc.riderRecordedWeightKg ??
+              orderDoc.clothesWeightKg ??
+              orderDoc.internalWeightKg ??
+              orderDoc.weightKg ??
+              orderDoc.weight,
+          ),
+      )
+    : 0;
 
   const fallbackBucket = classifyServiceBucket(
-    orderDoc.service || lines[0]?.label || 'Wash & Fold',
+    lines[0]?.label || (!finalized ? orderDoc.service : '') || 'Wash & Fold',
     lines[0]?.group || '',
     lines[0]?.note || '',
-    lines[0]?.serviceId || lookupServiceIdFromMap(orderDoc.serviceIds, orderDoc.service || ''),
+    lines[0]?.serviceId || lookupServiceIdFromMap(orderDoc.serviceIds, (!finalized ? orderDoc.service : '') || ''),
   );
   const serviceBreakdown = buildOrderServiceBreakdownFromLines(lines, {
     fallbackBucket,
@@ -336,8 +465,13 @@ export function buildBagSyncFieldsFromOrder(
   const bd = parsed.serviceBreakdown;
   const compactBreakdown = buildCompactServiceBreakdown(bd);
 
+  const bagIdsToMatch = new Set(
+    [bagId, bag?.id, bag?.bag_id, bag?.short_code, bag?.pending_short_code]
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter(Boolean),
+  );
   const matchingOrderBagEntry = Array.isArray(orderDoc?.bags)
-    ? orderDoc.bags.find((b) => String(b?.bagId || b?.bag_id || '').trim() === String(bagId || bag?.id || '').trim())
+    ? orderDoc.bags.find((b) => bagIdsToMatch.has(String(b?.bagId || b?.bag_id || b?.id || '').trim().toUpperCase()))
     : null;
 
   const bucketFromBreakdown = (() => {
@@ -412,9 +546,11 @@ export function buildBagSyncFieldsFromOrder(
     existingBagCount ??
     (orderTotalPieces && orderTotalPieces > 0 ? orderTotalPieces : null);
 
+  const isPerKgBucket = bucketKey === 'wash_and_fold' || bucketKey === 'wash_and_iron';
   const bucketKg = roundKg(compactBreakdown[bucketKey]?.kg || 0);
-  const resolvedWeightKg =
-    linkedOrderBagCount > 1 && bucketKg > 0 ? bucketKg : roundKg(parsed.weightKg || 0);
+  const resolvedWeightKg = isPerKgBucket
+    ? (linkedOrderBagCount > 1 && bucketKg > 0 ? bucketKg : roundKg(parsed.weightKg || 0))
+    : 0;
 
   const itemsSummary = parsed.lines
     .slice(0, 8)

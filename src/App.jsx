@@ -1,7 +1,7 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, SlidersHorizontal, Download, Store,
-  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3,
+  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -27,12 +27,14 @@ const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
 const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
 const B2BTab = lazyWithRetry(() => import('./components/Ops/B2BTab'));
 const IssuesTab = lazyWithRetry(() => import('./components/Issues/IssuesTab'));
+const RidersTab = lazyWithRetry(() => import('./components/Ops/RidersTab'));
 const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
   { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Entries' },
   { id: 'b2c', label: 'B2C', icon: Users, title: 'B2C Orders' },
+  { id: 'riders', label: 'Riders', icon: Navigation, title: 'Riders & Auto-Assign' },
   { id: 'issues', label: 'Issues', icon: AlertCircle, title: 'Operations Issues' },
   // Hidden from the menu (the pages and their code are kept). To show them again,
   // add these two entries back to this list:
@@ -1026,6 +1028,13 @@ export default function App() {
                 initialFilter={b2cFilter}
                 stage={isSubOrdersView ? b2cStage.slice(4) : b2cStage}
                 onStageChange={(s) => setB2cStage(isSubOrdersView ? `sub-${s}` : s)}
+              />
+            ) : tab === 'riders' ? (
+              <RidersTab
+                permissions={permissions}
+                isAdmin={isAdmin}
+                isDeveloper={accessState.isDeveloper}
+                isViewer={isViewer}
               />
             ) : tab === 'issues' ? (
               <IssuesTab clients={hostels} canDelete={permissions.canDelete} />
