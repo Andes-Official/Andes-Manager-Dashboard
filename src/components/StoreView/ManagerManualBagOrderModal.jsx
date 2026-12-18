@@ -1191,6 +1191,33 @@ export default function ManagerManualBagOrderModal({
     e.preventDefault();
     if (!canEdit) return;
     setError('');
+    if (activeBag) {
+      const prevSlotCheck = String(activeBag.slot_id || '').trim().toUpperCase();
+      const nextSlotCheck = String(form.slot_id || '').trim().toUpperCase();
+      const rawOrderPreview = form.current_order_id.trim();
+      const statusInputPreview = rawOrderPreview && form.status === 'unassigned' ? 'at_store' : (form.status || 'unassigned');
+      const isCrateCheck = nextSlotCheck === 'CR1' || nextSlotCheck === 'CR2';
+      const plannedSlotCheck = statusInputPreview === 'unassigned' ? (isCrateCheck ? nextSlotCheck : '') : nextSlotCheck;
+      if (plannedSlotCheck && plannedSlotCheck !== prevSlotCheck && !isCrateCheck) {
+        const targetSlotDoc = (slots || []).find((s) => s.slotId === plannedSlotCheck);
+        const liveIds = (bags || [])
+          .filter((b) => b.id !== activeBag.id && String(b.slot_id || '').trim().toUpperCase() === plannedSlotCheck)
+          .map((b) => bagDisplayCode(b) || b.id);
+        const existingIds = liveIds.length > 0
+          ? liveIds
+          : Array.from(new Set([...(targetSlotDoc?.bagIds || [])])).filter((id) => id && id !== activeBag.id);
+        if (existingIds.length >= 3) {
+          setError(`Rack ${plannedSlotCheck} is already full (3/3 max). Pick another slot.`);
+          return;
+        }
+        if (existingIds.length >= 1) {
+          const ok = window.confirm(
+            `Rack ${plannedSlotCheck} already holds ${existingIds.length} bag${existingIds.length === 1 ? '' : 's'} (${existingIds.slice(0, 3).join(', ')}). Share this slot (${existingIds.length + 1}/3)?`,
+          );
+          if (!ok) return;
+        }
+      }
+    }
     setSaving(true);
     try {
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';

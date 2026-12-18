@@ -164,6 +164,12 @@ function AssignRiderSheet({ row, onClose }) {
   const save = async () => {
     const rider = (riders || []).find((r) => r.id === riderId);
     if (!rider) { setError('Pick a rider.'); return; }
+    const orderNum = row.globalOrderNumber ? `#${row.globalOrderNumber}` : row.id.slice(-6).toUpperCase();
+    const offDutyNote = rider.onDuty ? '' : ' (currently off duty)';
+    const msg = currentId
+      ? `Reassign Order ${orderNum} (${row.customer}) to ${rider.name}${offDutyNote}? The previous rider will be notified.`
+      : `Assign Order ${orderNum} (${row.customer}) to ${rider.name}${offDutyNote}?`;
+    if (!window.confirm(msg)) return;
     setSaving(true); setError('');
     try {
       await assignRiderToOrder(row.id, rider.id, rider.name);
@@ -977,6 +983,7 @@ function PriorityToggle({ row }) {
   if (!on && isClosedOrder(row.orderStatus)) return null;
   const toggle = async () => {
     if (!on && !window.confirm('Mark this order as priority? The customer and rider will be notified.')) return;
+    if (on && !window.confirm('Remove priority flag from this order?')) return;
     setBusy(true);
     try { await setB2cPriority(row.id, !on); } catch (err) { alert(err.message); }
     setBusy(false);

@@ -57,6 +57,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     password: '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState(null);
 
   const canEditRiders =
     !isViewer && Boolean(isAdmin || isDeveloper || permissions?.canManageRiders);
@@ -153,69 +154,109 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     return m;
   }, [dispatchRiders, editingAreasRider]);
 
-  const toggleGlobalAutoAssign = async () => {
+  const toggleGlobalAutoAssign = () => {
     if (!canEditRiders || globalBusy) return;
-    setGlobalBusy(true);
-    setError('');
-    try {
-      const next = !autoAssignConfigOn;
-      await callFn('adminSetAutoAssignment', { enabled: next });
-      flashNotice(`System auto-assignment turned ${next ? 'ON' : 'OFF'}.`);
-    } catch (e) {
-      setError(errMsg(e));
-    } finally {
-      setGlobalBusy(false);
-    }
+    const next = !autoAssignConfigOn;
+    setPendingConfirm({
+      title: `Turn System Auto-Assignment ${next ? 'ON' : 'OFF'}?`,
+      body: next
+        ? 'Turning auto-assignment ON will automatically assign new and eligible orders to on-duty riders matching each area (or nearest configured rider).'
+        : 'Turning auto-assignment OFF pauses automatic dispatch for incoming orders until you turn it back ON.',
+      confirmLabel: next ? 'Turn ON Auto-Assign' : 'Turn OFF Auto-Assign',
+      tone: next ? 'primary' : 'amber',
+      onConfirm: async () => {
+        setGlobalBusy(true);
+        setError('');
+        try {
+          await callFn('adminSetAutoAssignment', { enabled: next });
+          flashNotice(`System auto-assignment turned ${next ? 'ON' : 'OFF'}.`);
+        } catch (e) {
+          setError(errMsg(e));
+        } finally {
+          setGlobalBusy(false);
+        }
+      },
+    });
   };
 
-  const runAutoAssignNow = async () => {
+  const runAutoAssignNow = () => {
     if (!canEditRiders || globalBusy) return;
-    setGlobalBusy(true);
-    setError('');
-    try {
-      const res = await callFn('adminRetryAssignment', {});
-      flashNotice(
-        `Auto-assign finished: ${res?.assigned ?? 0} assigned, ${res?.remaining ?? 0} waiting.`
-      );
-    } catch (e) {
-      setError(errMsg(e));
-    } finally {
-      setGlobalBusy(false);
-    }
+    setPendingConfirm({
+      title: 'Run Auto-Assign Now?',
+      body: 'This will scan currently unassigned orders and immediately assign eligible ones to available on-duty riders based on area and proximity.',
+      confirmLabel: 'Run Auto-Assign Now',
+      tone: 'primary',
+      onConfirm: async () => {
+        setGlobalBusy(true);
+        setError('');
+        try {
+          const res = await callFn('adminRetryAssignment', {});
+          flashNotice(
+            `Auto-assign finished: ${res?.assigned ?? 0} assigned, ${res?.remaining ?? 0} waiting.`
+          );
+        } catch (e) {
+          setError(errMsg(e));
+        } finally {
+          setGlobalBusy(false);
+        }
+      },
+    });
   };
 
-  const toggleRiderDuty = async (r) => {
+  const toggleRiderDuty = (r) => {
     if (!canEditRiders || busyId) return;
     const next = r.onDuty !== true;
-    setBusyId(r.id);
-    setError('');
-    try {
-      await callFn('setRiderRole', { riderId: r.id, onDuty: next });
-      flashNotice(`${r.name || 'Rider'} marked ${next ? 'On Duty' : 'Off Duty'}.`);
-    } catch (e) {
-      setError(errMsg(e));
-    } finally {
-      setBusyId('');
-    }
+    const name = r.name || 'Rider';
+    setPendingConfirm({
+      title: `Mark ${name} ${next ? 'On Duty' : 'Off Duty'}?`,
+      body: next
+        ? `${name} will appear On Duty and become eligible for dispatch and auto-assignment in their configured areas.`
+        : `${name} will be marked Off Duty and skipped by automatic rider assignment.`,
+      confirmLabel: next ? 'Mark On Duty' : 'Mark Off Duty',
+      tone: next ? 'primary' : 'amber',
+      onConfirm: async () => {
+        setBusyId(r.id);
+        setError('');
+        try {
+          await callFn('setRiderRole', { riderId: r.id, onDuty: next });
+          flashNotice(`${name} marked ${next ? 'On Duty' : 'Off Duty'}.`);
+        } catch (e) {
+          setError(errMsg(e));
+        } finally {
+          setBusyId('');
+        }
+      },
+    });
   };
 
-  const toggleRiderAutoAssign = async (r) => {
+  const toggleRiderAutoAssign = (r) => {
     if (!canEditRiders || busyId) return;
     const next = r.autoAssignEnabled === false;
-    setBusyId(r.id);
-    setError('');
-    try {
-      const res = await callFn('setRiderRole', { riderId: r.id, autoAssignEnabled: next });
-      flashNotice(
-        `Auto-assign for ${r.name || 'Rider'}: ${next ? 'Yes' : 'No'}${
-          next && res?.assignedOrders > 0 ? ` (${res.assignedOrders} today's open orders assigned)` : ''
-        }.`
-      );
-    } catch (e) {
-      setError(errMsg(e));
-    } finally {
-      setBusyId('');
-    }
+    const name = r.name || 'Rider';
+    setPendingConfirm({
+      title: `Turn Auto-Assign ${next ? 'ON' : 'OFF'} for ${name}?`,
+      body: next
+        ? `Auto-assignment will be enabled for ${name}. Any matching unassigned open orders for today may be assigned to them right away.`
+        : `${name} will stop receiving automatic assignments and only take orders you assign manually.`,
+      confirmLabel: next ? 'Enable Auto-Assign' : 'Disable Auto-Assign',
+      tone: next ? 'primary' : 'amber',
+      onConfirm: async () => {
+        setBusyId(r.id);
+        setError('');
+        try {
+          const res = await callFn('setRiderRole', { riderId: r.id, autoAssignEnabled: next });
+          flashNotice(
+            `Auto-assign for ${name}: ${next ? 'Yes' : 'No'}${
+              next && res?.assignedOrders > 0 ? ` (${res.assignedOrders} today's open orders assigned)` : ''
+            }.`
+          );
+        } catch (e) {
+          setError(errMsg(e));
+        } finally {
+          setBusyId('');
+        }
+      },
+    });
   };
 
   const openAreaModal = (r) => {
@@ -985,6 +1026,76 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                   style={{ padding: '8px 18px', fontSize: 12.5 }}
                 >
                   {savingAreas ? 'Saving…' : 'Save Areas'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingConfirm && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 80,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(15, 23, 42, 0.55)',
+            padding: 16,
+          }}
+          onClick={() => setPendingConfirm(null)}
+        >
+          <div
+            className="panel"
+            style={{ width: '100%', maxWidth: 420, background: '#ffffff', borderRadius: 16, overflow: 'hidden', boxShadow: '0 20px 50px rgba(15,23,42,0.22)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', background: pendingConfirm.tone === 'amber' ? '#fffbeb' : '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 800, color: '#0f172a' }}>
+                <AlertTriangle size={16} style={{ color: pendingConfirm.tone === 'amber' ? '#d97706' : '#2563eb' }} />
+                <span>{pendingConfirm.title}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                style={{ border: 'none', background: 'transparent', color: '#64748b', cursor: 'pointer', padding: 4 }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ padding: 18 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: '#334155' }}>
+                {pendingConfirm.body}
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirm(null)}
+                  style={{ borderRadius: 9, border: '1px solid #e2e8f0', background: '#ffffff', color: '#475569', padding: '8px 14px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = pendingConfirm.onConfirm;
+                    setPendingConfirm(null);
+                    fn?.();
+                  }}
+                  style={{
+                    borderRadius: 9,
+                    border: 'none',
+                    background: pendingConfirm.tone === 'amber' ? '#d97706' : '#2563eb',
+                    color: '#ffffff',
+                    padding: '8px 16px',
+                    fontSize: 12.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {pendingConfirm.confirmLabel || 'Confirm'}
                 </button>
               </div>
             </div>

@@ -606,6 +606,12 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
 function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
   const [busy, setBusy] = useState(false);
   const run = async (action) => {
+    const labelMap = {
+      verify: `Verify ${displayB2bClientName(entry.client)} Batch ${entry.batchNo}?`,
+      restore: `Restore ${displayB2bClientName(entry.client)} Batch ${entry.batchNo} back to pending?`,
+    };
+    const promptMsg = labelMap[action] || `Run "${action}" on ${displayB2bClientName(entry.client)} Batch ${entry.batchNo}?`;
+    if (!window.confirm(promptMsg)) return;
     setBusy(true);
     try { await updateB2bEntry(entry.id, action); } catch (err) { alert(err.message); }
     setBusy(false);

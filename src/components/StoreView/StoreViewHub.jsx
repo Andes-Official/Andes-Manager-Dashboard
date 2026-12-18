@@ -959,11 +959,11 @@ export default function StoreViewHub({
     const isCrate = cleanTarget === 'CR1' || cleanTarget === 'CR2';
     const occCount = (bagsBySlot.get(cleanTarget) || []).filter((x) => x.id !== bag.id).length;
     if (!isCrate && occCount >= 3) {
-      window.alert(`Rack ${cleanTarget} already holds ${occCount} bags (maximum 3 allowed even for extreme cases).`);
+      window.alert(`Rack ${cleanTarget} is full (3/3 max). Please pick another slot.`);
       return;
     }
     if (!isCrate && occCount >= 1) {
-      const ok = window.confirm(`Rack ${cleanTarget} already holds ${occCount} bag(s) (standard is 1 per rack). Place anyway for extreme case?`);
+      const ok = window.confirm(`Rack ${cleanTarget} already holds ${occCount} bag${occCount === 1 ? '' : 's'} (standard is 1 per slot, max 3 for small bags or tight racks). Keep ${bagDisplayCode(bag)} here too (${occCount + 1}/3)?`);
       if (!ok) return;
     }
     try {
@@ -1014,10 +1014,12 @@ export default function StoreViewHub({
       });
       return;
     }
+    if (!window.confirm(`Unpin bag ${bagDisplayCode(bag)} from Priority Queue?`)) return;
     await savePinnedBag(bag, false, '');
   };
 
   const overrideBagStage = async (bag, newStage) => {
+    if (!window.confirm(`Change bag ${bagDisplayCode(bag)} stage to "${stageMeta(newStage).label}"? This clears any active worker assignment on this bag.`)) return;
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         bag_stage: newStage,
@@ -1036,6 +1038,7 @@ export default function StoreViewHub({
   };
 
   const overrideBagLane = async (bag, newLane) => {
+    if (!window.confirm(`Re-tag bag ${bagDisplayCode(bag)} service lane to "${laneMeta(newLane).label}"?`)) return;
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         service_lane: newLane,
@@ -1050,6 +1053,7 @@ export default function StoreViewHub({
   };
 
   const generateBagQr = async (bag) => {
+    if (!window.confirm(`Generate a new 4-char QR code for bag ${bagDisplayCode(bag)}?`)) return;
     try {
       const code = generateShortCode(existingCodes);
       await setDoc(doc(db, 'jute_bags', bag.id), {
@@ -2287,23 +2291,49 @@ export default function StoreViewHub({
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
                           {row.map((sl) => {
                             const sBags = bagsBySlot.get(sl.slotId) || [];
+                            const cap = Number(sl.capacity ?? 1);
                             const sel = selectedSlotId === sl.slotId;
                             const blocked = activeRackObj.excluded || sl.excluded;
+                            const isMaxed = !blocked && sBags.length >= 3;
+                            const isShared = !blocked && sBags.length > cap && !isMaxed;
+                            const isOccupied = !blocked && sBags.length > 0 && !isShared && !isMaxed;
                             return (
                               <button
                                 key={sl.slotId}
                                 type="button"
                                 onClick={() => setSelectedSlotId(sl.slotId)}
                                 style={{
-                                  border: sel ? '2px solid #2563eb' : blocked ? '1px solid #fca5a5' : '1px solid #cbd5e1',
-                                  background: sel ? '#2563eb' : blocked ? '#fef2f2' : '#fff',
-                                  color: sel ? '#fff' : '#0f172a',
+                                  border: sel
+                                    ? '2px solid #2563eb'
+                                    : blocked
+                                      ? '1px solid #fca5a5'
+                                      : isMaxed
+                                        ? '1px solid #fb7185'
+                                        : isShared
+                                          ? '1.5px solid #f59e0b'
+                                          : isOccupied
+                                            ? '1px solid #93c5fd'
+                                            : '1px solid #cbd5e1',
+                                  background: sel
+                                    ? '#2563eb'
+                                    : blocked
+                                      ? '#fef2f2'
+                                      : isMaxed
+                                        ? '#fff1f2'
+                                        : isShared
+                                          ? '#fffbeb'
+                                          : isOccupied
+                                            ? '#eff6ff'
+                                            : '#fff',
+                                  color: sel ? '#fff' : blocked ? '#991b1b' : '#0f172a',
                                   borderRadius: 10, padding: 8, textAlign: 'left', cursor: 'pointer',
                                 }}
                               >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 900, fontFamily: 'monospace' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 900, fontFamily: 'monospace' }}>
                                   <span>{sl.slotId}</span>
-                                  <span>{blocked ? 'OFF' : `${sBags.length}/${sl.capacity ?? 1}`}</span>
+                                  <span style={{ color: sel ? '#fff' : blocked ? '#991b1b' : isMaxed ? '#be123c' : isShared ? '#b45309' : isOccupied ? '#1d4ed8' : '#64748b' }}>
+                                    {blocked ? 'OFF' : isMaxed ? `${sBags.length}/3 · Full` : isShared ? `${sBags.length}/${cap} · Shared` : `${sBags.length}/${cap}`}
+                                  </span>
                                 </div>
                                 <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
                                   {sBags.length === 0 ? (
