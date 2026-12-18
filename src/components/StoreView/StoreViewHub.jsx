@@ -51,6 +51,7 @@ import {
   SlidersHorizontal,
   Star,
   Trash2,
+  Unlink,
   User,
   UserCheck,
   WashingMachine,
@@ -184,6 +185,8 @@ export default function StoreViewHub({
   selectedRack: controlledRack,
   onRackChange,
   onOpenCreateOrder,
+  pendingOrderTarget = null,
+  onPendingOrderHandled = null,
 }) {
   const [localSection, setLocalSection] = useState('floor');
   const section = controlledSection || localSection;
@@ -195,7 +198,7 @@ export default function StoreViewHub({
   const [toast, setToast] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
 
-  const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
+  const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
   const canEditStoreConfig = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStore));
   const canEditFloorLayout = Boolean(!isViewer && (isAdmin || permissions?.canEditFloorLayout));
   const canEditOrdersBags = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStoreOrders));
@@ -296,7 +299,8 @@ export default function StoreViewHub({
   const [pinResetModal, setPinResetModal] = useState(null); // { worker, pin }
   const [moveBagModal, setMoveBagModal] = useState(null); // { bag, slot }
   const [pinBagModal, setPinBagModal] = useState(null); // { bag, note }
-  const [createBagsModal, setCreateBagsModal] = useState(null); // { count }
+  const [createBagsModal, setCreateBagsModal] = useState(null); // { count, customCode }
+  const [reassignQrModal, setReassignQrModal] = useState(null); // { bag, code }
 
   // Bag Migration / Sticker Studio state
   const [bagFilter, setBagFilter] = useState('all');
@@ -328,7 +332,7 @@ export default function StoreViewHub({
 
   // Revealed worker PINs
   const [revealedPins, setRevealedPins] = useState(() => new Set());
-  const [confirmStoreAction, setConfirmStoreAction] = useState(null); // { kind: 'delete_bag' | 'reopen_shift' | 'undo_paste', target }
+  const [confirmStoreAction, setConfirmStoreAction] = useState(null); // { kind: 'delete_bag' | 'free_bag' | 'bulk_free_stale' | 'reopen_shift' | 'undo_paste', target }
   const [openBagMenuId, setOpenBagMenuId] = useState('');
   const [areaPickerState, setAreaPickerState] = useState(null);
 
@@ -350,6 +354,17 @@ export default function StoreViewHub({
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
   };
+
+  useEffect(() => {
+    if (!pendingOrderTarget?.order || !coreLoaded.bags) return;
+    const ord = pendingOrderTarget.order;
+    const linked =
+      bags.find((b) => String(b.current_order_id || '').trim() === String(ord.id || '').trim()) ||
+      resolveOrderLinkedBags(ord.id, ord, bags).find((lb) => lb.bagObj)?.bagObj ||
+      null;
+    setOverrideTarget({ order: ord, bag: linked });
+    onPendingOrderHandled?.();
+  }, [pendingOrderTarget, coreLoaded.bags, bags, onPendingOrderHandled]);
 
   // Core listeners: floor layout, slots, bags + top KPI counts (orders, today shifts, complaints)
   useEffect(() => {
@@ -1124,26 +1139,278 @@ export default function StoreViewHub({
   };
 
   const addNewBag = () => {
-    setCreateBagsModal({ count: '1' });
+    setCreateBagsModal({ count: '1', customCode: '' });
   };
 
-  const executeCreateBags = async (countRaw, printDirect = false) => {
-    const count = Math.max(1, Math.min(30, Number(countRaw) || 1));
+  const logBagStaffActivity = (action, details) => {
+    const actor = auth.currentUser?.email || 'manager';
+    addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
+      action,
+      portal: 'manager',
+      by: actor,
+      details,
+      at: serverTimestamp(),
+      atMs: Date.now(),
+    }).catch(() => {});
+  };
+
+  const detachBagsFromLinkedOrders = async (freedBags) => {
+    const aliasSetsByOrder = new Map();
+    for (const b of freedBags || []) {
+      const oid = String(b?.current_order_id || '').trim();
+      if (!oid) continue;
+      const hintCol = String(b?.current_collection || 'cartdetails').trim() || 'cartdetails';
+      const key = `${hintCol}::${oid}`;
+      if (!aliasSetsByOrder.has(key)) {
+        aliasSetsByOrder.set(key, { oid, hintCol, aliases: new Set() });
+      }
+      const bucket = aliasSetsByOrder.get(key);
+      for (const cand of [b.id, b.short_code, b.pending_short_code]) {
+        const norm = String(cand || '').trim().toUpperCase();
+        if (norm) bucket.aliases.add(norm);
+      }
+    }
+    if (aliasSetsByOrder.size === 0) return;
+
+    const entries = Array.from(aliasSetsByOrder.values());
+    for (let i = 0; i < entries.length; i += 200) {
+      const batch = writeBatch(db);
+      let ops = 0;
+      for (const { oid, hintCol, aliases } of entries.slice(i, i + 200)) {
+        const cols = Array.from(new Set([hintCol, 'cartdetails', 'hostels_orders']));
+        for (const colName of cols) {
+          const oSnap = await getDoc(doc(db, colName, oid)).catch(() => null);
+          if (oSnap && oSnap.exists()) {
+            const od = oSnap.data() || {};
+            const cleanArr = (arr) =>
+              Array.isArray(arr) ? arr.filter((x) => !aliases.has(String(x || '').trim().toUpperCase())) : undefined;
+            const prevBags = Array.isArray(od.bags)
+              ? od.bags.filter((entry) => !aliases.has(String(entry?.bagId || entry?.bag_id || '').trim().toUpperCase()))
+              : [];
+            const patch = {
+              bags: prevBags,
+              juteBagIds: cleanArr(od.juteBagIds) || [],
+              updatedAt: serverTimestamp(),
+            };
+            if (Array.isArray(od.readyBagIds)) patch.readyBagIds = cleanArr(od.readyBagIds);
+            if (Array.isArray(od.deliveryJuteBagIds)) patch.deliveryJuteBagIds = cleanArr(od.deliveryJuteBagIds);
+            batch.set(doc(db, colName, oid), patch, { merge: true });
+            ops += 1;
+            break;
+          }
+        }
+      }
+      if (ops > 0) await batch.commit();
+    }
+  };
+
+  const handleUnassignBag = async (bag) => {
+    if (!canEditOrdersBags || !bag?.id) return;
+    const actorEmail = auth.currentUser?.email || 'manager';
+    try {
+      const baseClearPatch = {
+        status: 'unassigned',
+        current_order_id: null,
+        current_collection: null,
+        current_customer_name: null,
+        current_service: null,
+        bag_stage: null,
+        slot_id: null,
+        cloth_count: null,
+        cloth_count_verified: null,
+        verified_cloth_count: null,
+        weight_kg: null,
+        order_total_pieces: null,
+        order_total_kg: null,
+        service_breakdown: null,
+        order_global_number: null,
+        current_customer_phone: null,
+        area_zone: null,
+        area_lat: null,
+        area_lng: null,
+        lane_overridden_by_manager: false,
+        order_items_summary: '',
+        split_note: '',
+        assigned_worker_id: null,
+        assigned_worker_name: null,
+        assigned_worker_role: null,
+        assigned_worker_at: null,
+        priority_pinned: false,
+        priority_pin_note: '',
+      };
+      await setDoc(doc(db, 'jute_bags', bag.id), { ...baseClearPatch, updated_at: serverTimestamp() }, { merge: true });
+      if (bag.slot_id) {
+        const sl = slots.find((s) => s.slotId === bag.slot_id);
+        if (sl) {
+          const nextIds = (sl.bagIds || []).filter((x) => x !== bag.id);
+          await setDoc(
+            doc(db, 'dark_store_slots', bag.slot_id),
+            { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+            { merge: true },
+          );
+        }
+      }
+      await detachBagsFromLinkedOrders([bag]);
+      patchLocalBags([{ id: bag.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } }]);
+      await addDoc(collection(db, 'bag_assignment_history'), {
+        action: 'manual_unassign',
+        event: 'manual_unassign',
+        bag_id: bag.id,
+        bag_code: bagDisplayCode(bag),
+        previous_order_id: bag.current_order_id || null,
+        by: actorEmail,
+        actor_id: actorEmail,
+        portal: 'manager',
+        timestamp: serverTimestamp(),
+      }).catch(() => {});
+      logBagStaffActivity(
+        'dark_store_bag_unassigned',
+        `Force-freed bag ${bagDisplayCode(bag)}${bag.current_order_id ? ` (was Order ${bag.current_order_id})` : ''}`,
+      );
+      setRecentBagTimes((prev) => ({ ...prev, [bag.id]: Date.now() }));
+      notify(`Freed bag ${bagDisplayCode(bag)} — place in Crate 1 (CR1) or Crate 2 (CR2)`);
+    } catch (err) {
+      notify(err?.message || 'Failed to free bag');
+    }
+  };
+
+  const handleReassignShortCode = async (bag, rawCode) => {
+    if (!canManageBagQrs || !bag?.id) return false;
+    const clean = String(rawCode || '').trim().toUpperCase();
+    if (!isShortCode(clean)) {
+      notify('Use 4 characters from 2-9 and A-Z (excluding 0, O, 1, I, L).');
+      return false;
+    }
+    const duplicate = bags.find(
+      (other) =>
+        other.id !== bag.id &&
+        [other.id, other.short_code, other.pending_short_code]
+          .filter(Boolean)
+          .some((c) => String(c).toUpperCase() === clean),
+    );
+    if (duplicate) {
+      notify(`Code ${clean} is already used by bag ${duplicate.id}.`);
+      return false;
+    }
+    const legacyIds = Array.from(new Set([...(bag.legacy_ids || []), bag.id]));
+    try {
+      await setDoc(
+        doc(db, 'jute_bags', bag.id),
+        {
+          pending_short_code: clean,
+          legacy_ids: legacyIds,
+          pasted_confirmed_at: null,
+          pasted_confirmed_by: null,
+          qr_version: 2,
+          updated_at: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      setRecentBagTimes((prev) => ({ ...prev, [bag.id]: Date.now() }));
+      setScannedBagRowId(bag.id);
+      logBagStaffActivity('dark_store_bag_qr_reassigned', `Reassigned 4-char QR ${clean} to bag ${bag.id}`);
+      notify(`Reassigned QR ${clean} to ${bag.id} (confirm paste when ready)`);
+      return true;
+    } catch (err) {
+      notify(err?.message || 'Failed to reassign QR');
+      return false;
+    }
+  };
+
+  const executeBulkFreeStale = async () => {
+    if (!canEditOrdersBags || !stalePriorityBags.length) return;
+    const count = stalePriorityBags.length;
+    const removedBySlot = new Map();
+    for (const b of stalePriorityBags) {
+      if (b.slot_id) {
+        if (!removedBySlot.has(b.slot_id)) removedBySlot.set(b.slot_id, new Set());
+        removedBySlot.get(b.slot_id).add(b.id);
+      }
+    }
+    const baseClearPatch = {
+      status: 'unassigned',
+      current_order_id: null,
+      current_collection: null,
+      current_customer_name: null,
+      current_service: null,
+      bag_stage: null,
+      slot_id: null,
+      cloth_count: null,
+      cloth_count_verified: null,
+      verified_cloth_count: null,
+      assigned_worker_id: null,
+      assigned_worker_name: null,
+      assigned_worker_role: null,
+      assigned_worker_at: null,
+      priority_pinned: false,
+      priority_pin_note: '',
+    };
+    for (let i = 0; i < stalePriorityBags.length; i += 200) {
+      const batch = writeBatch(db);
+      for (const b of stalePriorityBags.slice(i, i + 200)) {
+        batch.set(doc(db, 'jute_bags', b.id), { ...baseClearPatch, updated_at: serverTimestamp() }, { merge: true });
+      }
+      await batch.commit();
+    }
+    const slotEntries = Array.from(removedBySlot.entries());
+    for (let i = 0; i < slotEntries.length; i += 200) {
+      const batch = writeBatch(db);
+      for (const [sid, removedIds] of slotEntries.slice(i, i + 200)) {
+        const sl = slots.find((s) => s.slotId === sid);
+        if (sl) {
+          const nextIds = (sl.bagIds || []).filter((x) => !removedIds.has(x));
+          batch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      await batch.commit();
+    }
+    await detachBagsFromLinkedOrders(stalePriorityBags);
+    patchLocalBags(stalePriorityBags.map((b) => ({ id: b.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } })));
+    logBagStaffActivity('dark_store_bulk_free_stale', `Bulk-freed ${count} stale bags (> ${maxStaleHours}h)`);
+    setShowStaleOnly(false);
+    notify(`Freed ${count} stale bag${count === 1 ? '' : 's'} back to Free`);
+  };
+
+  const executeCreateBags = async (countRaw, printDirect = false, customCodeRaw = '') => {
+    if (!canManageBagQrs) return;
+    const customTrim = String(customCodeRaw || '').trim();
+    const codes = [];
+    if (customTrim) {
+      const cleanCustom = parseBagCode(customTrim).toUpperCase();
+      if (!cleanCustom || cleanCustom.includes('/')) {
+        notify('Enter a valid Bag ID without slashes.');
+        return;
+      }
+      const dup = bags.find((b) =>
+        [b.id, b.short_code, b.pending_short_code]
+          .filter(Boolean)
+          .some((c) => String(c).toUpperCase() === cleanCustom),
+      );
+      if (dup) {
+        notify(`Bag ${cleanCustom} already exists.`);
+        return;
+      }
+      codes.push(cleanCustom);
+    } else {
+      const count = Math.max(1, Math.min(50, Number(countRaw) || 1));
+      const tmp = new Set(existingCodes);
+      for (let i = 0; i < count; i += 1) {
+        const code = generateShortCode(tmp);
+        tmp.add(code);
+        codes.push(code);
+      }
+    }
     const batch = writeBatch(db);
-    const tmp = new Set(existingCodes);
     const created = [];
     const ts = Date.now();
-    for (let i = 0; i < count; i += 1) {
-      const code = generateShortCode(tmp);
-      tmp.add(code);
+    for (const code of codes) {
+      const isShort = isShortCode(code);
       const obj = {
         id: code,
         bag_id: code,
-        short_code: code,
-        pending_short_code: code,
+        ...(isShort ? { short_code: code, pending_short_code: code, qr_version: 2 } : { qr_version: 1 }),
         legacy_ids: [],
         status: 'unassigned',
-        qr_version: 2,
         created_at: serverTimestamp(),
         updated_at: serverTimestamp(),
       };
@@ -1159,7 +1426,8 @@ export default function StoreViewHub({
         return next;
       });
       if (created[0]) setScannedBagRowId(created[0].id);
-      notify(`Created ${created.length} new 4-char bag${created.length === 1 ? '' : 's'}`);
+      logBagStaffActivity('dark_store_bags_created', `Created ${created.length} bag${created.length === 1 ? '' : 's'}: ${codes.slice(0, 6).join(', ')}${codes.length > 6 ? '…' : ''}`);
+      notify(`Created ${created.length} new bag${created.length === 1 ? '' : 's'}`);
       if (printDirect) {
         await printBagStickers(
           created.map((b) => ({ code: b.pending_short_code || b.short_code || b.id })),
@@ -1393,6 +1661,7 @@ export default function StoreViewHub({
   };
 
   const executeDeleteBag = async (bag, reason) => {
+    if (!canDeleteBags || !bag?.id) return;
     const batch = writeBatch(db);
     batch.delete(doc(db, 'jute_bags', bag.id));
     if (bag.slot_id) {
@@ -1403,11 +1672,23 @@ export default function StoreViewHub({
       }
     }
     await batch.commit();
+    if (bag.current_order_id) {
+      await detachBagsFromLinkedOrders([bag]).catch(() => {});
+    }
     await recordManagerDeletionReport(db, auth, {
       category: 'jute_bag_delete',
-      actionLabel: `Deleted jute bag ${bag.id}`,
+      actionLabel: `Deleted jute bag ${bagDisplayCode(bag)} (${bag.id})`,
       reason,
       records: [bag],
+    });
+    logBagStaffActivity('dark_store_bag_deleted', `Deleted jute bag ${bag.id}${reason ? ` · ${reason}` : ''}`);
+    if (scannedBagRowId === bag.id) setScannedBagRowId('');
+    if (lookedUpBag?.id === bag.id) setLookedUpBagId('');
+    setSelectedBagIds((prev) => {
+      if (!prev.has(bag.id)) return prev;
+      const next = new Set(prev);
+      next.delete(bag.id);
+      return next;
     });
     notify(`Deleted bag ${bag.id}`);
   };
@@ -1503,6 +1784,28 @@ export default function StoreViewHub({
   const selectedSlotObj = slots.find((s) => s.slotId === selectedSlotId) || null;
   const selectedSlotBags = selectedSlotObj ? (bagsBySlot.get(selectedSlotObj.slotId) || []) : [];
 
+  const bagCounts = useMemo(() => {
+    let all = 0;
+    let circulation = 0;
+    let free = 0;
+    let migrated = 0;
+    let pending = 0;
+    let legacy = 0;
+    for (const b of bags) {
+      if (b.retired_legacy_bag) continue;
+      all += 1;
+      const inCirc = bagIsInCirculation(b);
+      if (inCirc) circulation += 1;
+      else free += 1;
+      const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
+      const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
+      if (activeShort) migrated += 1;
+      else if (pendingShort) pending += 1;
+      else legacy += 1;
+    }
+    return { all, circulation, free, migrated, pending, legacy };
+  }, [bags]);
+
   const { filteredBags, staleBagsCount } = useMemo(() => {
     const q = bagSearch.trim().toLowerCase();
     const qCompact = parseBagCode(bagSearch).replace(/\s+/g, '').toLowerCase();
@@ -1512,8 +1815,10 @@ export default function StoreViewHub({
       const inCirc = bagIsInCirculation(b);
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
+      if (bagFilter === 'all' && b.retired_legacy_bag && !q) return false;
       if (bagFilter === 'circulation' && (b.retired_legacy_bag || !inCirc)) return false;
       if (bagFilter === 'free' && (b.retired_legacy_bag || inCirc)) return false;
+      if (bagFilter === 'migrated' && (b.retired_legacy_bag || !activeShort)) return false;
       if (bagFilter === 'legacy' && (b.retired_legacy_bag || activeShort || pendingShort)) return false;
       if (bagFilter === 'pending' && (b.retired_legacy_bag || !pendingShort)) return false;
       if (inCirc && maxStaleHours > 0) {
@@ -2264,13 +2569,24 @@ export default function StoreViewHub({
               <option value={0}>Show all ages</option>
             </select>
             {stalePriorityBags.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowStaleOnly((v) => !v)}
-                style={{ padding: '8px 11px', borderRadius: 10, border: '1px solid #fde68a', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
-              >
-                {showStaleOnly ? 'Back to Active' : `${stalePriorityBags.length} Stale Hidden`}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowStaleOnly((v) => !v)}
+                  style={{ padding: '8px 11px', borderRadius: 10, border: '1px solid #fde68a', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+                >
+                  {showStaleOnly ? 'Back to Active' : `${stalePriorityBags.length} Stale Hidden`}
+                </button>
+                {showStaleOnly && canEditOrdersBags && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmStoreAction({ kind: 'bulk_free_stale', target: { count: stalePriorityBags.length } })}
+                    style={{ padding: '8px 12px', borderRadius: 10, border: '1px solid #e11d48', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: '#e11d48', color: '#ffffff' }}
+                  >
+                    Free All {stalePriorityBags.length} Stale Bags
+                  </button>
+                )}
+              </>
             )}
           </div>
 
@@ -2622,6 +2938,58 @@ export default function StoreViewHub({
                   >
                     <Edit3 size={13} /> {canEditOrdersBags ? 'Full Override' : 'Inspect'}
                   </button>
+                  {canEditOrdersBags && !bagIsInCirculation(lookedUpBag) && !lookedUpBag.retired_legacy_bag && (
+                    <>
+                      <button
+                        type="button"
+                        className="jb-btn"
+                        style={{ borderColor: '#1d4ed8', background: '#1e3a8a', color: '#ffffff' }}
+                        onClick={() => setOverrideTarget({ bag: lookedUpBag, initialBagOpMode: 'move_order' })}
+                      >
+                        <Layers size={13} /> Assign Order
+                      </button>
+                      {onOpenCreateOrder && (
+                        <button
+                          type="button"
+                          className="jb-btn"
+                          style={{ borderColor: '#2563eb', background: '#2563eb', color: '#ffffff' }}
+                          onClick={() => onOpenCreateOrder({ initialBag: lookedUpBag, bags, slots })}
+                        >
+                          <Plus size={13} /> Create Order
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {(lookedUpBag.pending_short_code || lookedUpBag.short_code || isShortCode(lookedUpBag.id)) && (
+                    <button
+                      type="button"
+                      className="jb-btn"
+                      onClick={() => setStickerModal([lookedUpBag])}
+                    >
+                      <Printer size={13} /> Print QR
+                    </button>
+                  )}
+                  {canEditOrdersBags && bagIsInCirculation(lookedUpBag) && (
+                    <button
+                      type="button"
+                      className="jb-btn"
+                      style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
+                      onClick={() => setConfirmStoreAction({ kind: 'free_bag', target: lookedUpBag })}
+                    >
+                      <Unlink size={13} /> Force Free
+                    </button>
+                  )}
+                  {canDeleteBags && (
+                    <button
+                      type="button"
+                      className="jb-btn danger"
+                      disabled={bagIsInCirculation(lookedUpBag)}
+                      title={bagIsInCirculation(lookedUpBag) ? 'Force Free this bag before deleting' : 'Delete Bag'}
+                      onClick={() => deleteBag(lookedUpBag)}
+                    >
+                      <Trash2 size={13} /> Delete
+                    </button>
+                  )}
                   {canEditOrdersBags && (
                     <>
                       <select
@@ -2797,14 +3165,51 @@ export default function StoreViewHub({
       {/* 4. JUTE BAGS & EDITABLE QR STICKERS */}
       {section === 'bags' && (
         <div className="panel" style={{ padding: 16 }}>
+          {/* KPI Filter Cards (Strictly Bluish Palette) */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8, marginBottom: 14 }}>
+            {[
+              ['all', 'All Active Bags', bagCounts.all],
+              ['circulation', 'In Circulation', bagCounts.circulation],
+              ['free', 'Free / Empty', bagCounts.free],
+              ['migrated', '4-Char Active', bagCounts.migrated],
+              ['pending', 'Pending Paste', bagCounts.pending],
+              ['legacy', 'Old Legacy Bags', bagCounts.legacy],
+            ].map(([id, label, count]) => {
+              const active = bagFilter === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setBagFilter(id)}
+                  style={{
+                    textAlign: 'left',
+                    borderRadius: 12,
+                    padding: '10px 12px',
+                    cursor: 'pointer',
+                    border: active ? '1px solid #1e3a8a' : '1px solid #e2e8f0',
+                    background: active ? '#0b1329' : '#ffffff',
+                    color: active ? '#ffffff' : '#0f172a',
+                    boxShadow: active ? '0 4px 12px rgba(30, 58, 138, 0.2)' : 'none',
+                  }}
+                >
+                  <div style={{ fontSize: 19, fontWeight: 900, lineHeight: 1.1 }}>{count}</div>
+                  <div style={{ fontSize: 11, fontWeight: 700, marginTop: 3, color: active ? '#93c5fd' : '#64748b' }}>
+                    {label}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {[
-                ['all', `All (${bags.length})`],
-                ['circulation', `In Circulation (${bags.filter(bagIsInCirculation).length})`],
-                ['free', `Free (${bags.filter((b) => !bagIsInCirculation(b)).length})`],
-                ['legacy', 'Legacy Only'],
-                ['pending', 'Pending Paste'],
+                ['all', `All (${bagCounts.all})`],
+                ['circulation', `In Circulation (${bagCounts.circulation})`],
+                ['free', `Free (${bagCounts.free})`],
+                ['migrated', `4-Char Active (${bagCounts.migrated})`],
+                ['pending', `Pending Paste (${bagCounts.pending})`],
+                ['legacy', `Legacy Only (${bagCounts.legacy})`],
               ].map(([id, label]) => (
                 <button
                   key={id}
@@ -2857,13 +3262,24 @@ export default function StoreViewHub({
                 <option value={0}>Show all ages</option>
               </select>
               {(staleBagsCount > 0 || showStaleOnly) && (
-                <button
-                  type="button"
-                  onClick={() => setShowStaleOnly((v) => !v)}
-                  style={{ padding: '6px 10px', borderRadius: 9, border: '1px solid #fde68a', cursor: 'pointer', fontSize: 11, fontWeight: 800, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
-                >
-                  {showStaleOnly ? 'Back to Active' : `${staleBagsCount} Stale Hidden`}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowStaleOnly((v) => !v)}
+                    style={{ padding: '6px 10px', borderRadius: 9, border: '1px solid #fde68a', cursor: 'pointer', fontSize: 11, fontWeight: 800, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+                  >
+                    {showStaleOnly ? 'Back to Active' : `${staleBagsCount} Stale Hidden`}
+                  </button>
+                  {showStaleOnly && canEditOrdersBags && stalePriorityBags.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmStoreAction({ kind: 'bulk_free_stale', target: { count: stalePriorityBags.length } })}
+                      style={{ padding: '6px 11px', borderRadius: 9, border: '1px solid #e11d48', cursor: 'pointer', fontSize: 11, fontWeight: 800, background: '#e11d48', color: '#ffffff' }}
+                    >
+                      Free All {stalePriorityBags.length} Stale
+                    </button>
+                  )}
+                </>
               )}
               <form onSubmit={handleScanBagSubmit} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <input
@@ -3026,6 +3442,138 @@ export default function StoreViewHub({
             </form>
           )}
 
+          {(() => {
+            const scannedBag = scannedBagRowId ? bags.find((b) => b.id === scannedBagRowId) : null;
+            if (!scannedBag) return null;
+            const scInCirc = bagIsInCirculation(scannedBag);
+            const scPending = !scannedBag.pasted_confirmed_at ? scannedBag.pending_short_code : null;
+            const scPrintable = scPending || (isShortCode(scannedBag.id) ? scannedBag.id : scannedBag.short_code);
+            return (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  borderRadius: 14,
+                  border: '2px solid #2563eb',
+                  background: '#0b1329',
+                  padding: '12px 14px',
+                  marginBottom: 12,
+                  color: '#ffffff',
+                }}
+              >
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+                  <span style={{ borderRadius: 8, background: '#2563eb', color: '#ffffff', padding: '5px 10px', fontFamily: 'monospace', fontSize: 14, fontWeight: 900 }}>
+                    {bagDisplayCode(scannedBag)}
+                  </span>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 800 }}>
+                      {scInCirc
+                        ? `${scannedBag.current_customer_name || 'Customer'} · Order ${bagOrderTag(scannedBag) || `#${scannedBag.current_order_id}`}`
+                        : 'Free / Unassigned Bag — Keep in Crate 1 (CR1) or Crate 2 (CR2)'}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#93c5fd', marginTop: 2 }}>
+                      {scannedBag.slot_id
+                        ? `Rack ${scannedBag.slot_id}`
+                        : scInCirc
+                          ? 'No rack'
+                          : 'Crate 1 (CR1) / Crate 2 (CR2)'}
+                      {' · '}
+                      {scannedBag.pasted_confirmed_at
+                        ? 'Pasted & Active'
+                        : scPending
+                          ? `Pending Paste (${scPending})`
+                          : 'Legacy QR'}
+                      {scannedBag.bag_stage ? ` · ${stageMeta(scannedBag.bag_stage).label}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="jb-btn"
+                    style={{ background: '#3b82f6', borderColor: '#60a5fa', color: '#ffffff', fontWeight: 800 }}
+                    onClick={() => setOverrideTarget({ bag: scannedBag })}
+                  >
+                    <Edit3 size={12} /> {canEditOrdersBags ? 'Inspect / Edit' : 'Inspect'}
+                  </button>
+                  {canEditOrdersBags && !scInCirc && !scannedBag.retired_legacy_bag && (
+                    <>
+                      <button
+                        type="button"
+                        className="jb-btn"
+                        style={{ background: '#1e3a8a', borderColor: '#60a5fa', color: '#dbeafe', fontWeight: 800 }}
+                        onClick={() => setOverrideTarget({ bag: scannedBag, initialBagOpMode: 'move_order' })}
+                      >
+                        <Layers size={12} /> Assign Order
+                      </button>
+                      {onOpenCreateOrder && (
+                        <button
+                          type="button"
+                          className="jb-btn"
+                          style={{ background: '#2563eb', borderColor: '#93c5fd', color: '#ffffff', fontWeight: 800 }}
+                          onClick={() => onOpenCreateOrder({ initialBag: scannedBag, bags, slots })}
+                        >
+                          <Plus size={12} /> Create Order
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {scPrintable && (
+                    <button
+                      type="button"
+                      className="jb-btn"
+                      style={{ background: 'rgba(255,255,255,0.12)', borderColor: 'rgba(147,197,253,0.4)', color: '#ffffff' }}
+                      onClick={() => setStickerModal([scannedBag])}
+                    >
+                      <Printer size={12} /> Print QR
+                    </button>
+                  )}
+                  {canManageBagQrs && scPending && (
+                    <button
+                      type="button"
+                      className="jb-btn"
+                      style={{ background: '#1d4ed8', borderColor: '#93c5fd', color: '#ffffff', fontWeight: 800 }}
+                      onClick={() => confirmPasted(scannedBag)}
+                    >
+                      <CheckCircle2 size={12} /> Mark Pasted
+                    </button>
+                  )}
+                  {canEditOrdersBags && scInCirc && (
+                    <button
+                      type="button"
+                      className="jb-btn"
+                      style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#92400e', fontWeight: 800 }}
+                      onClick={() => setConfirmStoreAction({ kind: 'free_bag', target: scannedBag })}
+                    >
+                      <Unlink size={12} /> Force Free
+                    </button>
+                  )}
+                  {canDeleteBags && !scInCirc && (
+                    <button
+                      type="button"
+                      className="jb-btn"
+                      style={{ background: '#fef2f2', borderColor: '#fecaca', color: '#dc2626', fontWeight: 800 }}
+                      onClick={() => deleteBag(scannedBag)}
+                    >
+                      <Trash2 size={12} /> Delete
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setScannedBagRowId('')}
+                    aria-label="Close scanned bag strip"
+                    style={{ border: 'none', background: 'rgba(255,255,255,0.1)', color: '#cbd5e1', borderRadius: 7, padding: '4px 7px', cursor: 'pointer', display: 'inline-flex' }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {showDimSettings && (
             <div style={{ marginBottom: 14, padding: 14, borderRadius: 12, border: '1px solid #cbd5e1', background: '#f8fafc' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, paddingBottom: 10, borderBottom: '1px solid #e2e8f0' }}>
@@ -3144,14 +3692,62 @@ export default function StoreViewHub({
             </div>
           )}
 
-          <div className="jb-list" style={{ maxHeight: 520, paddingBottom: 88 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '6px 10px', marginBottom: 8, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', fontSize: 11.5, fontWeight: 700, color: '#475569' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={filteredBags.length > 0 && filteredBags.every((b) => selectedBagIds.has(b.id))}
+                onChange={() => {
+                  const allSelected = filteredBags.length > 0 && filteredBags.every((b) => selectedBagIds.has(b.id));
+                  setSelectedBagIds((prev) => {
+                    const next = new Set(prev);
+                    if (allSelected) {
+                      filteredBags.forEach((b) => next.delete(b.id));
+                    } else {
+                      filteredBags.forEach((b) => next.add(b.id));
+                    }
+                    return next;
+                  });
+                }}
+              />
+              <span>
+                Select all shown ({filteredBags.length} bag{filteredBags.length === 1 ? '' : 's'})
+              </span>
+            </label>
+            {selectedBagIds.size > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ color: '#1d4ed8', fontWeight: 800 }}>{selectedBagIds.size} selected</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedBagIds(new Set())}
+                  style={{ border: 'none', background: 'none', color: '#64748b', fontWeight: 700, fontSize: 11, cursor: 'pointer', textDecoration: 'underline' }}
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="jb-list" style={{ maxHeight: 520, paddingBottom: 110 }}>
             {filteredBags.map((b) => {
               const inCirc = bagIsInCirculation(b);
               const activeShort = isShortCode(b.id) ? b.id : (b.pasted_confirmed_at ? b.short_code : null);
               const pendingShort = !b.pasted_confirmed_at ? b.pending_short_code : null;
               const printable = pendingShort || activeShort;
+              const isScannedRow = scannedBagRowId === b.id;
               return (
-                <div key={b.id} className="jb-row" style={{ alignItems: 'center', cursor: 'pointer' }} onClick={() => setOverrideTarget({ bag: b })}>
+                <div
+                  key={b.id}
+                  className="jb-row"
+                  style={{
+                    alignItems: 'center',
+                    cursor: 'pointer',
+                    ...(isScannedRow
+                      ? { background: '#eff6ff', borderColor: '#2563eb', boxShadow: 'inset 3px 0 0 #2563eb' }
+                      : {}),
+                  }}
+                  onClick={() => setOverrideTarget({ bag: b })}
+                >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
                     <input
                       type="checkbox"
@@ -3207,6 +3803,16 @@ export default function StoreViewHub({
                     <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
                       <Edit3 size={11} /> {canEditOrdersBags ? 'Inspect' : 'View'}
                     </button>
+                    {canEditOrdersBags && !inCirc && !b.retired_legacy_bag && (
+                      <button
+                        type="button"
+                        className="jb-btn"
+                        style={{ borderColor: '#1d4ed8', background: '#1e3a8a', color: '#ffffff' }}
+                        onClick={() => setOverrideTarget({ bag: b, initialBagOpMode: 'move_order' })}
+                      >
+                        <Layers size={11} /> Assign
+                      </button>
+                    )}
                     {canManageBagQrs && !activeShort && !pendingShort && (
                       <button type="button" className="jb-btn" onClick={() => generateBagQr(b)}>
                         <RefreshCw size={11} /> 4-Char QR
@@ -3222,7 +3828,7 @@ export default function StoreViewHub({
                         <CheckCircle2 size={11} /> Pasted?
                       </button>
                     )}
-                    {(canManageBagQrs || canDeleteBags) && (
+                    {(canManageBagQrs || canEditOrdersBags || canDeleteBags) && (
                       <>
                         <button
                           type="button"
@@ -3244,7 +3850,7 @@ export default function StoreViewHub({
                               top: '100%',
                               marginTop: 4,
                               zIndex: 50,
-                              width: 175,
+                              width: 192,
                               background: '#fff',
                               border: '1px solid #cbd5e1',
                               borderRadius: 10,
@@ -3255,6 +3861,32 @@ export default function StoreViewHub({
                               gap: 2,
                             }}
                           >
+                            {canEditOrdersBags && !inCirc && !b.retired_legacy_bag && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenBagMenuId('');
+                                    setOverrideTarget({ bag: b, initialBagOpMode: 'move_order' });
+                                  }}
+                                  style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1d4ed8', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
+                                >
+                                  <Layers size={11} /> Assign to Order
+                                </button>
+                                {onOpenCreateOrder && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenBagMenuId('');
+                                      onOpenCreateOrder({ initialBag: b, bags, slots });
+                                    }}
+                                    style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1e3a8a', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
+                                  >
+                                    <Plus size={11} /> Create &amp; Link Order
+                                  </button>
+                                )}
+                              </>
+                            )}
                             {canManageBagQrs && b.pasted_confirmed_at && !pendingShort && (
                               <button
                                 type="button"
@@ -3268,22 +3900,50 @@ export default function StoreViewHub({
                               </button>
                             )}
                             {canManageBagQrs && !b.retired_legacy_bag && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenBagMenuId('');
+                                    setReplacingOldBag(b);
+                                    setReplaceNewCode('');
+                                  }}
+                                  style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1d4ed8', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
+                                >
+                                  <RefreshCw size={11} /> Replace Old Bag
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenBagMenuId('');
+                                    setReassignQrModal({
+                                      bag: b,
+                                      code: pendingShort || activeShort || generateShortCode(existingCodes),
+                                    });
+                                  }}
+                                  style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#334155', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
+                                >
+                                  <Edit3 size={11} /> Reassign 4-Char ID
+                                </button>
+                              </>
+                            )}
+                            {canEditOrdersBags && inCirc && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setOpenBagMenuId('');
-                                  setReplacingOldBag(b);
-                                  setReplaceNewCode('');
+                                  setConfirmStoreAction({ kind: 'free_bag', target: b });
                                 }}
-                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1d4ed8', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
+                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#b45309', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
                               >
-                                <RefreshCw size={11} /> Replace Old Bag
+                                <Unlink size={11} /> Force Free Bag
                               </button>
                             )}
                             {canDeleteBags && (
                               <button
                                 type="button"
                                 disabled={inCirc}
+                                title={inCirc ? 'Force Free this bag before deleting' : 'Delete Bag'}
                                 onClick={() => {
                                   setOpenBagMenuId('');
                                   deleteBag(b);
@@ -3667,6 +4327,8 @@ export default function StoreViewHub({
           todayShifts={todayShifts}
           user={user}
           canEdit={canEditOrdersBags}
+          canDeleteBag={canDeleteBags}
+          initialBagOpMode={overrideTarget.initialBagOpMode || ''}
           onBagsPatched={patchLocalBags}
           onClose={() => setOverrideTarget(null)}
           onSaved={(msg) => notify(msg)}
@@ -3674,6 +4336,10 @@ export default function StoreViewHub({
           onCreateOrderForBag={(bObj) => {
             setOverrideTarget(null);
             onOpenCreateOrder?.({ initialBag: bObj, bags, slots });
+          }}
+          onRequestDeleteBag={(bObj) => {
+            setOverrideTarget(null);
+            deleteBag(bObj);
           }}
         />
       )}
@@ -3797,32 +4463,101 @@ export default function StoreViewHub({
         <div className="modal-overlay" onClick={() => setCreateBagsModal(null)}>
           <form
             className="modal-card"
-            style={{ maxWidth: 360 }}
+            style={{ maxWidth: 400 }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
-              executeCreateBags(createBagsModal.count);
+              executeCreateBags(createBagsModal.count, true, createBagsModal.customCode);
             }}
           >
             <div className="modal-head">
-              <h3>Create 4-Char Jute Bags</h3>
+              <h3>Add New Jute Bag(s)</h3>
               <button type="button" className="modal-close" onClick={() => setCreateBagsModal(null)}><X size={16} /></button>
             </div>
-            <div className="modal-body">
-              <label className="form-label">How many bags to generate (1–30)?</label>
-              <input
-                type="number"
-                min={1}
-                max={30}
-                className="form-input"
-                autoFocus
-                value={createBagsModal.count}
-                onChange={(e) => setCreateBagsModal({ count: e.target.value })}
-              />
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label className="form-label" style={{ margin: 0 }}>
+                How many new 4-char bags (1–50)?
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  disabled={Boolean(String(createBagsModal.customCode || '').trim())}
+                  className="form-input"
+                  autoFocus
+                  style={{ marginTop: 4 }}
+                  value={createBagsModal.count}
+                  onChange={(e) => setCreateBagsModal((prev) => ({ ...(prev || {}), count: e.target.value }))}
+                />
+              </label>
+              <label className="form-label" style={{ margin: 0 }}>
+                Or enter 1 specific Bag ID (optional)
+                <input
+                  className="form-input"
+                  style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 800, textTransform: 'uppercase' }}
+                  placeholder="e.g. 3DXY or ANDES-125"
+                  value={createBagsModal.customCode || ''}
+                  onChange={(e) => setCreateBagsModal((prev) => ({ ...(prev || {}), customCode: e.target.value.toUpperCase() }))}
+                />
+              </label>
+            </div>
+            <div className="modal-foot" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <button type="button" className="btn-ghost" onClick={() => setCreateBagsModal(null)}>Cancel</button>
+              <button
+                type="button"
+                className="jb-btn"
+                onClick={() => executeCreateBags(createBagsModal.count, false, createBagsModal.customCode)}
+              >
+                Preview First
+              </button>
+              <button type="submit" className="btn-action-primary">
+                <Printer size={14} /> Create &amp; Print Now
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {reassignQrModal && (
+        <div className="modal-overlay" onClick={() => setReassignQrModal(null)}>
+          <form
+            className="modal-card"
+            style={{ maxWidth: 380 }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const ok = await handleReassignShortCode(reassignQrModal.bag, reassignQrModal.code);
+              if (ok) setReassignQrModal(null);
+            }}
+          >
+            <div className="modal-head">
+              <h3>Reassign 4-Char ID · {reassignQrModal.bag.id}</h3>
+              <button type="button" className="modal-close" onClick={() => setReassignQrModal(null)}><X size={16} /></button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12, color: '#475569' }}>
+                Assign a new 4-character QR code to bag <strong style={{ fontFamily: 'monospace' }}>{reassignQrModal.bag.id}</strong> (resets paste confirmation until scanned/confirmed).
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="form-input"
+                  autoFocus
+                  maxLength={4}
+                  style={{ margin: 0, flex: 1, fontFamily: 'monospace', fontWeight: 900, fontSize: 16, letterSpacing: '0.15em', textTransform: 'uppercase' }}
+                  value={reassignQrModal.code}
+                  onChange={(e) => setReassignQrModal((prev) => ({ ...(prev || {}), code: e.target.value.toUpperCase().replace(/[^2-9A-HJ-NP-Z]/g, '').slice(0, 4) }))}
+                />
+                <button
+                  type="button"
+                  className="jb-btn"
+                  onClick={() => setReassignQrModal((prev) => ({ ...(prev || {}), code: generateShortCode(existingCodes) }))}
+                >
+                  <RefreshCw size={12} /> Random
+                </button>
+              </div>
             </div>
             <div className="modal-foot">
-              <button type="button" className="btn-ghost" onClick={() => setCreateBagsModal(null)}>Cancel</button>
-              <button type="submit" className="btn-action-primary">Create &amp; Preview Stickers</button>
+              <button type="button" className="btn-ghost" onClick={() => setReassignQrModal(null)}>Cancel</button>
+              <button type="submit" className="btn-action-primary">Save 4-Char ID</button>
             </div>
           </form>
         </div>
@@ -3840,9 +4575,13 @@ export default function StoreViewHub({
           title={
             confirmStoreAction.kind === 'delete_bag'
               ? `Delete Jute Bag ${confirmStoreAction.target.id}`
-              : confirmStoreAction.kind === 'undo_paste'
-                ? `Undo Paste on ${confirmStoreAction.target.short_code || confirmStoreAction.target.id}?`
-                : `Allow ${confirmStoreAction.target.name} to Re-Check In?`
+              : confirmStoreAction.kind === 'free_bag'
+                ? `Force-Release Bag ${bagDisplayCode(confirmStoreAction.target)}?`
+                : confirmStoreAction.kind === 'bulk_free_stale'
+                  ? `Release ${confirmStoreAction.target.count} Stale Bag(s)?`
+                  : confirmStoreAction.kind === 'undo_paste'
+                    ? `Undo Paste on ${confirmStoreAction.target.short_code || confirmStoreAction.target.id}?`
+                    : `Allow ${confirmStoreAction.target.name} to Re-Check In?`
           }
           consequences={
             confirmStoreAction.kind === 'delete_bag'
@@ -3850,32 +4589,56 @@ export default function StoreViewHub({
                   `Permanently removes jute bag ${confirmStoreAction.target.id} from Firestore and clears its slot.`,
                   'Logged in Deletion Reports with your audit reason.',
                 ]
-              : confirmStoreAction.kind === 'undo_paste'
+              : confirmStoreAction.kind === 'free_bag'
                 ? [
-                    `Reverts ${confirmStoreAction.target.id} back to Pending Paste (${confirmStoreAction.target.short_code || ''}).`,
-                    'Only confirm if the new QR sticker was not physically pasted yet.',
+                    `Detaches bag ${bagDisplayCode(confirmStoreAction.target)} from order #${confirmStoreAction.target.current_order_id || ''}.`,
+                    'Clears its rack slot occupancy and resets the bag to Unassigned (Crate 1 / Crate 2).',
                   ]
-                : [
-                    `Unlocks today's checked-out state for ${confirmStoreAction.target.name} so they can re-check in with their PIN.`,
-                    'Previously completed work minutes and bags today remain preserved.',
-                  ]
+                : confirmStoreAction.kind === 'bulk_free_stale'
+                  ? [
+                      `Marks all ${confirmStoreAction.target.count} stale bags (> ${maxStaleHours}h) as Unassigned (Free).`,
+                      'Clears their rack slots and removes stale bag IDs from those orders so the queue starts fresh.',
+                    ]
+                  : confirmStoreAction.kind === 'undo_paste'
+                    ? [
+                        `Reverts ${confirmStoreAction.target.id} back to Pending Paste (${confirmStoreAction.target.short_code || ''}).`,
+                        'Only confirm if the new QR sticker was not physically pasted yet.',
+                      ]
+                    : [
+                        `Unlocks today's checked-out state for ${confirmStoreAction.target.name} so they can re-check in with their PIN.`,
+                        'Previously completed work minutes and bags today remain preserved.',
+                      ]
           }
           requireReason={confirmStoreAction.kind === 'delete_bag'}
           defaultReason={confirmStoreAction.kind === 'delete_bag' ? 'Damaged / junk bag' : ''}
-          requireKeyword={confirmStoreAction.kind === 'delete_bag' ? 'DELETE' : ''}
+          requireKeyword={
+            confirmStoreAction.kind === 'delete_bag'
+              ? 'DELETE'
+              : confirmStoreAction.kind === 'bulk_free_stale'
+                ? 'RELEASE'
+                : ''
+          }
           confirmLabel={
             confirmStoreAction.kind === 'delete_bag'
               ? 'Delete bag'
-              : confirmStoreAction.kind === 'undo_paste'
-                ? 'Confirm Undo Paste'
-                : 'Allow re-check-in'
+              : confirmStoreAction.kind === 'free_bag'
+                ? 'Force-Free Bag'
+                : confirmStoreAction.kind === 'bulk_free_stale'
+                  ? 'Free Stale Bags'
+                  : confirmStoreAction.kind === 'undo_paste'
+                    ? 'Confirm Undo Paste'
+                    : 'Allow re-check-in'
           }
           onConfirm={(reason) =>
             confirmStoreAction.kind === 'delete_bag'
               ? executeDeleteBag(confirmStoreAction.target, reason)
-              : confirmStoreAction.kind === 'undo_paste'
-                ? undoConfirmPasted(confirmStoreAction.target, confirmStoreAction.target.short_code || confirmStoreAction.target.id)
-                : executeReopenWorkerShift(confirmStoreAction.target)
+              : confirmStoreAction.kind === 'free_bag'
+                ? handleUnassignBag(confirmStoreAction.target)
+                : confirmStoreAction.kind === 'bulk_free_stale'
+                  ? executeBulkFreeStale()
+                  : confirmStoreAction.kind === 'undo_paste'
+                    ? undoConfirmPasted(confirmStoreAction.target, confirmStoreAction.target.short_code || confirmStoreAction.target.id)
+                    : executeReopenWorkerShift(confirmStoreAction.target)
           }
           onClose={() => setConfirmStoreAction(null)}
         />

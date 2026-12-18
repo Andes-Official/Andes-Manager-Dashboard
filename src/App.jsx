@@ -349,6 +349,7 @@ export default function App() {
   const [subsLight, setSubsLight] = useState(null); // everyone who bought a plan (amounts only)
   const [adding, setAdding] = useState(false);
   const [createOrderModal, setCreateOrderModal] = useState({ open: false, initialBag: null, bags: null, slots: null });
+  const [pendingBagOrder, setPendingBagOrder] = useState(null);
   const [orderCreatedBanner, setOrderCreatedBanner] = useState(null);
   const [hostels, setHostels] = useState([]);
   const [properties, setProperties] = useState([]);
@@ -737,6 +738,16 @@ export default function App() {
     return { amount: inRange.reduce((t, s) => t + (s.amount || 0), 0), count: inRange.length, loaded: subsLight !== null };
   })();
   const isRegularView = b2cStage !== 'subscribers';
+  const openStoreSection = (sec) => {
+    setWorkspaceMode('store');
+    setSvSection(sec);
+  };
+  const openOrderBagsModal = (row) => {
+    if (!row?.id) return;
+    setPendingBagOrder({ order: { id: row.id, ...(row.order || {}) }, nonce: Date.now() });
+    setWorkspaceMode('store');
+    setSvSection('bags');
+  };
   const addButton = tab === 'b2b' ? (
     <button className="btn-action-primary" onClick={() => setAdding(true)}>
       <Plus size={16} /><span>Add B2B entry</span>
@@ -811,6 +822,21 @@ export default function App() {
                 )}
               </React.Fragment>
             ))}
+            <div style={{ padding: '12px 12px 4px', fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#93c5fd' }}>
+              Bags &amp; Store
+            </div>
+            <button type="button" className="menu-item" onClick={() => openStoreSection('bags')}>
+              <Package size={18} />
+              <span>Jute Bags &amp; QR</span>
+            </button>
+            <button type="button" className="menu-item" onClick={() => openStoreSection('scan')}>
+              <QrCode size={18} />
+              <span>Scan / Lookup Bag</span>
+            </button>
+            <button type="button" className="menu-item" onClick={() => openStoreSection('floor')}>
+              <Grid3X3 size={18} />
+              <span>Floor Map &amp; Racks</span>
+            </button>
           </nav>
           )}
           {workspaceMode === 'store' && (
@@ -952,6 +978,7 @@ export default function App() {
           {TABS.map((t) => (
             <button key={t.id} className={`mobile-tab-btn ${tab === t.id ? 'active' : ''}`} onClick={() => go(t.id)}>{t.label}</button>
           ))}
+          <button type="button" className="mobile-tab-btn" onClick={() => openStoreSection('bags')}>Jute Bags</button>
         </nav>
         )}
         {workspaceMode === 'manager' && tab === 'b2c' && (
@@ -993,6 +1020,8 @@ export default function App() {
                 onSectionChange={setSvSection}
                 selectedRack={svRack}
                 onRackChange={setSvRack}
+                pendingOrderTarget={pendingBagOrder}
+                onPendingOrderHandled={() => setPendingBagOrder(null)}
                 onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
                   setCreateOrderModal({ open: true, initialBag, bags, slots })
                 }
@@ -1028,6 +1057,7 @@ export default function App() {
                 initialFilter={b2cFilter}
                 stage={isSubOrdersView ? b2cStage.slice(4) : b2cStage}
                 onStageChange={(s) => setB2cStage(isSubOrdersView ? `sub-${s}` : s)}
+                onManageBags={openOrderBagsModal}
               />
             ) : tab === 'riders' ? (
               <RidersTab

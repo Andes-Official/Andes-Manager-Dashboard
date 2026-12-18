@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
-import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Truck, User, X } from 'lucide-react';
+import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
 import { auth, db } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import {
@@ -91,11 +91,14 @@ export default function ManagerManualBagOrderModal({
   todayShifts = [],
   user = null,
   canEdit = false,
+  canDeleteBag = false,
+  initialBagOpMode = '',
   onBagsPatched,
   onClose,
   onSaved,
   onSelectBag,
   onCreateOrderForBag,
+  onRequestDeleteBag = null,
 }) {
   const [selectedBagId, setSelectedBagId] = useState(() => bag?.id || '');
   useEffect(() => {
@@ -164,7 +167,7 @@ export default function ManagerManualBagOrderModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   // Swap / Add Split Bag / Move Order & lookup state
-  const [bagOpMode, setBagOpMode] = useState(''); // '' | 'swap' | 'split' | 'move_order'
+  const [bagOpMode, setBagOpMode] = useState(() => initialBagOpMode || ''); // '' | 'swap' | 'split' | 'move_order'
   const [targetBagSearch, setTargetBagSearch] = useState('');
   const [selectedFreeBagId, setSelectedFreeBagId] = useState('');
   const [freeBagTypeFilter, setFreeBagTypeFilter] = useState('all'); // 'all' | 'short' | 'legacy'
@@ -298,7 +301,7 @@ export default function ManagerManualBagOrderModal({
     laneTouchedRef.current = false;
     stageTouchedRef.current = false;
     setError('');
-    setBagOpMode('');
+    setBagOpMode(initialBagOpMode || '');
     setTargetBagSearch('');
     setSelectedFreeBagId('');
     setFreeBagTypeFilter('all');
@@ -317,7 +320,7 @@ export default function ManagerManualBagOrderModal({
       ...prev,
       ...buildBagFieldsFromBag(activeBag),
     }));
-  }, [activeBag?.id, order?.id]);
+  }, [activeBag?.id, order?.id, initialBagOpMode]);
 
   useEffect(() => {
     if (Array.isArray(activeBag?.bag_notes)) {
@@ -1008,6 +1011,8 @@ export default function ManagerManualBagOrderModal({
       const freshTarget = targetLoaded?.data || foundTargetOrder;
       const freshTargetVer = targetLoaded?.verDoc || null;
       const freshTargetCol = targetLoaded?.col || targetCol;
+      const isFreshAssign = !savedOrderId || activeBag.status === 'unassigned' || !activeBag.bag_stage;
+      const derivedTargetState = isFreshAssign ? deriveBagStageAndStatusFromOrder(freshTarget) : null;
       const syncedMove = buildBagSyncFieldsFromOrder(freshTarget, freshTargetVer, {
         bag: activeBag,
         bagId: activeBag.id,
@@ -1037,10 +1042,22 @@ export default function ManagerManualBagOrderModal({
         { bags: nextTargetBags, juteBagIds: nextTargetJuteIds, bagFlow: 'per-order-v2', updatedAt: serverTimestamp() },
         { merge: true },
       );
+      const isCrateSlot = activeBag.slot_id === 'CR1' || activeBag.slot_id === 'CR2';
+      if (isCrateSlot) {
+        const crateSlotDoc = slots.find((s) => s.slotId === activeBag.slot_id);
+        const nextCrateIds = (crateSlotDoc?.bagIds || []).filter((x) => x !== activeBag.id);
+        batch.set(
+          doc(db, 'dark_store_slots', activeBag.slot_id),
+          { slotId: activeBag.slot_id, bagIds: nextCrateIds, usedUnits: nextCrateIds.length, updatedAt: serverTimestamp() },
+          { merge: true },
+        );
+      }
       const customerName = syncedMove.current_customer_name || freshTarget.userName || freshTarget.customerName || '';
       const moveBase = {
         ...syncedMove,
-        status: activeBag.status && activeBag.status !== 'unassigned' ? activeBag.status : 'at_store',
+        status: derivedTargetState ? (derivedTargetState.bagStatus || 'at_store') : (activeBag.status && activeBag.status !== 'unassigned' ? activeBag.status : 'at_store'),
+        ...(derivedTargetState ? { bag_stage: derivedTargetState.bagStage || 'at_store_intake' } : {}),
+        ...(isCrateSlot ? { slot_id: null } : {}),
         current_order_id: freshTarget.id,
         current_collection: freshTargetCol,
         current_customer_name: customerName,
@@ -1069,8 +1086,8 @@ export default function ManagerManualBagOrderModal({
       ]);
 
       await addDoc(collection(db, 'bag_assignment_history'), {
-        event: 'bag_moved_order',
-        action: 'bag_moved_order',
+        event: isFreshAssign ? 'bag_assigned' : 'bag_moved_order',
+        action: isFreshAssign ? 'bag_assigned' : 'bag_moved_order',
         bag_id: activeBag.id,
         bag_code: bagDisplayCode(activeBag),
         previous_order_id: savedOrderId || null,
@@ -1083,15 +1100,15 @@ export default function ManagerManualBagOrderModal({
       }).catch(() => {});
 
       await addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
-        action: 'dark_store_bag_moved_order',
+        action: isFreshAssign ? 'dark_store_bag_assigned' : 'dark_store_bag_moved_order',
         portal: 'manager',
         by: actorEmail,
-        details: `Moved bag ${bagDisplayCode(activeBag)} -> Order #${freshTarget.globalOrderNumber || freshTarget.id}`,
+        details: `${isFreshAssign ? 'Assigned' : 'Moved'} bag ${bagDisplayCode(activeBag)} -> Order #${freshTarget.globalOrderNumber || freshTarget.id}`,
         at: serverTimestamp(),
         atMs: Date.now(),
       }).catch(() => {});
 
-      onSaved?.(`Moved ${bagDisplayCode(activeBag)} -> Order #${freshTarget.globalOrderNumber || freshTarget.id}`);
+      onSaved?.(`${isFreshAssign ? 'Assigned' : 'Moved'} ${bagDisplayCode(activeBag)} -> Order #${freshTarget.globalOrderNumber || freshTarget.id}`);
       onClose?.();
     } catch (e) {
       setError(e?.message || 'Could not move bag to target order.');
@@ -1680,16 +1697,28 @@ export default function ManagerManualBagOrderModal({
                       ? { borderColor: '#0284c7', background: '#0369a1', color: '#ffffff' }
                       : { borderColor: '#bae6fd', background: '#f0f9ff', color: '#0369a1' }}
                   >
-                    <Layers size={11} /> Move Order
+                    <Layers size={11} /> {savedOrderId ? 'Move Order' : 'Assign to Order'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleQuickFreeBag}
-                    className="jb-btn"
-                    style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
-                  >
-                    <RefreshCw size={11} /> Unassign &amp; Free Bag
-                  </button>
+                  {(bagIsInCirculation(activeBag) || savedOrderId) && (
+                    <button
+                      type="button"
+                      onClick={handleQuickFreeBag}
+                      className="jb-btn"
+                      style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
+                    >
+                      <RefreshCw size={11} /> Unassign &amp; Free Bag
+                    </button>
+                  )}
+                  {canDeleteBag && onRequestDeleteBag && !bagIsInCirculation(activeBag) && (
+                    <button
+                      type="button"
+                      onClick={() => onRequestDeleteBag(activeBag)}
+                      className="jb-btn"
+                      style={{ borderColor: '#fecaca', background: '#fef2f2', color: '#dc2626' }}
+                    >
+                      <Trash2 size={11} /> Delete Bag
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1704,7 +1733,9 @@ export default function ManagerManualBagOrderModal({
                         ? `Swap ${bagDisplayCode(activeBag)} With a Free Bag`
                         : bagOpMode === 'split'
                           ? `Add Extra Bag to Order #${orderDoc?.globalOrderNumber || savedOrderId}`
-                          : `Move Bag ${bagDisplayCode(activeBag)} to Another Order`}
+                          : savedOrderId
+                            ? `Move Bag ${bagDisplayCode(activeBag)} to Another Order`
+                            : `Assign Bag ${bagDisplayCode(activeBag)} to an Order`}
                     </strong>
                     {(bagOpMode === 'swap' || bagOpMode === 'split') && (
                       <span style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', borderRadius: 99, padding: '2px 8px', fontSize: 10, fontWeight: 800 }}>
@@ -2125,7 +2156,7 @@ export default function ManagerManualBagOrderModal({
                           <div style={{ fontSize: 11, color: '#1d4ed8' }}>Status: {foundTargetOrder.status || 'Unknown'} · {foundTargetOrder.area || 'No area'}</div>
                         </div>
                         <button type="button" disabled={saving} onClick={handleExecuteMoveToOrder} className="btn-action-primary">
-                          Move Bag Here
+                          {savedOrderId ? 'Move Bag Here' : 'Assign Bag Here'}
                         </button>
                       </div>
                     )}

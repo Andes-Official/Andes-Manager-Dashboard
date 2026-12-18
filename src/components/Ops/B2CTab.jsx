@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useDeferredValue } from 'react';
 import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
-  Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Plus, ArrowUpCircle, Trash2, Zap
+  Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Package, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
 import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf } from '../../lib/orders';
@@ -948,10 +948,29 @@ function PriorityToggle({ row }) {
   );
 }
 
-function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus }) {
+function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
+
+  const orderBagIds = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    const push = (val) => {
+      const s = String(val || '').trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    };
+    if (Array.isArray(row.order?.bags)) {
+      row.order.bags.forEach((b) => push(b?.bagId || b?.bag_id || (typeof b === 'string' ? b : '')));
+    }
+    if (Array.isArray(row.order?.juteBagIds)) {
+      row.order.juteBagIds.forEach((b) => push(b));
+    }
+    return out;
+  }, [row.order?.bags, row.order?.juteBagIds]);
 
   const run = async (action) => {
     setBusy(true);
@@ -1021,6 +1040,38 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
               <AlertTriangle size={12} /> Delayed
             </button>
           )}
+          {onManageBags && (
+            <button
+              type="button"
+              className="chip"
+              onClick={() => onManageBags(row)}
+              title="Assign, swap, move or inspect jute bags for this order"
+              style={{ background: '#eff6ff', borderColor: '#bfdbfe', color: '#1d4ed8', fontWeight: 800 }}
+            >
+              <Package size={12} /> {orderBagIds.length > 0 ? `Bags (${orderBagIds.length})` : 'Assign Bag'}
+            </button>
+          )}
+          {orderBagIds.map((bid) => (
+            <button
+              key={bid}
+              type="button"
+              onClick={() => onManageBags && onManageBags(row)}
+              title={`Manage bag ${bid}`}
+              style={{
+                border: '1px solid #1e3a8a',
+                background: '#1e3a8a',
+                color: '#dbeafe',
+                borderRadius: 6,
+                padding: '2px 7px',
+                fontFamily: 'monospace',
+                fontSize: 11,
+                fontWeight: 800,
+                cursor: onManageBags ? 'pointer' : 'default',
+              }}
+            >
+              {bid}
+            </button>
+          ))}
           {row.orderStatus && (
             <span className="b2c-order-status-badge">
               {row.orderStatus}
@@ -1346,7 +1397,7 @@ function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onO
   );
 }
 
-export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange }) {
+export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags }) {
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
   const [editing, setEditing] = useState(null);
@@ -1581,6 +1632,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                   onAssign={setAssigning}
                   onEditDetails={setEditingDetails}
                   onChangeStatus={setChangingStatus}
+                  onManageBags={onManageBags}
                 />
               ))}
             </div>
@@ -1696,6 +1748,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               onAssign={setAssigning}
               onEditDetails={setEditingDetails}
               onChangeStatus={setChangingStatus}
+              onManageBags={onManageBags}
             />
           ))}
         </div>
