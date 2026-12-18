@@ -1,7 +1,7 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, SlidersHorizontal, Download, Store,
-  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation,
+  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -24,6 +24,7 @@ const StoreViewHub = lazyWithRetry(() => import('./components/StoreView/StoreVie
 const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/CreateWalkInOrderSheet'));
 const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
 const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
+const AllOrdersTab = lazyWithRetry(() => import('./components/Ops/AllOrdersTab'));
 const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
 const B2BTab = lazyWithRetry(() => import('./components/Ops/B2BTab'));
 const IssuesTab = lazyWithRetry(() => import('./components/Issues/IssuesTab'));
@@ -32,6 +33,7 @@ const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
+  { id: 'all_orders', label: 'All Orders', icon: ClipboardList, title: 'All Orders' },
   { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Entries' },
   { id: 'b2c', label: 'B2C', icon: Users, title: 'B2C Orders' },
   { id: 'riders', label: 'Riders', icon: Navigation, title: 'Riders & Auto-Assign' },
@@ -752,7 +754,7 @@ export default function App() {
     <button className="btn-action-primary" onClick={() => setAdding(true)}>
       <Plus size={16} /><span>Add B2B entry</span>
     </button>
-  ) : (tab === 'b2c' || tab === 'overview') ? (
+  ) : (tab === 'b2c' || tab === 'all_orders' || tab === 'overview') ? (
     <button
       className="btn-action-primary"
       onClick={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
@@ -930,6 +932,7 @@ export default function App() {
             <h1>{current.title}</h1>
             <p>{isDayTab
               ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
+              : tab === 'all_orders' ? 'Live incoming orders & complete history · click any order for controls'
               : tab === 'issues' ? 'Report & monitor B2B and B2C operational issues'
               : tab === 'inventory' ? 'Daily stock, cleanliness, vehicle & utility log' : 'Old hand-typed records'}</p>
           </div>
@@ -1042,6 +1045,8 @@ export default function App() {
               <div className="loading-state"><Loader2 size={22} className="spin" /><span>Loading {rangeLabel(range)}…</span></div>
             ) : tab === 'overview' ? (
               <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
+            ) : tab === 'all_orders' ? (
+              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} />
             ) : tab === 'b2b' ? (
               <B2BTab range={range} entries={data.b2bEntries} clients={hostels} properties={properties} adding={adding} onAddClose={() => setAdding(false)} canDelete={permissions.canDelete} />
             ) : tab === 'b2c' && b2cStage === 'subscribers' ? (
@@ -1082,7 +1087,7 @@ export default function App() {
       </main>
 
       {/* Mobile Floating Action Button (FAB) */}
-      {(workspaceMode === 'store' || (!data.loading && (tab === 'b2b' || tab === 'b2c' || tab === 'overview'))) && (
+      {(workspaceMode === 'store' || tab === 'all_orders' || (!data.loading && (tab === 'b2b' || tab === 'b2c' || tab === 'overview'))) && (
         <button
           className="fab"
           onClick={() => {
@@ -1140,7 +1145,7 @@ export default function App() {
               window.setTimeout(() => setOrderCreatedBanner(null), 5000);
               if (workspaceMode === 'manager' && created?.id) {
                 setFocusId(created.id);
-                setTab('b2c');
+                if (tab !== 'all_orders') setTab('b2c');
                 setB2cFilter('all');
               }
             }}

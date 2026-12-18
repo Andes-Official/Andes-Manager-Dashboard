@@ -14,6 +14,7 @@ import {
   deleteDoc,
   writeBatch,
   limit,
+  startAfter,
   where,
   Timestamp,
   runTransaction,
@@ -606,6 +607,107 @@ export function subscribeVerifications(from, to, callback, onError) {
   return onSnapshot(query(verCol, where('pickupDate', '>=', lookbackDay), where('pickupDate', '<=', forwardDay)), (snap) => {
     callback(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()])));
   }, onError);
+}
+
+/**
+ * Live stream of the newest `pageSize` orders across all dates/statuses (ordered by `createdAt` desc).
+ * Returns `{ orders, lastDoc, hasMore }` on every snapshot update.
+ */
+export function subscribeRecentB2cOrders(pageSize = 150, callback, onError) {
+  const q = query(
+    collection(db, 'cartdetails'),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const orders = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+      callback({
+        orders,
+        lastDoc,
+        hasMore: snap.docs.length >= pageSize,
+      });
+    },
+    onError,
+  );
+}
+
+/**
+ * Fetches older historical B2C orders before `afterDoc` for paginated all-time browsing.
+ */
+export async function fetchOlderB2cOrders(afterDoc, pageSize = 150) {
+  if (!afterDoc) return { orders: [], lastDoc: null, hasMore: false };
+  const q = query(
+    collection(db, 'cartdetails'),
+    orderBy('createdAt', 'desc'),
+    startAfter(afterDoc),
+    limit(pageSize),
+  );
+  const snap = await getDocs(q);
+  const orders = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+  return {
+    orders,
+    lastDoc,
+    hasMore: snap.docs.length >= pageSize,
+  };
+}
+
+/**
+ * Live stream of the most recently updated manager verifications across all dates.
+ */
+export function subscribeRecentVerifications(pageSize = 250, callback, onError) {
+  const q = query(verCol, orderBy('updatedAt', 'desc'), limit(pageSize));
+  return onSnapshot(
+    q,
+    (snap) => callback(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]))),
+    onError,
+  );
+}
+
+/**
+ * Hydrates verification documents for historical orders not in the recent live window.
+ */
+export async function fetchVerificationsByIds(orderIds = []) {
+  const uniqueIds = [...new Set(orderIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  if (!uniqueIds.length) return {};
+  const out = {};
+  const chunkSize = 25;
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
+    const snaps = await Promise.all(
+      chunk.map((id) => getDoc(doc(verCol, id)).catch(() => null)),
+    );
+    snaps.forEach((s) => {
+      if (s?.exists()) out[s.id] = s.data();
+    });
+  }
+  return out;
+}
+
+/**
+ * Live listener on a single order (`cartdetails/{id}`) and its verification doc (`managerVerifications/{id}`),
+ * used when opening the controls modal on any historical or live order.
+ */
+export function subscribeSingleB2cOrder(orderId, { onOrder, onVerification, onError } = {}) {
+  const oid = String(orderId || '').trim();
+  if (!oid) return () => {};
+  const unsubOrder = onSnapshot(
+    doc(db, 'cartdetails', oid),
+    (snap) => onOrder?.(snap.exists() ? { id: snap.id, ...snap.data() } : null),
+    onError,
+  );
+  const unsubVer = onSnapshot(
+    doc(verCol, oid),
+    (snap) => onVerification?.(snap.exists() ? snap.data() : null),
+    onError,
+  );
+  return () => {
+    try { unsubOrder?.(); } catch { /* ignore */ }
+    try { unsubVer?.(); } catch { /* ignore */ }
+  };
 }
 
 /**

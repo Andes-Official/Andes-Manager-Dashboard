@@ -32,7 +32,7 @@ function Highlight({ text, tokens }) {
   return parts.map((p, i) => (p.hit ? <mark key={i} className="search-hl">{p.text}</mark> : <React.Fragment key={i}>{p.text}</React.Fragment>));
 }
 
-function EditPaymentSheet({ row, onClose }) {
+export function EditPaymentSheet({ row, onClose }) {
   const initialMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
     ? row.payment.method
     : 'cod';
@@ -150,7 +150,7 @@ const toIsoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
 
 /** Reschedule an order's pickup (before pickup) or delivery (after pickup). */
 /** Assign or reassign the order to any active rider. */
-function AssignRiderSheet({ row, onClose }) {
+export function AssignRiderSheet({ row, onClose }) {
   const [riders, setRiders] = useState(null);
   const [riderId, setRiderId] = useState('');
   const [saving, setSaving] = useState(false);
@@ -212,7 +212,7 @@ function AssignRiderSheet({ row, onClose }) {
 }
 
 /** Set the order's status by hand, for when the rider can't or the app is stuck. */
-function StatusSheet({ row, onClose }) {
+export function StatusSheet({ row, onClose }) {
   const current = String(row.orderStatus || '').toLowerCase().trim().replace(/_/g, ' ');
   const [status, setStatus] = useState('');
   const [reason, setReason] = useState('');
@@ -273,7 +273,7 @@ function StatusSheet({ row, onClose }) {
 }
 
 /** Change the pickup / delivery dates and time windows of an open order, with no limits. */
-function EditDetailsSheet({ row, onClose }) {
+export function EditDetailsSheet({ row, onClose }) {
   const FIXED_SLOT = '6:00 PM - 10:00 PM';
   const [pickupDate, setPickupDate] = useState(row.pickupDay || '');
   const [dropDate, setDropDate] = useState(row.dropDay || '');
@@ -343,7 +343,7 @@ function EditDetailsSheet({ row, onClose }) {
 }
 
 /** "Is this order delayed?" then "when will it be delivered?". Shows a Delayed tag with that date on the card. */
-function DelaySheet({ row, onClose }) {
+export function DelaySheet({ row, onClose }) {
   const existing = row.managerDelay?.deliveryDate || '';
   const today = toIsoDay(new Date());
   const [date, setDate] = useState(existing);
@@ -392,7 +392,7 @@ function DelaySheet({ row, onClose }) {
   );
 }
 
-function RescheduleSheet({ row, onClose }) {
+export function RescheduleSheet({ row, onClose }) {
   const leg = rescheduleLegFor(row.orderStatus) || 'pickup';
   const isDelivery = leg === 'delivery';
   const current = isDelivery
@@ -563,7 +563,7 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
   );
 }
 
-function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
+export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
   const [lines, setLines] = useState(() => {
     if (Array.isArray(row.lines) && row.lines.length > 0) {
       return reconcileExclusiveWashLines(row.lines.map((l) => ({ ...l })));
@@ -788,7 +788,7 @@ function RewashStrip({ rewash }) {
 
 // Free service upgrade: some clothes of the order move to a better service
 // (e.g. Wash & Fold → Dry Clean) at no cost to the customer.
-function UpgradeSheet({ row, editing, onClose, pricesCatalog = {} }) {
+export function UpgradeSheet({ row, editing, onClose, pricesCatalog = {} }) {
   const fromOptions = [...new Set((row.lines || []).map((l) => l.name).filter(Boolean))];
   const toOptions = useMemo(
     () => Object.values(pricesCatalog).map((p) => p.name).filter(Boolean).sort(),
@@ -1002,7 +1002,7 @@ function PriorityToggle({ row }) {
   );
 }
 
-function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags }) {
+export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
