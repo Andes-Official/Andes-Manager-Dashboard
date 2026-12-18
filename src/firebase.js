@@ -45,7 +45,9 @@ import {
   buildCompactServiceBreakdown,
   buildOrderServiceBreakdownFromLines,
   classifyServiceBucket,
+  reconcileExclusiveWashLines,
   SERVICE_BUCKETS,
+  washBucketFromHint,
 } from './lib/orderBagDetails';
 import { isPlaceholderPhone } from './lib/orders';
 
@@ -628,14 +630,18 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
     const cartSnap = (action === 'edit' || action === 'verify') ? await tx.get(cartRef) : null;
 
     const status = action === 'cancel' ? 'cancelled' : action === 'restore' ? 'pending' : 'verified';
-    const activeLines = lines || cur.lines || row.rider || [];
+    const rawActiveLines = lines || cur.lines || row.rider || [];
+    const activeLines = reconcileExclusiveWashLines(rawActiveLines);
     const totalKg = Math.round(activeLines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
     const totalClothes = activeLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
+    const activeWashLine = activeLines.find((l) => washBucketFromHint(l.group || l.label || l.name || ''));
+    const activeWashBucket = activeWashLine ? washBucketFromHint(activeWashLine.group || activeWashLine.label || activeWashLine.name || '') : null;
     const compactBreakdown = buildCompactServiceBreakdown(
       buildOrderServiceBreakdownFromLines(
         activeLines.map((l) => ({ ...l, label: l.label || l.name })),
-        { totalPieces: totalClothes, weightKg: totalKg },
+        { totalPieces: totalClothes, weightKg: totalKg, preferredWashBucket: activeWashBucket },
       ),
+      activeWashBucket,
     );
     syncedClothes = totalClothes;
     syncedBreakdown = compactBreakdown;
@@ -678,10 +684,27 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
 
         // Services the manager added from the price list go into extraServices, the same list the
         // rider app writes, so the bill (rates from `prices`) and the customer's order include them.
-        const extraServices = Array.isArray(cartData.extraServices) ? [...cartData.extraServices] : [];
+        let extraServices = Array.isArray(cartData.extraServices) ? [...cartData.extraServices] : [];
+        const opposingWashBucket =
+          activeWashBucket === 'wash_and_iron'
+            ? 'wash_and_fold'
+            : activeWashBucket === 'wash_and_fold'
+              ? 'wash_and_iron'
+              : null;
+        const activeWashLabel = activeWashBucket === 'wash_and_iron' ? 'Wash & Iron' : 'Wash & Fold';
+        const activeWashLane = activeWashBucket === 'wash_and_iron' ? 'wash_iron' : 'wash_fold';
+        if (opposingWashBucket) {
+          Object.keys(updatedPerKg).forEach((k) => {
+            if (washBucketFromHint(k) === opposingWashBucket) delete updatedPerKg[k];
+          });
+          extraServices = extraServices.filter(
+            (e) => washBucketFromHint(e?.name || e?.service || e?.serviceName || '') !== opposingWashBucket,
+          );
+        }
+
         const knownNames = new Set([
           ...extraServices.map((e) => String(e?.name || '').trim().toLowerCase()),
-          ...Object.keys(typeof cartData.services === 'object' && cartData.services ? cartData.services : {}).map((k) => k.trim().toLowerCase()),
+          ...Object.keys(typeof cartData.services === 'object' && cartData.services && !Array.isArray(cartData.services) ? cartData.services : {}).map((k) => k.trim().toLowerCase()),
         ]);
         const newNames = new Set();
         addServices.forEach((s) => {
@@ -708,6 +731,71 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           }
         });
 
+        let updatedServicesField;
+        if (opposingWashBucket && cartData.services) {
+          if (Array.isArray(cartData.services)) {
+            let replaced = false;
+            updatedServicesField = [];
+            cartData.services.forEach((item) => {
+              if (typeof item === 'string') {
+                if (washBucketFromHint(item) === opposingWashBucket) {
+                  if (!replaced) { updatedServicesField.push(activeWashLabel); replaced = true; }
+                } else {
+                  updatedServicesField.push(item);
+                }
+              } else if (item && typeof item === 'object') {
+                const nm = item.service || item.serviceName || item.name;
+                if (nm && washBucketFromHint(nm) === opposingWashBucket) {
+                  if (!replaced) {
+                    updatedServicesField.push({
+                      ...item,
+                      service: activeWashLabel,
+                      serviceName: activeWashLabel,
+                      name: activeWashLabel,
+                      weight: Number(activeWashLine?.kg ?? item.weight ?? 0),
+                      quantity: Number(activeWashLine?.qty ?? item.quantity ?? 1),
+                      pieces: Number(activeWashLine?.qty ?? item.pieces ?? 1),
+                    });
+                    replaced = true;
+                  }
+                } else {
+                  updatedServicesField.push(item);
+                }
+              }
+            });
+          } else if (typeof cartData.services === 'object') {
+            const nextMap = {};
+            let hasActive = false;
+            Object.entries(cartData.services).forEach(([k, v]) => {
+              const wb = washBucketFromHint(k);
+              if (wb === opposingWashBucket) return;
+              if (wb === activeWashBucket) hasActive = true;
+              nextMap[k] = v;
+            });
+            if (!hasActive && activeWashLine) {
+              nextMap[`${activeWashLabel}_regular`] = Number(activeWashLine.kg) || 1;
+            }
+            updatedServicesField = nextMap;
+          }
+        }
+
+        const updatedBagsArr = opposingWashBucket && Array.isArray(cartData.bags)
+          ? cartData.bags.map((b) =>
+              b && washBucketFromHint(b.service || b.lane || '') === opposingWashBucket
+                ? { ...b, service: activeWashLabel, lane: activeWashLane }
+                : b,
+            )
+          : undefined;
+        const updatedAcceptedCats = opposingWashBucket && Array.isArray(cartData.riderAcceptedCategories)
+          ? Array.from(
+              new Set(
+                cartData.riderAcceptedCategories.map((c) =>
+                  washBucketFromHint(c) === opposingWashBucket ? activeWashLabel : c,
+                ),
+              ),
+            )
+          : undefined;
+
         const cartPatch = {
           clothesWeightKg: totalKg,
           internalWeightKg: totalKg,
@@ -718,7 +806,13 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           totalPieces: totalClothes,
           perKgDetails: updatedPerKg,
           service_breakdown: compactBreakdown,
-          ...(newNames.size ? { extraServices } : {}),
+          ...(opposingWashBucket || newNames.size ? { extraServices } : {}),
+          ...(updatedServicesField !== undefined ? { services: updatedServicesField } : {}),
+          ...(updatedBagsArr ? { bags: updatedBagsArr } : {}),
+          ...(updatedAcceptedCats ? { riderAcceptedCategories: updatedAcceptedCats } : {}),
+          ...(activeWashLine && (!cartData.service || washBucketFromHint(cartData.service) === opposingWashBucket)
+            ? { service: activeWashLabel }
+            : {}),
           weightUpdatedAt: serverTimestamp(),
           weightUpdatedBy: actor(),
           updatedAt: serverTimestamp(),
@@ -775,11 +869,21 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           const curBucket = classifyServiceBucket(bagObj.current_service || '');
           const curBucketActive = syncedBreakdown?.[curBucket]
             && ((syncedBreakdown[curBucket].qty || 0) > 0 || (syncedBreakdown[curBucket].kg || 0) > 0);
-          const prefSvc = activeBagList.length === 1 && !curBucketActive && primaryBucket
-            ? primaryBucket.label
+          const oppositeWash =
+            (curBucket === 'wash_and_fold' && ((syncedBreakdown?.wash_and_iron?.qty || 0) > 0 || (syncedBreakdown?.wash_and_iron?.kg || 0) > 0))
+            || (curBucket === 'wash_and_iron' && ((syncedBreakdown?.wash_and_fold?.qty || 0) > 0 || (syncedBreakdown?.wash_and_fold?.kg || 0) > 0));
+          const healToPrimary = (activeBagList.length === 1 && !curBucketActive && primaryBucket) || oppositeWash;
+          const healedWashBucket = oppositeWash
+            ? SERVICE_BUCKETS.find(
+                (b) => (b.key === 'wash_and_iron' || b.key === 'wash_and_fold')
+                  && ((syncedBreakdown?.[b.key]?.qty || 0) > 0 || (syncedBreakdown?.[b.key]?.kg || 0) > 0),
+              )
+            : primaryBucket;
+          const prefSvc = healToPrimary && healedWashBucket
+            ? healedWashBucket.label
             : (bagObj.current_service || '');
-          const prefLane = activeBagList.length === 1 && !curBucketActive && primaryBucket
-            ? primaryBucket.lane
+          const prefLane = healToPrimary && healedWashBucket
+            ? healedWashBucket.lane
             : (bagObj.service_lane || '');
           const fields = buildBagSyncFieldsFromOrder(orderForSync, verForSync, {
             bag: bagObj,
@@ -1323,13 +1427,15 @@ export async function createWalkInOrder({
   const resolvedOrderStatus = initialOrderStatus
     || (cleanBags.length > 0 || ch.isWalkIn ? 'reached store' : 'pending');
 
-  const cleanLines = (lines || []).map((l) => ({
-    name: l.name || 'Service',
-    group: l.group || 'other',
-    kg: Math.round((Number(l.kg) || 0) * 100) / 100,
-    qty: Number(l.qty) || 1,
-    rate: Number(l.rate) || 0,
-  }));
+  const cleanLines = reconcileExclusiveWashLines(
+    (lines || []).map((l) => ({
+      name: l.name || 'Service',
+      group: l.group || 'other',
+      kg: Math.round((Number(l.kg) || 0) * 100) / 100,
+      qty: Number(l.qty) || 1,
+      rate: Number(l.rate) || 0,
+    })),
+  );
 
   const totalKg = Math.round(cleanLines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
   const totalClothes = cleanLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
@@ -1346,6 +1452,11 @@ export async function createWalkInOrder({
         : primaryGroup === 'shoes'
           ? 'shoes'
           : 'wash_fold';
+  const activeWashLine = cleanLines.find((l) => washBucketFromHint(l.group || l.name || ''));
+  const activeWashLane = activeWashLine
+    ? (activeWashLine.group === 'wash_iron' ? 'wash_iron' : 'wash_fold')
+    : null;
+  const activeWashLabel = activeWashLane === 'wash_iron' ? 'Wash & Iron' : (activeWashLane === 'wash_fold' ? 'Wash & Fold' : null);
   const compactBreakdown = buildCompactServiceBreakdown(
     buildOrderServiceBreakdownFromLines(
       cleanLines.map((l) => ({ ...l, label: l.name })),
@@ -1360,8 +1471,10 @@ export async function createWalkInOrder({
                 : 'wash_and_fold',
         totalPieces: totalClothes,
         weightKg: totalKg,
+        preferredWashBucket: activeWashLane === 'wash_iron' ? 'wash_and_iron' : (activeWashLane === 'wash_fold' ? 'wash_and_fold' : null),
       },
     ),
+    activeWashLane === 'wash_iron' ? 'wash_and_iron' : (activeWashLane === 'wash_fold' ? 'wash_and_fold' : null),
   );
 
   const perKgDetails = {};
@@ -1392,12 +1505,18 @@ export async function createWalkInOrder({
     const parsedCount = b.clothCount !== '' && b.clothCount !== null && b.clothCount !== undefined
       ? Math.max(0, Math.round(Number(b.clothCount) || 0))
       : (cleanBags.length === 1 && totalClothes > 0 ? totalClothes : null);
+    let bagService = String(b.service || primaryServiceName).trim();
+    let bagLane = String(b.lane || defaultLane).trim();
+    if (activeWashLane && (bagLane === 'wash_fold' || bagLane === 'wash_iron') && bagLane !== activeWashLane) {
+      bagLane = activeWashLane;
+      bagService = activeWashLabel || primaryServiceName;
+    }
     return {
       bagId: bId,
       bag_id: bId,
       bagCode: bCode,
-      service: String(b.service || primaryServiceName).trim(),
-      lane: String(b.lane || defaultLane).trim(),
+      service: bagService,
+      lane: bagLane,
       slotId: String(b.slotId || '').trim() || null,
       clothCount: parsedCount,
       linkedAt: new Date().toISOString(),
@@ -1430,6 +1549,7 @@ export async function createWalkInOrder({
     orderChannel: ch.orderChannel,
     source: ch.source,
     channel: ch.source,
+    service: primaryServiceName,
     isInstant: false,
     services: serviceItems,
     perKgDetails,

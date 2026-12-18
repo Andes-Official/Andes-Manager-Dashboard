@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
 import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf } from '../../lib/orders';
-import { SERVICE_BUCKETS } from '../../lib/orderBagDetails';
+import { reconcileExclusiveWashLines, SERVICE_BUCKETS, washBucketFromHint } from '../../lib/orderBagDetails';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
 export { isSubscriptionRow, stageOf };
 import {
@@ -497,6 +497,14 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
     );
   }
   const picked = options.find((p) => p.name === name);
+  const pickedGroup = picked ? groupOf(picked.name, { [picked.name.toLowerCase()]: picked.category }) : null;
+  const existingWashGroup = existing.find((l) => l.group === 'wash_fold' || l.group === 'wash_iron')?.group || null;
+  const washConflict = Boolean(
+    pickedGroup &&
+      (pickedGroup === 'wash_fold' || pickedGroup === 'wash_iron') &&
+      existingWashGroup &&
+      existingWashGroup !== pickedGroup,
+  );
   const duplicate = picked && existing.some((l) => l.name.toLowerCase() === picked.name.toLowerCase());
   return (
     <div className="form-row two-col" style={{ marginBottom: 14, alignItems: 'end' }}>
@@ -517,15 +525,15 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
           ))}
         </select>
       </div>
-      <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, alignItems: 'center' }}>
+      <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           type="button"
           className="btn-action-primary"
-          disabled={!picked || duplicate}
+          disabled={!picked || duplicate || washConflict}
           onClick={() => {
             onAdd({
               name: picked.name,
-              group: groupOf(picked.name, Object.fromEntries(Object.values(pricesCatalog).map((p) => [String(p.name).toLowerCase(), p.category]))),
+              group: pickedGroup,
               kg: '',
               qty: 1,
               isNew: true,
@@ -539,6 +547,11 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
         </button>
         <button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Cancel</button>
         {duplicate && <span className="ops-muted">Already on this order. Change its count above.</span>}
+        {washConflict && (
+          <span style={{ fontSize: 12, fontWeight: 700, color: '#b45309' }}>
+            Order already has {existingWashGroup === 'wash_iron' ? 'Wash & Iron' : 'Wash & Fold'}. Switch the existing wash service above instead of adding both.
+          </span>
+        )}
       </div>
     </div>
   );
@@ -547,17 +560,30 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
 function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
   const [lines, setLines] = useState(() => {
     if (Array.isArray(row.lines) && row.lines.length > 0) {
-      return row.lines.map((l) => ({ ...l }));
+      return reconcileExclusiveWashLines(row.lines.map((l) => ({ ...l })));
     }
     const initialKg = Number(row.kg) || Number(row.order?.clothesWeightKg) || Number(row.order?.riderRecordedWeightKg) || 0;
     const initialQty = Number(row.clothes) || Number(row.order?.clothesCount) || 1;
-    return [{ name: row.order?.service || 'Wash & Fold', group: 'wash_fold', kg: initialKg, qty: initialQty }];
+    const fallbackName = row.order?.service || 'Wash & Fold';
+    const fallbackGroup = groupOf(fallbackName);
+    return [{ name: fallbackName, group: fallbackGroup === 'other' ? 'wash_fold' : fallbackGroup, kg: initialKg, qty: initialQty }];
   });
   const [customTotal, setCustomTotal] = useState('');
   const [reason, setReason] = useState('Re-weighed at store counter');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const set = (i, field, value) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [field]: value } : l)));
+  const swapWashLine = (idx, targetGroup) => {
+    const targetName = targetGroup === 'wash_iron' ? 'Wash & Iron' : 'Wash & Fold';
+    const catDoc = pricesCatalog[targetName.toLowerCase()];
+    const targetRate = Number(catDoc?.pricePerKg ?? catDoc?.rate ?? 0) || (targetGroup === 'wash_iron' ? 99 : 79);
+    setLines((ls) =>
+      reconcileExclusiveWashLines(
+        ls.map((l, j) => (j === idx ? { ...l, name: targetName, group: targetGroup, rate: targetRate } : l)),
+        targetGroup === 'wash_iron' ? 'wash_and_iron' : 'wash_and_fold',
+      ),
+    );
+  };
 
   // Live recalculate price based on edited lines
   const priceInfo = useMemo(() => {
@@ -614,11 +640,32 @@ function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
 
         {lines.map((l, i) => {
           const pieceOnly = l.isNew && !l.isKg; // a new piece service has no weight
+          const isBulkWash = l.group === 'wash_fold' || l.group === 'wash_iron';
           return (
             <div className="form-row two-col" key={i}>
               {!pieceOnly && (
                 <div>
-                  <label className="form-label">{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group})</span></label>
+                  <label className="form-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                    <span>{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group})</span></span>
+                    {isBulkWash && (
+                      <button
+                        type="button"
+                        onClick={() => swapWashLine(i, l.group === 'wash_iron' ? 'wash_fold' : 'wash_iron')}
+                        style={{
+                          padding: '2px 7px',
+                          borderRadius: 6,
+                          border: '1px solid #bfdbfe',
+                          background: '#eff6ff',
+                          color: '#1d4ed8',
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Switch to {l.group === 'wash_iron' ? 'Wash & Fold' : 'Wash & Iron'}
+                      </button>
+                    )}
+                  </label>
                   <input className="form-input" type="number" step="any" min="0" inputMode="decimal"
                     value={l.kg} onChange={(e) => set(i, 'kg', e.target.value)} placeholder="Weight in KG" />
                 </div>

@@ -5,11 +5,13 @@ import { auth, db } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import {
   buildBagSyncFieldsFromOrder,
+  buildCompactServiceBreakdown,
   buildOrderLookupFormPatch,
   deriveBagStageAndStatusFromOrder,
   parseOrderContents,
   resolveOrderLinkedBags,
   SERVICE_BUCKETS,
+  washBucketFromHint,
 } from '../../lib/orderBagDetails';
 
 const BAG_STATUSES = [
@@ -433,6 +435,14 @@ export default function ManagerManualBagOrderModal({
     if (s.includes('wash') && s.includes('iron')) return 'wash_iron';
     return 'wash_fold';
   };
+
+  const activeOrderWashBucket = useMemo(() => {
+    const bd = parsedContents?.serviceBreakdown;
+    if (!bd) return null;
+    if ((bd.wash_and_iron?.qty || 0) > 0 || (bd.wash_and_iron?.kg || 0) > 0) return 'wash_and_iron';
+    if ((bd.wash_and_fold?.qty || 0) > 0 || (bd.wash_and_fold?.kg || 0) > 0) return 'wash_and_fold';
+    return null;
+  }, [parsedContents?.serviceBreakdown]);
 
   const linkableBags = useMemo(
     () => bags.filter((b) => !b.retired_legacy_bag && (!bagIsInCirculation(b) || b.current_order_id === displayOrderId || b.id === activeBag?.id)),
@@ -1331,8 +1341,47 @@ export default function ManagerManualBagOrderModal({
           laneTouchedRef.current &&
           Boolean(resolvedServiceLane && resolvedServiceLane !== (activeBag.service_lane || ''));
         const currentServiceTrimmed = form.current_service.trim();
+        let resolvedCurrentService = nextOrderId
+          ? (laneExplicitlyChanged
+              ? canonicalServiceDisplay(resolvedServiceLane)
+              : isSwitchingOrder && !laneTouchedRef.current
+                ? targetSynced.current_service || currentServiceTrimmed || canonicalServiceDisplay(resolvedServiceLane) || null
+                : currentServiceTrimmed || targetSynced.current_service || activeBag.current_service || null)
+          : null;
+        if (
+          resolvedCurrentService &&
+          (resolvedServiceLane === 'wash_fold' || resolvedServiceLane === 'wash_iron') &&
+          inferLaneFromSvc(resolvedCurrentService) !== resolvedServiceLane
+        ) {
+          resolvedCurrentService = canonicalServiceDisplay(resolvedServiceLane);
+        }
+        let bagBreakdown = targetSynced.service_breakdown;
+        if (laneExplicitlyChanged && (resolvedServiceLane === 'wash_fold' || resolvedServiceLane === 'wash_iron')) {
+          const oldWashLane = activeBag.service_lane === 'wash_iron' ? 'wash_iron' : (activeBag.service_lane === 'wash_fold' ? 'wash_fold' : null);
+          const baseBd = bagBreakdown || activeBag.service_breakdown;
+          if (baseBd && typeof baseBd === 'object') {
+            const targetBucket = resolvedServiceLane === 'wash_iron' ? 'wash_and_iron' : 'wash_and_fold';
+            const oppBucket = targetBucket === 'wash_and_iron' ? 'wash_and_fold' : 'wash_and_iron';
+            const prevOpp = baseBd[oppBucket] || { qty: 0, kg: 0 };
+            const curTarget = baseBd[targetBucket] || { qty: 0, kg: 0 };
+            bagBreakdown = buildCompactServiceBreakdown(
+              {
+                ...baseBd,
+                [targetBucket]: {
+                  qty: (curTarget.qty || 0) > 0 ? curTarget.qty : (prevOpp.qty || 0),
+                  kg: (curTarget.kg || 0) > 0 ? curTarget.kg : (prevOpp.kg || 0),
+                },
+                [oppBucket]: { qty: 0, kg: 0 },
+              },
+              targetBucket,
+            );
+          } else if (oldWashLane && oldWashLane !== resolvedServiceLane) {
+            bagBreakdown = buildCompactServiceBreakdown({}, resolvedServiceLane === 'wash_iron' ? 'wash_and_iron' : 'wash_and_fold');
+          }
+        }
         const bagBase = {
           ...targetSynced,
+          ...(bagBreakdown ? { service_breakdown: bagBreakdown } : {}),
           status: effectiveStatus,
           bag_stage: effectiveStage,
           service_lane: resolvedServiceLane,
@@ -1366,13 +1415,7 @@ export default function ManagerManualBagOrderModal({
           current_order_id: nextOrderId || null,
           current_collection: targetOrderLoaded?.col || (nextOrderId ? activeBag.current_collection || 'cartdetails' : null),
           current_customer_name: resolvedCustomerName || targetSynced.current_customer_name || null,
-          current_service: nextOrderId
-            ? (laneExplicitlyChanged
-                ? canonicalServiceDisplay(resolvedServiceLane)
-                : isSwitchingOrder && !laneTouchedRef.current
-                  ? targetSynced.current_service || currentServiceTrimmed || canonicalServiceDisplay(resolvedServiceLane) || null
-                  : currentServiceTrimmed || targetSynced.current_service || activeBag.current_service || null)
-            : null,
+          current_service: resolvedCurrentService,
           priority_pinned: effectiveStatus === 'unassigned' ? false : Boolean(form.priority_pinned),
           priority_pin_note: effectiveStatus === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
           ...(effectiveStatus === 'unassigned'
@@ -1447,10 +1490,25 @@ export default function ManagerManualBagOrderModal({
           const nextJuteIds = Array.from(
             new Set([...(Array.isArray(td.juteBagIds) ? td.juteBagIds : []), activeBag.id]),
           );
+          const washOverride =
+            laneExplicitlyChanged && (resolvedServiceLane === 'wash_fold' || resolvedServiceLane === 'wash_iron');
+          const nextWashLabel = canonicalServiceDisplay(resolvedServiceLane);
+          const oppWashBucket = resolvedServiceLane === 'wash_iron' ? 'wash_and_fold' : 'wash_and_iron';
+          const nextAccepted = washOverride && Array.isArray(td.riderAcceptedCategories)
+            ? Array.from(
+                new Set(
+                  td.riderAcceptedCategories.map((c) =>
+                    washBucketFromHint(c) === oppWashBucket ? nextWashLabel : c,
+                  ),
+                ),
+              )
+            : undefined;
           const targetPatch = {
             bags: existingBags,
             juteBagIds: nextJuteIds,
             bagFlow: 'per-order-v2',
+            ...(nextAccepted ? { riderAcceptedCategories: nextAccepted } : {}),
+            ...(washOverride && bagPatch.service_breakdown ? { service_breakdown: bagPatch.service_breakdown } : {}),
             updatedAt: serverTimestamp(),
             ...(td.id === orderDoc?.id ? orderChanges : {}),
           };
@@ -2003,12 +2061,16 @@ export default function ManagerManualBagOrderModal({
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
                           <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>Service Preset:</span>
                           {SPLIT_SERVICE_PRESETS.map((preset) => {
+                            const presetWash = washBucketFromHint(preset);
+                            const blockedByOrder = Boolean(presetWash && activeOrderWashBucket && presetWash !== activeOrderWashBucket);
                             const active = splitService.trim().toLowerCase() === preset.toLowerCase();
                             return (
                               <button
                                 key={preset}
                                 type="button"
+                                disabled={blockedByOrder}
                                 onClick={() => {
+                                  if (blockedByOrder) return;
                                   setSplitService(preset);
                                   setSplitLane(inferLaneFromSvc(preset));
                                 }}
@@ -2017,10 +2079,11 @@ export default function ManagerManualBagOrderModal({
                                   border: `1px solid ${active ? '#4338ca' : '#cbd5e1'}`,
                                   background: active ? '#3730a3' : '#ffffff',
                                   color: active ? '#ffffff' : '#334155',
+                                  opacity: blockedByOrder ? 0.4 : 1,
                                   padding: '2px 8px',
                                   fontSize: 10.5,
                                   fontWeight: 700,
-                                  cursor: 'pointer',
+                                  cursor: blockedByOrder ? 'not-allowed' : 'pointer',
                                 }}
                               >
                                 {preset}
@@ -2047,7 +2110,15 @@ export default function ManagerManualBagOrderModal({
                               className="form-input"
                               style={{ marginTop: 3, fontWeight: 700 }}
                             >
-                              {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                              {WORKFLOW_LANES.map((l) => {
+                                const lWash = l.id === 'wash_iron' ? 'wash_and_iron' : (l.id === 'wash_fold' ? 'wash_and_fold' : null);
+                                const blocked = Boolean(lWash && activeOrderWashBucket && lWash !== activeOrderWashBucket);
+                                return (
+                                  <option key={l.id} value={l.id} disabled={blocked}>
+                                    {l.label}{blocked ? ' (Order wash mismatch)' : ''}
+                                  </option>
+                                );
+                              })}
                             </select>
                           </label>
                           <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
