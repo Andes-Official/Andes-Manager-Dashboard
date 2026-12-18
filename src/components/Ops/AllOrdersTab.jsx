@@ -53,6 +53,7 @@ const STATUS_TABS = [
   { id: 'store', label: 'At Store' },
   { id: 'delivery', label: 'Out / Ready' },
   { id: 'closed', label: 'Delivered / Closed' },
+  { id: 'conflicts', label: 'Conflicts' },
 ];
 
 const CHANNEL_FILTERS = [
@@ -562,8 +563,10 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
       store: 0,
       delivery: 0,
       closed: 0,
+      conflicts: 0,
     };
     enrichedRows.forEach((r) => {
+      if (r.order?.conflictFlag) c.conflicts += 1;
       if (r._bucket === 'closed') {
         c.closed += 1;
       } else {
@@ -594,7 +597,9 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
     }
 
     return base.filter((r) => {
-      if (statusTab === 'active' && r._bucket === 'closed') return false;
+      if (statusTab === 'conflicts') {
+        if (!r.order?.conflictFlag) return false;
+      } else if (statusTab === 'active' && r._bucket === 'closed') return false;
       else if (statusTab === 'unassigned' && (r._bucket === 'closed' || r._riderInfo?.isAssigned)) return false;
       else if (statusTab !== 'all' && statusTab !== 'active' && statusTab !== 'unassigned' && r._bucket !== statusTab) return false;
 
@@ -792,11 +797,18 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
         <div className="b2c-filter-row">
           <span className="b2c-filter-lbl">Stage</span>
           <div className="chip-row scroll">
-            {STATUS_TABS.map((t) => (
+            {STATUS_TABS.filter((t) => t.id !== 'conflicts' || (statusCounts.conflicts > 0 || statusTab === 'conflicts')).map((t) => (
               <button
                 key={t.id}
                 type="button"
                 className={`chip ${statusTab === t.id ? 'chip-active' : ''}`}
+                style={
+                  t.id === 'conflicts'
+                    ? statusTab === 'conflicts'
+                      ? { background: '#a21caf', borderColor: '#a21caf', color: '#fff' }
+                      : { background: '#fdf4ff', borderColor: '#e879f9', color: '#a21caf', fontWeight: 800 }
+                    : undefined
+                }
                 onClick={() => setStatusTab(t.id)}
               >
                 {t.label} ({statusCounts[t.id] ?? 0})
@@ -900,6 +912,20 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
                     >
                       {orderNum}
                     </span>
+
+                    {row.order?.conflictFlag && (
+                      <span
+                        className="badge"
+                        title={row.order?.conflictReason || 'Bag conflict'}
+                        style={{
+                          background: '#a21caf',
+                          color: '#ffffff',
+                          border: '1px solid #c026d3',
+                        }}
+                      >
+                        CONFLICT
+                      </span>
+                    )}
 
                     {row._isNew && (
                       <span

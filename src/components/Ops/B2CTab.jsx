@@ -1163,6 +1163,15 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               <AlertTriangle size={12} /> Delayed by {row.delayedDays} {row.delayedDays === 1 ? 'day' : 'days'}
             </span>
           )}
+          {row.order?.conflictFlag && (
+            <span
+              className="badge"
+              title={row.order?.conflictReason || 'Bag conflict'}
+              style={{ background: '#a21caf', color: '#ffffff', border: '1px solid #c026d3' }}
+            >
+              <AlertTriangle size={12} /> CONFLICT
+            </span>
+          )}
           <StatusBadge status={row.status} locked={row.locked} />
         </div>
       </div>

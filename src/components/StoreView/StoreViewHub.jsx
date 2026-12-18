@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   addDoc,
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -612,12 +614,21 @@ export default function StoreViewHub({
   const bagsBySlot = useMemo(() => {
     const m = new Map();
     for (const b of bags) {
-      if (!b.slot_id) continue;
-      if (!m.has(b.slot_id)) m.set(b.slot_id, []);
-      m.get(b.slot_id).push(b);
+      if (b?.retired_legacy_bag) continue;
+      const slot = String(b?.slot_id || '').trim();
+      if (!slot) continue;
+      const isCrate = slot === 'CR1' || slot === 'CR2';
+      if (!isCrate && !bagIsInCirculation(b) && !b?.conflict_flag) continue;
+      if (!m.has(slot)) m.set(slot, []);
+      m.get(slot).push(b);
     }
     return m;
   }, [bags]);
+
+  const conflictBags = useMemo(
+    () => bags.filter((b) => !b?.retired_legacy_bag && Boolean(b?.conflict_flag)),
+    [bags],
+  );
 
   const slotsByRack = useMemo(() => {
     const m = new Map();
@@ -1205,6 +1216,327 @@ export default function StoreViewHub({
         }
       }
       if (ops > 0) await batch.commit();
+    }
+  };
+
+  const handleMarkOrderDelivered = async (bag) => {
+    if (!canEditOrdersBags || !bag?.id) return;
+    const orderId = String(bag.current_order_id || bag.conflict_order_id || '').trim();
+    const orderLabel = bag.order_global_number || bag.order_number || bag.conflict_order_number || orderId;
+    const bagCode = bagDisplayCode(bag);
+    const ok = window.confirm(
+      orderId
+        ? `Mark Order #${orderLabel} as DELIVERED and release bag ${bagCode}?\n\nAll bags linked to this order will reset to Unassigned and prompt to be placed in Crate 1 (CR1) or Crate 2 (CR2).`
+        : `Release bag ${bagCode} as Unassigned (Marked Delivered) and prompt for Crate 1 (CR1) or Crate 2 (CR2)?`,
+    );
+    if (!ok) return;
+    const actor = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
+    const actorUid = auth.currentUser?.uid || '';
+    try {
+      const linkedOrderBags = orderId
+        ? bags.filter(
+            (b) =>
+              b?.id === bag.id
+              || String(b?.current_order_id || '').trim() === orderId
+              || String(b?.conflict_order_id || '').trim() === orderId,
+          )
+        : [bag];
+      const allAliases = Array.from(
+        new Set(
+          linkedOrderBags
+            .flatMap((b) => [b.id, b.short_code, b.pending_short_code])
+            .filter(Boolean)
+            .map((x) => String(x).trim()),
+        ),
+      );
+      const batch = writeBatch(db);
+      if (orderId) {
+        const hintCol = String(bag.current_collection || 'cartdetails').trim() || 'cartdetails';
+        const cols = Array.from(new Set([hintCol, 'cartdetails', 'hostels_orders']));
+        for (const colName of cols) {
+          const oSnap = await getDoc(doc(db, colName, orderId)).catch(() => null);
+          if (oSnap && oSnap.exists()) {
+            const od = oSnap.data() || {};
+            const aliasSet = new Set(allAliases.map((x) => x.toUpperCase()));
+            const nextBags = Array.isArray(od.bags)
+              ? od.bags.filter((entry) => !aliasSet.has(String(entry?.bagId || entry?.bag_id || '').trim().toUpperCase()))
+              : [];
+            batch.set(
+              doc(db, colName, orderId),
+              {
+                status: 'delivered',
+                zoneStatus: 'delivered',
+                deliveredAt: serverTimestamp(),
+                deliveredMarkedAt: serverTimestamp(),
+                deliveryCompletedAt: serverTimestamp(),
+                deliveredMarkedBy: actor,
+                deliveredMarkedByUid: actorUid,
+                deliveredReason: 'manual_rack_inspection',
+                juteBagsDelivered: true,
+                juteBagsDeliveredAt: serverTimestamp(),
+                deliveredJuteBagIds: allAliases.length > 0 ? arrayUnion(...allAliases) : arrayUnion(bag.id),
+                juteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
+                deliveryJuteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
+                bags: nextBags,
+                conflictFlag: false,
+                conflictStatus: 'resolved',
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true },
+            );
+            break;
+          }
+        }
+      }
+      const bagClearBase = {
+        status: 'unassigned',
+        current_order_id: null,
+        current_collection: null,
+        current_customer_name: null,
+        current_customer_phone: null,
+        current_service: null,
+        bag_stage: null,
+        slot_id: null,
+        delivery_rack_override: null,
+        assigned_worker_id: null,
+        assigned_worker_name: null,
+        assigned_worker_role: null,
+        assigned_worker_at: null,
+        priority_pinned: false,
+        priority_pin_note: '',
+        conflict_flag: false,
+        conflict_status: 'resolved',
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        awaiting_crate_return: true,
+        last_delivered_order_id: orderId || null,
+        last_delivered_order_number: orderLabel ? String(orderLabel) : null,
+      };
+      const slotRemovals = new Map();
+      const localPatches = [];
+      for (const b of linkedOrderBags) {
+        batch.set(
+          doc(db, 'jute_bags', b.id),
+          {
+            ...bagClearBase,
+            last_delivered_at: serverTimestamp(),
+            updated_at: serverTimestamp(),
+          },
+          { merge: true },
+        );
+        localPatches.push({
+          id: b.id,
+          patch: { ...bagClearBase, last_delivered_at: new Date().toISOString(), updated_at: new Date().toISOString() },
+        });
+        if (b.slot_id) {
+          if (!slotRemovals.has(b.slot_id)) slotRemovals.set(b.slot_id, new Set());
+          slotRemovals.get(b.slot_id).add(b.id);
+        }
+      }
+      for (const [sid, remSet] of slotRemovals.entries()) {
+        const sl = slots.find((s) => s.slotId === sid);
+        if (sl) {
+          const nextIds = (sl.bagIds || []).filter((x) => !remSet.has(x));
+          batch.set(
+            doc(db, 'dark_store_slots', sid),
+            { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+            { merge: true },
+          );
+        }
+      }
+      await batch.commit();
+      patchLocalBags(localPatches);
+      setOverrideTarget((prev) => {
+        if (!prev || prev.bag?.id === bag.id) {
+          return { bag: { ...bag, ...bagClearBase, last_delivered_at: new Date().toISOString() } };
+        }
+        return prev;
+      });
+      await addDoc(collection(db, 'bag_assignment_history'), {
+        action: 'marked_delivered_from_rack',
+        event: 'marked_delivered_from_rack',
+        bag_id: bag.id,
+        bag_code: bagCode,
+        released_bag_ids: linkedOrderBags.map((b) => b.id),
+        previous_order_id: orderId || null,
+        order_number: orderLabel ? String(orderLabel) : null,
+        previous_slot_id: bag.slot_id || null,
+        by: actor,
+        actor_id: actor,
+        portal: 'manager',
+        timestamp: serverTimestamp(),
+      }).catch(() => {});
+      logBagStaffActivity(
+        'dark_store_order_marked_delivered',
+        `Marked Order #${orderLabel || '—'} delivered from rack inspection & freed ${linkedOrderBags.length} bag(s) (${bagCode}) — awaiting CR1/CR2 crate return`,
+      );
+      notify(`Order #${orderLabel || '—'} marked delivered · Put ${bagCode} in Crate 1 (CR1) or Crate 2 (CR2)`);
+    } catch (err) {
+      notify(err?.message || 'Failed to mark order delivered');
+    }
+  };
+
+  const handleMarkBagConflict = async (bag, explicitReason) => {
+    if (!canEditOrdersBags || !bag?.id) return;
+    const bagCode = bagDisplayCode(bag);
+    const reasonInput =
+      typeof explicitReason === 'string'
+        ? explicitReason
+        : window.prompt(
+            `Conflict reason for Bag ${bagCode} (e.g. "Not physically on rack"):`,
+            'Not physically on rack',
+          );
+    if (reasonInput === null) return;
+    const reason = reasonInput.trim() || 'Not physically on rack';
+    const orderId = String(bag.current_order_id || '').trim();
+    const orderLabel = bag.order_global_number || bag.order_number || orderId;
+    const ok = window.confirm(
+      `Mark Bag ${bagCode}${orderId ? ` (Order #${orderLabel})` : ''} as CONFLICT?\n\nReason: ${reason}\n\nThis will highlight it in magenta across all 4 apps until resolved or reassigned.`,
+    );
+    if (!ok) return;
+    const actor = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
+    const actorUid = auth.currentUser?.uid || '';
+    try {
+      const bagPatch = {
+        conflict_flag: true,
+        conflict_status: 'open',
+        conflict_reason: reason,
+        conflict_slot_id: bag.slot_id || null,
+        conflict_order_id: orderId || null,
+        conflict_order_number: orderLabel ? String(orderLabel) : null,
+        conflict_customer_name: bag.current_customer_name || null,
+        conflict_marked_by: actor,
+        conflict_marked_by_uid: actorUid,
+        conflict_marked_role: 'manager',
+      };
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'jute_bags', bag.id),
+        { ...bagPatch, conflict_marked_at: serverTimestamp(), updated_at: serverTimestamp() },
+        { merge: true },
+      );
+      if (orderId) {
+        const hintCol = String(bag.current_collection || 'cartdetails').trim() || 'cartdetails';
+        const cols = Array.from(new Set([hintCol, 'cartdetails', 'hostels_orders']));
+        for (const colName of cols) {
+          const oSnap = await getDoc(doc(db, colName, orderId)).catch(() => null);
+          if (oSnap && oSnap.exists()) {
+            batch.set(
+              doc(db, colName, orderId),
+              {
+                conflictFlag: true,
+                conflictStatus: 'open',
+                conflictReason: reason,
+                conflictBagIds: arrayUnion(bag.id),
+                conflictSlotId: bag.slot_id || null,
+                conflictMarkedAt: serverTimestamp(),
+                conflictMarkedBy: actor,
+                conflictMarkedByUid: actorUid,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true },
+            );
+            break;
+          }
+        }
+      }
+      await batch.commit();
+      patchLocalBags([
+        { id: bag.id, patch: { ...bagPatch, conflict_marked_at: new Date().toISOString(), updated_at: new Date().toISOString() } },
+      ]);
+      await addDoc(collection(db, 'bag_assignment_history'), {
+        action: 'conflict_marked',
+        event: 'conflict_marked',
+        bag_id: bag.id,
+        bag_code: bagCode,
+        order_id: orderId || null,
+        slot_id: bag.slot_id || null,
+        reason,
+        by: actor,
+        actor_id: actor,
+        portal: 'manager',
+        timestamp: serverTimestamp(),
+      }).catch(() => {});
+      logBagStaffActivity(
+        'dark_store_bag_conflict_marked',
+        `Marked bag ${bagCode}${orderId ? ` (Order #${orderLabel})` : ''} as CONFLICT: ${reason}`,
+      );
+      notify(`Marked bag ${bagCode} as CONFLICT`);
+    } catch (err) {
+      notify(err?.message || 'Failed to mark conflict');
+    }
+  };
+
+  const handleClearBagConflict = async (bag) => {
+    if (!canEditOrdersBags || !bag?.id) return;
+    const bagCode = bagDisplayCode(bag);
+    const ok = window.confirm(
+      `Clear conflict flag on Bag ${bagCode}?\n\nThis marks the conflict resolved without changing the order's delivery status.`,
+    );
+    if (!ok) return;
+    const actor = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
+    const actorUid = auth.currentUser?.uid || '';
+    const orderId = String(bag.current_order_id || bag.conflict_order_id || '').trim();
+    try {
+      const bagPatch = {
+        conflict_flag: false,
+        conflict_status: 'resolved',
+        conflict_reason: null,
+        conflict_resolved_by: actor,
+        conflict_resolved_by_uid: actorUid,
+      };
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'jute_bags', bag.id),
+        { ...bagPatch, conflict_resolved_at: serverTimestamp(), updated_at: serverTimestamp() },
+        { merge: true },
+      );
+      if (orderId) {
+        const hintCol = String(bag.current_collection || 'cartdetails').trim() || 'cartdetails';
+        const cols = Array.from(new Set([hintCol, 'cartdetails', 'hostels_orders']));
+        for (const colName of cols) {
+          const oSnap = await getDoc(doc(db, colName, orderId)).catch(() => null);
+          if (oSnap && oSnap.exists()) {
+            batch.set(
+              doc(db, colName, orderId),
+              {
+                conflictFlag: false,
+                conflictStatus: 'resolved',
+                conflictResolved: true,
+                conflictResolvedAt: serverTimestamp(),
+                conflictResolvedBy: actor,
+                conflictResolvedByUid: actorUid,
+                conflictBagIds: arrayRemove(bag.id),
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true },
+            );
+            break;
+          }
+        }
+      }
+      await batch.commit();
+      patchLocalBags([
+        { id: bag.id, patch: { ...bagPatch, conflict_resolved_at: new Date().toISOString(), updated_at: new Date().toISOString() } },
+      ]);
+      await addDoc(collection(db, 'bag_assignment_history'), {
+        action: 'conflict_cleared',
+        event: 'conflict_cleared',
+        bag_id: bag.id,
+        bag_code: bagCode,
+        order_id: orderId || null,
+        by: actor,
+        actor_id: actor,
+        portal: 'manager',
+        timestamp: serverTimestamp(),
+      }).catch(() => {});
+      logBagStaffActivity('dark_store_bag_conflict_cleared', `Cleared conflict on bag ${bagCode}`);
+      notify(`Cleared conflict on bag ${bagCode}`);
+    } catch (err) {
+      notify(err?.message || 'Failed to clear conflict');
     }
   };
 
@@ -2028,6 +2360,41 @@ export default function StoreViewHub({
       {/* 1. FLOOR MAP & RACKS */}
       {section === 'floor' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {conflictBags.length > 0 && (
+            <div style={{ border: '2px solid #e879f9', background: '#fdf4ff', borderRadius: 12, padding: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#a21caf' }}>
+                  <AlertTriangle size={14} color="#a21caf" />
+                  <span>{conflictBags.length} Conflicted Bag{conflictBags.length === 1 ? '' : 's'} Need Resolution</span>
+                </div>
+                <span style={{ fontSize: 11, color: '#86198f', fontWeight: 600 }}>Missing physically on rack or mismatched with an order</span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                {conflictBags.map((cb) => (
+                  <div key={cb.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#fff', border: '1px solid #e879f9', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
+                    <strong style={{ fontFamily: 'monospace', color: '#a21caf' }}>{bagDisplayCode(cb)}</strong>
+                    {(cb.conflict_slot_id || cb.slot_id) && (
+                      <span style={{ background: '#fdf4ff', color: '#a21caf', padding: '1px 6px', borderRadius: 6, fontWeight: 800, fontSize: 10, fontFamily: 'monospace' }}>
+                        {cb.conflict_slot_id || cb.slot_id}
+                      </span>
+                    )}
+                    {(cb.conflict_order_number || cb.conflict_order_id || cb.current_order_id) && (
+                      <span style={{ color: '#334155', fontWeight: 700 }}>
+                        #{cb.conflict_order_number || cb.conflict_order_id || cb.current_order_id}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setOverrideTarget({ bag: cb })}
+                      style={{ border: 'none', background: '#a21caf', color: '#fff', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
+                    >
+                      Inspect
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {archivedBagsToRelocate.length > 0 ? (
             <div style={{ border: '1px solid #f59e0b', background: '#fffbeb', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -2097,8 +2464,11 @@ export default function StoreViewHub({
                 const crateSlot = isCrate ? slots.find((s) => s.slotId === r.code) : null;
                 const rSlots = slotsByRack.get(r.code) || [];
                 const used = isCrate
-                  ? Math.max((bagsBySlot.get(r.code) || []).length, Number(crateSlot?.usedUnits || 0))
+                  ? (bagsBySlot.get(r.code) || []).length
                   : rSlots.reduce((sum, s) => sum + (bagsBySlot.get(s.slotId) || []).length, 0);
+                const conflictCount = isCrate
+                  ? (bagsBySlot.get(r.code) || []).filter((b) => Boolean(b?.conflict_flag)).length
+                  : rSlots.reduce((sum, s) => sum + (bagsBySlot.get(s.slotId) || []).filter((b) => Boolean(b?.conflict_flag)).length, 0);
                 const cap = isCrate
                   ? (crateSlot?.excluded ? 0 : Number(crateSlot?.capacity ?? r.defaultCapacity ?? 25))
                   : rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 1)), 0);
@@ -2112,15 +2482,20 @@ export default function StoreViewHub({
                     onClick={() => { setSelectedRack(r.code); setSelectedSlotId(isCrate ? r.code : null); }}
                     style={{
                       position: 'absolute', left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`,
-                      borderRadius: 10, border: `2px ${isCrate ? 'dashed' : 'solid'} ${active ? '#2563eb' : r.excluded ? '#ef4444' : pm.border}`,
-                      background: r.excluded ? '#fef2f2' : pm.bg,
+                      borderRadius: 10, border: `2px ${isCrate ? 'dashed' : 'solid'} ${active ? '#2563eb' : r.excluded ? '#ef4444' : conflictCount > 0 ? '#c026d3' : pm.border}`,
+                      background: r.excluded ? '#fef2f2' : conflictCount > 0 ? '#fdf4ff' : pm.bg,
                       boxShadow: active ? '0 0 0 3px rgba(37, 99, 235, 0.35)' : 'none',
                       cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 3,
                     }}
                   >
-                    <strong style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? '#b91c1c' : pm.color, lineHeight: 1.1 }}>
+                    <strong style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? '#b91c1c' : conflictCount > 0 ? '#a21caf' : pm.color, lineHeight: 1.1, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       {isCrate ? (r.code === 'CR2' ? 'Crate 2' : r.code === 'CR1' ? 'Crate 1' : r.code) : r.code}
                       {r.excluded ? ' · OFF' : ''}
+                      {!r.excluded && conflictCount > 0 && (
+                        <span style={{ background: '#a21caf', color: '#fff', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
+                          {conflictCount} CF
+                        </span>
+                      )}
                     </strong>
                     <span style={{ fontSize: 9, fontWeight: 700, color: '#334155' }}>
                       {isCrate ? `${r.code} · ${used}/${cap}` : `${used}/${cap} bags`}
@@ -2297,6 +2672,7 @@ export default function StoreViewHub({
                             const isMaxed = !blocked && sBags.length >= 3;
                             const isShared = !blocked && sBags.length > cap && !isMaxed;
                             const isOccupied = !blocked && sBags.length > 0 && !isShared && !isMaxed;
+                            const hasConflict = sBags.some((b) => Boolean(b?.conflict_flag));
                             return (
                               <button
                                 key={sl.slotId}
@@ -2305,42 +2681,46 @@ export default function StoreViewHub({
                                 style={{
                                   border: sel
                                     ? '2px solid #2563eb'
-                                    : blocked
-                                      ? '1px solid #fca5a5'
-                                      : isMaxed
-                                        ? '1px solid #fb7185'
-                                        : isShared
-                                          ? '1.5px solid #f59e0b'
-                                          : isOccupied
-                                            ? '1px solid #93c5fd'
-                                            : '1px solid #cbd5e1',
+                                    : hasConflict
+                                      ? '2px solid #c026d3'
+                                      : blocked
+                                        ? '1px solid #fca5a5'
+                                        : isMaxed
+                                          ? '1px solid #fb7185'
+                                          : isShared
+                                            ? '1.5px solid #f59e0b'
+                                            : isOccupied
+                                              ? '1px solid #93c5fd'
+                                              : '1px solid #cbd5e1',
                                   background: sel
                                     ? '#2563eb'
-                                    : blocked
-                                      ? '#fef2f2'
-                                      : isMaxed
-                                        ? '#fff1f2'
-                                        : isShared
-                                          ? '#fffbeb'
-                                          : isOccupied
-                                            ? '#eff6ff'
-                                            : '#fff',
-                                  color: sel ? '#fff' : blocked ? '#991b1b' : '#0f172a',
+                                    : hasConflict
+                                      ? '#fdf4ff'
+                                      : blocked
+                                        ? '#fef2f2'
+                                        : isMaxed
+                                          ? '#fff1f2'
+                                          : isShared
+                                            ? '#fffbeb'
+                                            : isOccupied
+                                              ? '#eff6ff'
+                                              : '#fff',
+                                  color: sel ? '#fff' : hasConflict ? '#86198f' : blocked ? '#991b1b' : '#0f172a',
                                   borderRadius: 10, padding: 8, textAlign: 'left', cursor: 'pointer',
                                 }}
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 900, fontFamily: 'monospace' }}>
                                   <span>{sl.slotId}</span>
-                                  <span style={{ color: sel ? '#fff' : blocked ? '#991b1b' : isMaxed ? '#be123c' : isShared ? '#b45309' : isOccupied ? '#1d4ed8' : '#64748b' }}>
-                                    {blocked ? 'OFF' : isMaxed ? `${sBags.length}/3 · Full` : isShared ? `${sBags.length}/${cap} · Shared` : `${sBags.length}/${cap}`}
+                                  <span style={{ color: sel ? '#fff' : hasConflict ? '#a21caf' : blocked ? '#991b1b' : isMaxed ? '#be123c' : isShared ? '#b45309' : isOccupied ? '#1d4ed8' : '#64748b' }}>
+                                    {hasConflict ? `CF · ${sBags.length}/${cap}` : blocked ? 'OFF' : isMaxed ? `${sBags.length}/3 · Full` : isShared ? `${sBags.length}/${cap} · Shared` : `${sBags.length}/${cap}`}
                                   </span>
                                 </div>
                                 <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
                                   {sBags.length === 0 ? (
                                     <span style={{ fontSize: 10, opacity: 0.5 }}>{blocked ? 'Excluded' : 'Empty'}</span>
                                   ) : sBags.map((b) => (
-                                    <span key={b.id} style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 800, background: b.priority_pinned ? '#e11d48' : sel ? 'rgba(255,255,255,0.2)' : '#0f172a', color: '#fff', padding: '1px 5px', borderRadius: 4 }}>
-                                      {bagDisplayCode(b)}
+                                    <span key={b.id} style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 800, background: b.conflict_flag ? '#a21caf' : b.priority_pinned ? '#e11d48' : sel ? 'rgba(255,255,255,0.2)' : '#0f172a', color: '#fff', padding: '1px 5px', borderRadius: 4 }}>
+                                      {b.conflict_flag ? '! ' : ''}{bagDisplayCode(b)}
                                     </span>
                                   ))}
                                 </div>
@@ -2392,10 +2772,15 @@ export default function StoreViewHub({
                       <div
                         key={b.id}
                         onClick={() => setOverrideTarget({ bag: b })}
-                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', marginBottom: 6, cursor: 'pointer' }}
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '2px solid #e879f9' : '1px solid #e2e8f0', background: b.conflict_flag ? '#fdf4ff' : '#f8fafc', marginBottom: 6, cursor: 'pointer' }}
                       >
                         <div style={{ minWidth: 0 }}>
                           <strong style={{ fontFamily: 'monospace', fontSize: 13 }}>{bagDisplayCode(b)}</strong>{' '}
+                          {b.conflict_flag && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#a21caf', color: '#fff', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <AlertTriangle size={10} /> CONFLICT
+                            </span>
+                          )}
                           <span style={{ fontSize: 10, fontWeight: 700, background: laneMeta(b.service_lane).color, color: '#fff', padding: '2px 6px', borderRadius: 5 }}>{laneMeta(b.service_lane).label}</span>{' '}
                           <span style={{ fontSize: 11, color: '#475569' }}>{stageMeta(b.bag_stage).label}</span>
                           {(b.assigned_worker_name || b.assigned_worker_id) && (
@@ -2420,6 +2805,11 @@ export default function StoreViewHub({
                               </button>
                             )}
                           </div>
+                          {b.conflict_flag && b.conflict_reason && (
+                            <div style={{ fontSize: 11, fontWeight: 700, color: '#a21caf', marginTop: 2 }}>
+                              Conflict: {b.conflict_reason}
+                            </div>
+                          )}
                         </div>
                         <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
                           <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
@@ -2427,6 +2817,20 @@ export default function StoreViewHub({
                           </button>
                           {canEditOrdersBags && (
                             <>
+                              {(b.current_order_id || b.conflict_order_id) && (
+                                <button type="button" className="jb-btn" style={{ borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff' }} onClick={() => handleMarkOrderDelivered(b)}>
+                                  <CheckCircle2 size={12} /> Mark Delivered
+                                </button>
+                              )}
+                              {b.conflict_flag ? (
+                                <button type="button" className="jb-btn" style={{ borderColor: '#e879f9', background: '#fdf4ff', color: '#a21caf' }} onClick={() => handleClearBagConflict(b)}>
+                                  Clear Conflict
+                                </button>
+                              ) : (
+                                <button type="button" className="jb-btn" style={{ borderColor: '#e879f9', background: '#fdf4ff', color: '#a21caf' }} onClick={() => handleMarkBagConflict(b)}>
+                                  <AlertTriangle size={12} /> Conflict
+                                </button>
+                              )}
                               <button type="button" className="jb-btn" onClick={() => setMoveBagModal({ bag: b, slot: selectedSlotObj.slotId })}><MoveRight size={12} /> Move</button>
                               <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
                                 <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin'}
@@ -4371,6 +4775,9 @@ export default function StoreViewHub({
             setOverrideTarget(null);
             deleteBag(bObj);
           }}
+          onMarkOrderDelivered={handleMarkOrderDelivered}
+          onMarkBagConflict={handleMarkBagConflict}
+          onClearBagConflict={handleClearBagConflict}
         />
       )}
 

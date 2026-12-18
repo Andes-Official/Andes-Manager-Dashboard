@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { addDoc, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
 import { auth, db } from '../../firebase';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
@@ -101,6 +101,9 @@ export default function ManagerManualBagOrderModal({
   onSelectBag,
   onCreateOrderForBag,
   onRequestDeleteBag = null,
+  onMarkOrderDelivered = null,
+  onMarkBagConflict = null,
+  onClearBagConflict = null,
 }) {
   const [selectedBagId, setSelectedBagId] = useState(() => bag?.id || '');
   useEffect(() => {
@@ -267,7 +270,9 @@ export default function ManagerManualBagOrderModal({
         String(srv.current_order_id || '') !== String(activeBag.current_order_id || '') ||
         String(srv.bag_stage || '') !== String(activeBag.bag_stage || '') ||
         String(srv.slot_id || '') !== String(activeBag.slot_id || '') ||
-        String(srv.service_lane || '') !== String(activeBag.service_lane || '');
+        String(srv.service_lane || '') !== String(activeBag.service_lane || '') ||
+        Boolean(srv.conflict_flag) !== Boolean(activeBag.conflict_flag) ||
+        Boolean(srv.awaiting_crate_return) !== Boolean(activeBag.awaiting_crate_return);
       if (differs) {
         onBagsPatched?.([{ id: snap.id, patch: srv }]);
         if (!formDirtyRef.current) {
@@ -277,6 +282,27 @@ export default function ManagerManualBagOrderModal({
     })();
     return () => { alive = false; };
   }, [activeBag?.id]);
+
+  useEffect(() => {
+    if (
+      activeBag
+      && activeBag.status === 'unassigned'
+      && Boolean(activeBag.awaiting_crate_return)
+      && !String(activeBag.current_order_id || '').trim()
+    ) {
+      formDirtyRef.current = false;
+      setForm((prev) => ({
+        ...prev,
+        ...buildBagFieldsFromBag(activeBag),
+        orderStatus: '',
+        orderZoneStatus: '',
+        orderNote: '',
+      }));
+      setOrderDoc(null);
+      setVerDoc(null);
+      setBagOpMode('');
+    }
+  }, [activeBag?.id, activeBag?.status, activeBag?.awaiting_crate_return, activeBag?.current_order_id]);
 
   const parsedContents = useMemo(() => parseOrderContents(orderDoc, verDoc), [orderDoc, verDoc]);
   const linkedBags = useMemo(
@@ -370,6 +396,19 @@ export default function ManagerManualBagOrderModal({
       }),
     [previewBagForPlacement, orderDoc, sortedSlots, racks, form.bag_stage, form.service_lane, form.status],
   );
+
+  const liveSlotCounts = useMemo(() => {
+    const counts = new Map();
+    for (const b of bags || []) {
+      if (b?.retired_legacy_bag) continue;
+      const slot = String(b?.slot_id || '').trim();
+      if (!slot) continue;
+      const isCrate = slot === 'CR1' || slot === 'CR2';
+      if (!isCrate && !bagIsInCirculation(b) && !b?.conflict_flag) continue;
+      counts.set(slot, (counts.get(slot) || 0) + 1);
+    }
+    return counts;
+  }, [bags]);
 
   const allFreeBags = useMemo(() => {
     const list = (bags || []).filter(
@@ -1004,19 +1043,30 @@ export default function ManagerManualBagOrderModal({
 
   const handleExecuteMoveToOrder = async () => {
     if (!canEdit || !activeBag || !foundTargetOrder) return;
+    const isConflictReassign = Boolean(activeBag?.conflict_flag);
+    const effectivePrevOrderId = savedOrderId || String(activeBag?.conflict_order_id || '').trim();
     if (foundTargetOrder.id === savedOrderId) {
       setError('Bag is already on this order.');
       return;
+    }
+    const targetLabel = foundTargetOrder.globalOrderNumber || foundTargetOrder.id;
+    const prevLabel = activeBag?.conflict_order_number || orderDoc?.globalOrderNumber || effectivePrevOrderId;
+    if (isConflictReassign) {
+      const ok = window.confirm(
+        `Reassign conflicted bag ${bagDisplayCode(activeBag)} to Order #${targetLabel}?\n\nThis will clear the conflict${effectivePrevOrderId ? ` and AUTOMATICALLY mark previous Order #${prevLabel} as DELIVERED` : ''}.`,
+      );
+      if (!ok) return;
     }
     setSaving(true);
     setError('');
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
+      const actorUid = auth.currentUser?.uid || '';
       const batch = writeBatch(db);
       const targetCol = foundTargetOrder._collection || 'cartdetails';
-      const prevLoaded = savedOrderId ? await fetchFreshOrderDoc(savedOrderId, activeBag.current_collection) : null;
+      const prevLoaded = effectivePrevOrderId ? await fetchFreshOrderDoc(effectivePrevOrderId, activeBag.current_collection) : null;
       const targetLoaded = await fetchFreshOrderDoc(foundTargetOrder.id, targetCol);
-      const freshPrev = prevLoaded?.data || orderDoc;
+      const freshPrev = prevLoaded?.data || (effectivePrevOrderId === orderDoc?.id ? orderDoc : null);
       const freshPrevCol = prevLoaded?.col || orderCollection || 'cartdetails';
       const freshTarget = targetLoaded?.data || foundTargetOrder;
       const freshTargetVer = targetLoaded?.verDoc || null;
@@ -1039,6 +1089,31 @@ export default function ManagerManualBagOrderModal({
         };
         if (Array.isArray(freshPrev.readyBagIds)) oldPatch.readyBagIds = filterOut(freshPrev.readyBagIds);
         if (Array.isArray(freshPrev.deliveryJuteBagIds)) oldPatch.deliveryJuteBagIds = filterOut(freshPrev.deliveryJuteBagIds);
+        if (isConflictReassign) {
+          Object.assign(oldPatch, {
+            status: 'delivered',
+            zoneStatus: 'delivered',
+            deliveredAt: serverTimestamp(),
+            deliveredMarkedAt: serverTimestamp(),
+            deliveryCompletedAt: serverTimestamp(),
+            deliveredMarkedBy: actorEmail,
+            deliveredMarkedByUid: actorUid,
+            deliveredReason: 'conflict_bag_reassigned',
+            juteBagsDelivered: true,
+            juteBagsDeliveredAt: serverTimestamp(),
+            deliveredJuteBagIds: arrayUnion(activeBag.id),
+            conflictFlag: false,
+            conflictStatus: 'resolved',
+            conflictResolved: true,
+            conflictResolvedAt: serverTimestamp(),
+            conflictResolvedBy: actorEmail,
+            conflictResolvedByUid: actorUid,
+            conflictResolvedByBagId: activeBag.id,
+            conflictResolvedToOrderId: freshTarget.id,
+            conflictResolutionNote: `Bag ${bagDisplayCode(activeBag)} reassigned to Order #${targetLabel}`,
+            conflictBagIds: arrayRemove(activeBag.id),
+          });
+        }
         batch.set(doc(db, freshPrevCol, freshPrev.id), oldPatch, { merge: true });
       }
       const nextTargetBags = upsertOrderBagEntry(freshTarget.bags, {
@@ -1053,21 +1128,40 @@ export default function ManagerManualBagOrderModal({
         { merge: true },
       );
       const isCrateSlot = activeBag.slot_id === 'CR1' || activeBag.slot_id === 'CR2';
-      if (isCrateSlot) {
-        const crateSlotDoc = slots.find((s) => s.slotId === activeBag.slot_id);
-        const nextCrateIds = (crateSlotDoc?.bagIds || []).filter((x) => x !== activeBag.id);
-        batch.set(
-          doc(db, 'dark_store_slots', activeBag.slot_id),
-          { slotId: activeBag.slot_id, bagIds: nextCrateIds, usedUnits: nextCrateIds.length, updatedAt: serverTimestamp() },
-          { merge: true },
-        );
+      const slotsToClear = isConflictReassign
+        ? Array.from(new Set([activeBag.slot_id, activeBag.conflict_slot_id].filter(Boolean)))
+        : (isCrateSlot ? [activeBag.slot_id] : []);
+      for (const sid of slotsToClear) {
+        const slDoc = slots.find((s) => s.slotId === sid);
+        if (slDoc) {
+          const nextIds = (slDoc.bagIds || []).filter((x) => x !== activeBag.id);
+          batch.set(
+            doc(db, 'dark_store_slots', sid),
+            { slotId: sid, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+            { merge: true },
+          );
+        }
       }
       const customerName = syncedMove.current_customer_name || freshTarget.userName || freshTarget.customerName || '';
       const moveBase = {
         ...syncedMove,
         status: derivedTargetState ? (derivedTargetState.bagStatus || 'at_store') : (activeBag.status && activeBag.status !== 'unassigned' ? activeBag.status : 'at_store'),
-        ...(derivedTargetState ? { bag_stage: derivedTargetState.bagStage || 'at_store_intake' } : {}),
-        ...(isCrateSlot ? { slot_id: null } : {}),
+        ...(isConflictReassign ? { bag_stage: 'at_store_intake', slot_id: null } : (derivedTargetState ? { bag_stage: derivedTargetState.bagStage || 'at_store_intake' } : {})),
+        ...(isCrateSlot && !isConflictReassign ? { slot_id: null } : {}),
+        ...(isConflictReassign
+          ? {
+              conflict_flag: false,
+              conflict_status: 'resolved',
+              conflict_reason: null,
+              conflict_slot_id: null,
+              conflict_order_id: null,
+              conflict_order_number: null,
+              conflict_customer_name: null,
+              conflict_resolved_by: actorEmail,
+              conflict_resolved_by_uid: actorUid,
+            }
+          : {}),
+        awaiting_crate_return: false,
         current_order_id: freshTarget.id,
         current_collection: freshTargetCol,
         current_customer_name: customerName,
@@ -1077,6 +1171,7 @@ export default function ManagerManualBagOrderModal({
         doc(db, 'jute_bags', activeBag.id),
         {
           ...moveBase,
+          ...(isConflictReassign ? { conflict_resolved_at: serverTimestamp() } : {}),
           ...(!activeBag.assigned_at ? { assigned_at: serverTimestamp() } : {}),
           updated_at: serverTimestamp(),
         },
@@ -1089,6 +1184,7 @@ export default function ManagerManualBagOrderModal({
           id: activeBag.id,
           patch: {
             ...moveBase,
+            ...(isConflictReassign ? { conflict_resolved_at: new Date().toISOString() } : {}),
             ...(!activeBag.assigned_at ? { assigned_at: new Date().toISOString() } : {}),
             updated_at: new Date().toISOString(),
           },
@@ -1096,12 +1192,13 @@ export default function ManagerManualBagOrderModal({
       ]);
 
       await addDoc(collection(db, 'bag_assignment_history'), {
-        event: isFreshAssign ? 'bag_assigned' : 'bag_moved_order',
-        action: isFreshAssign ? 'bag_assigned' : 'bag_moved_order',
+        event: isConflictReassign ? 'conflict_resolved_reassigned' : (isFreshAssign ? 'bag_assigned' : 'bag_moved_order'),
+        action: isConflictReassign ? 'conflict_resolved_reassigned' : (isFreshAssign ? 'bag_assigned' : 'bag_moved_order'),
         bag_id: activeBag.id,
         bag_code: bagDisplayCode(activeBag),
-        previous_order_id: savedOrderId || null,
+        previous_order_id: effectivePrevOrderId || null,
         order_id: freshTarget.id,
+        previous_order_marked_delivered: isConflictReassign && Boolean(freshPrev?.id),
         by: actorEmail,
         actor_id: actorEmail,
         portal: 'manager',
@@ -1110,15 +1207,21 @@ export default function ManagerManualBagOrderModal({
       }).catch(() => {});
 
       await addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
-        action: isFreshAssign ? 'dark_store_bag_assigned' : 'dark_store_bag_moved_order',
+        action: isConflictReassign ? 'dark_store_conflict_reassigned' : (isFreshAssign ? 'dark_store_bag_assigned' : 'dark_store_bag_moved_order'),
         portal: 'manager',
         by: actorEmail,
-        details: `${isFreshAssign ? 'Assigned' : 'Moved'} bag ${bagDisplayCode(activeBag)} -> Order #${freshTarget.globalOrderNumber || freshTarget.id}`,
+        details: isConflictReassign
+          ? `Resolved conflict on bag ${bagDisplayCode(activeBag)} -> Order #${targetLabel}${effectivePrevOrderId ? ` (prev Order #${prevLabel} auto-marked delivered)` : ''}`
+          : `${isFreshAssign ? 'Assigned' : 'Moved'} bag ${bagDisplayCode(activeBag)} -> Order #${targetLabel}`,
         at: serverTimestamp(),
         atMs: Date.now(),
       }).catch(() => {});
 
-      onSaved?.(`${isFreshAssign ? 'Assigned' : 'Moved'} ${bagDisplayCode(activeBag)} -> Order #${freshTarget.globalOrderNumber || freshTarget.id}`);
+      onSaved?.(
+        isConflictReassign
+          ? `Reassigned ${bagDisplayCode(activeBag)} -> Order #${targetLabel}${effectivePrevOrderId ? ` · Order #${prevLabel} marked Delivered` : ''}`
+          : `${isFreshAssign ? 'Assigned' : 'Moved'} ${bagDisplayCode(activeBag)} -> Order #${targetLabel}`,
+      );
       onClose?.();
     } catch (e) {
       setError(e?.message || 'Could not move bag to target order.');
@@ -1158,6 +1261,53 @@ export default function ManagerManualBagOrderModal({
       setError(e?.message || 'Could not send bag note.');
     } finally {
       setSendingNote(false);
+    }
+  };
+
+  const handlePlaceInCrate = async (crateId) => {
+    if (!canEdit || !activeBag?.id || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const batch = writeBatch(db);
+      const prevSlot = String(activeBag.slot_id || '').trim();
+      batch.set(
+        doc(db, 'jute_bags', activeBag.id),
+        { status: 'unassigned', slot_id: crateId, awaiting_crate_return: false, updated_at: serverTimestamp() },
+        { merge: true },
+      );
+      if (prevSlot && prevSlot !== crateId) {
+        const oldSl = slots.find((s) => s.slotId === prevSlot);
+        if (oldSl) {
+          const nextOldIds = (oldSl.bagIds || []).filter((x) => x !== activeBag.id);
+          batch.set(
+            doc(db, 'dark_store_slots', prevSlot),
+            { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() },
+            { merge: true },
+          );
+        }
+      }
+      const crateSl = slots.find((s) => s.slotId === crateId);
+      const nextCrateIds = Array.from(new Set([...(crateSl?.bagIds || []), activeBag.id]));
+      batch.set(
+        doc(db, 'dark_store_slots', crateId),
+        { slotId: crateId, bagIds: nextCrateIds, usedUnits: nextCrateIds.length, updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+      await batch.commit();
+      formDirtyRef.current = false;
+      setForm((prev) => ({ ...prev, status: 'unassigned', slot_id: crateId }));
+      onBagsPatched?.([
+        {
+          id: activeBag.id,
+          patch: { status: 'unassigned', slot_id: crateId, awaiting_crate_return: false, updated_at: new Date().toISOString() },
+        },
+      ]);
+      onSaved?.(`Placed ${bagDisplayCode(activeBag)} in ${crateId === 'CR1' ? 'Crate 1 (CR1)' : 'Crate 2 (CR2)'}`);
+    } catch (e) {
+      setError(e?.message || 'Failed to place bag in crate.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -1413,6 +1563,9 @@ export default function ManagerManualBagOrderModal({
           bag_stage: effectiveStage,
           service_lane: resolvedServiceLane,
           slot_id: finalSlotId || null,
+          ...((effectiveStatus === 'unassigned' && (finalSlotId === 'CR1' || finalSlotId === 'CR2')) || effectiveStatus !== 'unassigned'
+            ? { awaiting_crate_return: false }
+            : {}),
           ...(effectiveStatus === 'unassigned'
             ? {
                 cloth_count: null,
@@ -1690,6 +1843,98 @@ export default function ManagerManualBagOrderModal({
           </button>
         </div>
 
+        {activeBag?.conflict_flag && (
+          <div style={{ border: '2px solid #e879f9', background: '#fdf4ff', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
+              <div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 900, textTransform: 'uppercase', color: '#a21caf' }}>
+                  <AlertTriangle size={15} /> Conflicted Bag Detected
+                </div>
+                <div style={{ marginTop: 4, fontSize: 12, fontWeight: 600, color: '#1e293b' }}>
+                  {activeBag.conflict_order_number || activeBag.conflict_order_id || activeBag.current_order_id
+                    ? `Prev Order #${activeBag.conflict_order_number || activeBag.conflict_order_id || activeBag.current_order_id}`
+                    : 'Unlinked conflict'}
+                  {activeBag.conflict_customer_name ? ` · ${activeBag.conflict_customer_name}` : ''}
+                  {activeBag.conflict_slot_id ? ` · Slot ${activeBag.conflict_slot_id}` : ''}
+                </div>
+                {activeBag.conflict_reason && (
+                  <div style={{ marginTop: 2, fontSize: 11.5, fontWeight: 700, color: '#a21caf' }}>
+                    Reason: {activeBag.conflict_reason}
+                  </div>
+                )}
+              </div>
+              <span style={{ background: '#a21caf', color: '#fff', borderRadius: 999, padding: '2px 10px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>
+                CONFLICT
+              </span>
+            </div>
+            {canEdit && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {onClearBagConflict && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => onClearBagConflict(activeBag)}
+                    className="jb-btn"
+                    style={{ borderColor: '#e879f9', background: '#fff', color: '#a21caf', fontWeight: 800 }}
+                  >
+                    Clear Conflict
+                  </button>
+                )}
+                {onMarkOrderDelivered && (activeBag.current_order_id || activeBag.conflict_order_id) && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => onMarkOrderDelivered(activeBag)}
+                    className="jb-btn"
+                    style={{ borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff', fontWeight: 800 }}
+                  >
+                    Mark Prev Order Delivered
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => { setError(''); setScanOpFeedback(null); setBagOpMode('move_order'); }}
+                  className="jb-btn"
+                  style={{ borderColor: '#a21caf', background: '#a21caf', color: '#fff', fontWeight: 800 }}
+                >
+                  Reassign to Another Order (Auto-Delivered)
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeBag && form.status === 'unassigned' && activeBag?.awaiting_crate_return && (
+          <div style={{ border: '2px solid #f59e0b', background: '#fffbeb', borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12, color: '#78350f' }}>
+            <div>
+              <div style={{ fontWeight: 900 }}>Unassigned (Order Marked Delivered)</div>
+              <div style={{ fontSize: 11, fontWeight: 600, color: '#92400e' }}>
+                {activeBag.last_delivered_order_number ? `Order #${activeBag.last_delivered_order_number} marked delivered. ` : ''}
+                Put this bag in Crate 1 (CR1) or Crate 2 (CR2).
+              </div>
+            </div>
+            {canEdit && (
+              <div style={{ display: 'flex', gap: 6 }}>
+                {['CR1', 'CR2'].map((cid) => (
+                  <button
+                    key={cid}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handlePlaceInCrate(cid)}
+                    className="jb-btn"
+                    style={form.slot_id === cid
+                      ? { borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff', fontFamily: 'monospace', fontWeight: 900 }
+                      : { borderColor: '#f59e0b', background: '#fff', color: '#78350f', fontFamily: 'monospace', fontWeight: 900 }}
+                  >
+                    {cid === 'CR1' ? 'Crate 1 (CR1)' : 'Crate 2 (CR2)'}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {!canEdit && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px solid #fde68a', background: '#fffbeb', fontSize: 12, fontWeight: 600, color: '#92400e' }}>
             <Lock size={14} style={{ flexShrink: 0 }} />
@@ -1784,6 +2029,28 @@ export default function ManagerManualBagOrderModal({
                   >
                     <Layers size={11} /> {savedOrderId ? 'Move Order' : 'Assign to Order'}
                   </button>
+                  {savedOrderId && onMarkOrderDelivered && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => onMarkOrderDelivered(activeBag)}
+                      className="jb-btn"
+                      style={{ borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff', fontWeight: 800 }}
+                    >
+                      <CheckCircle2 size={11} /> Mark Order as Delivered
+                    </button>
+                  )}
+                  {!activeBag?.conflict_flag && onMarkBagConflict && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => onMarkBagConflict(activeBag)}
+                      className="jb-btn"
+                      style={{ borderColor: '#e879f9', background: '#fdf4ff', color: '#a21caf', fontWeight: 800 }}
+                    >
+                      <AlertTriangle size={11} /> Mark as Conflict
+                    </button>
+                  )}
                   {(bagIsInCirculation(activeBag) || savedOrderId) && (
                     <button
                       type="button"
@@ -2493,7 +2760,7 @@ export default function ManagerManualBagOrderModal({
                   <option value="">Not on rack (Keep in Crate 1 / Crate 2 if free)</option>
                   {sortedSlots.map((sl) => (
                     <option key={sl.slotId} value={sl.slotId}>
-                      {sl.slotId} ({(sl.bagIds || []).length}/{sl.capacity ?? 1}{sl.excluded ? ' · OFF' : ''})
+                      {sl.slotId} ({liveSlotCounts.get(sl.slotId) || 0}/{sl.capacity ?? 1}{sl.excluded ? ' · OFF' : ''})
                     </option>
                   ))}
                 </select>
