@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 import {
   AlertTriangle,
   Calendar,
@@ -10,6 +11,7 @@ import {
   FileText,
   Layers,
   MapPin,
+  Navigation,
   Package,
   Phone,
   RotateCcw,
@@ -20,9 +22,114 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { db } from '../../firebase';
 import { bagDisplayCode, stageMeta } from '../../lib/darkStore';
-import { formatBreakPolicySummary, hhmmToMins } from '../../lib/orderBagDetails';
+import {
+  formatBreakPolicySummary,
+  formatHhmm12,
+  hhmmToMins,
+  inferWorkerRoleId,
+  resolveWorkerSchedule,
+  WORKER_ROLE_LABELS,
+} from '../../lib/orderBagDetails';
+import { STORE_HQ } from '../../lib/puneAreas';
 import { downloadCsvFile, downloadExcelWorkbook, printActivityReportPdf } from '../../lib/reportExport';
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function fmtDistance(m) {
+  if (!Number.isFinite(m)) return '—';
+  if (m < 1000) return `${Math.round(m)}m`;
+  return `${(m / 1000).toFixed(2)} km`;
+}
+
+function shiftDateIst(offsetDays = 0) {
+  return new Date(Date.now() + 5.5 * 3600e3 + offsetDays * 86400e3).toISOString().slice(0, 10);
+}
+
+function fmtAgo(ms, nowMs) {
+  if (!ms) return '';
+  const mins = Math.max(0, Math.round((nowMs - ms) / 60000));
+  if (mins < 2) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+function buildWorkerGpsTrail(shift, logs = []) {
+  const points = [];
+  const pushPt = (raw, label, kind) => {
+    if (!raw || raw.lat == null || raw.lng == null) return;
+    const lat = Number(raw.lat);
+    const lng = Number(raw.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const tsMs =
+      Number(raw.tsMs || raw.capturedAtMs || 0) ||
+      (typeof raw.at === 'number' ? raw.at : 0) ||
+      (raw.timestamp ? tsToDate(raw.timestamp)?.getTime() || 0 : 0);
+    const acc = Number(raw.acc ?? raw.accuracy ?? 0);
+    points.push({
+      lat,
+      lng,
+      tsMs,
+      accuracy: Number.isFinite(acc) ? acc : 0,
+      label,
+      kind,
+      distFromHqM: haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng),
+      mapsUrl: raw.mapsUrl || `https://www.google.com/maps?q=${lat},${lng}`,
+    });
+  };
+  if (shift) {
+    pushPt(shift.check_in_location, 'Check-In', 'check_in');
+    pushPt(shift.break_start_location, 'Break Started', 'break_start');
+    pushPt(shift.break_end_location, 'Returned from Break', 'break_end');
+    pushPt(shift.check_out_location, 'Check-Out', 'check_out');
+    if (Array.isArray(shift.location_pings)) {
+      for (const p of shift.location_pings) {
+        const k = String(p?.kind || 'auto_15m');
+        const lbl = k === 'auto_15m' || k === 'ping' ? '15m Auto Ping' : k === 'role_switched' ? 'Role Switch' : LOG_LABELS[k] || k;
+        pushPt(p, lbl, k);
+      }
+    }
+  }
+  for (const l of logs || []) {
+    if (l?.location?.lat != null && l?.location?.lng != null) {
+      pushPt(
+        {
+          ...l.location,
+          capturedAtMs: l.location.capturedAtMs || Number(l.timestampMs || 0) || tsToDate(l.timestamp)?.getTime() || 0,
+        },
+        LOG_LABELS[l.action] || l.action || 'Event',
+        l.action || 'log',
+      );
+    }
+  }
+  points.sort((a, b) => (a.tsMs || 0) - (b.tsMs || 0));
+  const deduped = [];
+  for (const pt of points) {
+    const prev = deduped[deduped.length - 1];
+    if (
+      prev &&
+      Math.abs((pt.tsMs || 0) - (prev.tsMs || 0)) < 60000 &&
+      Math.abs(pt.lat - prev.lat) < 0.0001 &&
+      Math.abs(pt.lng - prev.lng) < 0.0001
+    ) {
+      continue;
+    }
+    deduped.push(pt);
+  }
+  return deduped;
+}
 
 function tsToDate(val) {
   if (!val) return null;
@@ -90,7 +197,10 @@ const LOG_LABELS = {
   break_start: 'Started Break',
   break_end: 'Returned from Break',
   check_out: 'Checked Out',
+  checked_out_stale: 'Auto-Closed Stale Shift',
   block_check_out: 'Finished Shift Block',
+  role_switched: 'Switched Active Role',
+  self_reopen_shift: 'Restarted Shift on App',
   shift_reopened: 'Re-Check-In Allowed',
   signed_out_while_checked_in: 'Signed Out While Checked In',
   slot_override_rack_full: 'Rack Full · Moved Rack',
@@ -212,7 +322,35 @@ export default function LiveActivityBoard({
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [selectedEntity, setSelectedEntity] = useState(null);
+  const [drawerTab, setDrawerTab] = useState('overview');
+  const [selectedPinIdx, setSelectedPinIdx] = useState(-1);
+  const [workerHistoryRows, setWorkerHistoryRows] = useState([]);
+  const [loadingWorkerHistory, setLoadingWorkerHistory] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    setDrawerTab('overview');
+    setSelectedPinIdx(-1);
+    setWorkerHistoryRows([]);
+  }, [selectedEntity?.id, selectedEntity?.type]);
+
+  useEffect(() => {
+    if (drawerTab !== 'history' || !selectedEntity || selectedEntity.type !== 'worker') return undefined;
+    let alive = true;
+    setLoadingWorkerHistory(true);
+    getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', selectedEntity.id)))
+      .then((snap) => {
+        if (!alive) return;
+        const rows = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+          .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+          .slice(0, 30);
+        setWorkerHistoryRows(rows);
+      })
+      .catch(() => { if (alive) setWorkerHistoryRows([]); })
+      .finally(() => { if (alive) setLoadingWorkerHistory(false); });
+    return () => { alive = false; };
+  }, [drawerTab, selectedEntity]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -289,7 +427,20 @@ export default function LiveActivityBoard({
       const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at && !checkedOut && !reopened);
       const checkedIn = Boolean(sh?.check_in_at && !checkedOut && !reopened && !betweenBlocks);
 
-      const allowance = Number(sh?.break_allowance_mins ?? w.break_window_allowance_mins ?? w.break_duration_mins ?? w.break_allowance_mins ?? 60);
+      const schedule = resolveWorkerSchedule(w);
+      const breakPolicyText = formatBreakPolicySummary(w);
+      const isNoBreak = breakPolicyText === 'No breaks' || sh?.break_policy_mode === 'no_break';
+      const rawAllow =
+        sh?.break_allowance_mins !== undefined && sh?.break_allowance_mins !== null
+          ? Number(sh.break_allowance_mins)
+          : (w.break_window_allowance_mins !== undefined && w.break_window_allowance_mins !== null
+              ? Number(w.break_window_allowance_mins)
+              : (w.break_duration_mins !== undefined && w.break_duration_mins !== null
+                  ? Number(w.break_duration_mins)
+                  : (w.break_allowance_mins !== undefined && w.break_allowance_mins !== null
+                      ? Number(w.break_allowance_mins)
+                      : 60)));
+      const allowance = isNoBreak ? 0 : (Number.isFinite(rawAllow) ? Math.max(0, rawAllow) : 60);
       const grace = Number(w.break_grace_mins || 0);
       let activeBreakMins = 0;
       if (onBreak && sh?.break_start_at) {
@@ -298,7 +449,9 @@ export default function LiveActivityBoard({
       }
       const recordedBreakMins = Number(sh?.break_minutes || 0);
       const totalBreakMins = onBreak ? recordedBreakMins + activeBreakMins : recordedBreakMins;
-      const breakOverdue = Boolean(sh?.break_overdue) || (allowance > 0 && totalBreakMins > allowance + grace);
+      const breakOverdue = allowance > 0 && (Boolean(sh?.break_overdue) || totalBreakMins > allowance + grace);
+      const gpsTrail = buildWorkerGpsTrail(sh, myLogs);
+      const lastPingMs = gpsTrail.length > 0 ? gpsTrail[gpsTrail.length - 1].tsMs : 0;
       const winStart = hhmmToMins(w.break_window_start);
       const winEnd = hhmmToMins(w.break_window_end);
       let breakOutsideWindow = Boolean(sh?.break_outside_window);
@@ -430,9 +583,13 @@ export default function LiveActivityBoard({
         ordersCompleted: completedOrderIds.size || touchedOrderIds.size,
         totalBreakMins,
         breakAllowance: allowance,
-        breakPolicyText: formatBreakPolicySummary(w),
+        isNoBreak,
+        breakPolicyText,
         breakOverdue,
         breakOutsideWindow,
+        schedule,
+        gpsTrail,
+        lastPingMs,
         signedOutWarn: Boolean(sh?.signed_out_warning),
         checkInTime: sh?.first_check_in_at || sh?.check_in_at || null,
         checkOutTime: sh?.check_out_at || null,
@@ -795,6 +952,41 @@ export default function LiveActivityBoard({
             </select>
           )}
 
+          <div style={{ display: 'inline-flex', borderRadius: 10, border: '1px solid #cbd5e1', background: '#f8fafc', padding: 2 }}>
+            <button
+              type="button"
+              onClick={() => onDateChange?.(shiftDateIst(0))}
+              style={{
+                border: 'none',
+                borderRadius: 7,
+                padding: '4px 9px',
+                fontSize: 11,
+                fontWeight: 800,
+                cursor: 'pointer',
+                background: selectedDate === shiftDateIst(0) ? '#0b1329' : 'transparent',
+                color: selectedDate === shiftDateIst(0) ? '#ffffff' : '#475569',
+              }}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => onDateChange?.(shiftDateIst(-1))}
+              style={{
+                border: 'none',
+                borderRadius: 7,
+                padding: '4px 9px',
+                fontSize: 11,
+                fontWeight: 800,
+                cursor: 'pointer',
+                background: selectedDate === shiftDateIst(-1) ? '#0b1329' : 'transparent',
+                color: selectedDate === shiftDateIst(-1) ? '#ffffff' : '#475569',
+              }}
+            >
+              Yesterday
+            </button>
+          </div>
+
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 10, padding: '5px 10px', fontSize: 12, fontWeight: 700, color: '#334155' }}>
             <Calendar size={13} color="#1d4ed8" />
             <span>Date:</span>
@@ -805,6 +997,23 @@ export default function LiveActivityBoard({
               style={{ border: 'none', background: 'transparent', fontFamily: 'monospace', fontWeight: 800, color: '#0f172a', outline: 'none' }}
             />
           </label>
+        </div>
+
+        {/* Operational KPI Strip (strictly blue/indigo/amber/slate palette) */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
+          {[
+            { label: 'Working Now', val: filteredWorkers.filter((c) => c.column === 'working' || c.column === 'idle').length, bg: '#eff6ff', border: '#bfdbfe', color: '#1e3a8a' },
+            { label: 'On Break', val: filteredWorkers.filter((c) => c.column === 'on_break').length, bg: '#fffbeb', border: '#fde68a', color: '#92400e' },
+            { label: 'Off Shift', val: filteredWorkers.filter((c) => c.column === 'signed_out').length, bg: '#f1f5f9', border: '#cbd5e1', color: '#334155' },
+            { label: 'Worked Hours', val: fmtDuration(filteredWorkers.reduce((s, c) => s + c.workedMins, 0)), bg: '#eef2ff', border: '#c7d2fe', color: '#3730a3' },
+            { label: 'Bags Done', val: filteredWorkers.reduce((s, c) => s + c.bagsDone, 0), bg: '#e0f2fe', border: '#bae6fd', color: '#075985' },
+            { label: 'GPS Pings', val: filteredWorkers.reduce((s, c) => s + (c.gpsTrail?.length || 0), 0), bg: '#eff6ff', border: '#93c5fd', color: '#1e40af' },
+          ].map((k) => (
+            <div key={k.label} style={{ background: k.bg, border: `1px solid ${k.border}`, color: k.color, borderRadius: 10, padding: '8px 10px' }}>
+              <div style={{ fontSize: 9.5, fontWeight: 800, textTransform: 'uppercase', opacity: 0.75 }}>{k.label}</div>
+              <div style={{ fontSize: 16, fontWeight: 900, marginTop: 2 }}>{k.val}</div>
+            </div>
+          ))}
         </div>
       </div>
 
@@ -878,6 +1087,18 @@ export default function LiveActivityBoard({
                               <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#475569' }}>{fmtDuration(c.workedMins)}</span>
                             </div>
 
+                            {c.schedule && (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 6, fontSize: 10, fontWeight: 700, color: '#475569' }}>
+                                <Clock size={10} color="#1d4ed8" />
+                                <span>{c.schedule.overviewRangeLabel}</span>
+                                {c.schedule.isMultiShift && (
+                                  <span style={{ background: '#e0e7ff', color: '#3730a3', borderRadius: 5, padding: '1px 5px', fontSize: 9.5, fontWeight: 900 }}>
+                                    {c.schedule.shiftCount} Shifts
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '2px 7px' }}>
                                 <CheckCircle2 size={10} /> {c.ordersCompleted} orders
@@ -885,7 +1106,11 @@ export default function LiveActivityBoard({
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 6, padding: '2px 7px' }}>
                                 <Package size={10} /> {c.bagsDone} bags
                               </span>
-                              {(col.id === 'on_break' || c.totalBreakMins > 0) && (
+                              {c.isNoBreak ? (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 700, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', borderRadius: 6, padding: '2px 7px' }}>
+                                  No breaks
+                                </span>
+                              ) : (col.id === 'on_break' || c.totalBreakMins > 0) && (
                                 <span
                                   style={{
                                     display: 'inline-flex',
@@ -912,11 +1137,15 @@ export default function LiveActivityBoard({
                               </div>
                             )}
 
-                            <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10, color: '#64748b' }}>
+                            <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10, color: '#64748b' }}>
                               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {lastEv ? `${fmtTime(lastEv.time)} · ${lastEv.title}` : c.subStatus}
                               </span>
-                              {c.lastLocation?.lat != null && <MapPin size={10} color="#1d4ed8" />}
+                              {c.gpsTrail?.length > 0 && (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: '#1d4ed8', fontWeight: 800, flexShrink: 0 }}>
+                                  <MapPin size={10} /> {c.lastPingMs ? fmtAgo(c.lastPingMs, nowMs) : c.gpsTrail.length}
+                                </span>
+                              )}
                             </div>
                           </button>
                         );
@@ -1158,30 +1387,210 @@ export default function LiveActivityBoard({
               </button>
             </div>
 
+            {activeEntity.type === 'worker' && (
+              <div style={{ display: 'flex', gap: 6, padding: '8px 18px 0', borderBottom: '1px solid #e2e8f0', background: '#ffffff' }}>
+                {[
+                  { id: 'overview', label: 'Overview & Timeline' },
+                  { id: 'location', label: `Location History (${activeEntity.gpsTrail?.length || 0})` },
+                  { id: 'history', label: 'Past History (30d)' },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setDrawerTab(t.id)}
+                    style={{
+                      border: 'none',
+                      background: 'none',
+                      cursor: 'pointer',
+                      padding: '8px 10px',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      borderBottom: `2px solid ${drawerTab === t.id ? '#1d4ed8' : 'transparent'}`,
+                      color: drawerTab === t.id ? '#1e3a8a' : '#64748b',
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div style={{ flex: 1, overflowY: 'auto', padding: 18, display: 'flex', flexDirection: 'column', gap: 14, fontSize: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8 }}>
-                <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Orders Done</div>
-                  <div style={{ fontSize: 20, fontWeight: 900, color: '#1e3a8a', marginTop: 2 }}>{activeEntity.ordersCompleted}</div>
-                </div>
-                <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 10, padding: 10 }}>
-                  <div style={{ fontSize: 10, fontWeight: 800, color: '#4338ca', textTransform: 'uppercase' }}>Bags / Scans</div>
-                  <div style={{ fontSize: 20, fontWeight: 900, color: '#312e81', marginTop: 2 }}>{activeEntity.bagsDone}</div>
-                </div>
-                {activeEntity.type === 'worker' ? (
-                  <>
-                    <div style={{ border: '1px solid #e2e8f0', background: '#f8fafc', borderRadius: 10, padding: 10 }}>
-                      <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Net Worked</div>
-                      <div style={{ fontSize: 17, fontWeight: 900, color: '#0f172a', marginTop: 2 }}>{fmtDuration(activeEntity.workedMins)}</div>
+              {activeEntity.type === 'worker' && drawerTab === 'location' ? (() => {
+                const trail = activeEntity.gpsTrail || [];
+                const activePt = selectedPinIdx >= 0 && selectedPinIdx < trail.length ? trail[selectedPinIdx] : (trail.length > 0 ? trail[trail.length - 1] : null);
+                const centerLat = activePt ? activePt.lat : STORE_HQ.lat;
+                const centerLng = activePt ? activePt.lng : STORE_HQ.lng;
+                const bbox = `${(centerLng - 0.006).toFixed(5)},${(centerLat - 0.0045).toFixed(5)},${(centerLng + 0.006).toFixed(5)},${(centerLat + 0.0045).toFixed(5)}`;
+                const osmSrc = `https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bbox)}&layer=mapnik&marker=${encodeURIComponent(`${centerLat},${centerLng}`)}`;
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                      <div>
+                        <div style={{ fontWeight: 900, fontSize: 13, color: '#0f172a' }}>GPS Trail · {selectedDate}</div>
+                        <div style={{ fontSize: 11, color: '#64748b' }}>Check-in, breaks, check-out &amp; 15m background pings</div>
+                      </div>
+                      {trail.length >= 2 && (
+                        <a
+                          href={`https://www.google.com/maps/dir/${trail.slice(-10).map((p) => `${p.lat},${p.lng}`).join('/')}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: '#0b1329', color: '#60a5fa', borderRadius: 9, padding: '6px 10px', fontSize: 11, fontWeight: 800, textDecoration: 'none' }}
+                        >
+                          <Navigation size={11} /> Full Route in Maps
+                        </a>
+                      )}
                     </div>
-                    <div style={{ border: `1px solid ${activeEntity.breakOverdue ? '#fecdd3' : '#fde68a'}`, background: activeEntity.breakOverdue ? '#fff1f2' : '#fffbeb', borderRadius: 10, padding: 10 }}>
-                      <div style={{ fontSize: 10, fontWeight: 800, color: activeEntity.breakOverdue ? '#9f1239' : '#92400e', textTransform: 'uppercase' }}>Break Used</div>
-                      <div style={{ fontSize: 17, fontWeight: 900, color: '#0f172a', marginTop: 2 }}>
-                        {activeEntity.totalBreakMins}m / {activeEntity.breakAllowance}m
+
+                    <div style={{ borderRadius: 12, overflow: 'hidden', border: '1px solid #cbd5e1', background: '#f1f5f9' }}>
+                      <iframe title="Worker GPS Preview" src={osmSrc} style={{ width: '100%', height: 220, border: 'none', display: 'block' }} />
+                    </div>
+
+                    {trail.length === 0 ? (
+                      <div style={{ border: '1px dashed #cbd5e1', borderRadius: 10, padding: 20, textAlign: 'center', color: '#64748b' }}>
+                        No GPS points recorded for {activeEntity.name} on {selectedDate}.
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {trail.map((p, idx) => {
+                          const isSel = activePt === p;
+                          return (
+                            <div
+                              key={`${p.tsMs}_${idx}`}
+                              onClick={() => setSelectedPinIdx(idx)}
+                              style={{
+                                cursor: 'pointer',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 8,
+                                padding: '8px 10px',
+                                borderRadius: 10,
+                                border: `1px solid ${isSel ? '#2563eb' : '#e2e8f0'}`,
+                                background: isSel ? '#eff6ff' : '#f8fafc',
+                              }}
+                            >
+                              <div>
+                                <div style={{ fontWeight: 800, color: '#0f172a' }}>
+                                  #{idx + 1} · {p.label} <span style={{ fontFamily: 'monospace', color: '#475569', fontSize: 11 }}>{fmtTime(p.tsMs)}</span>
+                                </div>
+                                <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>
+                                  ±{Math.round(p.accuracy)}m · {fmtDistance(p.distFromHqM)} from HQ
+                                </div>
+                              </div>
+                              <a href={p.mapsUrl} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 800, color: '#1d4ed8', textDecoration: 'none' }}>
+                                <ExternalLink size={11} /> Pin
+                              </a>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : activeEntity.type === 'worker' && drawerTab === 'history' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {loadingWorkerHistory ? (
+                    <div style={{ padding: 24, textAlign: 'center', color: '#64748b' }}>Loading past 30 days…</div>
+                  ) : (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, textAlign: 'center' }}>
+                        <div style={{ border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#64748b' }}>DAYS</div>
+                          <div style={{ fontSize: 16, fontWeight: 900 }}>{workerHistoryRows.length}</div>
+                        </div>
+                        <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#1d4ed8' }}>HOURS</div>
+                          <div style={{ fontSize: 15, fontWeight: 900, color: '#1e3a8a' }}>{fmtDuration(workerHistoryRows.reduce((s, r) => s + (Number(r.worked_minutes) || 0), 0))}</div>
+                        </div>
+                        <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#4338ca' }}>BAGS</div>
+                          <div style={{ fontSize: 16, fontWeight: 900, color: '#312e81' }}>{workerHistoryRows.reduce((s, r) => s + (Number(r.bags_processed) || 0), 0)}</div>
+                        </div>
+                        <div style={{ border: '1px solid #bae6fd', background: '#e0f2fe', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#0369a1' }}>GPS</div>
+                          <div style={{ fontSize: 16, fontWeight: 900, color: '#075985' }}>{workerHistoryRows.reduce((s, r) => s + (Array.isArray(r.location_pings) ? r.location_pings.length : 0), 0)}</div>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>Click any date to jump to that day&apos;s Location History.</div>
+                      {workerHistoryRows.length === 0 ? (
+                        <div style={{ padding: 20, textAlign: 'center', color: '#94a3b8' }}>No shift history found.</div>
+                      ) : (
+                        workerHistoryRows.map((r) => {
+                          const pingsCount = Array.isArray(r.location_pings) ? r.location_pings.length : 0;
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => {
+                                if (r.date) {
+                                  onDateChange?.(r.date);
+                                  setDrawerTab('location');
+                                }
+                              }}
+                              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 10, padding: '9px 12px', cursor: 'pointer', textAlign: 'left' }}
+                            >
+                              <div>
+                                <div style={{ fontFamily: 'monospace', fontWeight: 900, color: '#0f172a' }}>
+                                  {r.date} <span style={{ fontFamily: 'sans-serif', fontSize: 10, fontWeight: 700, color: '#64748b' }}>· {WORKER_ROLE_LABELS[inferWorkerRoleId(r.storeRole)] || r.storeRole || 'floor'}</span>
+                                </div>
+                                <div style={{ fontSize: 10.5, color: '#475569', marginTop: 2 }}>
+                                  In {fmtTime(r.first_check_in_at || r.check_in_at)} · Out {r.check_out_at ? fmtTime(r.check_out_at) : (r.status === 'checked_out_stale' ? 'Auto-closed' : 'Active')}
+                                </div>
+                              </div>
+                              <div style={{ textAlign: 'right' }}>
+                                <div style={{ fontWeight: 900, color: '#1d4ed8' }}>{fmtDuration(r.worked_minutes || 0)}</div>
+                                <div style={{ fontSize: 10, color: '#64748b' }}>{r.bags_processed || 0} bags · {pingsCount} GPS</div>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {activeEntity.type === 'worker' && activeEntity.schedule?.isMultiShift && (
+                    <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 12, padding: 10 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 900, color: '#312e81', marginBottom: 6 }}>
+                        <span>Daily Multi-Shift Plan</span>
+                        <span>{activeEntity.schedule.overviewRangeLabel} ({activeEntity.schedule.shiftCount} Shifts)</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {activeEntity.schedule.shifts.map((s) => (
+                          <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', background: '#ffffff', border: '1px solid #c7d2fe', borderRadius: 7, padding: '5px 8px', fontSize: 11, fontWeight: 700, color: '#1e293b' }}>
+                            <span>Shift {s.number} · {s.label}</span>
+                            <span style={{ color: '#3730a3' }}>{formatHhmm12(s.start)} – {formatHhmm12(s.end)} · {s.breakText}</span>
+                          </div>
+                        ))}
                       </div>
                     </div>
-                  </>
-                ) : (
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8 }}>
+                    <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Orders Done</div>
+                      <div style={{ fontSize: 20, fontWeight: 900, color: '#1e3a8a', marginTop: 2 }}>{activeEntity.ordersCompleted}</div>
+                    </div>
+                    <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 800, color: '#4338ca', textTransform: 'uppercase' }}>Bags / Scans</div>
+                      <div style={{ fontSize: 20, fontWeight: 900, color: '#312e81', marginTop: 2 }}>{activeEntity.bagsDone}</div>
+                    </div>
+                    {activeEntity.type === 'worker' ? (
+                      <>
+                        <div style={{ border: '1px solid #e2e8f0', background: '#f8fafc', borderRadius: 10, padding: 10 }}>
+                          <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Net Worked</div>
+                          <div style={{ fontSize: 17, fontWeight: 900, color: '#0f172a', marginTop: 2 }}>{fmtDuration(activeEntity.workedMins)}</div>
+                        </div>
+                        <div style={{ border: `1px solid ${activeEntity.breakOverdue ? '#fecdd3' : activeEntity.isNoBreak ? '#cbd5e1' : '#fde68a'}`, background: activeEntity.breakOverdue ? '#fff1f2' : activeEntity.isNoBreak ? '#f1f5f9' : '#fffbeb', borderRadius: 10, padding: 10 }}>
+                          <div style={{ fontSize: 10, fontWeight: 800, color: activeEntity.breakOverdue ? '#9f1239' : activeEntity.isNoBreak ? '#475569' : '#92400e', textTransform: 'uppercase' }}>Break Used</div>
+                          <div style={{ fontSize: 17, fontWeight: 900, color: '#0f172a', marginTop: 2 }}>
+                            {activeEntity.isNoBreak ? 'No breaks' : `${activeEntity.totalBreakMins}m / ${activeEntity.breakAllowance}m`}
+                          </div>
+                        </div>
+                      </>
+                    ) : (
                   <>
                     <div style={{ border: '1px solid #fde68a', background: '#fffbeb', borderRadius: 10, padding: 10 }}>
                       <div style={{ fontSize: 10, fontWeight: 800, color: '#92400e', textTransform: 'uppercase' }}>Pending</div>
@@ -1303,6 +1712,8 @@ export default function LiveActivityBoard({
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
           </div>
         </div>

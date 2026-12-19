@@ -9,6 +9,20 @@ import {
 
 const PRESETS = [
   {
+    id: 'no_break',
+    label: 'No breaks (0m)',
+    patch: {
+      break_policy_mode: 'no_break',
+      break_duration_mins: 0,
+      break_window_allowance_mins: 0,
+      break_window_start: '',
+      break_window_end: '',
+      break_grace_mins: 0,
+      break_max_splits: 0,
+      break_enforce_window: false,
+    },
+  },
+  {
     id: '60_anytime',
     label: '60m anytime',
     patch: {
@@ -81,13 +95,30 @@ const PRESETS = [
 ];
 
 export function extractBreakPolicyFromWorker(w = {}) {
-  const base = Number(w.break_duration_mins ?? w.break_allowance_mins ?? 60);
+  const hasTotal = w.break_duration_mins !== undefined && w.break_duration_mins !== null && w.break_duration_mins !== '';
+  const hasAllow = w.break_allowance_mins !== undefined && w.break_allowance_mins !== null && w.break_allowance_mins !== '';
+  const base = hasTotal ? Number(w.break_duration_mins) : hasAllow ? Number(w.break_allowance_mins) : 60;
+  const safeBase = Number.isFinite(base) ? Math.max(0, base) : 60;
+  const isNoBreak = w.break_policy_mode === 'no_break' || ((hasTotal || hasAllow) && safeBase === 0);
+  if (isNoBreak) {
+    return {
+      break_duration_mins: 0,
+      break_policy_mode: 'no_break',
+      break_window_start: '',
+      break_window_end: '',
+      break_window_allowance_mins: 0,
+      break_grace_mins: 0,
+      break_max_splits: 0,
+      break_enforce_window: false,
+    };
+  }
+  const hasWinAllow = w.break_window_allowance_mins !== undefined && w.break_window_allowance_mins !== null && w.break_window_allowance_mins !== '';
   return {
-    break_duration_mins: Number.isFinite(base) ? base : 60,
+    break_duration_mins: safeBase,
     break_policy_mode: w.break_policy_mode || 'anytime',
     break_window_start: w.break_window_start || '',
     break_window_end: w.break_window_end || '',
-    break_window_allowance_mins: Number(w.break_window_allowance_mins ?? (Number.isFinite(base) ? base : 60)),
+    break_window_allowance_mins: hasWinAllow ? Math.max(0, Number(w.break_window_allowance_mins) || 0) : safeBase,
     break_grace_mins: Number(w.break_grace_mins ?? 0),
     break_max_splits: Number(w.break_max_splits ?? (w.break_policy_mode === 'split_flexible' ? 2 : 1)),
     break_enforce_window: Boolean(w.break_enforce_window),
@@ -103,12 +134,14 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
 
   const set = (patch) => setPolicy((prev) => ({ ...prev, ...patch }));
   const mode = policy.break_policy_mode || 'anytime';
+  const isNoBreak = mode === 'no_break' || (policy.break_duration_mins !== '' && policy.break_duration_mins != null && Number(policy.break_duration_mins) <= 0);
   const winSpan = computeWindowSpanMins(policy.break_window_start, policy.break_window_end);
   const showWindow =
-    mode === 'window_capped' ||
-    mode === 'fixed_window' ||
-    mode === 'split_flexible' ||
-    Boolean(policy.break_window_start || policy.break_window_end);
+    !isNoBreak &&
+    (mode === 'window_capped' ||
+      mode === 'fixed_window' ||
+      mode === 'split_flexible' ||
+      Boolean(policy.break_window_start || policy.break_window_end));
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -155,9 +188,9 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
                 type="button"
                 onClick={() => set(p.patch)}
                 style={{
-                  border: '1px solid #bfdbfe',
-                  background: '#eff6ff',
-                  color: '#1e40af',
+                  border: `1px solid ${p.id === 'no_break' && isNoBreak ? '#1e3a8a' : '#bfdbfe'}`,
+                  background: p.id === 'no_break' && isNoBreak ? '#1e3a8a' : '#eff6ff',
+                  color: p.id === 'no_break' && isNoBreak ? '#ffffff' : '#1e40af',
                   borderRadius: 8,
                   padding: '4px 9px',
                   fontSize: 11,
@@ -171,15 +204,31 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
-            <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+            <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', gridColumn: isNoBreak ? '1 / -1' : undefined }}>
               Policy Mode
               <select
                 className="form-input"
                 style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
-                value={mode}
+                value={isNoBreak ? 'no_break' : mode}
                 onChange={(e) => {
                   const next = e.target.value;
-                  const patch = { break_policy_mode: next };
+                  if (next === 'no_break') {
+                    set({
+                      break_policy_mode: 'no_break',
+                      break_duration_mins: 0,
+                      break_window_allowance_mins: 0,
+                      break_window_start: '',
+                      break_window_end: '',
+                      break_grace_mins: 0,
+                      break_max_splits: 0,
+                      break_enforce_window: false,
+                    });
+                    return;
+                  }
+                  const patch = {
+                    break_policy_mode: next,
+                    ...(isNoBreak ? { break_duration_mins: 60, break_window_allowance_mins: 60, break_max_splits: 1 } : {}),
+                  };
                   if ((next === 'window_capped' || next === 'fixed_window') && !policy.break_window_start) {
                     patch.break_window_start = '13:00';
                     patch.break_window_end = '14:15';
@@ -196,100 +245,109 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
               </select>
             </label>
 
-            <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-              Total Break Budget (mins)
-              <input
-                type="number"
-                min={0}
-                max={240}
-                className="form-input"
-                style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
-                value={policy.break_duration_mins}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  set({
-                    break_duration_mins: val,
-                    ...(mode === 'anytime' ? { break_window_allowance_mins: val } : {}),
-                  });
-                }}
-              />
-            </label>
-
-            {showWindow ? (
+            {isNoBreak ? (
+              <div style={{ gridColumn: '1 / -1', padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#f1f5f9', color: '#1e293b', fontSize: 12, fontWeight: 700 }}>
+                No breaks allowed — Break buttons are hidden in the Store App for this worker.
+              </div>
+            ) : (
               <>
                 <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-                  Window Start (IST)
-                  <input
-                    type="time"
-                    className="form-input"
-                    style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
-                    value={policy.break_window_start || ''}
-                    onChange={(e) => set({ break_window_start: e.target.value })}
-                  />
-                </label>
-
-                <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-                  Window End (IST){winSpan > 0 ? ` · ${winSpan}m span` : ''}
-                  <input
-                    type="time"
-                    className="form-input"
-                    style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
-                    value={policy.break_window_end || ''}
-                    onChange={(e) => set({ break_window_end: e.target.value })}
-                  />
-                </label>
-
-                <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-                  Allowed Inside Window (mins)
+                  Total Break Budget (mins)
                   <input
                     type="number"
                     min={0}
                     max={240}
                     className="form-input"
                     style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
-                    value={policy.break_window_allowance_mins}
-                    onChange={(e) => set({ break_window_allowance_mins: e.target.value })}
+                    value={policy.break_duration_mins}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      set({
+                        break_duration_mins: val,
+                        ...(mode === 'anytime' ? { break_window_allowance_mins: val } : {}),
+                        ...(val !== '' && Number(val) <= 0 ? { break_policy_mode: 'no_break' } : {}),
+                      });
+                    }}
                   />
                 </label>
+
+                {showWindow ? (
+                  <>
+                    <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                      Window Start (IST)
+                      <input
+                        type="time"
+                        className="form-input"
+                        style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                        value={policy.break_window_start || ''}
+                        onChange={(e) => set({ break_window_start: e.target.value })}
+                      />
+                    </label>
+
+                    <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                      Window End (IST){winSpan > 0 ? ` · ${winSpan}m span` : ''}
+                      <input
+                        type="time"
+                        className="form-input"
+                        style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                        value={policy.break_window_end || ''}
+                        onChange={(e) => set({ break_window_end: e.target.value })}
+                      />
+                    </label>
+
+                    <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                      Allowed Inside Window (mins)
+                      <input
+                        type="number"
+                        min={0}
+                        max={240}
+                        className="form-input"
+                        style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                        value={policy.break_window_allowance_mins}
+                        onChange={(e) => set({ break_window_allowance_mins: e.target.value })}
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <button
+                      type="button"
+                      onClick={() => set({ break_policy_mode: 'window_capped', break_window_start: '13:00', break_window_end: '14:15' })}
+                      style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: 12, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, padding: 0 }}
+                    >
+                      <Clock size={12} /> + Configure specific break time window (e.g. 60m within 75m period)
+                    </button>
+                  </div>
+                )}
+
+                <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                  Grace Buffer (mins)
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    className="form-input"
+                    style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                    value={policy.break_grace_mins}
+                    onChange={(e) => set({ break_grace_mins: e.target.value })}
+                  />
+                </label>
+
+                <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                  Max Breaks / Shift
+                  <select
+                    className="form-input"
+                    style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                    value={policy.break_max_splits}
+                    onChange={(e) => set({ break_max_splits: Number(e.target.value) })}
+                  >
+                    <option value={1}>1 break per shift</option>
+                    <option value={2}>Up to 2 splits (lunch + tea)</option>
+                    <option value={3}>Up to 3 splits</option>
+                  </select>
+                </label>
               </>
-            ) : (
-              <div style={{ gridColumn: '1 / -1' }}>
-                <button
-                  type="button"
-                  onClick={() => set({ break_policy_mode: 'window_capped', break_window_start: '13:00', break_window_end: '14:15' })}
-                  style={{ border: 'none', background: 'none', color: '#2563eb', fontSize: 12, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, padding: 0 }}
-                >
-                  <Clock size={12} /> + Configure specific break time window (e.g. 60m within 75m period)
-                </button>
-              </div>
             )}
-
-            <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-              Grace Buffer (mins)
-              <input
-                type="number"
-                min={0}
-                max={60}
-                className="form-input"
-                style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
-                value={policy.break_grace_mins}
-                onChange={(e) => set({ break_grace_mins: e.target.value })}
-              />
-            </label>
-
-            <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-              Max Breaks / Shift
-              <select
-                className="form-input"
-                style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
-                value={policy.break_max_splits}
-                onChange={(e) => set({ break_max_splits: Number(e.target.value) })}
-              >
-                <option value={1}>1 break per shift</option>
-                <option value={2}>Up to 2 splits (lunch + tea)</option>
-                <option value={3}>Up to 3 splits</option>
-              </select>
-            </label>
           </div>
 
           {showWindow && (

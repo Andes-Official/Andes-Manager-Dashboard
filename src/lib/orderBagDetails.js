@@ -1135,18 +1135,77 @@ export function computeWindowSpanMins(start, end) {
 }
 
 export const BREAK_POLICY_MODES = [
+  { id: 'no_break', label: 'No Breaks Allowed (0 min)' },
   { id: 'anytime', label: 'Fixed Duration Anytime' },
   { id: 'window_capped', label: 'Duration Inside Time Window (e.g. 60m in 13:00–14:15)' },
   { id: 'fixed_window', label: 'Strict Time Period Only' },
   { id: 'split_flexible', label: 'Flexible Split Breaks' },
 ];
 
+export const WORKER_ROLE_LABELS = {
+  washer: 'Washer',
+  ironing_folding: 'Ironing & Folding Crew',
+  shoe_tech: 'Shoes & Bags Care',
+  b2b: 'B2B Laundry',
+  b2b_delivery: 'B2B Delivery',
+  manager: 'Store Manager',
+  tagging: 'Tagging / Sorting',
+  pickup_delivery: 'Pickup & Delivery',
+};
+
+export function inferWorkerRoleId(rawRole = '') {
+  const r = String(rawRole || '').toLowerCase().trim();
+  if (r === 'b2b_delivery' || (r.includes('b2b') && (r.includes('deliver') || r.includes('rider')))) {
+    return 'b2b_delivery';
+  }
+  if (r === 'pickup_delivery' || r.includes('rider') || r.includes('pickup') || r.includes('delivery')) {
+    return 'pickup_delivery';
+  }
+  if (r.includes('b2b')) return 'b2b';
+  if (r.includes('wash') || r.includes('process')) return 'washer';
+  if (r.includes('iron') || r.includes('fold')) return 'ironing_folding';
+  if (r.includes('shoe')) return 'shoe_tech';
+  if (r.includes('manager')) return 'manager';
+  if (r.includes('tag')) return 'tagging';
+  return 'ironing_folding';
+}
+
+export function formatHhmm12(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return String(hhmm || '').trim() || '—';
+  const h24 = Number(m[1]);
+  const min = m[2];
+  if (!Number.isFinite(h24) || h24 < 0 || h24 > 23) return String(hhmm || '').trim();
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return min === '00' ? `${h12}:00 ${suffix}` : `${h12}:${min} ${suffix}`;
+}
+
 export function normalizeBreakPolicyPayload(form = {}) {
+  const hasExplicitTotal = form.break_duration_mins !== '' && form.break_duration_mins !== undefined && form.break_duration_mins !== null;
+  const hasExplicitAllow = form.break_allowance_mins !== '' && form.break_allowance_mins !== undefined && form.break_allowance_mins !== null;
+  const rawTotal = hasExplicitTotal ? Number(form.break_duration_mins) : hasExplicitAllow ? Number(form.break_allowance_mins) : 60;
+  const safeRawTotal = Number.isFinite(rawTotal) ? rawTotal : 60;
+  const isNoBreak = form.break_policy_mode === 'no_break' || (hasExplicitTotal && safeRawTotal <= 0) || (!hasExplicitTotal && hasExplicitAllow && safeRawTotal <= 0);
+  if (isNoBreak) {
+    return {
+      break_duration_mins: 0,
+      break_allowance_mins: 0,
+      break_policy_mode: 'no_break',
+      break_window_start: '',
+      break_window_end: '',
+      break_window_allowance_mins: 0,
+      break_grace_mins: 0,
+      break_max_splits: 0,
+      break_enforce_window: false,
+    };
+  }
   const mode = BREAK_POLICY_MODES.some((m) => m.id === form.break_policy_mode) ? form.break_policy_mode : 'anytime';
-  const totalMins = Math.max(0, Math.min(240, Math.round(Number(form.break_duration_mins ?? form.break_allowance_mins ?? 60) || 0)));
+  const totalMins = Math.max(0, Math.min(240, Math.round(safeRawTotal)));
   const winStart = /^\d{1,2}:\d{2}$/.test(String(form.break_window_start || '').trim()) ? String(form.break_window_start).trim() : '';
   const winEnd = /^\d{1,2}:\d{2}$/.test(String(form.break_window_end || '').trim()) ? String(form.break_window_end).trim() : '';
-  const winAllow = Math.max(0, Math.min(240, Math.round(Number(form.break_window_allowance_mins ?? totalMins) || 0)));
+  const hasWinAllow = form.break_window_allowance_mins !== '' && form.break_window_allowance_mins !== undefined && form.break_window_allowance_mins !== null;
+  const winAllow = Math.max(0, Math.min(240, Math.round(hasWinAllow ? Number(form.break_window_allowance_mins) : totalMins) || 0));
   const grace = Math.max(0, Math.min(60, Math.round(Number(form.break_grace_mins ?? 0) || 0)));
   const maxSplits = Math.max(1, Math.min(5, Math.round(Number(form.break_max_splits ?? (mode === 'split_flexible' ? 2 : 1)) || 1)));
   const enforceWindow = Boolean(form.break_enforce_window);
@@ -1165,8 +1224,13 @@ export function normalizeBreakPolicyPayload(form = {}) {
 }
 
 export function formatBreakPolicySummary(worker = {}) {
-  const total = Number(worker.break_duration_mins ?? worker.break_allowance_mins ?? 60);
+  const hasTotal = worker.break_duration_mins !== undefined && worker.break_duration_mins !== null && worker.break_duration_mins !== '';
+  const hasAllow = worker.break_allowance_mins !== undefined && worker.break_allowance_mins !== null && worker.break_allowance_mins !== '';
+  const total = hasTotal ? Number(worker.break_duration_mins) : hasAllow ? Number(worker.break_allowance_mins) : 60;
   const mode = worker.break_policy_mode || 'anytime';
+  if (mode === 'no_break' || (Number.isFinite(total) && total <= 0)) {
+    return 'No breaks';
+  }
   const winStart = String(worker.break_window_start || '').trim();
   const winEnd = String(worker.break_window_end || '').trim();
   const hasWin = Boolean(winStart && winEnd);
@@ -1192,4 +1256,76 @@ export function formatBreakPolicySummary(worker = {}) {
   if (grace > 0) parts.push(`+${grace}m grace`);
   if (worker.break_enforce_window && hasWin) parts.push('enforced');
   return parts.join(' · ');
+}
+
+export function resolveWorkerSchedule(worker = {}) {
+  const primaryRole = WORKER_ROLE_LABELS[worker.store_role]
+    ? worker.store_role
+    : inferWorkerRoleId(worker.store_role || worker.role);
+  const primaryStart = String(worker.shift_start || '09:00').trim() || '09:00';
+  const primaryEnd = String(worker.shift_end || '19:00').trim() || '19:00';
+  const primaryBreakSummary = formatBreakPolicySummary(worker);
+  const primaryNoBreak = primaryBreakSummary === 'No breaks';
+  const primaryBreakMins = primaryNoBreak
+    ? 0
+    : Number(worker.break_window_allowance_mins ?? worker.break_duration_mins ?? worker.break_allowance_mins ?? 60);
+
+  const rawBlocks = Array.isArray(worker.shift_blocks) ? worker.shift_blocks : [];
+  const shifts = [];
+  const firstMatchesPrimary =
+    rawBlocks.length > 0 &&
+    inferWorkerRoleId(rawBlocks[0]?.role || rawBlocks[0]?.label) === primaryRole &&
+    String(rawBlocks[0]?.start || '').trim() === primaryStart &&
+    String(rawBlocks[0]?.end || '').trim() === primaryEnd;
+
+  if (!firstMatchesPrimary) {
+    shifts.push({
+      id: 'shift_1',
+      number: 1,
+      role: primaryRole,
+      label: WORKER_ROLE_LABELS[primaryRole] || worker.role || primaryRole,
+      start: primaryStart,
+      end: primaryEnd,
+      breakMins: Number.isFinite(primaryBreakMins) ? primaryBreakMins : 60,
+      noBreak: primaryNoBreak,
+      breakText: primaryBreakSummary,
+      isPrimary: true,
+    });
+  }
+
+  for (let i = 0; i < rawBlocks.length; i++) {
+    const b = rawBlocks[i];
+    if (!b || typeof b !== 'object') continue;
+    const role = WORKER_ROLE_LABELS[b.role] ? b.role : inferWorkerRoleId(b.role || b.label);
+    const start = String(b.start || primaryStart).trim();
+    const end = String(b.end || primaryEnd).trim();
+    const bm = b.breakMins !== undefined && b.breakMins !== null && b.breakMins !== '' ? Math.max(0, Number(b.breakMins) || 0) : 0;
+    const isDupOfPrimary = !firstMatchesPrimary && role === primaryRole && start === primaryStart && end === primaryEnd;
+    if (isDupOfPrimary) continue;
+    const noBreak = bm <= 0;
+    shifts.push({
+      id: b.id || `block_${i + 1}`,
+      number: shifts.length + 1,
+      role,
+      label: WORKER_ROLE_LABELS[role] || b.label || role,
+      start,
+      end,
+      breakMins: bm,
+      noBreak,
+      breakText: noBreak ? 'No break' : `${bm}m break`,
+      isPrimary: shifts.length === 0,
+    });
+  }
+
+  const overviewStart = shifts[0]?.start || primaryStart;
+  const overviewEnd = shifts[shifts.length - 1]?.end || primaryEnd;
+  return {
+    shifts,
+    shiftCount: shifts.length,
+    isMultiShift: shifts.length > 1,
+    overviewStart,
+    overviewEnd,
+    overviewRangeLabel: `${formatHhmm12(overviewStart)} – ${formatHhmm12(overviewEnd)}`,
+    primaryRole,
+  };
 }

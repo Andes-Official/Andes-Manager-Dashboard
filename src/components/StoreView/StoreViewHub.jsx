@@ -71,8 +71,12 @@ import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { buildB2cRow } from '../../lib/orders';
 import {
   formatBreakPolicySummary,
+  formatHhmm12,
+  inferWorkerRoleId,
   parseOrderContents,
   resolveOrderLinkedBags,
+  resolveWorkerSchedule,
+  WORKER_ROLE_LABELS,
 } from '../../lib/orderBagDetails';
 import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
@@ -230,6 +234,9 @@ export default function StoreViewHub({
   const [boardRiders, setBoardRiders] = useState([]);
   const [boardLoading, setBoardLoading] = useState(false);
   const [breakModalWorker, setBreakModalWorker] = useState(null);
+  const [historyModalWorker, setHistoryModalWorker] = useState(null);
+  const [historyModalRows, setHistoryModalRows] = useState([]);
+  const [historyModalLoading, setHistoryModalLoading] = useState(false);
   const [scanOrderExpanded, setScanOrderExpanded] = useState(true);
 
   const liveOverrideBag = useMemo(
@@ -4495,7 +4502,11 @@ export default function StoreViewHub({
                 const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at && !checkedOut && !reopened);
                 const working = Boolean(sh?.check_in_at && !checkedOut && !reopened && !betweenBlocks);
                 const signOutWarn = Boolean(sh?.signed_out_warning);
-                const blocks = Array.isArray(w.shift_blocks) ? w.shift_blocks : [];
+                const schedule = resolveWorkerSchedule(w);
+                const breakText = formatBreakPolicySummary(w);
+                const isNoBreak = breakText === 'No breaks' || sh?.break_policy_mode === 'no_break';
+                const roleId = inferWorkerRoleId(w.store_role || w.role);
+                const roleNice = WORKER_ROLE_LABELS[roleId] || w.role || roleId;
                 const shown = revealedPins.has(w.id);
                 const inLoc = sh?.check_in_location;
                 const outLoc = sh?.check_out_location || sh?.last_location;
@@ -4513,7 +4524,7 @@ export default function StoreViewHub({
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <div>
                         <strong style={{ fontSize: 13 }}>{w.name}</strong>{' '}
-                        <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b' }}>({w.store_role || w.role})</span>
+                        <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b' }}>({roleNice})</span>
                         {String(w.status || 'active').toLowerCase() === 'inactive' && (
                           <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: '#b91c1c', background: '#fee2e2', borderRadius: 4, padding: '1px 5px' }}>Inactive</span>
                         )}
@@ -4539,21 +4550,28 @@ export default function StoreViewHub({
                           )}
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, alignItems: 'center' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, background: '#fffbeb', color: '#92400e', border: '1px solid #fde68a', borderRadius: 6, padding: '1px 7px' }}>
-                            <Coffee size={10} /> {formatBreakPolicySummary(w)}
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 800, background: '#eff6ff', color: '#1e3a8a', border: '1px solid #bfdbfe', borderRadius: 6, padding: '1px 7px' }}>
+                            <Clock size={10} /> {schedule.overviewRangeLabel}
+                            {schedule.isMultiShift ? ` · ${schedule.shiftCount} Shifts` : ''}
                           </span>
+                          {!schedule.isMultiShift && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, background: isNoBreak ? '#f1f5f9' : '#fffbeb', color: isNoBreak ? '#475569' : '#92400e', border: `1px solid ${isNoBreak ? '#cbd5e1' : '#fde68a'}`, borderRadius: 6, padding: '1px 7px' }}>
+                              <Coffee size={10} /> {breakText}
+                            </span>
+                          )}
                         </div>
-                        {blocks.length > 0 && (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                            {blocks.map((blk, bi) => (
-                              <span key={blk.id || bi} style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '1px 6px' }}>
-                                {bi + 1}. {blk.label || blk.role} ({blk.start}–{blk.end})
+                        {schedule.isMultiShift && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 5 }}>
+                            {schedule.shifts.map((s) => (
+                              <span key={s.id} style={{ fontSize: 10, fontWeight: 700, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 6, padding: '2px 7px', display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                                <span>Shift {s.number} · {s.label} ({formatHhmm12(s.start)}–{formatHhmm12(s.end)})</span>
+                                <span style={{ color: s.noBreak ? '#475569' : '#92400e' }}>{s.breakText}</span>
                               </span>
                             ))}
                           </div>
                         )}
                       </div>
-                      <span style={{ fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 99, background: badgeBg, color: badgeColor }}>
+                      <span style={{ fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 99, background: badgeBg, color: badgeColor, flexShrink: 0 }}>
                         {badgeText}
                       </span>
                     </div>
@@ -4576,8 +4594,32 @@ export default function StoreViewHub({
                           </button>
                         )}
                       </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="jb-btn"
+                          style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1e40af', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                          onClick={async () => {
+                            setHistoryModalWorker(w);
+                            setHistoryModalLoading(true);
+                            try {
+                              const snap = await getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', w.id)));
+                              const rows = snap.docs
+                                .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+                                .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+                                .slice(0, 30);
+                              setHistoryModalRows(rows);
+                            } catch {
+                              setHistoryModalRows([]);
+                            } finally {
+                              setHistoryModalLoading(false);
+                            }
+                          }}
+                        >
+                          <Clock size={11} /> History
+                        </button>
                       {(canEditWorkerPolicies || canResetWorkerPins) && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <>
                           {canEditWorkerPolicies && (
                             <>
                               <button
@@ -4603,8 +4645,9 @@ export default function StoreViewHub({
                           {canResetWorkerPins && (
                             <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
                           )}
-                        </div>
+                        </>
                       )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -4787,6 +4830,58 @@ export default function StoreViewHub({
           onClose={() => setBreakModalWorker(null)}
           onSave={saveWorkerBreakPolicy}
         />
+      )}
+
+      {historyModalWorker && (
+        <div className="modal-overlay" style={{ zIndex: 9800 }} onClick={() => setHistoryModalWorker(null)}>
+          <div className="modal-card" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <h3 style={{ margin: 0 }}>{historyModalWorker.name} · Shift History (30d)</h3>
+                <div style={{ fontSize: 11, color: '#64748b' }}>
+                  View-only attendance, hours, bags, and GPS ping trail
+                </div>
+              </div>
+              <button type="button" className="modal-close" onClick={() => setHistoryModalWorker(null)}><X size={16} /></button>
+            </div>
+            <div className="modal-body" style={{ maxHeight: '70vh', overflowY: 'auto' }}>
+              {historyModalLoading ? (
+                <div style={{ padding: 24, textAlign: 'center', color: '#64748b', fontSize: 12 }}>Loading shift history…</div>
+              ) : historyModalRows.length === 0 ? (
+                <div style={{ padding: 24, textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>No shift history found.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {historyModalRows.map((r) => {
+                    const pings = Array.isArray(r.location_pings) ? r.location_pings.filter((p) => p?.lat != null && p?.lng != null) : [];
+                    return (
+                      <div key={r.id} style={{ border: '1px solid #cbd5e1', borderRadius: 10, padding: 10, background: '#f8fafc', fontSize: 12 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <div>
+                            <strong style={{ fontFamily: 'monospace' }}>{r.date}</strong>{' '}
+                            <span style={{ fontSize: 11, color: '#475569' }}>· {WORKER_ROLE_LABELS[inferWorkerRoleId(r.storeRole)] || r.storeRole || 'floor'}</span>
+                          </div>
+                          <strong style={{ color: '#1d4ed8' }}>{fmtWorkedMins(r.worked_minutes || 0)}</strong>
+                        </div>
+                        <div style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
+                          In: {fmtTime(r.first_check_in_at || r.check_in_at)} · Out: {r.check_out_at ? fmtTime(r.check_out_at) : (r.status === 'checked_out_stale' ? 'Auto-closed' : 'Active')} · Bags: {r.bags_processed || 0} · GPS pings: {pings.length}
+                        </div>
+                        {pings.length > 0 && (
+                          <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {pings.slice(-6).map((p, idx) => (
+                              <a key={idx} href={`https://www.google.com/maps?q=${p.lat},${p.lng}`} target="_blank" rel="noreferrer" style={{ fontSize: 10, fontWeight: 700, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 6, padding: '2px 6px', textDecoration: 'none' }}>
+                                {fmtTime(p.tsMs || p.capturedAtMs)}
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {pinResetModal && canResetWorkerPins && (
