@@ -813,3 +813,134 @@ export async function printBagStickers(stickers, options = {}) {
 </html>`);
   win.document.close();
 }
+
+const READY_BAG_STAGES = new Set(['ready_for_dispatch', 'rescheduled_return', 'out_for_delivery']);
+const STARTED_BAG_STAGES = new Set([
+  'pre_treating',
+  'in_wash_dry',
+  'sun_drying',
+  'ready_for_finishing',
+  'in_finishing',
+  'ready_for_dispatch',
+  'rescheduled_return',
+  'out_for_delivery',
+]);
+
+export function isBagReadyForDelivery(bag) {
+  if (!bag) return false;
+  const st = String(bag.bag_stage || '').toLowerCase().trim();
+  const bs = String(bag.status || '').toLowerCase().trim();
+  return READY_BAG_STAGES.has(st) || bs === 'out_for_delivery';
+}
+
+export function isBagProcessingStarted(bag) {
+  if (!bag) return false;
+  const st = String(bag.bag_stage || '').toLowerCase().trim();
+  return STARTED_BAG_STAGES.has(st) || Boolean(bag.wash_started_at);
+}
+
+function toIstDayStr(val) {
+  if (!val) return '';
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const parsed = Date.parse(s);
+    if (Number.isFinite(parsed)) {
+      return new Date(parsed + 5.5 * 3600e3).toISOString().slice(0, 10);
+    }
+    return '';
+  }
+  const ms =
+    typeof val?.toMillis === 'function'
+      ? val.toMillis()
+      : typeof val?.seconds === 'number'
+        ? val.seconds * 1000
+        : typeof val === 'number'
+          ? (val < 1e12 ? val * 1000 : val)
+          : 0;
+  if (!ms) return '';
+  return new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
+}
+
+function toAnyMs(val) {
+  if (!val) return null;
+  if (typeof val?.toMillis === 'function') return val.toMillis();
+  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
+  const parsed = Date.parse(String(val));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Computes Clarity Q priority score and badges for a bag in circulation.
+ * Strict full-delivery readiness counts are calculated across all active sibling bags.
+ */
+export function computeBagPriorityMeta(bag, order = null, siblingBags = [], nowMs = Date.now()) {
+  const todayIst = new Date(nowMs + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const assignedMs = toAnyMs(bag?.assigned_at || bag?.picked_up_at || bag?.updated_at) ?? nowMs;
+  const ageHours = Math.max(0, (nowMs - assignedMs) / 3600e3);
+  const lane = String(bag?.service_lane || '').toLowerCase().trim() || 'wash_fold';
+  const sla = laneMeta(lane).slaHours || 24;
+  const isDelayed = ageHours > sla;
+  const isShoes =
+    lane === 'shoes' ||
+    String(bag?.current_service || '').toLowerCase().includes('shoe') ||
+    /^[A-Z]U\d+$/i.test(String(bag?.slot_id || '').trim());
+
+  const prioReason = String(order?.priorityReason || bag?.priorityReason || '').toLowerCase().trim();
+  const isAutoSla =
+    order?.priorityAutoEscalated === true ||
+    prioReason === 'sla_warning' ||
+    prioReason === 'sla_overdue' ||
+    (String(order?.priority || '').toLowerCase() === 'high' && Boolean(prioReason));
+  const waSent = Boolean(order?.slaApologyWhatsAppSent || bag?.slaApologyWhatsAppSent);
+
+  const started = isBagProcessingStarted(bag);
+  const pickupDay = toIstDayStr(order?.scheduledPickupDate || order?.pickupDate || order?.pickupTime || bag?.assigned_at || bag?.picked_up_at);
+  const dropDay = toIstDayStr(order?.dropDate || order?.deliveryBy?.combined || order?.deliveryBy?.others || order?.deliveryBy?.shoes);
+
+  const isOverdueStart =
+    !started &&
+    (prioReason === 'sla_overdue' ||
+      (pickupDay && pickupDay < todayIst) ||
+      (dropDay && dropDay < todayIst) ||
+      ageHours > 12);
+
+  // Same-Day Start explicitly includes shoes so footwear never lags until Day 2.
+  const isStartToday =
+    !started &&
+    !isOverdueStart &&
+    (pickupDay === todayIst || dropDay === todayIst || isShoes || ageHours >= 2);
+
+  const activeSiblings = Array.isArray(siblingBags) && siblingBags.length > 0
+    ? siblingBags.filter((sb) => sb && !sb.retired_legacy_bag && bagIsInCirculation(sb))
+    : [bag].filter(Boolean);
+  const readyCount = activeSiblings.filter(isBagReadyForDelivery).length;
+  const totalCount = Math.max(1, activeSiblings.length);
+  const allReady = readyCount >= totalCount;
+
+  const score =
+    (bag?.priority_pinned ? 10000 : 0) +
+    (isAutoSla ? 10000 : 0) +
+    (isOverdueStart ? 6000 : 0) +
+    (isDelayed ? 5000 : 0) +
+    (bag?.is_express ? 3000 : 0) +
+    (isStartToday ? 2500 : 0) +
+    ageHours;
+
+  return {
+    ageHours,
+    sla,
+    isDelayed,
+    isShoes,
+    isAutoSla,
+    priorityReason: prioReason,
+    waSent,
+    isOverdueStart,
+    isStartToday,
+    readyCount,
+    totalCount,
+    allReady,
+    score,
+  };
+}

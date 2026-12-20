@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { Plus, Trash2, Unlink, Loader2, ShoppingBag } from 'lucide-react';
-import { subscribeJuteBags, addJuteBag, unassignJuteBag, deleteJuteBag, bagInUse } from '../../firebase';
+import { auth, db, subscribeJuteBags, addJuteBag, unassignJuteBag, deleteJuteBag, bagInUse } from '../../firebase';
 import { ConfirmDeleteSheet } from '../Ops/shared';
+import ManagerManualBagOrderModal from '../StoreView/ManagerManualBagOrderModal';
 
 const FILTERS = [
   { key: 'all', label: 'In the system' },
@@ -19,7 +21,7 @@ const byId = (a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sens
 
 const describeError = (err) => (err?.code === 'permission-denied' ? 'No permission to change jute bags.' : err?.message || 'Something went wrong.');
 
-export default function JuteBagsSection() {
+export default function JuteBagsSection({ canEdit = true }) {
   const [bags, setBags] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('all');
@@ -27,11 +29,30 @@ export default function JuteBagsSection() {
   const [newId, setNewId] = useState('');
   const [busy, setBusy] = useState(''); // bag id (or 'add') being worked on
   const [pendingAction, setPendingAction] = useState(null); // { kind: 'unassign' | 'delete', bag }
+  const [inspectedBag, setInspectedBag] = useState(null);
+  const [storeSlots, setStoreSlots] = useState([]);
+  const [storeRacks, setStoreRacks] = useState([]);
 
   useEffect(() => subscribeJuteBags(
     (list) => setBags(list.sort(byId)),
     (err) => { console.error(err); setError('Could not load jute bags. Check Firestore permissions.'); setBags([]); },
   ), []);
+
+  const openBagInspector = async (bag) => {
+    setInspectedBag(bag);
+    if (storeSlots.length === 0) {
+      const [slotsSnap, layoutSnap] = await Promise.all([
+        getDocs(collection(db, 'dark_store_slots')).catch(() => null),
+        getDoc(doc(db, 'dark_store_config', 'layout')).catch(() => null),
+      ]);
+      if (slotsSnap) {
+        setStoreSlots(slotsSnap.docs.map((d) => ({ slotId: d.id, ...d.data() })));
+      }
+      if (layoutSnap?.exists()) {
+        setStoreRacks(layoutSnap.data()?.racks || []);
+      }
+    }
+  };
 
   const used = useMemo(() => (bags || []).filter(bagInUse), [bags]);
   const counts = { all: bags?.length || 0, used: used.length, free: (bags?.length || 0) - used.length };
@@ -101,7 +122,24 @@ export default function JuteBagsSection() {
               return (
                 <div key={b.id} className="jb-row">
                   <span>
-                    <strong>{b.id}</strong>{' '}
+                    <button
+                      type="button"
+                      onClick={() => openBagInspector(b)}
+                      title={`Inspect timeline & details for bag ${b.id}`}
+                      style={{
+                        border: '1px solid #bfdbfe',
+                        background: '#eff6ff',
+                        color: '#1e3a8a',
+                        borderRadius: 7,
+                        padding: '2px 8px',
+                        fontFamily: 'monospace',
+                        fontWeight: 800,
+                        fontSize: 12.5,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {b.id}
+                    </button>{' '}
                     {inUse ? <span className="badge badge-amber">In use</span> : <span className="badge badge-sky">Free</span>}
                   </span>
                   <em>
@@ -148,6 +186,20 @@ export default function JuteBagsSection() {
               : run(pendingAction.bag.id, () => unassignJuteBag(pendingAction.bag.id))
           }
           onClose={() => setPendingAction(null)}
+        />
+      )}
+      {inspectedBag && (
+        <ManagerManualBagOrderModal
+          bag={(bags || []).find((x) => x.id === inspectedBag.id) || inspectedBag}
+          bags={bags || []}
+          slots={storeSlots}
+          racks={storeRacks}
+          user={auth.currentUser}
+          canEdit={canEdit}
+          canDeleteBag={canEdit}
+          onSelectBag={(nb) => nb && setInspectedBag(nb)}
+          onClose={() => setInspectedBag(null)}
+          onSaved={() => {}}
         />
       )}
     </section>

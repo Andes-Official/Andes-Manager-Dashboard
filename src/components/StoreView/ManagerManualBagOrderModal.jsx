@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
 import { auth, db } from '../../firebase';
-import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
+import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isBagReadyForDelivery, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
+import BagTimelinePanel from './BagTimelinePanel';
 import {
   buildBagSyncFieldsFromOrder,
   buildCompactServiceBreakdown,
@@ -309,6 +310,30 @@ export default function ManagerManualBagOrderModal({
     () => resolveOrderLinkedBags(displayOrderId, orderDoc, bags),
     [displayOrderId, orderDoc, bags],
   );
+  const slotCoOccupants = useMemo(() => {
+    const sid = String(activeBag?.slot_id || '').trim();
+    if (!sid || !activeBag?.id) return [];
+    return (bags || []).filter(
+      (b) => !b?.retired_legacy_bag && b.id !== activeBag.id && String(b.slot_id || '').trim() === sid,
+    );
+  }, [bags, activeBag?.id, activeBag?.slot_id]);
+  const fullDeliveryStatus = useMemo(() => {
+    if (!displayOrderId) return null;
+    const active = (linkedBags || []).filter((lb) => lb?.bagObj ? !lb.bagObj.retired_legacy_bag && bagIsInCirculation(lb.bagObj) : true);
+    if (active.length === 0) return null;
+    const previewReady = form.bag_stage === 'ready_for_dispatch' || form.bag_stage === 'rescheduled_return' || form.bag_stage === 'out_for_delivery';
+    let readyCount = 0;
+    for (const lb of active) {
+      if (activeBag?.id && lb.id === activeBag.id) {
+        if (previewReady) readyCount += 1;
+      } else if (lb.bagObj && isBagReadyForDelivery(lb.bagObj)) {
+        readyCount += 1;
+      } else if (!lb.bagObj && Array.isArray(orderDoc?.readyBagIds) && orderDoc.readyBagIds.includes(lb.id)) {
+        readyCount += 1;
+      }
+    }
+    return { readyCount, totalCount: active.length, allReady: readyCount >= active.length };
+  }, [displayOrderId, linkedBags, activeBag?.id, form.bag_stage, orderDoc?.readyBagIds]);
 
   const groupedWorkers = useMemo(() => {
     const onFloorIds = new Set(
@@ -710,6 +735,7 @@ export default function ManagerManualBagOrderModal({
     setError('');
     try {
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';
+      const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const freshLoaded = await fetchFreshOrderDoc(savedOrderId, activeBag.current_collection);
       const freshOrder = freshLoaded?.data || orderDoc;
       const freshVer = freshLoaded?.verDoc || verDoc || null;
@@ -862,9 +888,13 @@ export default function ManagerManualBagOrderModal({
         replaced_bag_id: activeBag.id,
         bag_code: newCode,
         order_id: freshOrder?.id || savedOrderId,
+        from_stage: activeBag.bag_stage || null,
+        to_stage: newBagPayload.bag_stage || null,
+        previous_slot_id: activeBag.slot_id || null,
         slot_id: curSlot || null,
         by: actorEmail,
         actor_id: actorEmail,
+        actor_name: actorName,
         portal: 'manager',
         at: serverTimestamp(),
         timestamp: serverTimestamp(),
@@ -906,6 +936,7 @@ export default function ManagerManualBagOrderModal({
     setScanOpFeedback(null);
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
+      const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const freshLoaded = await fetchFreshOrderDoc(savedOrderId, activeBag.current_collection);
       const freshOrder = freshLoaded?.data || orderDoc;
       const freshVer = freshLoaded?.verDoc || verDoc || null;
@@ -1007,9 +1038,13 @@ export default function ManagerManualBagOrderModal({
         bag_code: newCode,
         order_id: freshOrder?.id || savedOrderId,
         service: newBagPayload.current_service,
+        from_stage: newBag.bag_stage || null,
+        to_stage: newBagPayload.bag_stage || 'at_store_intake',
+        previous_slot_id: newBag.slot_id || null,
         slot_id: cleanSlot || null,
         by: actorEmail,
         actor_id: actorEmail,
+        actor_name: actorName,
         portal: 'manager',
         at: serverTimestamp(),
         timestamp: serverTimestamp(),
@@ -1061,6 +1096,7 @@ export default function ManagerManualBagOrderModal({
     setError('');
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
+      const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const actorUid = auth.currentUser?.uid || '';
       const batch = writeBatch(db);
       const targetCol = foundTargetOrder._collection || 'cartdetails';
@@ -1198,9 +1234,14 @@ export default function ManagerManualBagOrderModal({
         bag_code: bagDisplayCode(activeBag),
         previous_order_id: effectivePrevOrderId || null,
         order_id: freshTarget.id,
+        from_stage: activeBag.bag_stage || null,
+        to_stage: moveBase.bag_stage || activeBag.bag_stage || null,
+        previous_slot_id: activeBag.slot_id || null,
+        slot_id: moveBase.slot_id !== undefined ? (moveBase.slot_id || null) : (activeBag.slot_id || null),
         previous_order_marked_delivered: isConflictReassign && Boolean(freshPrev?.id),
         by: actorEmail,
         actor_id: actorEmail,
+        actor_name: actorName,
         portal: 'manager',
         at: serverTimestamp(),
         timestamp: serverTimestamp(),
@@ -1237,6 +1278,7 @@ export default function ManagerManualBagOrderModal({
     setError('');
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
+      const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const authorName = String(auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const entry = {
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1371,6 +1413,7 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     try {
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';
+      const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const reason = form.reason.trim() || 'Manual dark store override';
       const batch = writeBatch(db);
       let bagSummary = '';
@@ -1391,21 +1434,51 @@ export default function ManagerManualBagOrderModal({
           (activeBag?.current_order_id === orderDoc.id || savedOrderId === orderDoc.id || displayOrderId === orderDoc.id),
       );
       if (orderDoc && orderDoc.id) {
+        // Strict Full Delivery ONLY: never mark partialDeliveryReady true, and only mark order
+        // ready for delivery when ALL active linked bags are ready.
+        const resolvedForOrder = resolveOrderLinkedBags(orderDoc.id, orderDoc, bags)
+          .filter((lb) => (lb?.bagObj ? !lb.bagObj.retired_legacy_bag && bagIsInCirculation(lb.bagObj) : true));
+        const activeOrderBagList = [...resolvedForOrder];
+        if (
+          activeBag?.id &&
+          previewStatus !== 'unassigned' &&
+          previewMatchesOrder &&
+          !activeOrderBagList.some((lb) => lb.id === activeBag.id)
+        ) {
+          activeOrderBagList.push({ id: activeBag.id, bagObj: activeBag });
+        }
+        const effectiveBagList = activeOrderBagList.filter((lb) => {
+          if (activeBag?.id && lb.id === activeBag.id && previewStatus === 'unassigned') return false;
+          return true;
+        });
+        const allActiveBagsReady =
+          effectiveBagList.length > 0 &&
+          effectiveBagList.every((lb) => {
+            if (activeBag?.id && lb.id === activeBag.id) {
+              return nextBagIsReady || previewStage === 'out_for_delivery';
+            }
+            if (lb.bagObj) return isBagReadyForDelivery(lb.bagObj);
+            return Array.isArray(orderDoc.readyBagIds) && orderDoc.readyBagIds.includes(lb.id);
+          });
+
         if (form.orderStatus && form.orderStatus !== orderDoc.status) {
           orderChanges.status = form.orderStatus;
         } else if (bagStageChanged && previewStatus !== 'unassigned' && previewMatchesOrder) {
           const curOrderSt = String(orderDoc.zoneStatus || orderDoc.status || '').toLowerCase().trim();
           const isTerminal = ['cancelled', 'canceled', 'delivered', 'delivered_at_next_door', 'completed'].includes(curOrderSt);
           if (!isTerminal) {
-            if (nextBagIsReady && curOrderSt !== 'ready for delivery') {
+            if (nextBagIsReady && allActiveBagsReady && curOrderSt !== 'ready for delivery') {
               orderChanges.status = 'ready for delivery';
               orderChanges.zoneStatus = 'ready for delivery';
               orderChanges.readyForDeliveryAt = serverTimestamp();
-            } else if (!nextBagIsReady && previewStage && previewStage !== 'out_for_delivery' && curOrderSt === 'ready for delivery') {
+            } else if ((!nextBagIsReady || !allActiveBagsReady) && previewStage && previewStage !== 'out_for_delivery' && curOrderSt === 'ready for delivery') {
               orderChanges.status = 'reached laundry facility';
               orderChanges.zoneStatus = 'reached laundry facility';
             }
           }
+        }
+        if (bagStageChanged || orderChanges.status || orderChanges.zoneStatus || orderDoc.partialDeliveryReady !== false) {
+          orderChanges.partialDeliveryReady = false;
         }
         if ((form.orderZoneStatus || '') !== (orderDoc.zoneStatus || '') && !orderChanges.zoneStatus) {
           orderChanges.zoneStatus = form.orderZoneStatus || null;
@@ -1419,9 +1492,11 @@ export default function ManagerManualBagOrderModal({
           const nextReady = nextBagIsReady
             ? Array.from(new Set([...prevReady, activeBag.id]))
             : prevReady.filter((x) => x !== activeBag.id);
-          const nextDel = nextBagIsReady
+          const nextDel = allActiveBagsReady && nextBagIsReady
             ? Array.from(new Set([...prevDel, activeBag.id]))
-            : prevDel.filter((x) => x !== activeBag.id);
+            : allActiveBagsReady
+              ? prevDel.filter((x) => x !== activeBag.id)
+              : [];
           const sameArray = (a, b) => a.length === b.length && a.every((v, idx) => v === b[idx]);
           if (!sameArray(prevReady, nextReady)) orderChanges.readyBagIds = nextReady;
           if (!sameArray(prevDel, nextDel)) orderChanges.deliveryJuteBagIds = nextDel;
@@ -1723,9 +1798,14 @@ export default function ManagerManualBagOrderModal({
       if (activeBag || orderDoc) {
         await addDoc(collection(db, 'bag_assignment_history'), {
           action: 'manual_override',
+          event: 'manual_override',
           bag_id: activeBag?.id || null,
           bag_code: activeBag ? bagDisplayCode(activeBag) : null,
           order_id: nextOrderId || displayOrderId || null,
+          from_stage: activeBag?.bag_stage || null,
+          to_stage: bagPatch ? bagPatch.bag_stage : null,
+          previous_slot_id: activeBag?.slot_id || null,
+          slot_id: bagPatch ? bagPatch.slot_id : null,
           before: {
             status: activeBag?.status || null,
             bag_stage: activeBag?.bag_stage || null,
@@ -1750,6 +1830,8 @@ export default function ManagerManualBagOrderModal({
           },
           reason,
           by: actorEmail,
+          actor_id: actorEmail,
+          actor_name: actorName,
           portal: 'manager',
           at: serverTimestamp(),
           timestamp: serverTimestamp(),
@@ -3288,6 +3370,48 @@ export default function ManagerManualBagOrderModal({
               </div>
             )}
           </div>
+        )}
+
+        {fullDeliveryStatus && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
+              padding: '9px 12px',
+              borderRadius: 10,
+              border: `1px solid ${fullDeliveryStatus.allReady ? '#93c5fd' : '#c7d2fe'}`,
+              background: fullDeliveryStatus.allReady ? '#eff6ff' : '#eef2ff',
+              fontSize: 11.5,
+              fontWeight: 800,
+              color: fullDeliveryStatus.allReady ? '#1e3a8a' : '#3730a3',
+            }}
+          >
+            <span>
+              FULL DELIVERY ONLY · {fullDeliveryStatus.readyCount} / {fullDeliveryStatus.totalCount} bag{fullDeliveryStatus.totalCount === 1 ? '' : 's'} ready
+            </span>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: '#475569' }}>
+              {fullDeliveryStatus.allReady
+                ? 'All bags ready — order can move to Ready for Delivery.'
+                : 'Order stays in store until ALL bags are ready (no partial delivery).'}
+            </span>
+          </div>
+        )}
+
+        {activeBag && (
+          <BagTimelinePanel
+            bag={activeBag}
+            order={orderDoc}
+            linkedBags={linkedBags}
+            slotCoOccupants={slotCoOccupants}
+            onSelectBag={(nb) => {
+              if (!nb?.id) return;
+              setSelectedBagId(nb.id);
+              onSelectBag?.(nb);
+            }}
+          />
         )}
 
         {canEdit && (

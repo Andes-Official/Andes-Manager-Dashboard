@@ -25,6 +25,7 @@ import {
   SERVICE_GROUPS,
 } from '../../lib/orders';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery } from '../../lib/b2cSearch';
+import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { fmtDay, fmtKg, EmptyState, ReasonSheet, StatusBadge } from './shared';
 import CustomerDrawer from './CustomerDrawer';
 import {
@@ -283,6 +284,8 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
   const [statusTab, setStatusTab] = useState('all');
   const [channelFilter, setChannelFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
+  const [areaFilter, setAreaFilter] = useState('all');
+  const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
 
   const [newArrivalIds, setNewArrivalIds] = useState(() => new Set());
@@ -458,9 +461,28 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
       const bucket = statusBucketOf(row, riderInfo);
       const lineSummaries = summarizeLines(row);
       const bagTags = extractOrderBagTags(order);
-      const area = String(order.areaZone || order.area || order.society || '').trim();
+      const rawAddr = String(
+        row.address ||
+        order?.location?.userEnteredAddress ||
+        order?.location?.address ||
+        (typeof order?.deliveryAddress === 'string' ? order.deliveryAddress : order?.deliveryAddress?.address || order?.deliveryAddress?.addressLine) ||
+        order?.address ||
+        order?.formattedAddress ||
+        order?.pickupAddress ||
+        order?.customerAddress ||
+        ''
+      ).trim();
+      const coords = extractOrderCoordinates(order, null);
+      const area =
+        resolveActivatedArea({
+          areaKey: order.areaKey || order.areaZone || order.area || '',
+          text: rawAddr,
+          lat: coords?.lat ?? null,
+          lng: coords?.lng ?? null,
+        }) || String(order.areaZone || order.area || order.society || '').trim();
       return {
         ...row,
+        address: rawAddr,
         riderName: riderInfo.name || row.riderName,
         pickupRider: riderInfo.name || row.pickupRider,
         riderPhone: riderInfo.phone || row.riderPhone,
@@ -615,9 +637,30 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
         if ((r._riderInfo?.name || '') !== riderFilter) return false;
       }
 
+      if (areaFilter === 'no_area') {
+        if (r._area) return false;
+      } else if (areaFilter !== 'all') {
+        if (normalizeAreaKey(r._area) !== normalizeAreaKey(areaFilter)) return false;
+      }
+
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter]);
+
+  const groupedByRider = useMemo(() => {
+    if (!groupByRider) return [];
+    const groups = new Map();
+    for (const r of filteredRows) {
+      const key = r._riderInfo?.name || 'Unassigned';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    return [...groups.entries()].sort((a, b) => {
+      if (a[0] === 'Unassigned') return 1;
+      if (b[0] === 'Unassigned') return -1;
+      return b[1].length - a[1].length || a[0].localeCompare(b[0]);
+    });
+  }, [groupByRider, filteredRows]);
 
   const selectedRow = useMemo(
     () => (selectedOrderId ? enrichedRows.find((r) => r.id === selectedOrderId) || null : null),
@@ -746,13 +789,13 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
           </div>
         </div>
 
-        <div style={{ flex: '0 0 auto', minWidth: 200 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'stretch' }}>
           <select
             className="form-input"
             value={riderFilter}
             onChange={(e) => setRiderFilter(e.target.value)}
             aria-label="Filter by rider"
-            style={{ height: '100%', minHeight: 44 }}
+            style={{ width: 'auto', minWidth: 180, margin: 0, height: '100%', minHeight: 44 }}
           >
             <option value="all">All Riders ({enrichedRows.length})</option>
             <option value="unassigned">Unassigned Rider ({enrichedRows.filter((r) => !r._riderInfo?.isAssigned).length})</option>
@@ -760,6 +803,31 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
               <option key={name} value={name}>Rider: {name}</option>
             ))}
           </select>
+          <select
+            className="form-input"
+            value={areaFilter}
+            onChange={(e) => setAreaFilter(e.target.value)}
+            aria-label="Filter by canonical area"
+            style={{ width: 'auto', minWidth: 165, margin: 0, height: '100%', minHeight: 44 }}
+          >
+            <option value="all">All Areas (19)</option>
+            <option value="no_area">Unknown Area</option>
+            {ALL_AREA_NAMES.map((areaName) => (
+              <option key={areaName} value={areaName}>{areaName}</option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => setGroupByRider((v) => !v)}
+            className={`chip ${groupByRider ? 'chip-active' : ''}`}
+            style={{
+              minHeight: 44,
+              padding: '0 14px',
+              ...(groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : {}),
+            }}
+          >
+            <Bike size={14} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+          </button>
         </div>
       </div>
 
@@ -852,8 +920,30 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
           }
         />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {filteredRows.map((row) => {
+        <div style={{ display: 'flex', flexDirection: 'column', gap: groupByRider ? 16 : 10 }}>
+          {(groupByRider ? groupedByRider : [['', filteredRows]]).map(([groupLabelName, groupItems]) => (
+            <div key={groupLabelName || '__flat__'} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {groupByRider && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '9px 14px',
+                    borderRadius: 12,
+                    background: '#0b1329',
+                    color: '#f8fafc',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 13 }}>
+                    <Bike size={14} color="#93c5fd" /> {groupLabelName}
+                  </span>
+                  <span style={{ borderRadius: 999, background: 'rgba(147,197,253,0.2)', color: '#bfdbfe', padding: '2px 9px', fontSize: 11, fontWeight: 800 }}>
+                    {groupItems.length} order{groupItems.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+              )}
+              {groupItems.map((row) => {
             const orderNum = row.globalOrderNumber
               ? `#${row.globalOrderNumber}`
               : `#${row.id.slice(-6).toUpperCase()}`;
@@ -956,6 +1046,24 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
                         }}
                       >
                         <Star size={10} fill="#f59e0b" color="#d97706" /> Priority
+                      </span>
+                    )}
+
+                    {row.order?.priorityAutoEscalated && (
+                      <span
+                        className="badge"
+                        style={{ background: '#9f1239', color: '#ffffff', border: '1px solid #be123c' }}
+                      >
+                        AUTO-SLA{row.order?.priorityReason === 'sla_overdue' ? ' · OVERDUE' : row.order?.priorityReason === 'sla_warning' ? ' · WARN' : ''}
+                      </span>
+                    )}
+
+                    {row.order?.slaApologyWhatsAppSent && (
+                      <span
+                        className="badge"
+                        style={{ background: '#4338ca', color: '#eef2ff', border: '1px solid #6366f1' }}
+                      >
+                        WA SENT
                       </span>
                     )}
 
@@ -1067,15 +1175,33 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
                         style={{
                           display: 'flex',
                           alignItems: 'flex-start',
-                          gap: 5,
+                          gap: 6,
+                          flexWrap: 'wrap',
                           fontSize: 12,
                           color: '#475569',
                           lineHeight: 1.35,
                         }}
                       >
-                        <MapPin size={12} style={{ color: '#0284c7', flexShrink: 0, marginTop: 2 }} />
-                        <span>
-                          {row._area && <strong style={{ color: '#1e3a8a' }}>{row._area}: </strong>}
+                        {row._area && (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              borderRadius: 6,
+                              border: '1px solid #93c5fd',
+                              background: '#eff6ff',
+                              color: '#1e3a8a',
+                              padding: '1px 7px',
+                              fontSize: 10.5,
+                              fontWeight: 800,
+                              flexShrink: 0,
+                            }}
+                          >
+                            <MapPin size={10} /> {row._area}
+                          </span>
+                        )}
+                        <span style={{ color: '#475569' }}>
                           {row.address || 'No address saved'}
                         </span>
                       </div>
@@ -1174,6 +1300,8 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
               </div>
             );
           })}
+            </div>
+          ))}
         </div>
       )}
 

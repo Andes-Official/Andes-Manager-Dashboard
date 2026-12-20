@@ -15,11 +15,106 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
-import { db, functions } from '../../firebase';
-import { ALL_AREA_NAMES, directActivatedMatch, normalizeAreaKey } from '../../lib/puneAreas';
+import {
+  adminMassReassignRider,
+  adminReAutoAssignAll,
+  adminUpdateRiderShift,
+  assignRiderToOrder,
+  db,
+  functions,
+  subscribePastDaysAlert,
+  subscribeRiderShifts,
+  subscribeStoreConfig,
+} from '../../firebase';
+import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import LiveTeamMapTab from './LiveTeamMapTab';
+
+const CLOSED_ORDER_STATUSES = new Set([
+  'delivered',
+  'delivered_at_next_door',
+  'completed',
+  'cancelled',
+  'canceled',
+  'archived',
+]);
+
+function todayIst() {
+  return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+}
+
+function getOrderAddress(o) {
+  const candidates = [
+    o?.location?.userEnteredAddress,
+    o?.location?.address,
+    typeof o?.deliveryAddress === 'string' ? o.deliveryAddress : o?.deliveryAddress?.address || o?.deliveryAddress?.addressLine,
+    o?.address,
+    o?.formattedAddress,
+    o?.pickupAddress,
+    o?.customerAddress,
+  ];
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s) return s;
+  }
+  return '';
+}
+
+function getOrderArea(o) {
+  const addr = getOrderAddress(o);
+  const coords = extractOrderCoordinates(o, null);
+  return (
+    resolveActivatedArea({
+      areaKey: o?.areaKey || o?.area || '',
+      text: addr,
+      lat: coords?.lat ?? null,
+      lng: coords?.lng ?? null,
+    }) || String(o?.area || '').trim()
+  );
+}
+
+function getOrderBagCodes(o) {
+  const out = [];
+  const seen = new Set();
+  const push = (v) => {
+    const s = String(v || '').trim().toUpperCase();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  };
+  if (Array.isArray(o?.bags)) {
+    o.bags.forEach((b) => push(b?.bagCode || b?.short_code || b?.bagId || b?.bag_id || (typeof b === 'string' ? b : '')));
+  }
+  if (Array.isArray(o?.juteBagIds)) o.juteBagIds.forEach(push);
+  if (Array.isArray(o?.receivedJuteBagIds)) o.receivedJuteBagIds.forEach(push);
+  return out;
+}
+
+function isOrderOverdue(o, refDay) {
+  const prio = String(o?.priorityReason || '').toLowerCase();
+  if (prio === 'sla_overdue') return true;
+  const target = String(o?.dropDate || o?.pickupDate || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(target) && target < refDay) return true;
+  return false;
+}
+
+function getOrderLeg(o) {
+  const st = String(o?.status || '').toLowerCase().trim();
+  if (st.includes('ready') || st.includes('out for delivery') || st.includes('delivery partner')) {
+    return 'delivery';
+  }
+  return 'pickup';
+}
+
+function getOrderAssignedRiderId(o) {
+  const leg = getOrderLeg(o);
+  if (leg === 'delivery') {
+    return String(o?.deliveryRiderId || o?.riderId || '').trim();
+  }
+  return String(o?.pickupRiderId || o?.riderId || '').trim();
+}
 
 const SYSTEM_AREA_SET = new Set(ALL_AREA_NAMES);
 const HQ_LAT = 18.4916667;
@@ -153,6 +248,10 @@ const errMsg = (e) =>
 export default function RidersTab({ permissions, isAdmin = false, isDeveloper = false, isViewer = false }) {
   const [riders, setRiders] = useState(null);
   const [liveLocationsMap, setLiveLocationsMap] = useState({});
+  const [openOrders, setOpenOrders] = useState([]);
+  const [riderShifts, setRiderShifts] = useState({});
+  const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
+  const [pastDaysAlert, setPastDaysAlert] = useState(null);
   const [viewMode, setViewMode] = useState('roster'); // roster | live
   const [liveFilter, setLiveFilter] = useState('all'); // all | live | in_transit | on_duty
   const [focusedRiderId, setFocusedRiderId] = useState('');
@@ -161,6 +260,24 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
   const [autoAssignConfigOn, setAutoAssignConfigOn] = useState(false);
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState('all'); // all | on_duty | auto_on | no_region
+  const [areaFilter, setAreaFilter] = useState('all'); // all | no_area | <canonical area>
+  const [drawerRiderId, setDrawerRiderId] = useState('');
+  const [reAutoModalOpen, setReAutoModalOpen] = useState(false);
+  const [reAutoResetLocks, setReAutoResetLocks] = useState(false);
+  const [reAutoResult, setReAutoResult] = useState(null);
+  const [reAutoBusy, setReAutoBusy] = useState(false);
+  const [massModal, setMassModal] = useState(null); // { fromRiderId }
+  const [massMode, setMassMode] = useState('auto_by_area'); // auto_by_area | to_rider
+  const [massToRiderId, setMassToRiderId] = useState('');
+  const [massSelectedOrderIds, setMassSelectedOrderIds] = useState([]);
+  const [massMarkUnavailable, setMassMarkUnavailable] = useState(false);
+  const [massResult, setMassResult] = useState(null);
+  const [massBusy, setMassBusy] = useState(false);
+  const [quickReassignOrder, setQuickReassignOrder] = useState(null); // { order, toRiderId }
+  const [quickReassignBusy, setQuickReassignBusy] = useState(false);
+  const [quickReassignErr, setQuickReassignErr] = useState('');
+  const [shiftDraftNote, setShiftDraftNote] = useState('');
+  const [shiftBusy, setShiftBusy] = useState(false);
   const [busyId, setBusyId] = useState('');
   const [globalBusy, setGlobalBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -200,15 +317,36 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
 
   useEffect(
     () =>
-      onSnapshot(
-        doc(db, 'store_settings', 'config'),
-        (snap) => {
-          setAutoAssignConfigOn(snap.data()?.autoAssignmentEnabled === true);
+      subscribeStoreConfig(
+        (cfg) => {
+          setAutoAssignConfigOn(cfg?.autoAssignmentEnabled === true);
+          setRiderDailyOrderCap(cfg?.riderDailyOrderCap || 20);
         },
         () => {}
       ),
     []
   );
+
+  useEffect(() => {
+    const today = todayIst();
+    const unsubShifts = subscribeRiderShifts(today, setRiderShifts, () => {});
+    const unsubAlert = subscribePastDaysAlert(today, setPastDaysAlert, () => {});
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(450)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+          .filter((o) => !CLOSED_ORDER_STATUSES.has(String(o.status || '').toLowerCase().trim()));
+        setOpenOrders(list);
+      },
+      () => {}
+    );
+    return () => {
+      unsubShifts();
+      unsubAlert();
+      unsubOrders();
+    };
+  }, []);
 
   useEffect(
     () =>
@@ -271,6 +409,37 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     };
   }, [dispatchRiders]);
 
+  const ordersByRiderId = useMemo(() => {
+    const today = todayIst();
+    const map = new Map();
+    for (const o of openOrders) {
+      const rid = getOrderAssignedRiderId(o);
+      if (!rid) continue;
+      if (!map.has(rid)) map.set(rid, []);
+      map.get(rid).push({
+        order: o,
+        leg: getOrderLeg(o),
+        address: getOrderAddress(o),
+        area: getOrderArea(o),
+        bags: getOrderBagCodes(o),
+        overdue: isOrderOverdue(o, today),
+      });
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => Number(b.overdue) - Number(a.overdue) || String(a.leg).localeCompare(String(b.leg)));
+    }
+    return map;
+  }, [openOrders]);
+
+  const dailyLoadByRiderId = useMemo(() => {
+    const map = new Map();
+    for (const r of dispatchRiders) {
+      const assignedList = ordersByRiderId.get(r.id) || [];
+      map.set(r.id, Math.max(assignedList.length, Number(r.activeOrderCount) || 0));
+    }
+    return map;
+  }, [dispatchRiders, ordersByRiderId]);
+
   const filteredRiders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return dispatchRiders.filter((r) => {
@@ -280,12 +449,118 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
         return false;
       }
       if (filterMode === 'no_region' && areas.length > 0) return false;
+      if (areaFilter === 'no_area' && areas.length > 0) return false;
+      if (areaFilter !== 'all' && areaFilter !== 'no_area') {
+        const hit = areas.some((a) => normalizeAreaKey(a) === normalizeAreaKey(areaFilter));
+        if (!hit) return false;
+      }
       if (!q) return true;
-      return [r.name, r.phone, r.email, ...areas].some((v) =>
+      return [r.name, r.phone, r.email, r.riderType, r.linkedWorkerId, ...areas].some((v) =>
         String(v || '').toLowerCase().includes(q)
       );
     });
-  }, [dispatchRiders, filterMode, search]);
+  }, [dispatchRiders, filterMode, areaFilter, search]);
+
+  const drawerRider = useMemo(
+    () => (drawerRiderId ? dispatchRiders.find((r) => r.id === drawerRiderId) || null : null),
+    [drawerRiderId, dispatchRiders]
+  );
+
+  const handleOpenMassReassign = (fromRiderId = '') => {
+    const defaultFrom = fromRiderId || dispatchRiders[0]?.id || '';
+    setMassModal({ fromRiderId: defaultFrom });
+    setMassMode('auto_by_area');
+    setMassToRiderId('');
+    setMassSelectedOrderIds([]);
+    setMassMarkUnavailable(false);
+    setMassResult(null);
+    setError('');
+  };
+
+  const handleConfirmReAutoAssign = async () => {
+    if (!canEditRiders || reAutoBusy) return;
+    setReAutoBusy(true);
+    setError('');
+    try {
+      const res = await adminReAutoAssignAll({ resetManualLocks: reAutoResetLocks });
+      setReAutoResult(res || {});
+      flashNotice(`Re-Auto Assign complete: ${res?.reassigned ?? 0} reassigned, ${res?.queuedAtCap ?? 0} queued at cap.`);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setReAutoBusy(false);
+    }
+  };
+
+  const handleConfirmMassReassign = async () => {
+    if (!canEditRiders || !massModal?.fromRiderId || massBusy) return;
+    if (massMode === 'to_rider' && !massToRiderId) {
+      setError('Pick a target rider to move orders to.');
+      return;
+    }
+    setMassBusy(true);
+    setError('');
+    try {
+      const res = await adminMassReassignRider({
+        fromRiderId: massModal.fromRiderId,
+        mode: massMode,
+        toRiderId: massMode === 'to_rider' ? massToRiderId : undefined,
+        orderIds: massSelectedOrderIds.length > 0 ? massSelectedOrderIds : undefined,
+        markUnavailable: massMarkUnavailable,
+      });
+      setMassResult(res || {});
+      flashNotice(`Moved ${res?.moved ?? 0} order(s). ${res?.queuedAtCap ?? 0} queued at cap.`);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setMassBusy(false);
+    }
+  };
+
+  const handleQuickReassignOrder = async () => {
+    if (!quickReassignOrder?.order?.id || !quickReassignOrder?.toRiderId || quickReassignBusy) return;
+    const targetRider = dispatchRiders.find((r) => r.id === quickReassignOrder.toRiderId);
+    setQuickReassignBusy(true);
+    setQuickReassignErr('');
+    try {
+      await assignRiderToOrder(
+        quickReassignOrder.order.id,
+        quickReassignOrder.toRiderId,
+        targetRider?.name || quickReassignOrder.toRiderId,
+        'cartdetails'
+      );
+      flashNotice(`Order #${quickReassignOrder.order.globalOrderNumber || quickReassignOrder.order.id.slice(-6)} reassigned to ${targetRider?.name || 'Rider'}.`);
+      setQuickReassignOrder(null);
+    } catch (e) {
+      setQuickReassignErr(e?.message || 'Could not reassign order.');
+    } finally {
+      setQuickReassignBusy(false);
+    }
+  };
+
+  const handleUpdateShiftStatus = async (riderObj, nextStatus) => {
+    if (!canEditRiders || !riderObj?.id || shiftBusy) return;
+    setShiftBusy(true);
+    setError('');
+    try {
+      const now = Date.now();
+      await adminUpdateRiderShift({
+        riderId: riderObj.id,
+        date: todayIst(),
+        status: nextStatus,
+        ...(nextStatus === 'checked_in' ? { checkInAtMs: now } : {}),
+        ...(nextStatus === 'checked_out' ? { checkOutAtMs: now } : {}),
+        note: shiftDraftNote.trim() || undefined,
+        syncOnDuty: true,
+      });
+      setShiftDraftNote('');
+      flashNotice(`Updated shift for ${riderObj.name || 'Rider'} → ${nextStatus.replace('_', ' ')}.`);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setShiftBusy(false);
+    }
+  };
 
   const liveRows = useMemo(() => {
     const seen = new Set();
@@ -655,6 +930,56 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
         </div>
       )}
 
+      {pastDaysAlert && Number(pastDaysAlert.total) > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            padding: '12px 16px',
+            borderRadius: 14,
+            background: '#fff1f2',
+            border: '1.5px solid #fda4af',
+            color: '#9f1239',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+            <AlertTriangle size={18} style={{ color: '#be123c', flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 900, color: '#881337' }}>
+                Past-Days Overdue Orders Alert · {pastDaysAlert.total} Open ({pastDaysAlert.openPickups || 0} Pickups · {pastDaysAlert.openDeliveries || 0} Deliveries)
+              </div>
+              <div style={{ fontSize: 12, color: '#9f1239', marginTop: 2 }}>
+                {pastDaysAlert.message || `Carry-over orders from earlier days still need action (${pastDaysAlert.status || 'open'}).`}
+              </div>
+            </div>
+          </div>
+          {canEditRiders && (
+            <button
+              type="button"
+              onClick={() => { setReAutoResult(null); setReAutoResetLocks(false); setReAutoModalOpen(true); }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                borderRadius: 10,
+                border: '1px solid #be123c',
+                background: '#be123c',
+                color: '#ffffff',
+                padding: '7px 12px',
+                fontSize: 12,
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              <RefreshCw size={12} /> Re-Auto Assign All
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top System Auto-Assignment Banner */}
       <div
         className="panel"
@@ -699,6 +1024,48 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
               <button
                 type="button"
                 disabled={globalBusy}
+                onClick={() => { setReAutoResult(null); setReAutoResetLocks(false); setReAutoModalOpen(true); }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  borderRadius: 10,
+                  border: '1px solid #1d4ed8',
+                  background: '#0b1329',
+                  color: '#93c5fd',
+                  padding: '8px 13px',
+                  fontSize: 12.5,
+                  fontWeight: 800,
+                  cursor: globalBusy ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <RefreshCw size={13} />
+                Re-Auto Assign All
+              </button>
+              <button
+                type="button"
+                disabled={globalBusy || dispatchRiders.length === 0}
+                onClick={() => handleOpenMassReassign('')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  borderRadius: 10,
+                  border: '1px solid #c7d2fe',
+                  background: '#eef2ff',
+                  color: '#3730a3',
+                  padding: '8px 13px',
+                  fontSize: 12.5,
+                  fontWeight: 800,
+                  cursor: globalBusy ? 'not-allowed' : 'pointer',
+                }}
+              >
+                <Route size={13} />
+                Mass Reassign
+              </button>
+              <button
+                type="button"
+                disabled={globalBusy}
                 onClick={runAutoAssignNow}
                 style={{
                   display: 'inline-flex',
@@ -715,7 +1082,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                 }}
               >
                 <RefreshCw size={13} className={globalBusy ? 'spin' : ''} />
-                Auto-Assign Now
+                Retry Unassigned
               </button>
               <button
                 type="button"
@@ -833,16 +1200,31 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
 
       {/* Search & Filter Toolbar */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-        <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 340 }}>
-          <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search rider name, phone, area…"
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', flex: '1 1 360px' }}>
+          <div style={{ position: 'relative', flex: '1 1 220px', maxWidth: 320 }}>
+            <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search rider name, phone, area…"
+              className="form-input"
+              style={{ paddingLeft: 32, margin: 0 }}
+            />
+          </div>
+          <select
             className="form-input"
-            style={{ paddingLeft: 32 }}
-          />
+            value={areaFilter}
+            onChange={(e) => setAreaFilter(e.target.value)}
+            aria-label="Filter riders by canonical area"
+            style={{ width: 'auto', minWidth: 165, margin: 0, fontWeight: 700, fontSize: 12.5 }}
+          >
+            <option value="all">All Areas (19)</option>
+            <option value="no_area">No Area Assigned</option>
+            {ALL_AREA_NAMES.map((areaName) => (
+              <option key={areaName} value={areaName}>{areaName}</option>
+            ))}
+          </select>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {[
@@ -900,12 +1282,56 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                 const autoToggleOn = r.autoAssignEnabled !== false;
                 const willReceiveAuto = autoToggleOn && r.onDuty === true && areas.length > 0;
                 const isBusy = busyId === r.id;
+                const assignedList = ordersByRiderId.get(r.id) || [];
+                const dailyLoad = dailyLoadByRiderId.get(r.id) || 0;
+                const loadPct = Math.min(100, Math.round((dailyLoad / Math.max(1, riderDailyOrderCap)) * 100));
+                const rShift = riderShifts[r.id] || null;
+                const rType = String(r.riderType || 'b2c').toLowerCase();
                 return (
-                  <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '12px 14px' }}>
-                      <div style={{ fontWeight: 800, color: '#0f172a' }}>{r.name || 'Rider'}</div>
-                      <div style={{ fontSize: 11.5, color: '#64748b' }}>
-                        {r.phone || r.email || '—'} · {Number(r.activeOrderCount) || 0} open
+                  <tr
+                    key={r.id}
+                    onClick={() => setDrawerRiderId(r.id)}
+                    style={{
+                      borderBottom: '1px solid #f1f5f9',
+                      cursor: 'pointer',
+                      background: drawerRiderId === r.id ? '#eff6ff' : 'transparent',
+                    }}
+                  >
+                    <td style={{ padding: '12px 14px', minWidth: 230 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 800, color: '#0f172a' }}>{r.name || 'Rider'}</span>
+                        {(rType === 'b2b' || rType === 'both') && (
+                          <span style={{ borderRadius: 6, background: '#eef2ff', border: '1px solid #c7d2fe', color: '#3730a3', padding: '1px 6px', fontSize: 10, fontWeight: 800, textTransform: 'uppercase' }}>
+                            {rType === 'both' ? 'B2C+B2B' : 'B2B'}
+                          </span>
+                        )}
+                        {r.linkedWorkerId && (
+                          <span style={{ borderRadius: 6, background: '#e0f2fe', border: '1px solid #bae6fd', color: '#075985', padding: '1px 6px', fontSize: 10, fontWeight: 800 }}>
+                            Worker Linked
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+                        {r.phone || r.email || '—'} · {assignedList.length} open
+                      </div>
+                      <div style={{ marginTop: 5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <div style={{ width: 92, height: 6, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              width: `${loadPct}%`,
+                              height: '100%',
+                              background: dailyLoad >= riderDailyOrderCap ? '#be123c' : dailyLoad >= riderDailyOrderCap * 0.8 ? '#d97706' : '#1d4ed8',
+                            }}
+                          />
+                        </div>
+                        <span style={{ fontSize: 10.5, fontWeight: 800, color: dailyLoad >= riderDailyOrderCap ? '#be123c' : '#1e3a8a' }}>
+                          {dailyLoad} / {riderDailyOrderCap} cap
+                        </span>
+                        {rShift?.status && (
+                          <span style={{ borderRadius: 999, background: rShift.status === 'checked_in' ? '#dbeafe' : '#f1f5f9', color: rShift.status === 'checked_in' ? '#1e40af' : '#475569', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
+                            {rShift.status === 'checked_in' ? `In ${formatIstTime(rShift.check_in_at_ms || toMillis(rShift.check_in_at))}` : `Out ${formatIstTime(rShift.check_out_at_ms || toMillis(rShift.check_out_at))}`}
+                          </span>
+                        )}
                       </div>
                       {(() => {
                         const liveRow = liveRowById.get(r.id);
@@ -934,7 +1360,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                         );
                       })()}
                     </td>
-                    <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                    <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                       {canEditRiders ? (
                         <button
                           type="button"
@@ -998,7 +1424,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                         </span>
                       )}
                     </td>
-                    <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                    <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
                         {canEditRiders ? (
                           <div
@@ -1061,8 +1487,27 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                         </span>
                       </div>
                     </td>
-                    <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() => setDrawerRiderId(r.id)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            borderRadius: 9,
+                            border: '1px solid #1d4ed8',
+                            background: '#1d4ed8',
+                            color: '#ffffff',
+                            padding: '6px 11px',
+                            fontSize: 11.5,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          View Orders ({assignedList.length})
+                        </button>
                         {canEditRiderDetails && (
                           <button
                             type="button"
@@ -1383,6 +1828,483 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
           </div>
         </div>
       )}
+
+      {/* Rider Assigned Orders Slide-Over Drawer (Strictly Bluish) */}
+      {drawerRider && (() => {
+        const dAreas = canonicalizeRiderAreas(drawerRider.assignedAreas);
+        const dOrders = ordersByRiderId.get(drawerRider.id) || [];
+        const dPickups = dOrders.filter((x) => x.leg === 'pickup');
+        const dDeliveries = dOrders.filter((x) => x.leg === 'delivery');
+        const dLoad = dailyLoadByRiderId.get(drawerRider.id) || 0;
+        const dLoadPct = Math.min(100, Math.round((dLoad / Math.max(1, riderDailyOrderCap)) * 100));
+        const dShift = riderShifts[drawerRider.id] || null;
+        const dType = String(drawerRider.riderType || 'b2c').toLowerCase();
+        return (
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 70, background: 'rgba(11, 19, 41, 0.58)', backdropFilter: 'blur(2px)', display: 'flex', justifyContent: 'flex-end' }}
+            onClick={() => setDrawerRiderId('')}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: '100%', maxWidth: 620, height: '100%', background: '#ffffff', display: 'flex', flexDirection: 'column', boxShadow: '-12px 0 40px rgba(11, 19, 41, 0.3)' }}
+            >
+              {/* Drawer Header */}
+              <div style={{ padding: '16px 20px', background: '#0b1329', color: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 17 }}>{drawerRider.name || 'Rider'}</strong>
+                    <span style={{ borderRadius: 999, padding: '2px 9px', fontSize: 10.5, fontWeight: 800, background: drawerRider.onDuty ? '#2563eb' : '#334155', color: '#ffffff' }}>
+                      {drawerRider.onDuty ? 'On Duty' : 'Off Duty'}
+                    </span>
+                    <span style={{ borderRadius: 999, padding: '2px 8px', fontSize: 10, fontWeight: 800, background: '#1e3a8a', color: '#bfdbfe', textTransform: 'uppercase' }}>
+                      {dType === 'both' ? 'B2C + B2B' : dType}
+                    </span>
+                    {drawerRider.linkedWorkerId && (
+                      <span style={{ borderRadius: 999, padding: '2px 8px', fontSize: 10, fontWeight: 800, background: '#0369a1', color: '#e0f2fe' }}>
+                        Worker: {drawerRider.linkedWorkerId}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                    {drawerRider.phone || 'No phone'} · {drawerRider.email || ''}
+                  </div>
+                  {dAreas.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                      {dAreas.map((a) => (
+                        <span key={a} style={{ borderRadius: 6, background: 'rgba(59,130,246,0.2)', border: '1px solid rgba(147,197,253,0.45)', color: '#dbeafe', padding: '2px 7px', fontSize: 10.5, fontWeight: 700 }}>
+                          {a}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button type="button" onClick={() => setDrawerRiderId('')} style={{ border: 'none', background: 'rgba(255,255,255,0.12)', color: '#f8fafc', borderRadius: 8, padding: 6, cursor: 'pointer' }}>
+                  <X size={17} />
+                </button>
+              </div>
+
+              <div style={{ flex: 1, overflowY: 'auto', padding: 18, display: 'flex', flexDirection: 'column', gap: 14, background: '#f8fafc' }}>
+                {/* Daily Load Bar */}
+                <div style={{ background: '#ffffff', border: '1px solid #bfdbfe', borderRadius: 12, padding: 13 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                      Daily Order Load
+                    </span>
+                    <span style={{ fontSize: 13, fontWeight: 900, color: dLoad >= riderDailyOrderCap ? '#be123c' : '#1d4ed8' }}>
+                      {dLoad} / {riderDailyOrderCap}{dLoad >= riderDailyOrderCap ? ' (AT CAP)' : ''}
+                    </span>
+                  </div>
+                  <div style={{ width: '100%', height: 9, borderRadius: 999, background: '#dbeafe', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${dLoadPct}%`,
+                        height: '100%',
+                        background: dLoad >= riderDailyOrderCap ? '#be123c' : dLoad >= riderDailyOrderCap * 0.8 ? '#d97706' : '#1d4ed8',
+                      }}
+                    />
+                  </div>
+                  {canEditRiders && dOrders.length > 0 && (
+                    <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenMassReassign(drawerRider.id)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, borderRadius: 9, border: '1px solid #c7d2fe', background: '#eef2ff', color: '#3730a3', padding: '6px 12px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
+                      >
+                        <Route size={13} /> Mass Reassign All ({dOrders.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Shift Card (rider_shifts) */}
+                <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 12, padding: 13, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                      <Clock size={13} /> Today&apos;s Shift ({todayIst()})
+                    </span>
+                    <span style={{ borderRadius: 999, padding: '2px 9px', fontSize: 10.5, fontWeight: 800, background: dShift?.status === 'checked_in' ? '#dbeafe' : '#f1f5f9', color: dShift?.status === 'checked_in' ? '#1e40af' : '#475569' }}>
+                      {dShift?.status === 'checked_in' ? 'Checked In' : dShift?.status === 'checked_out' ? 'Checked Out' : 'Not Logged'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, fontSize: 11.5 }}>
+                    <div style={{ background: '#f8fafc', borderRadius: 8, padding: '6px 9px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: 9.5, fontWeight: 800, color: '#64748b' }}>CHECK-IN</div>
+                      <div style={{ fontWeight: 800, color: '#0f172a', marginTop: 2 }}>{dShift ? formatIstTime(dShift.check_in_at_ms || toMillis(dShift.check_in_at)) : '—'}</div>
+                    </div>
+                    <div style={{ background: '#f8fafc', borderRadius: 8, padding: '6px 9px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: 9.5, fontWeight: 800, color: '#64748b' }}>CHECK-OUT</div>
+                      <div style={{ fontWeight: 800, color: '#0f172a', marginTop: 2 }}>{dShift ? formatIstTime(dShift.check_out_at_ms || toMillis(dShift.check_out_at)) : '—'}</div>
+                    </div>
+                    <div style={{ background: '#f8fafc', borderRadius: 8, padding: '6px 9px', border: '1px solid #e2e8f0' }}>
+                      <div style={{ fontSize: 9.5, fontWeight: 800, color: '#64748b' }}>WORKED</div>
+                      <div style={{ fontWeight: 800, color: '#1d4ed8', marginTop: 2 }}>{dShift?.worked_minutes ? `${Math.floor(dShift.worked_minutes / 60)}h ${dShift.worked_minutes % 60}m` : '—'}</div>
+                    </div>
+                  </div>
+                  {dShift?.note && <div style={{ fontSize: 11, color: '#475569' }}>Note: {dShift.note}</div>}
+                  {canEditRiders && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', paddingTop: 4 }}>
+                      <input
+                        className="form-input"
+                        style={{ flex: 1, minWidth: 160, margin: 0, fontSize: 11.5 }}
+                        placeholder="Optional shift note…"
+                        value={shiftDraftNote}
+                        onChange={(e) => setShiftDraftNote(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        disabled={shiftBusy}
+                        onClick={() => handleUpdateShiftStatus(drawerRider, 'checked_in')}
+                        style={{ borderRadius: 8, border: '1px solid #1d4ed8', background: '#1d4ed8', color: '#fff', padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                      >
+                        Check In
+                      </button>
+                      <button
+                        type="button"
+                        disabled={shiftBusy}
+                        onClick={() => handleUpdateShiftStatus(drawerRider, 'checked_out')}
+                        style={{ borderRadius: 8, border: '1px solid #cbd5e1', background: '#f1f5f9', color: '#334155', padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                      >
+                        Check Out
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* All Assigned Open Orders */}
+                {[
+                  { key: 'pickups', title: `Assigned Pickups (${dPickups.length})`, items: dPickups, accent: '#0284c7' },
+                  { key: 'deliveries', title: `Assigned Deliveries (${dDeliveries.length})`, items: dDeliveries, accent: '#4338ca' },
+                ].map((grp) => (
+                  <div key={grp.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase', color: grp.accent }}>
+                      {grp.title}
+                    </div>
+                    {grp.items.length === 0 ? (
+                      <div style={{ background: '#ffffff', border: '1px dashed #cbd5e1', borderRadius: 10, padding: 14, fontSize: 12, color: '#64748b', textAlign: 'center' }}>
+                        No open {grp.key} assigned.
+                      </div>
+                    ) : (
+                      grp.items.map(({ order: o, address, area, bags: oBags, overdue }) => (
+                        <div
+                          key={o.id}
+                          style={{
+                            background: overdue ? '#fff1f2' : '#ffffff',
+                            border: `1px solid ${overdue ? '#fda4af' : '#bfdbfe'}`,
+                            borderRadius: 11,
+                            padding: 12,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 5,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <strong style={{ fontFamily: 'monospace', fontSize: 13.5, color: '#0b1329' }}>
+                                #{o.globalOrderNumber || o.id.slice(-6).toUpperCase()}
+                              </strong>
+                              {area && (
+                                <span style={{ borderRadius: 6, background: '#dbeafe', color: '#1e3a8a', padding: '1px 7px', fontSize: 10.5, fontWeight: 800 }}>
+                                  {area}
+                                </span>
+                              )}
+                              {overdue && (
+                                <span style={{ borderRadius: 6, background: '#be123c', color: '#ffffff', padding: '1px 7px', fontSize: 10, fontWeight: 900 }}>
+                                  OVERDUE
+                                </span>
+                              )}
+                              <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '1px 7px', fontSize: 10, fontWeight: 700, textTransform: 'capitalize' }}>
+                                {o.status || 'pending'}
+                              </span>
+                            </div>
+                            {canEditRiders && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuickReassignErr('');
+                                  setQuickReassignOrder({ order: o, toRiderId: '' });
+                                }}
+                                style={{ borderRadius: 7, border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', padding: '3px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                              >
+                                Reassign
+                              </button>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                            {o.userName || o.customerName || 'Customer'}
+                            {o.userMobile || o.phoneNumber ? ` · ${o.userMobile || o.phoneNumber}` : ''}
+                          </div>
+                          {address && (
+                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, fontSize: 11.5, color: '#475569' }}>
+                              <MapPin size={11} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
+                              <span>{address}</span>
+                            </div>
+                          )}
+                          {oBags.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 2 }}>
+                              {oBags.map((code) => (
+                                <span key={code} style={{ borderRadius: 5, background: '#1e3a8a', color: '#dbeafe', padding: '1px 6px', fontFamily: 'monospace', fontSize: 10, fontWeight: 800 }}>
+                                  {code}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Quick Reassign Single Order Modal */}
+      {quickReassignOrder && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 90, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(11, 19, 41, 0.6)', padding: 16 }}
+          onClick={() => !quickReassignBusy && setQuickReassignOrder(null)}
+        >
+          <div className="panel" style={{ width: '100%', maxWidth: 460, background: '#fff', borderRadius: 16, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: '#0b1329', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 14 }}>
+                Reassign Order #{quickReassignOrder.order.globalOrderNumber || quickReassignOrder.order.id.slice(-6).toUpperCase()}
+              </strong>
+              <button type="button" onClick={() => setQuickReassignOrder(null)} style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
+                <X size={17} />
+              </button>
+            </div>
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <select
+                className="form-input"
+                value={quickReassignOrder.toRiderId}
+                onChange={(e) => setQuickReassignOrder((prev) => ({ ...prev, toRiderId: e.target.value }))}
+              >
+                <option value="">Select target rider…</option>
+                {dispatchRiders.map((r) => {
+                  const load = dailyLoadByRiderId.get(r.id) || 0;
+                  const full = load >= riderDailyOrderCap;
+                  return (
+                    <option key={r.id} value={r.id} disabled={full || r.id === drawerRiderId}>
+                      {r.name} ({r.onDuty ? 'On Duty' : 'Off Duty'}) · {load}/{riderDailyOrderCap}{full ? ' FULL' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+              {quickReassignErr && (
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#be123c', background: '#fff1f2', border: '1px solid #fecdd3', borderRadius: 8, padding: '8px 10px' }}>
+                  {quickReassignErr}
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="jb-btn" disabled={quickReassignBusy} onClick={() => setQuickReassignOrder(null)}>Cancel</button>
+                <button type="button" className="btn-primary" disabled={quickReassignBusy || !quickReassignOrder.toRiderId} onClick={handleQuickReassignOrder}>
+                  {quickReassignBusy ? 'Reassigning…' : 'Confirm Reassign'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Re-Auto Assign All Modal (Strictly Bluish) */}
+      {reAutoModalOpen && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 85, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(11, 19, 41, 0.6)', padding: 16 }}
+          onClick={() => !reAutoBusy && setReAutoModalOpen(false)}
+        >
+          <div className="panel" style={{ width: '100%', maxWidth: 500, background: '#fff', borderRadius: 16, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '16px 20px', background: '#0b1329', color: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 900, fontSize: 15 }}>
+                <RefreshCw size={16} color="#93c5fd" /> Re-Auto Assign All Orders
+              </div>
+              <button type="button" disabled={reAutoBusy} onClick={() => setReAutoModalOpen(false)} style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <p style={{ margin: 0, fontSize: 13, color: '#334155', lineHeight: 1.5 }}>
+                Re-runs area-based dispatch across all open pickups and deliveries while enforcing the daily rider order cap (<strong>{riderDailyOrderCap}</strong>/rider).
+              </p>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 12px', borderRadius: 10, border: '1px solid #bfdbfe', background: '#eff6ff', fontSize: 12.5, fontWeight: 700, color: '#1e3a8a', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={reAutoResetLocks}
+                  onChange={(e) => setReAutoResetLocks(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>Reset manual assignment locks (also re-balance orders that were manually assigned earlier)</span>
+              </label>
+
+              {reAutoResult && (
+                <div style={{ borderRadius: 12, border: '1px solid #93c5fd', background: '#eff6ff', padding: 12, fontSize: 12, color: '#0f172a', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontWeight: 900, color: '#1e3a8a' }}>Last Run Summary</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                    <div><strong>{reAutoResult.reassigned ?? 0}</strong> reassigned</div>
+                    <div><strong>{reAutoResult.unchanged ?? 0}</strong> unchanged</div>
+                    <div><strong>{reAutoResult.queuedAtCap ?? 0}</strong> queued at cap</div>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#475569' }}>
+                    Cap: {reAutoResult.cap ?? riderDailyOrderCap} · Past-day overdue: {reAutoResult.pastDayOverdueCount ?? 0}
+                  </div>
+                  {Array.isArray(reAutoResult.overCapRiders) && reAutoResult.overCapRiders.length > 0 && (
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: '#b45309' }}>
+                      Over-cap riders: {reAutoResult.overCapRiders.join(', ')}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="jb-btn" disabled={reAutoBusy} onClick={() => setReAutoModalOpen(false)}>Close</button>
+                <button type="button" className="btn-primary" disabled={reAutoBusy} onClick={handleConfirmReAutoAssign}>
+                  {reAutoBusy ? 'Running…' : 'Run Re-Auto Assign'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mass Reassign Rider Modal (Strictly Bluish) */}
+      {massModal && (() => {
+        const fromOrders = ordersByRiderId.get(massModal.fromRiderId) || [];
+        return (
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 85, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(11, 19, 41, 0.6)', padding: 16 }}
+            onClick={() => !massBusy && setMassModal(null)}
+          >
+            <div className="panel" style={{ width: '100%', maxWidth: 540, maxHeight: '90vh', overflowY: 'auto', background: '#fff', borderRadius: 16 }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ padding: '16px 20px', background: '#0b1329', color: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 900, fontSize: 15 }}>
+                  <Route size={16} color="#93c5fd" /> Mass Reassign Rider Orders
+                </div>
+                <button type="button" disabled={massBusy} onClick={() => setMassModal(null)} style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
+                  <X size={18} />
+                </button>
+              </div>
+              <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div>
+                  <label className="form-label">From Rider</label>
+                  <select
+                    className="form-input"
+                    value={massModal.fromRiderId}
+                    onChange={(e) => {
+                      setMassModal({ fromRiderId: e.target.value });
+                      setMassSelectedOrderIds([]);
+                    }}
+                  >
+                    {dispatchRiders.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({(ordersByRiderId.get(r.id) || []).length} open orders)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="form-label">Reassign Mode</label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    {[
+                      ['auto_by_area', 'Auto-Distribute by Area'],
+                      ['to_rider', 'Move to Specific Rider'],
+                    ].map(([mId, mLabel]) => (
+                      <button
+                        key={mId}
+                        type="button"
+                        onClick={() => setMassMode(mId)}
+                        style={{
+                          padding: '9px 10px',
+                          borderRadius: 10,
+                          border: massMode === mId ? '1.5px solid #1d4ed8' : '1px solid #cbd5e1',
+                          background: massMode === mId ? '#eff6ff' : '#ffffff',
+                          color: massMode === mId ? '#1e3a8a' : '#475569',
+                          fontSize: 12,
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {mLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {massMode === 'to_rider' && (
+                  <div>
+                    <label className="form-label">Target Rider</label>
+                    <select className="form-input" value={massToRiderId} onChange={(e) => setMassToRiderId(e.target.value)}>
+                      <option value="">Select recipient rider…</option>
+                      {dispatchRiders.filter((r) => r.id !== massModal.fromRiderId).map((r) => {
+                        const load = dailyLoadByRiderId.get(r.id) || 0;
+                        return (
+                          <option key={r.id} value={r.id} disabled={load >= riderDailyOrderCap}>
+                            {r.name} ({r.onDuty ? 'On Duty' : 'Off Duty'}) · {load}/{riderDailyOrderCap}{load >= riderDailyOrderCap ? ' FULL' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+
+                {fromOrders.length > 0 && (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <span className="form-label" style={{ margin: 0 }}>
+                        Orders to Move ({massSelectedOrderIds.length > 0 ? `${massSelectedOrderIds.length} selected` : `ALL ${fromOrders.length}`})
+                      </span>
+                      {massSelectedOrderIds.length > 0 && (
+                        <button type="button" onClick={() => setMassSelectedOrderIds([])} style={{ border: 'none', background: 'none', color: '#1d4ed8', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>
+                          Select All
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ maxHeight: 150, overflowY: 'auto', border: '1px solid #cbd5e1', borderRadius: 10, padding: 8, display: 'flex', flexDirection: 'column', gap: 5, background: '#f8fafc' }}>
+                      {fromOrders.map(({ order: o, leg, area }) => {
+                        const checked = massSelectedOrderIds.includes(o.id);
+                        return (
+                          <label key={o.id} style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: '#0f172a', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setMassSelectedOrderIds((prev) =>
+                                  checked ? prev.filter((id) => id !== o.id) : [...prev, o.id]
+                                )
+                              }
+                            />
+                            <strong style={{ fontFamily: 'monospace' }}>#{o.globalOrderNumber || o.id.slice(-6)}</strong>
+                            <span style={{ textTransform: 'uppercase', fontSize: 10, fontWeight: 800, color: '#1d4ed8' }}>{leg}</span>
+                            {area && <span style={{ color: '#475569' }}>· {area}</span>}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px solid #fde68a', background: '#fffbeb', fontSize: 12, fontWeight: 700, color: '#92400e', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={massMarkUnavailable} onChange={(e) => setMassMarkUnavailable(e.target.checked)} />
+                  Mark this rider Off Duty / Unavailable after moving orders
+                </label>
+
+                {massResult && (
+                  <div style={{ borderRadius: 10, border: '1px solid #93c5fd', background: '#eff6ff', padding: 11, fontSize: 12, color: '#1e3a8a' }}>
+                    <strong>Result:</strong> Moved {massResult.moved ?? 0} order(s) · {massResult.queuedAtCap ?? 0} queued at cap (cap {massResult.cap ?? riderDailyOrderCap}).
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button type="button" className="jb-btn" disabled={massBusy} onClick={() => setMassModal(null)}>Close</button>
+                  <button type="button" className="btn-primary" disabled={massBusy || fromOrders.length === 0} onClick={handleConfirmMassReassign}>
+                    {massBusy ? 'Moving…' : 'Confirm Mass Reassign'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {pendingConfirm && (
         <div

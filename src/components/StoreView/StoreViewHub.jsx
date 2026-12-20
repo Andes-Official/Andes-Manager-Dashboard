@@ -64,6 +64,8 @@ import {
   db,
   fetchCustomerWalletSummary,
   fetchUserProfile,
+  subscribeRiderShifts,
+  subscribeStoreConfig,
 } from '../../firebase';
 import { normalizeAreaKey } from '../../lib/puneAreas';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
@@ -89,6 +91,7 @@ import {
   bagDisplayCode,
   bagIsInCirculation,
   canonicalServiceDisplay,
+  computeBagPriorityMeta,
   computeQrLabelMetrics,
   DEFAULT_QR_PRINT_DIMS,
   DEFAULT_QUEUE_POLICY,
@@ -234,6 +237,8 @@ export default function StoreViewHub({
   const [boardLogs, setBoardLogs] = useState([]);
   const [boardBagHistory, setBoardBagHistory] = useState([]);
   const [boardRiders, setBoardRiders] = useState([]);
+  const [boardRiderShifts, setBoardRiderShifts] = useState({});
+  const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
   const [boardLoading, setBoardLoading] = useState(false);
   const [breakModalWorker, setBreakModalWorker] = useState(null);
   const [historyModalWorker, setHistoryModalWorker] = useState(null);
@@ -497,6 +502,15 @@ export default function StoreViewHub({
       (snap) => { if (alive) setBoardRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); },
       () => {},
     );
+    const unsubRiderShifts = subscribeRiderShifts(
+      boardDate,
+      (byRider) => { if (alive) setBoardRiderShifts(byRider || {}); },
+      () => {},
+    );
+    const unsubStoreCfg = subscribeStoreConfig(
+      (cfg) => { if (alive) setRiderDailyOrderCap(cfg?.riderDailyOrderCap || 20); },
+      () => {},
+    );
 
     let unsubBagHist = () => {};
     if (viewingToday) {
@@ -543,6 +557,8 @@ export default function StoreViewHub({
     return () => {
       alive = false;
       unsubRiders();
+      unsubRiderShifts();
+      unsubStoreCfg();
       unsubBagHist();
     };
   }, [section, boardDate]);
@@ -2217,16 +2233,28 @@ export default function StoreViewHub({
 
   const { visiblePriorityQueue, stalePriorityBags } = useMemo(() => {
     const now = Date.now();
+    const ordersById = new Map();
+    for (const o of orders || []) {
+      if (o?.id) ordersById.set(o.id, o);
+    }
+    const bagsByOrderId = new Map();
+    for (const b of bags || []) {
+      if (!bagIsInCirculation(b)) continue;
+      const oid = String(b?.current_order_id || '').trim();
+      if (!oid) continue;
+      if (!bagsByOrderId.has(oid)) bagsByOrderId.set(oid, []);
+      bagsByOrderId.get(oid).push(b);
+    }
+
     const all = bags
       .filter(bagIsInCirculation)
       .map((b) => {
-        const assignedMs = tsToMs(b.assigned_at || b.updated_at) ?? now;
-        const ageHours = Math.max(0, (now - assignedMs) / 3600e3);
-        const sla = laneMeta(b.service_lane).slaHours || 24;
-        const isDelayed = ageHours > sla;
-        const isStale = maxStaleHours > 0 && ageHours > maxStaleHours;
-        const score = (b.priority_pinned ? 10000 : 0) + (isDelayed ? 5000 : 0) + (b.is_express ? 3000 : 0) + ageHours;
-        return { ...b, ageHours, isDelayed, isStale, score };
+        const oid = String(b.current_order_id || '').trim();
+        const linkedOrder = oid ? ordersById.get(oid) || null : null;
+        const siblings = oid ? bagsByOrderId.get(oid) || [b] : [b];
+        const meta = computeBagPriorityMeta(b, linkedOrder, siblings, now);
+        const isStale = maxStaleHours > 0 && meta.ageHours > maxStaleHours;
+        return { ...b, ...meta, isStale, _order: linkedOrder };
       });
 
     const stale = all.filter((b) => b.isStale);
@@ -2234,8 +2262,11 @@ export default function StoreViewHub({
     const q = pqSearch.trim().toLowerCase();
     const filtered = base.filter((b) => {
       if (pqStatusFilter === 'pinned' && !b.priority_pinned) return false;
+      if (pqStatusFilter === 'auto_sla' && !b.isAutoSla) return false;
+      if (pqStatusFilter === 'overdue_start' && !b.isOverdueStart) return false;
+      if (pqStatusFilter === 'start_today' && !b.isStartToday) return false;
       if (pqStatusFilter === 'delayed' && !b.isDelayed) return false;
-      if (pqStatusFilter === 'on_time' && (b.priority_pinned || b.isDelayed)) return false;
+      if (pqStatusFilter === 'on_time' && (b.priority_pinned || b.isDelayed || b.isAutoSla || b.isOverdueStart)) return false;
       if (pqLaneFilter !== 'all' && (b.service_lane || 'wash_fold') !== pqLaneFilter) return false;
       if (!q) return true;
       return [bagDisplayCode(b), b.id, b.slot_id, b.current_order_id, b.current_customer_name, laneMeta(b.service_lane).label]
@@ -2257,7 +2288,7 @@ export default function StoreViewHub({
     });
 
     return { visiblePriorityQueue: filtered, stalePriorityBags: stale };
-  }, [bags, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
+  }, [bags, orders, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
 
   const { displayedOrders, staleOrdersCount } = useMemo(() => {
     const list = orderView === 'unprocessed' ? unprocessedOrders : readyOrders;
@@ -2937,6 +2968,9 @@ export default function StoreViewHub({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
               {[
                 ['all', 'All'],
+                ['auto_sla', 'Auto-SLA'],
+                ['overdue_start', 'Overdue Start'],
+                ['start_today', 'Start Today'],
                 ['pinned', 'Pinned'],
                 ['delayed', 'Delayed'],
                 ['on_time', 'On Time'],
@@ -3067,6 +3101,41 @@ export default function StoreViewHub({
                           {(b.assigned_worker_name || b.assigned_worker_id) && (
                             <span style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '2px 7px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                               <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
+                            </span>
+                          )}
+                          {b.isAutoSla && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#9f1239', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
+                              AUTO-SLA{b.priorityReason === 'sla_overdue' ? ' · OVERDUE' : b.priorityReason === 'sla_warning' ? ' · WARN' : ''}
+                            </span>
+                          )}
+                          {b.waSent && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#4338ca', color: '#eef2ff', padding: '2px 7px', borderRadius: 6 }}>
+                              WA SENT
+                            </span>
+                          )}
+                          {b.isOverdueStart && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#be123c', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
+                              OVERDUE START
+                            </span>
+                          )}
+                          {b.isStartToday && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#0284c7', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
+                              START TODAY{b.isShoes ? ' · SHOES' : ''}
+                            </span>
+                          )}
+                          {b.totalCount > 0 && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 900,
+                                background: b.allReady ? '#1d4ed8' : '#eff6ff',
+                                color: b.allReady ? '#ffffff' : '#1e3a8a',
+                                border: `1px solid ${b.allReady ? '#1d4ed8' : '#93c5fd'}`,
+                                padding: '2px 7px',
+                                borderRadius: 6,
+                              }}
+                            >
+                              FULL DELIVERY ({b.readyCount}/{b.totalCount} READY)
                             </span>
                           )}
                           {b.isDelayed && (
@@ -4413,7 +4482,7 @@ export default function StoreViewHub({
         <div className="panel" style={{ padding: 16 }}>
           <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>Footwear &amp; Bags Tracking (2-Day Sun-Dry SLA)</div>
           <div style={{ fontSize: 12, color: '#64748b', marginBottom: 12 }}>
-            Shoes, sneakers, backpacks, handbags and trolleys dry in the sun for 2 days. Clothes from mixed orders deliver on Day 1 while footwear stays tracked here.
+            Shoes, sneakers, backpacks, handbags and trolleys dry in the sun for 2 days. Full delivery only — mixed orders are dispatched together once footwear and all garments are ready.
           </div>
           {footwearOrders.length === 0 ? (
             <div style={{ color: '#94a3b8', fontSize: 12, padding: 14 }}>No active footwear/bag orders right now.</div>
@@ -4468,6 +4537,8 @@ export default function StoreViewHub({
           activityLogs={boardDate === todayIst() ? workerActivityLogs : boardLogs}
           bagHistory={boardBagHistory}
           riders={boardRiders}
+          riderShifts={boardRiderShifts}
+          riderDailyOrderCap={riderDailyOrderCap}
           orders={orders}
           bags={bags}
           selectedDate={boardDate}

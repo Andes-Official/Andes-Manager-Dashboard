@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import {
   Clock,
   Compass,
@@ -13,8 +13,24 @@ import {
   Route,
   Search,
 } from 'lucide-react';
-import { db } from '../../firebase';
-import { STORE_HQ } from '../../lib/puneAreas';
+import { db, subscribeRiderShifts, subscribeStoreConfig } from '../../firebase';
+import { loadGoogleMapsApi } from '../../lib/googleMapsLoader';
+import { directActivatedMatch, STORE_HQ } from '../../lib/puneAreas';
+
+const CLOSED_STATUSES = new Set(['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled', 'archived']);
+
+function canonicalAreas(list) {
+  const out = [];
+  const seen = new Set();
+  for (const a of list || []) {
+    const c = directActivatedMatch(a);
+    if (c && !seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  }
+  return out;
+}
 
 const HQ_GEOFENCE_METERS = 200;
 const RIDER_LIVE_WINDOW_MS = 12 * 60 * 1000;
@@ -235,6 +251,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
   const [ridersMap, setRidersMap] = useState(() => new Map());
   const [workersList, setWorkersList] = useState([]);
   const [todayShiftsMap, setTodayShiftsMap] = useState(() => new Map());
+  const [riderShiftsMap, setRiderShiftsMap] = useState({});
+  const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
+  const [riderOpenLoadMap, setRiderOpenLoadMap] = useState({});
+  const [googleMapsApiKey, setGoogleMapsApiKey] = useState('');
+  const [gmapsReady, setGmapsReady] = useState(false);
+  const [gmapsFailed, setGmapsFailed] = useState(false);
+  const [gmapType, setGmapType] = useState('roadmap'); // roadmap | satellite
+  const [showTraffic, setShowTraffic] = useState(false);
 
   const [entityFilter, setEntityFilter] = useState(initialEntityFilter);
   const [search, setSearch] = useState('');
@@ -248,7 +272,17 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
   const mapInstanceRef = useRef(null);
   const tileLayerRef = useRef(null);
   const markersLayerRef = useRef(null);
+  const gmapContainerRef = useRef(null);
+  const gmapInstanceRef = useRef(null);
+  const gmapOverlaysRef = useRef([]);
+  const gmapTrafficRef = useRef(null);
+  const gmapInfoWinRef = useRef(null);
   const lastCenteredKeyRef = useRef('');
+
+  const effectiveGmapsKey = String(
+    googleMapsApiKey || import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
+  ).trim();
+  const useGoogleMaps = Boolean(effectiveGmapsKey && gmapsReady && !gmapsFailed);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);
@@ -288,13 +322,69 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       },
       () => {},
     );
+    const unsubRiderShifts = subscribeRiderShifts(todayIst(), setRiderShiftsMap, () => {});
+    const unsubStoreCfg = subscribeStoreConfig(
+      (cfg) => setRiderDailyOrderCap(cfg?.riderDailyOrderCap || 20),
+      () => {},
+    );
+    const unsubLiveTrackingCfg = onSnapshot(
+      doc(db, 'store_settings', 'live_tracking'),
+      (snap) => {
+        const key = snap.exists() ? String(snap.data()?.googleMapsApiKey || '').trim() : '';
+        setGoogleMapsApiKey(key);
+      },
+      () => {},
+    );
+    const unsubOpenOrders = onSnapshot(
+      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(400)),
+      (snap) => {
+        const counts = {};
+        snap.docs.forEach((d) => {
+          const o = d.data() || {};
+          const st = String(o.status || '').toLowerCase().trim();
+          if (CLOSED_STATUSES.has(st)) return;
+          const isDel = st.includes('ready') || st.includes('out for delivery') || st.includes('delivery partner');
+          const rid = String(
+            (isDel ? (o.deliveryRiderId || o.riderId) : (o.pickupRiderId || o.riderId)) || o.riderId || ''
+          ).trim();
+          if (rid) counts[rid] = (counts[rid] || 0) + 1;
+        });
+        setRiderOpenLoadMap(counts);
+      },
+      () => {},
+    );
     return () => {
       unsubLive();
       unsubRiders();
       unsubWorkers();
       unsubShifts();
+      unsubRiderShifts();
+      unsubStoreCfg();
+      unsubLiveTrackingCfg();
+      unsubOpenOrders();
     };
   }, []);
+
+  useEffect(() => {
+    if (!effectiveGmapsKey) {
+      setGmapsReady(false);
+      setGmapsFailed(false);
+      return undefined;
+    }
+    let alive = true;
+    setGmapsFailed(false);
+    loadGoogleMapsApi(effectiveGmapsKey)
+      .then(() => {
+        if (alive) setGmapsReady(true);
+      })
+      .catch(() => {
+        if (alive) {
+          setGmapsReady(false);
+          setGmapsFailed(true);
+        }
+      });
+    return () => { alive = false; };
+  }, [effectiveGmapsKey]);
 
   const mergedRiders = useMemo(() => {
     const seen = new Set();
@@ -324,6 +414,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
             .sort((a, b) => a.tsMs - b.tsMs)
         : [];
       const isOnDuty = Boolean(r.onDuty || profile.onDuty);
+      const rShift = riderShiftsMap[r.id] || null;
+      const areas = canonicalAreas(profile.assignedAreas);
+      const dailyLoad = Math.max(Number(riderOpenLoadMap[r.id] || 0), Number(profile.activeOrderCount) || 0);
       list.push({
         key: `rider:${r.id}`,
         entityType: 'rider',
@@ -331,6 +424,10 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
         name: r.riderName || profile.name || 'Rider',
         roleLabel: 'Delivery Rider',
         phone: r.riderPhone || profile.phone || profile.mobile || '',
+        areas,
+        dailyLoad,
+        checkInMs: Number(rShift?.check_in_at_ms || 0) || toMs(rShift?.check_in_at),
+        shiftStatus: rShift?.status || '',
         lat: validCoords ? lat : null,
         lng: validCoords ? lng : null,
         distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng) : null,
@@ -354,6 +451,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       const lat = profile.currentLatitude != null ? Number(profile.currentLatitude) : null;
       const lng = profile.currentLongitude != null ? Number(profile.currentLongitude) : null;
       const validCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+      const rShift = riderShiftsMap[id] || null;
+      const areas = canonicalAreas(profile.assignedAreas);
+      const dailyLoad = Math.max(Number(riderOpenLoadMap[id] || 0), Number(profile.activeOrderCount) || 0);
       list.push({
         key: `rider:${id}`,
         entityType: 'rider',
@@ -361,6 +461,10 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
         name: profile.name || 'Rider',
         roleLabel: 'Delivery Rider',
         phone: profile.phone || profile.mobile || '',
+        areas,
+        dailyLoad,
+        checkInMs: Number(rShift?.check_in_at_ms || 0) || toMs(rShift?.check_in_at),
+        shiftStatus: rShift?.status || '',
         lat: validCoords ? lat : null,
         lng: validCoords ? lng : null,
         distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng) : null,
@@ -379,7 +483,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       });
     }
     return list;
-  }, [liveRows, ridersMap, nowMs]);
+  }, [liveRows, ridersMap, riderShiftsMap, riderOpenLoadMap, nowMs]);
 
   const mergedWorkers = useMemo(() => {
     return workersList
@@ -516,7 +620,17 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
     return visibleList.find((r) => r.lat != null && r.lng != null) || null;
   }, [focusedKey, allTeam, visibleList]);
 
+  // Initialize Leaflet ONLY when Google Maps is not active (automatic seamless fallback).
   useEffect(() => {
+    if (useGoogleMaps) {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        tileLayerRef.current = null;
+        markersLayerRef.current = null;
+      }
+      return undefined;
+    }
     const container = mapContainerRef.current;
     if (!container || mapInstanceRef.current) return undefined;
     const map = L.map(container, {
@@ -545,16 +659,53 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       tileLayerRef.current = null;
       markersLayerRef.current = null;
     };
-  }, []);
+  }, [useGoogleMaps]);
 
   useEffect(() => {
     const map = mapInstanceRef.current;
-    if (!map) return;
+    if (!map || useGoogleMaps) return;
     const preset = TILE_LAYERS[basemap] || TILE_LAYERS.osm;
     if (tileLayerRef.current) map.removeLayer(tileLayerRef.current);
     tileLayerRef.current = L.tileLayer(preset.url, preset.options).addTo(map);
     tileLayerRef.current.bringToBack();
-  }, [basemap]);
+  }, [basemap, useGoogleMaps]);
+
+  // Initialize Google Maps when key is present and script loaded successfully.
+  useEffect(() => {
+    if (!useGoogleMaps || !gmapContainerRef.current || !window.google?.maps) return undefined;
+    const gmaps = window.google.maps;
+    const map = new gmaps.Map(gmapContainerRef.current, {
+      center: { lat: focusedItem?.lat ?? STORE_HQ.lat, lng: focusedItem?.lng ?? STORE_HQ.lng },
+      zoom: focusedItem ? 14 : 13,
+      mapTypeId: gmapType,
+      mapTypeControl: false,
+      streetViewControl: false,
+      fullscreenControl: false,
+    });
+    const traffic = new gmaps.TrafficLayer();
+    if (showTraffic) traffic.setMap(map);
+    gmapInstanceRef.current = map;
+    gmapTrafficRef.current = traffic;
+    gmapInfoWinRef.current = new gmaps.InfoWindow();
+    return () => {
+      gmapOverlaysRef.current.forEach((ov) => { try { ov.setMap(null); } catch { /* ignore */ } });
+      gmapOverlaysRef.current = [];
+      traffic.setMap(null);
+      gmapInstanceRef.current = null;
+      gmapTrafficRef.current = null;
+      gmapInfoWinRef.current = null;
+    };
+  }, [useGoogleMaps]);
+
+  useEffect(() => {
+    if (!useGoogleMaps || !gmapInstanceRef.current) return;
+    gmapInstanceRef.current.setMapTypeId(gmapType);
+  }, [useGoogleMaps, gmapType]);
+
+  useEffect(() => {
+    if (!useGoogleMaps || !gmapTrafficRef.current || !gmapInstanceRef.current) return;
+    gmapTrafficRef.current.setMap(showTraffic ? gmapInstanceRef.current : null);
+  }, [useGoogleMaps, showTraffic]);
 
   useEffect(() => {
     const layer = markersLayerRef.current;
@@ -616,8 +767,17 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
         zIndexOffset: isFocused ? 500 : item.isLive ? 250 : 100,
       }).addTo(layer);
       marker.on('click', () => setFocusedKey(item.key));
+      const riderExtra = item.entityType === 'rider'
+        ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong>${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.areas?.length ? `<div style="margin-top:2px;color:#1e3a8a;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
+        : '';
+      const popupHtml = `<div style="font-family:sans-serif;font-size:11.5px;line-height:1.4;color:#0f172a;min-width:170px;">
+        <strong style="color:#0b1329;">${safeName}</strong> <span style="color:#475569;">(${item.roleLabel})</span>
+        <div style="margin-top:2px;color:#1d4ed8;font-weight:700;">${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}</div>
+        ${riderExtra}
+      </div>`;
+      marker.bindPopup(popupHtml);
       marker.bindTooltip(
-        `${item.name} (${item.roleLabel}) · ${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}`,
+        `${item.name} (${item.roleLabel}) · ${item.statusLabel}${item.entityType === 'rider' ? ` · ${item.dailyLoad || 0}/${riderDailyOrderCap} cap${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}` : ''}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}`,
         { direction: 'top', offset: [0, -14] },
       );
     }
@@ -645,23 +805,137 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
           .addTo(layer);
       });
     }
-  }, [visibleList, focusedItem]);
+  }, [visibleList, focusedItem, useGoogleMaps, riderDailyOrderCap]);
+
+  // Render overlays on Google Maps when active.
+  useEffect(() => {
+    if (!useGoogleMaps || !gmapInstanceRef.current || !window.google?.maps) return;
+    const gmaps = window.google.maps;
+    const map = gmapInstanceRef.current;
+    gmapOverlaysRef.current.forEach((ov) => { try { ov.setMap(null); } catch { /* ignore */ } });
+    const nextOverlays = [];
+
+    const hqCircle = new gmaps.Circle({
+      map,
+      center: { lat: STORE_HQ.lat, lng: STORE_HQ.lng },
+      radius: HQ_GEOFENCE_METERS,
+      strokeColor: '#2563eb',
+      strokeOpacity: 0.7,
+      strokeWeight: 1.5,
+      fillColor: '#3b82f6',
+      fillOpacity: 0.1,
+    });
+    nextOverlays.push(hqCircle);
+
+    const hqMarker = new gmaps.Marker({
+      map,
+      position: { lat: STORE_HQ.lat, lng: STORE_HQ.lng },
+      title: 'Andes Dark Store HQ',
+      label: { text: 'HQ', color: '#ffffff', fontWeight: '800', fontSize: '10px' },
+      icon: {
+        path: gmaps.SymbolPath.CIRCLE,
+        scale: 13,
+        fillColor: '#0b1329',
+        fillOpacity: 1,
+        strokeColor: '#7dd3fc',
+        strokeWeight: 2,
+      },
+    });
+    nextOverlays.push(hqMarker);
+
+    const plotList = visibleList.filter((r) => r.lat != null && r.lng != null);
+    const coordsByKey = spiderfyPoints(plotList);
+    const pinBg = (item) => {
+      if (item.statusBucket === 'in_transit') return '#4338ca';
+      if (item.statusBucket === 'rider_live') return '#1d4ed8';
+      if (item.statusBucket === 'worker_b2b') return '#312e81';
+      if (item.statusBucket === 'worker_on_shift') return '#0284c7';
+      if (item.statusBucket === 'on_break') return '#d97706';
+      return '#475569';
+    };
+
+    for (const item of plotList) {
+      const [plotLat, plotLng] = coordsByKey.get(item.key) || [item.lat, item.lng];
+      const isFocused = focusedItem?.key === item.key;
+      const safeName = String(item.name || '').replace(/[<>&"]/g, '');
+      const marker = new gmaps.Marker({
+        map,
+        position: { lat: plotLat, lng: plotLng },
+        title: `${item.name} (${item.roleLabel})`,
+        label: { text: item.entityType === 'worker' ? 'W' : 'R', color: '#ffffff', fontWeight: '900', fontSize: '10px' },
+        icon: {
+          path: gmaps.SymbolPath.CIRCLE,
+          scale: isFocused ? 14 : 11,
+          fillColor: pinBg(item),
+          fillOpacity: 1,
+          strokeColor: isFocused ? '#7dd3fc' : '#ffffff',
+          strokeWeight: isFocused ? 3 : 2,
+        },
+        zIndex: isFocused ? 500 : item.isLive ? 250 : 100,
+      });
+      marker.addListener('click', () => {
+        setFocusedKey(item.key);
+        const riderExtra = item.entityType === 'rider'
+          ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong>${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.areas?.length ? `<div style="margin-top:2px;color:#1e3a8a;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
+          : '';
+        gmapInfoWinRef.current?.setContent(
+          `<div style="font-family:sans-serif;font-size:12px;line-height:1.4;color:#0f172a;min-width:170px;">
+            <strong style="color:#0b1329;">${safeName}</strong> <span style="color:#475569;">(${item.roleLabel})</span>
+            <div style="margin-top:2px;color:#1d4ed8;font-weight:700;">${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}</div>
+            ${riderExtra}
+          </div>`,
+        );
+        gmapInfoWinRef.current?.open(map, marker);
+      });
+      nextOverlays.push(marker);
+    }
+
+    if (focusedItem && Array.isArray(focusedItem.trail) && focusedItem.trail.length >= 2) {
+      const poly = new gmaps.Polyline({
+        map,
+        path: focusedItem.trail.map((p) => ({ lat: p.lat, lng: p.lng })),
+        strokeColor: focusedItem.entityType === 'worker' ? '#0284c7' : '#4338ca',
+        strokeOpacity: 0.85,
+        strokeWeight: 3.5,
+      });
+      nextOverlays.push(poly);
+    }
+
+    gmapOverlaysRef.current = nextOverlays;
+  }, [useGoogleMaps, visibleList, focusedItem, riderDailyOrderCap]);
 
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (!map || !focusedItem || focusedItem.lat == null || focusedItem.lng == null) return;
+    if (!focusedItem || focusedItem.lat == null || focusedItem.lng == null) return;
     if (lastCenteredKeyRef.current === focusedItem.key) return;
     lastCenteredKeyRef.current = focusedItem.key;
-    map.setView([focusedItem.lat, focusedItem.lng], Math.max(map.getZoom(), 15), { animate: true });
-  }, [focusedItem?.key]);
-
-  const handleFitAll = () => {
+    if (useGoogleMaps && gmapInstanceRef.current) {
+      gmapInstanceRef.current.panTo({ lat: focusedItem.lat, lng: focusedItem.lng });
+      if ((gmapInstanceRef.current.getZoom() || 0) < 15) gmapInstanceRef.current.setZoom(15);
+      return;
+    }
     const map = mapInstanceRef.current;
     if (!map) return;
+    map.setView([focusedItem.lat, focusedItem.lng], Math.max(map.getZoom(), 15), { animate: true });
+  }, [focusedItem?.key, useGoogleMaps]);
+
+  const handleFitAll = () => {
     const pts = [
       [STORE_HQ.lat, STORE_HQ.lng],
       ...visibleList.filter((r) => r.lat != null && r.lng != null).map((r) => [r.lat, r.lng]),
     ];
+    if (useGoogleMaps && gmapInstanceRef.current && window.google?.maps) {
+      if (pts.length <= 1) {
+        gmapInstanceRef.current.setCenter({ lat: STORE_HQ.lat, lng: STORE_HQ.lng });
+        gmapInstanceRef.current.setZoom(14);
+        return;
+      }
+      const bounds = new window.google.maps.LatLngBounds();
+      pts.forEach(([lat, lng]) => bounds.extend({ lat, lng }));
+      gmapInstanceRef.current.fitBounds(bounds, 48);
+      return;
+    }
+    const map = mapInstanceRef.current;
+    if (!map) return;
     if (pts.length <= 1) {
       map.setView([STORE_HQ.lat, STORE_HQ.lng], 14, { animate: true });
       return;
@@ -844,6 +1118,24 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
                     </span>
                   </div>
 
+                  {item.entityType === 'rider' && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, fontSize: 10.5, fontWeight: 700 }}>
+                      <span style={{ borderRadius: 6, background: (item.dailyLoad || 0) >= riderDailyOrderCap ? '#fff1f2' : '#eff6ff', border: `1px solid ${(item.dailyLoad || 0) >= riderDailyOrderCap ? '#fecdd3' : '#bfdbfe'}`, color: (item.dailyLoad || 0) >= riderDailyOrderCap ? '#be123c' : '#1e3a8a', padding: '1px 7px' }}>
+                        Load: {item.dailyLoad || 0} / {riderDailyOrderCap}
+                      </span>
+                      {item.checkInMs > 0 && (
+                        <span style={{ borderRadius: 6, background: '#e0f2fe', color: '#075985', padding: '1px 7px' }}>
+                          In {fmtIstTime(item.checkInMs)}
+                        </span>
+                      )}
+                      {item.areas?.length > 0 && (
+                        <span style={{ borderRadius: 6, background: '#eef2ff', color: '#3730a3', padding: '1px 7px' }}>
+                          {item.areas.slice(0, 2).join(', ')}{item.areas.length > 2 ? ` +${item.areas.length - 2}` : ''}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {item.entityType === 'rider' && item.activeOrderId && (
                     <div style={{ borderRadius: 8, border: '1px solid #c7d2fe', background: '#eef2ff', padding: '5px 8px', fontSize: 11, fontWeight: 700, color: '#4338ca' }}>
                       Order #{item.activeOrderNumber} {item.activeStage ? `· ${item.activeStage}` : ''}
@@ -966,7 +1258,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
               </button>
               <button
                 type="button"
-                onClick={() => mapInstanceRef.current?.setView([STORE_HQ.lat, STORE_HQ.lng], 15, { animate: true })}
+                onClick={() => {
+                  if (useGoogleMaps && gmapInstanceRef.current) {
+                    gmapInstanceRef.current.panTo({ lat: STORE_HQ.lat, lng: STORE_HQ.lng });
+                    gmapInstanceRef.current.setZoom(15);
+                  } else {
+                    mapInstanceRef.current?.setView([STORE_HQ.lat, STORE_HQ.lng], 15, { animate: true });
+                  }
+                }}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 8, border: '1px solid #93c5fd', background: '#ffffff', color: '#1d4ed8', padding: '5px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer' }}
               >
                 <Compass size={11} /> Store HQ
@@ -985,28 +1284,78 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
           </div>
 
           <div style={{ position: 'relative', height: 480, width: '100%', background: '#f1f5f9' }}>
-            <div ref={mapContainerRef} style={{ height: '100%', width: '100%', zIndex: 0 }} />
+            {useGoogleMaps ? (
+              <div ref={gmapContainerRef} style={{ height: '100%', width: '100%', zIndex: 0 }} />
+            ) : (
+              <div ref={mapContainerRef} style={{ height: '100%', width: '100%', zIndex: 0 }} />
+            )}
+            <div style={{ position: 'absolute', left: 12, top: 12, zIndex: 400, borderRadius: 999, border: '1px solid #93c5fd', background: 'rgba(11,19,41,0.88)', color: '#dbeafe', padding: '3px 10px', fontSize: 10, fontWeight: 800 }}>
+              {useGoogleMaps ? 'Google Maps' : gmapsFailed ? 'Leaflet (Google Fallback)' : 'OpenStreetMap / Leaflet'}
+            </div>
             <div style={{ position: 'absolute', right: 12, top: 12, zIndex: 400, display: 'flex', alignItems: 'center', gap: 4, borderRadius: 10, border: '1px solid #bfdbfe', background: 'rgba(255,255,255,0.95)', padding: 4, boxShadow: '0 4px 12px rgba(15,23,42,0.14)' }}>
               <Layers size={11} style={{ color: '#475569', marginLeft: 4 }} />
-              {Object.entries(TILE_LAYERS).map(([key, cfg]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setBasemap(key)}
-                  style={{
-                    borderRadius: 7,
-                    border: 'none',
-                    padding: '3px 8px',
-                    fontSize: 10.5,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    background: basemap === key ? '#1d4ed8' : 'transparent',
-                    color: basemap === key ? '#ffffff' : '#334155',
-                  }}
-                >
-                  {cfg.label}
-                </button>
-              ))}
+              {useGoogleMaps ? (
+                <>
+                  {[
+                    ['roadmap', 'Road'],
+                    ['satellite', 'Satellite'],
+                  ].map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setGmapType(k)}
+                      style={{
+                        borderRadius: 7,
+                        border: 'none',
+                        padding: '3px 8px',
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        background: gmapType === k ? '#1d4ed8' : 'transparent',
+                        color: gmapType === k ? '#ffffff' : '#334155',
+                      }}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setShowTraffic((v) => !v)}
+                    style={{
+                      borderRadius: 7,
+                      border: 'none',
+                      padding: '3px 8px',
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      background: showTraffic ? '#0b1329' : 'transparent',
+                      color: showTraffic ? '#93c5fd' : '#334155',
+                    }}
+                  >
+                    Traffic
+                  </button>
+                </>
+              ) : (
+                Object.entries(TILE_LAYERS).map(([key, cfg]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setBasemap(key)}
+                    style={{
+                      borderRadius: 7,
+                      border: 'none',
+                      padding: '3px 8px',
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      background: basemap === key ? '#1d4ed8' : 'transparent',
+                      color: basemap === key ? '#ffffff' : '#334155',
+                    }}
+                  >
+                    {cfg.label}
+                  </button>
+                ))
+              )}
             </div>
             <div style={{ position: 'absolute', left: 12, bottom: 12, zIndex: 400, display: 'flex', flexWrap: 'wrap', gap: 8, borderRadius: 10, border: '1px solid #bfdbfe', background: 'rgba(255,255,255,0.95)', padding: '6px 10px', fontSize: 10.5, fontWeight: 700, color: '#1e293b', boxShadow: '0 4px 12px rgba(15,23,42,0.14)' }}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#4338ca', display: 'inline-block' }} />Rider Transit</span>

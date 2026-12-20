@@ -32,7 +32,7 @@ import {
   resolveWorkerSchedule,
   WORKER_ROLE_LABELS,
 } from '../../lib/orderBagDetails';
-import { STORE_HQ } from '../../lib/puneAreas';
+import { STORE_HQ, resolveActivatedArea, extractOrderCoordinates } from '../../lib/puneAreas';
 import { downloadCsvFile, downloadExcelWorkbook, printActivityReportPdf } from '../../lib/reportExport';
 
 function haversineMeters(lat1, lng1, lat2, lng2) {
@@ -300,12 +300,46 @@ const RIDER_COLUMNS = [
   },
 ];
 
+function getOrderFullAddress(order, bag = null) {
+  if (!order && !bag) return '';
+  const candidates = [
+    order?.location?.userEnteredAddress,
+    order?.location?.address,
+    typeof order?.deliveryAddress === 'string' ? order.deliveryAddress : order?.deliveryAddress?.address || order?.deliveryAddress?.addressLine,
+    order?.address,
+    order?.formattedAddress,
+    order?.pickupAddress,
+    order?.customerAddress,
+    bag?.area_zone,
+  ];
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s) return s;
+  }
+  return '';
+}
+
+function getOrderCanonicalArea(order, bag = null) {
+  const addr = getOrderFullAddress(order, bag);
+  const coords = extractOrderCoordinates(order, bag);
+  return (
+    resolveActivatedArea({
+      areaKey: order?.areaKey || order?.area || '',
+      text: addr,
+      lat: coords?.lat ?? null,
+      lng: coords?.lng ?? null,
+    }) || String(order?.area || bag?.area_zone || '').trim()
+  );
+}
+
 export default function LiveActivityBoard({
   workers = [],
   shifts = [],
   activityLogs = [],
   bagHistory = [],
   riders = [],
+  riderShifts = {},
+  riderDailyOrderCap = 20,
   orders = [],
   bags = [],
   selectedDate,
@@ -388,6 +422,10 @@ export default function LiveActivityBoard({
 
   const workerCards = useMemo(() => {
     const curIstMins = istNowMins();
+    const orderById = new Map();
+    for (const o of orders || []) {
+      if (o?.id) orderById.set(o.id, o);
+    }
     return (workers || []).map((w) => {
       const sh = shiftByWorker.get(w.id) || null;
       const email = String(w.internal_email || '').toLowerCase();
@@ -563,7 +601,24 @@ export default function LiveActivityBoard({
         }
       }
 
+      const explicitlyAssignedBags = activeBags.filter(
+        (b) => String(b.assigned_worker_id || '').trim() === String(w.id),
+      );
       const rolePendingBags = activeBags.filter((b) => workerCanHandleBag(w, b));
+      const mergedQueueMap = new Map();
+      for (const b of [...explicitlyAssignedBags, ...rolePendingBags]) {
+        if (!mergedQueueMap.has(b.id)) {
+          const ord = b.current_order_id ? orderById.get(b.current_order_id) || null : null;
+          mergedQueueMap.set(b.id, {
+            bag: b,
+            order: ord,
+            explicit: String(b.assigned_worker_id || '').trim() === String(w.id),
+            fullAddress: getOrderFullAddress(ord, b),
+            area: getOrderCanonicalArea(ord, b),
+          });
+        }
+      }
+      const activeQueueEntries = Array.from(mergedQueueMap.values()).slice(0, 20);
       if (isToday && !checkedOut && !isInactive && rolePendingBags.length > 0 && w.store_role !== 'b2b') {
         pendingItems.push(`${rolePendingBags.length} queued bag${rolePendingBags.length === 1 ? '' : 's'} waiting in ${w.role || w.store_role} queue`);
       }
@@ -597,9 +652,11 @@ export default function LiveActivityBoard({
         timeline,
         pendingItems,
         rolePendingBags: rolePendingBags.slice(0, 12),
+        explicitlyAssignedBags,
+        activeQueueEntries,
       };
     });
-  }, [workers, shiftByWorker, activityLogs, bagHistory, activeBags, isToday, nowMs]);
+  }, [workers, shiftByWorker, activityLogs, bagHistory, activeBags, orders, isToday, nowMs]);
 
   const riderCards = useMemo(() => {
     const bagByOrder = new Map();
@@ -640,6 +697,26 @@ export default function LiveActivityBoard({
           const st = String(o.status || '').toLowerCase();
           return (o.deliveryRiderId === rid || o.riderId === rid) && (st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery'));
         });
+        const openAssignedMap = new Map();
+        for (const o of [...pendingPickups, ...activeDeliveries, ...dayOrders]) {
+          const st = String(o.status || '').toLowerCase();
+          if (['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled', 'archived'].includes(st)) continue;
+          if (!openAssignedMap.has(o.id)) {
+            const ordBags = bagByOrder.get(o.id) || [];
+            const isDel = st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery');
+            openAssignedMap.set(o.id, {
+              order: o,
+              leg: isDel ? 'delivery' : 'pickup',
+              bags: ordBags,
+              fullAddress: getOrderFullAddress(o, ordBags[0] || null),
+              area: getOrderCanonicalArea(o, ordBags[0] || null),
+              isOverdue: Boolean(o.priorityReason === 'sla_overdue' || (String(o.dropDate || o.pickupDate || '') && String(o.dropDate || o.pickupDate || '').slice(0, 10) < selectedDate)),
+            });
+          }
+        }
+        const assignedOpenOrders = Array.from(openAssignedMap.values());
+        const rShift = riderShifts?.[rid] || null;
+        const dailyLoad = Math.max(assignedOpenOrders.length, Number(r.activeOrderCount) || 0);
 
         const myBagScans = (bagHistory || []).filter((ev) => {
           const a = String(ev.actor_id || '').toLowerCase();
@@ -700,12 +777,15 @@ export default function LiveActivityBoard({
           ordersCompleted: completedOrders.length,
           bagsDone: myBagScans.length,
           pendingCount: pendingPickups.length + activeDeliveries.length,
+          assignedOpenOrders,
+          dailyLoad,
+          riderShift: rShift,
           timeline,
           pendingItems,
           activeBags: outBags,
         };
       });
-  }, [riders, orders, bags, bagHistory, selectedDate]);
+  }, [riders, riderShifts, orders, bags, bagHistory, selectedDate]);
 
   const filteredWorkers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1234,9 +1314,17 @@ export default function LiveActivityBoard({
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '2px 7px' }}>
                               <CheckCircle2 size={10} /> {r.ordersCompleted} done
                             </span>
-                            <span style={{ fontSize: 10.5, fontWeight: 800, background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', borderRadius: 6, padding: '2px 7px' }}>
-                              {r.pendingCount} pending
+                            <span style={{ fontSize: 10.5, fontWeight: 800, background: r.dailyLoad >= riderDailyOrderCap ? '#fff1f2' : '#eef2ff', color: r.dailyLoad >= riderDailyOrderCap ? '#be123c' : '#3730a3', border: `1px solid ${r.dailyLoad >= riderDailyOrderCap ? '#fecdd3' : '#c7d2fe'}`, borderRadius: 6, padding: '2px 7px' }}>
+                              {r.dailyLoad} / {riderDailyOrderCap} cap
                             </span>
+                            <span style={{ fontSize: 10.5, fontWeight: 800, background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', borderRadius: 6, padding: '2px 7px' }}>
+                              {r.assignedOpenOrders.length} open
+                            </span>
+                            {r.riderShift?.check_in_at && (
+                              <span style={{ fontSize: 10, fontWeight: 700, background: '#e0f2fe', color: '#075985', border: '1px solid #bae6fd', borderRadius: 6, padding: '2px 6px' }}>
+                                In {fmtTime(r.riderShift.check_in_at_ms || r.riderShift.check_in_at)}
+                              </span>
+                            )}
                             {r.activeBags.length > 0 && (
                               <span style={{ fontSize: 10.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 6, padding: '2px 7px' }}>
                                 {r.activeBags.length} bags out
@@ -1643,9 +1731,150 @@ export default function LiveActivityBoard({
                 </div>
               )}
 
-              {activeEntity.type === 'rider' && activeEntity.phone && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', fontWeight: 700, color: '#334155' }}>
-                  <Phone size={13} color="#1d4ed8" /> {activeEntity.phone}
+              {activeEntity.type === 'rider' && (
+                <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                      Shift &amp; Daily Load ({activeEntity.dailyLoad} / {riderDailyOrderCap})
+                    </span>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, padding: '2px 8px', borderRadius: 999, background: activeEntity.riderShift?.status === 'checked_in' ? '#1d4ed8' : '#e2e8f0', color: activeEntity.riderShift?.status === 'checked_in' ? '#ffffff' : '#334155' }}>
+                      {activeEntity.riderShift?.status === 'checked_in' ? 'Checked In' : activeEntity.riderShift?.status === 'checked_out' ? 'Checked Out' : 'No Shift Logged'}
+                    </span>
+                  </div>
+                  <div style={{ width: '100%', height: 7, borderRadius: 999, background: '#dbeafe', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.min(100, Math.round((activeEntity.dailyLoad / Math.max(1, riderDailyOrderCap)) * 100))}%`,
+                        background: activeEntity.dailyLoad >= riderDailyOrderCap ? '#be123c' : activeEntity.dailyLoad >= riderDailyOrderCap * 0.8 ? '#d97706' : '#1d4ed8',
+                      }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 11, color: '#334155', fontWeight: 700 }}>
+                    <span>Check-In: {activeEntity.riderShift ? fmtTime(activeEntity.riderShift.check_in_at_ms || activeEntity.riderShift.check_in_at) : '—'}</span>
+                    <span>Check-Out: {activeEntity.riderShift ? fmtTime(activeEntity.riderShift.check_out_at_ms || activeEntity.riderShift.check_out_at) : '—'}</span>
+                    {activeEntity.phone && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Phone size={11} color="#1d4ed8" /> {activeEntity.phone}</span>}
+                  </div>
+                </div>
+              )}
+
+              {activeEntity.type === 'worker' && activeEntity.activeQueueEntries?.length > 0 && (
+                <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                    Currently Assigned &amp; Active Queue ({activeEntity.activeQueueEntries.length})
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
+                    {activeEntity.activeQueueEntries.map(({ bag: qb, order: qo, explicit, fullAddress, area }) => (
+                      <button
+                        key={qb.id}
+                        type="button"
+                        onClick={() => onInspectBag?.(qb)}
+                        style={{
+                          textAlign: 'left',
+                          width: '100%',
+                          borderRadius: 9,
+                          border: `1px solid ${explicit ? '#1d4ed8' : '#bfdbfe'}`,
+                          background: '#ffffff',
+                          padding: '8px 10px',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 3,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                            <strong style={{ fontFamily: 'monospace', color: '#0b1329' }}>{bagDisplayCode(qb)}</strong>
+                            {qb.slot_id && <span style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 800, background: '#1e3a8a', color: '#dbeafe', padding: '1px 6px', borderRadius: 5 }}>{qb.slot_id}</span>}
+                            {explicit && <span style={{ fontSize: 9.5, fontWeight: 900, background: '#1d4ed8', color: '#fff', padding: '1px 6px', borderRadius: 5 }}>ASSIGNED</span>}
+                            {area && <span style={{ fontSize: 9.5, fontWeight: 800, background: '#e0f2fe', color: '#075985', padding: '1px 6px', borderRadius: 5 }}>{area}</span>}
+                          </div>
+                          <span style={{ fontSize: 10, fontWeight: 700, color: '#475569' }}>{stageMeta(qb.bag_stage).label}</span>
+                        </div>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: '#1e293b' }}>
+                          {qb.current_customer_name || qo?.userName || qo?.customerName || 'Customer'}
+                          {qo?.globalOrderNumber ? ` · Order #${qo.globalOrderNumber}` : qb.current_order_id ? ` · ${qb.current_order_id.slice(0, 8)}` : ''}
+                        </div>
+                        {fullAddress && (
+                          <div style={{ fontSize: 10.5, color: '#475569', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
+                            <MapPin size={10} color="#1d4ed8" style={{ marginTop: 2, flexShrink: 0 }} />
+                            <span>{fullAddress}</span>
+                          </div>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeEntity.type === 'rider' && (
+                <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#3730a3' }}>
+                    ALL Assigned Open Orders ({activeEntity.assignedOpenOrders?.length || 0})
+                  </div>
+                  {(activeEntity.assignedOpenOrders || []).length === 0 ? (
+                    <div style={{ fontSize: 11.5, color: '#475569' }}>No open orders assigned to this rider.</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
+                      {activeEntity.assignedOpenOrders.map(({ order: o, leg, bags: ordBags, fullAddress, area, isOverdue }) => (
+                        <div
+                          key={o.id}
+                          style={{
+                            borderRadius: 9,
+                            border: `1px solid ${isOverdue ? '#fda4af' : '#c7d2fe'}`,
+                            background: isOverdue ? '#fff1f2' : '#ffffff',
+                            padding: '8px 10px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 3,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <strong style={{ fontFamily: 'monospace', color: '#0b1329' }}>#{o.globalOrderNumber || o.id.slice(0, 8)}</strong>
+                              <span style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', background: leg === 'delivery' ? '#4338ca' : '#0284c7', color: '#fff', padding: '1px 6px', borderRadius: 5 }}>{leg}</span>
+                              {area && <span style={{ fontSize: 9.5, fontWeight: 800, background: '#dbeafe', color: '#1e3a8a', padding: '1px 6px', borderRadius: 5 }}>{area}</span>}
+                              {isOverdue && <span style={{ fontSize: 9.5, fontWeight: 900, background: '#be123c', color: '#fff', padding: '1px 6px', borderRadius: 5 }}>OVERDUE</span>}
+                            </div>
+                            <span style={{ fontSize: 10, fontWeight: 700, color: '#475569' }}>{o.status}</span>
+                          </div>
+                          <div style={{ fontSize: 11, fontWeight: 700, color: '#1e293b' }}>
+                            {o.userName || o.customerName || 'Customer'}{o.userMobile || o.phoneNumber ? ` · ${o.userMobile || o.phoneNumber}` : ''}
+                          </div>
+                          {fullAddress && (
+                            <div style={{ fontSize: 10.5, color: '#475569', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
+                              <MapPin size={10} color="#1d4ed8" style={{ marginTop: 2, flexShrink: 0 }} />
+                              <span>{fullAddress}</span>
+                            </div>
+                          )}
+                          {ordBags.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 2 }}>
+                              {ordBags.map((b) => (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  onClick={() => onInspectBag?.(b)}
+                                  style={{
+                                    border: '1px solid #1e3a8a',
+                                    background: '#1e3a8a',
+                                    color: '#dbeafe',
+                                    borderRadius: 5,
+                                    padding: '1px 6px',
+                                    fontFamily: 'monospace',
+                                    fontSize: 9.5,
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {bagDisplayCode(b)}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

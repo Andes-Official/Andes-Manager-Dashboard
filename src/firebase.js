@@ -1133,14 +1133,165 @@ export async function changeOrderStatus(orderId, status, reason = '') {
   }, { merge: true });
 }
 
-/** Assigns (or reassigns) the order to a rider; the rider is notified, the old rider told. */
-export async function assignRiderToOrder(orderId, riderId, riderName = '') {
-  await httpsCallable(functions, 'managerAssignOrder')({ orderId, riderId });
-  await setDoc(doc(verCol, orderId), {
-    history: arrayUnion(historyEntry('assign_rider', `Assigned to ${riderName || riderId}`)),
-    updatedAt: serverTimestamp(),
-    updatedBy: actor(),
-  }, { merge: true });
+/** Formats callable errors from managerAssignOrder / mass reassignment with crisp cap messages. */
+export function formatAssignError(err) {
+  const code = String(err?.code || '').toLowerCase();
+  const raw = String(err?.message || 'Could not assign the rider.').replace(/^.*?:\s(?=[A-Z])/, '').trim();
+  if (code.includes('failed-precondition') || /cap|limit|full|20/i.test(raw)) {
+    return raw.includes('cap') || raw.includes('limit') || raw.includes('full')
+      ? raw
+      : `Daily rider order cap reached: ${raw}`;
+  }
+  return raw;
+}
+
+/** Assigns (or reassigns) the order to a rider; the rider is notified, the old rider told. Enforces daily cap. */
+export async function assignRiderToOrder(orderId, riderId, riderName = '', collectionName = 'cartdetails') {
+  try {
+    const res = await httpsCallable(functions, 'managerAssignOrder')({
+      orderId,
+      riderId,
+      collection: collectionName || 'cartdetails',
+    });
+    if (collectionName === 'cartdetails') {
+      await setDoc(doc(verCol, orderId), {
+        history: arrayUnion(historyEntry('assign_rider', `Assigned to ${riderName || riderId}`)),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor(),
+      }, { merge: true }).catch(() => {});
+    }
+    return res?.data || {};
+  } catch (err) {
+    const wrapped = new Error(formatAssignError(err));
+    wrapped.code = err?.code;
+    wrapped.details = err?.details;
+    throw wrapped;
+  }
+}
+
+/** Re-runs area-based auto assignment across all open orders. */
+export async function adminReAutoAssignAll({ resetManualLocks = false } = {}) {
+  const res = await httpsCallable(functions, 'adminReAutoAssignAll', { timeout: 120000 })({
+    resetManualLocks: Boolean(resetManualLocks),
+  });
+  return res?.data || {};
+}
+
+/** Moves all or selected open orders from one rider to another rider or auto-distributes by area. */
+export async function adminMassReassignRider({
+  fromRiderId,
+  mode = 'auto_by_area',
+  toRiderId = undefined,
+  orderIds = undefined,
+  markUnavailable = false,
+} = {}) {
+  const payload = {
+    fromRiderId,
+    mode,
+    markUnavailable: Boolean(markUnavailable),
+  };
+  if (mode === 'to_rider' && toRiderId) payload.toRiderId = toRiderId;
+  if (Array.isArray(orderIds) && orderIds.length > 0) payload.orderIds = orderIds;
+  const res = await httpsCallable(functions, 'adminMassReassignRider', { timeout: 120000 })(payload);
+  return res?.data || {};
+}
+
+/** Updates a rider's daily shift record (check-in / check-out / note / on-duty sync). */
+export async function adminUpdateRiderShift({
+  riderId,
+  date,
+  status = undefined,
+  checkInAtMs = undefined,
+  checkOutAtMs = undefined,
+  note = undefined,
+  syncOnDuty = undefined,
+} = {}) {
+  const payload = { riderId, date };
+  if (status !== undefined) payload.status = status;
+  if (checkInAtMs !== undefined) payload.checkInAtMs = checkInAtMs;
+  if (checkOutAtMs !== undefined) payload.checkOutAtMs = checkOutAtMs;
+  if (note !== undefined) payload.note = note;
+  if (syncOnDuty !== undefined) payload.syncOnDuty = Boolean(syncOnDuty);
+  const res = await httpsCallable(functions, 'adminUpdateRiderShift', { timeout: 60000 })(payload);
+  return res?.data || {};
+}
+
+/** Real-time subscription to `store_settings/config` (riderDailyOrderCap, autoAssignmentEnabled, etc.). */
+export function subscribeStoreConfig(callback, onError) {
+  return onSnapshot(
+    doc(db, 'store_settings', 'config'),
+    (snap) => {
+      const data = snap.exists() ? snap.data() || {} : {};
+      const rawCap = Number(data.riderDailyOrderCap);
+      callback({
+        ...data,
+        riderDailyOrderCap: Number.isFinite(rawCap) && rawCap > 0 ? Math.round(rawCap) : 20,
+      });
+    },
+    (err) => {
+      if (onError) onError(err);
+    },
+  );
+}
+
+/** Real-time subscription to `rider_shifts` for a specific IST date ('YYYY-MM-DD'). */
+export function subscribeRiderShifts(date, callback, onError) {
+  const day = String(date || '').trim();
+  if (!day) {
+    callback({});
+    return () => {};
+  }
+  return onSnapshot(
+    query(collection(db, 'rider_shifts'), where('date', '==', day)),
+    (snap) => {
+      const byRider = {};
+      snap.docs.forEach((d) => {
+        const data = { id: d.id, ...(d.data() || {}) };
+        const rid = String(data.rider_id || d.id.split('_')[0] || '').trim();
+        if (rid) byRider[rid] = data;
+      });
+      callback(byRider);
+    },
+    (err) => {
+      if (onError) onError(err);
+    },
+  );
+}
+
+/** Real-time subscription to today's past-days open orders alert doc (`alerts/past_days_open_orders_{date}`). */
+export function subscribePastDaysAlert(date, callback, onError) {
+  const day = String(date || '').trim();
+  if (!day) {
+    callback(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'alerts', `past_days_open_orders_${day}`),
+    (snap) => callback(snap.exists() ? { id: snap.id, ...(snap.data() || {}) } : null),
+    (err) => {
+      if (onError) onError(err);
+    },
+  );
+}
+
+/** One-shot count of open/assigned orders per rider today (used inside AssignRiderSheet). */
+export async function fetchOpenRiderOrderCounts(max = 500) {
+  const snap = await getDocs(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(max))).catch(() => null);
+  const counts = {};
+  if (!snap) return counts;
+  const closed = new Set(['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled', 'archived']);
+  snap.docs.forEach((d) => {
+    const o = d.data() || {};
+    const st = String(o.status || '').toLowerCase().trim();
+    if (closed.has(st)) return;
+    const isDelivery = st.includes('ready') || st.includes('out for delivery') || st.includes('delivery partner');
+    const rid = String(
+      (isDelivery ? (o.deliveryRiderId || o.riderId) : (o.pickupRiderId || o.riderId)) || o.riderId || '',
+    ).trim();
+    if (!rid) return;
+    counts[rid] = (counts[rid] || 0) + 1;
+  });
+  return counts;
 }
 
 /**

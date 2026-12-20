@@ -3,7 +3,59 @@ import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
   Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Package, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
-import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
+import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
+import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
+
+function getOrderCanonicalArea(order) {
+  if (!order) return '';
+  const addr = String(
+    order?.location?.userEnteredAddress ||
+    order?.location?.address ||
+    (typeof order?.deliveryAddress === 'string' ? order.deliveryAddress : order?.deliveryAddress?.address || order?.deliveryAddress?.addressLine) ||
+    order?.address ||
+    order?.formattedAddress ||
+    order?.pickupAddress ||
+    order?.customerAddress ||
+    ''
+  ).trim();
+  const coords = extractOrderCoordinates(order, null);
+  return (
+    resolveActivatedArea({
+      areaKey: order?.areaKey || order?.area || '',
+      text: addr,
+      lat: coords?.lat ?? null,
+      lng: coords?.lng ?? null,
+    }) || String(order?.area || '').trim()
+  );
+}
+
+function getOrderFullAddr(row) {
+  const o = row?.order || {};
+  return String(
+    row?.address ||
+    o?.location?.userEnteredAddress ||
+    o?.location?.address ||
+    (typeof o?.deliveryAddress === 'string' ? o.deliveryAddress : o?.deliveryAddress?.address || o?.deliveryAddress?.addressLine) ||
+    o?.address ||
+    o?.formattedAddress ||
+    o?.pickupAddress ||
+    o?.customerAddress ||
+    ''
+  ).trim();
+}
+
+function canonicalAreasList(rawList) {
+  const out = [];
+  const seen = new Set();
+  for (const a of rawList || []) {
+    const c = directActivatedMatch(a);
+    if (c && !seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  }
+  return out;
+}
 import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf } from '../../lib/orders';
 import { reconcileExclusiveWashLines, SERVICE_BUCKETS, washBucketFromHint } from '../../lib/orderBagDetails';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
@@ -149,33 +201,77 @@ export function EditPaymentSheet({ row, onClose }) {
 const toIsoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 /** Reschedule an order's pickup (before pickup) or delivery (after pickup). */
-/** Assign or reassign the order to any active rider. */
+/** Assign or reassign the order to any active rider (with area match, daily cap, and styled bluish confirm). */
 export function AssignRiderSheet({ row, onClose }) {
   const [riders, setRiders] = useState(null);
+  const [openCounts, setOpenCounts] = useState({});
+  const [cap, setCap] = useState(20);
   const [riderId, setRiderId] = useState('');
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const currentId = row.order?.riderId || '';
+  const orderArea = useMemo(() => getOrderCanonicalArea(row.order), [row.order]);
+  const orderNum = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
 
   useEffect(() => {
-    fetchActiveRiders().then((r) => setRiders(r || [])).catch(() => setRiders([]));
+    Promise.all([
+      fetchActiveRiders().catch(() => []),
+      fetchOpenRiderOrderCounts().catch(() => ({})),
+    ]).then(([rList, countsMap]) => {
+      setRiders(rList || []);
+      setOpenCounts(countsMap || {});
+    });
+    const unsubCfg = subscribeStoreConfig(
+      (cfg) => setCap(cfg?.riderDailyOrderCap || 20),
+      () => {},
+    );
+    return () => unsubCfg();
   }, []);
 
-  const save = async () => {
-    const rider = (riders || []).find((r) => r.id === riderId);
-    if (!rider) { setError('Pick a rider.'); return; }
-    const orderNum = row.globalOrderNumber ? `#${row.globalOrderNumber}` : row.id.slice(-6).toUpperCase();
-    const offDutyNote = rider.onDuty ? '' : ' (currently off duty)';
-    const msg = currentId
-      ? `Reassign Order ${orderNum} (${row.customer}) to ${rider.name}${offDutyNote}? The previous rider will be notified.`
-      : `Assign Order ${orderNum} (${row.customer}) to ${rider.name}${offDutyNote}?`;
-    if (!window.confirm(msg)) return;
-    setSaving(true); setError('');
+  const enrichedRiders = useMemo(() => {
+    return (riders || [])
+      .map((r) => {
+        const areas = canonicalAreasList(r.assignedAreas);
+        const areaMatch = Boolean(
+          orderArea && areas.some((a) => normalizeAreaKey(a) === normalizeAreaKey(orderArea)),
+        );
+        const load = Math.max(Number(openCounts[r.id] || 0), Number(r.activeCount) || 0);
+        const isFull = load >= cap;
+        const isCurrent = r.id === currentId;
+        return { ...r, areas, areaMatch, load, isFull, isCurrent };
+      })
+      .sort((a, b) => {
+        if (a.areaMatch !== b.areaMatch) return a.areaMatch ? -1 : 1;
+        if (a.onDuty !== b.onDuty) return a.onDuty ? -1 : 1;
+        if (a.isFull !== b.isFull) return a.isFull ? 1 : -1;
+        return a.load - b.load || a.name.localeCompare(b.name);
+      });
+  }, [riders, openCounts, cap, currentId, orderArea]);
+
+  const selectedRider = enrichedRiders.find((r) => r.id === riderId) || null;
+
+  const requestSave = () => {
+    if (!selectedRider) { setError('Pick a rider.'); return; }
+    if (selectedRider.isFull) {
+      setError(`${selectedRider.name} is already at the daily cap (${selectedRider.load}/${cap}). Pick another rider.`);
+      return;
+    }
+    setError('');
+    setConfirmOpen(true);
+  };
+
+  const executeAssign = async () => {
+    if (!selectedRider) return;
+    setSaving(true);
+    setError('');
     try {
-      await assignRiderToOrder(row.id, rider.id, rider.name);
+      await assignRiderToOrder(row.id, selectedRider.id, selectedRider.name, 'cartdetails');
+      setConfirmOpen(false);
       onClose();
     } catch (err) {
       console.error(err);
+      setConfirmOpen(false);
       setError(err.message || 'Could not assign the rider.');
       setSaving(false);
     }
@@ -183,30 +279,119 @@ export function AssignRiderSheet({ row, onClose }) {
 
   return (
     <Sheet title={`${currentId ? 'Reassign' : 'Assign'} rider — ${row.customer}`} onClose={onClose}>
-      <div style={{ marginBottom: 14 }}>
-        <div className="ops-muted">Order #{row.globalOrderNumber || row.id.slice(-6).toUpperCase()} · Status: {row.orderStatus || '—'}</div>
-        <div className="ops-muted">Now with: {typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'}</div>
-        <div className="ops-muted">The new rider is alerted; the old rider is told the order moved.</div>
+      <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div className="ops-muted">
+          Order {orderNum} · Status: {row.orderStatus || '—'} · Cap: <strong>{cap}/rider</strong>
+        </div>
+        <div className="ops-muted" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span>Now with: <strong>{typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'}</strong></span>
+          {orderArea && (
+            <span style={{ borderRadius: 6, background: '#dbeafe', color: '#1e3a8a', padding: '1px 7px', fontSize: 11, fontWeight: 800 }}>
+              Area: {orderArea}
+            </span>
+          )}
+        </div>
       </div>
+
       <div className="form-row">
-        <label className="form-label">Rider</label>
+        <label className="form-label">Select Rider (Area Matches Shown First)</label>
         {riders === null ? (
           <div className="ops-muted"><Loader2 size={14} className="spin" /> Loading riders…</div>
         ) : (
-          <select className="form-input" value={riderId} onChange={(e) => setRiderId(e.target.value)}>
-            <option value="">Select a rider</option>
-            {riders.map((r) => (
-              <option key={r.id} value={r.id} disabled={r.id === currentId}>
-                {r.name}{r.onDuty ? '' : ' (off duty)'} · {r.activeCount} open{r.id === currentId ? ' · current' : ''}
-              </option>
-            ))}
-          </select>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7, maxHeight: 280, overflowY: 'auto', paddingRight: 2 }}>
+            {enrichedRiders.map((r) => {
+              const disabled = r.isCurrent || r.isFull;
+              const selected = riderId === r.id;
+              const rType = String(r.riderType || 'b2c').toLowerCase();
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => { setRiderId(r.id); setError(''); }}
+                  style={{
+                    textAlign: 'left',
+                    width: '100%',
+                    padding: '10px 12px',
+                    borderRadius: 11,
+                    border: selected ? '2px solid #1d4ed8' : r.isFull ? '1px solid #fecdd3' : r.areaMatch ? '1px solid #93c5fd' : '1px solid #cbd5e1',
+                    background: selected ? '#eff6ff' : r.isFull ? '#fff1f2' : '#ffffff',
+                    opacity: disabled ? 0.65 : 1,
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 13, color: '#0f172a' }}>{r.name}</strong>
+                      <span style={{ borderRadius: 999, padding: '1px 7px', fontSize: 10, fontWeight: 800, background: r.onDuty ? '#dbeafe' : '#f1f5f9', color: r.onDuty ? '#1e40af' : '#64748b' }}>
+                        {r.onDuty ? 'On Duty' : 'Off Duty'}
+                      </span>
+                      {(rType === 'b2b' || rType === 'both') && (
+                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 9.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', textTransform: 'uppercase' }}>
+                          {rType === 'both' ? 'B2C+B2B' : 'B2B'}
+                        </span>
+                      )}
+                      {r.areaMatch && (
+                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 10, fontWeight: 900, background: '#1d4ed8', color: '#ffffff' }}>
+                          AREA MATCH
+                        </span>
+                      )}
+                      {r.isCurrent && (
+                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 10, fontWeight: 800, background: '#e2e8f0', color: '#334155' }}>
+                          Current
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ borderRadius: 7, padding: '2px 8px', fontSize: 10.5, fontWeight: 900, background: r.isFull ? '#be123c' : r.load >= cap * 0.8 ? '#fef3c7' : '#eff6ff', color: r.isFull ? '#ffffff' : r.load >= cap * 0.8 ? '#92400e' : '#1e3a8a' }}>
+                      {r.load} / {cap} today{r.isFull ? ' · FULL' : ''}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {r.areas.length > 0 ? (
+                      r.areas.map((a) => (
+                        <span key={a} style={{ borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 700, background: orderArea && normalizeAreaKey(a) === normalizeAreaKey(orderArea) ? '#bfdbfe' : '#f1f5f9', color: orderArea && normalizeAreaKey(a) === normalizeAreaKey(orderArea) ? '#1e3a8a' : '#475569' }}>
+                          {a}
+                        </span>
+                      ))
+                    ) : (
+                      <span style={{ fontSize: 10.5, color: '#b45309', fontWeight: 700 }}>No assigned areas</span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         )}
       </div>
+
+      {confirmOpen && selectedRider && (
+        <div style={{ marginBottom: 12, borderRadius: 12, border: '1.5px solid #1d4ed8', background: '#eff6ff', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 800, color: '#0b1329' }}>
+            {currentId ? 'Confirm Reassignment' : 'Confirm Assignment'}
+          </div>
+          <div style={{ fontSize: 12, color: '#1e3a8a', lineHeight: 1.4 }}>
+            {currentId
+              ? `Reassign Order ${orderNum} (${row.customer}) to ${selectedRider.name}${selectedRider.onDuty ? '' : ' (currently off duty)'}? The previous rider will be notified.`
+              : `Assign Order ${orderNum} (${row.customer}) to ${selectedRider.name}${selectedRider.onDuty ? '' : ' (currently off duty)'}?`}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="btn-ghost" disabled={saving} onClick={() => setConfirmOpen(false)}>Back</button>
+            <button type="button" className="btn-primary" disabled={saving} onClick={executeAssign}>
+              {saving ? <Loader2 size={14} className="spin" /> : null} Confirm &amp; Notify
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
-      <button className="btn-primary" type="button" disabled={saving || riders === null} style={{ width: '100%' }} onClick={save}>
-        {saving ? <Loader2 size={16} className="spin" /> : null} {currentId ? 'Reassign rider' : 'Assign rider'}
-      </button>
+      {!confirmOpen && (
+        <button className="btn-primary" type="button" disabled={saving || riders === null || !riderId} style={{ width: '100%' }} onClick={requestSave}>
+          {saving ? <Loader2 size={16} className="spin" /> : null} {currentId ? 'Reassign rider' : 'Assign rider'}
+        </button>
+      )}
     </Sheet>
   );
 }
@@ -976,29 +1161,64 @@ function ReceiptStrip({ row }) {
 
 function PriorityToggle({ row }) {
   const [busy, setBusy] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [err, setErr] = useState('');
   const on =
     row.order?.priority === 'high' ||
     row.order?.priority === true ||
     row.order?.isPriority === true;
   if (!on && isClosedOrder(row.orderStatus)) return null;
-  const toggle = async () => {
-    if (!on && !window.confirm('Mark this order as priority? The customer and rider will be notified.')) return;
-    if (on && !window.confirm('Remove priority flag from this order?')) return;
+  const confirmToggle = async () => {
     setBusy(true);
-    try { await setB2cPriority(row.id, !on); } catch (err) { alert(err.message); }
-    setBusy(false);
+    setErr('');
+    try {
+      await setB2cPriority(row.id, !on);
+      setConfirmOpen(false);
+    } catch (e) {
+      setErr(e?.message || 'Could not update priority.');
+    } finally {
+      setBusy(false);
+    }
   };
   return (
-    <button
-      type="button"
-      className="chip"
-      disabled={busy}
-      onClick={toggle}
-      title={on ? 'Remove priority' : 'Mark as priority'}
-      style={on ? { background: '#fef3c7', borderColor: '#f59e0b', color: '#92400e', fontWeight: 700 } : undefined}
-    >
-      {busy ? <Loader2 size={12} className="spin" /> : <Zap size={12} />} {on ? 'Unmark priority' : 'Mark priority'}
-    </button>
+    <>
+      <button
+        type="button"
+        className="chip"
+        disabled={busy}
+        onClick={() => { setErr(''); setConfirmOpen(true); }}
+        title={on ? 'Remove priority' : 'Mark as priority'}
+        style={on ? { background: '#fef3c7', borderColor: '#f59e0b', color: '#92400e', fontWeight: 700 } : undefined}
+      >
+        {busy ? <Loader2 size={12} className="spin" /> : <Zap size={12} />} {on ? 'Unmark priority' : 'Mark priority'}
+      </button>
+      {confirmOpen && (
+        <div
+          onClick={() => !busy && setConfirmOpen(false)}
+          style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(11,19,41,0.58)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+        >
+          <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 400, background: '#fff', borderRadius: 16, overflow: 'hidden', boxShadow: '0 20px 50px rgba(11,19,41,0.3)' }}>
+            <div style={{ padding: '14px 18px', background: '#0b1329', color: '#f8fafc', fontWeight: 900, fontSize: 14 }}>
+              {on ? 'Remove Priority Flag?' : 'Mark Order as Priority?'}
+            </div>
+            <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.45 }}>
+                {on
+                  ? `Remove the priority flag from Order #${row.globalOrderNumber || row.id.slice(-6).toUpperCase()} (${row.customer})?`
+                  : `Mark Order #${row.globalOrderNumber || row.id.slice(-6).toUpperCase()} (${row.customer}) as priority? The customer and rider will be notified.`}
+              </div>
+              {err && <div className="form-error">{err}</div>}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn-ghost" disabled={busy} onClick={() => setConfirmOpen(false)}>Cancel</button>
+                <button type="button" className="btn-primary" disabled={busy} onClick={confirmToggle}>
+                  {busy ? 'Updating…' : on ? 'Remove Priority' : 'Mark Priority'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1172,6 +1392,22 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               <AlertTriangle size={12} /> CONFLICT
             </span>
           )}
+          {row.order?.priorityAutoEscalated && (
+            <span
+              className="badge"
+              style={{ background: '#9f1239', color: '#ffffff', border: '1px solid #be123c' }}
+            >
+              AUTO-SLA{row.order?.priorityReason === 'sla_overdue' ? ' · OVERDUE' : row.order?.priorityReason === 'sla_warning' ? ' · WARN' : ''}
+            </span>
+          )}
+          {row.order?.slaApologyWhatsAppSent && (
+            <span
+              className="badge"
+              style={{ background: '#4338ca', color: '#eef2ff', border: '1px solid #6366f1' }}
+            >
+              WA SENT
+            </span>
+          )}
           <StatusBadge status={row.status} locked={row.locked} />
         </div>
       </div>
@@ -1230,23 +1466,51 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         </div>
       </div>
 
-      {row.address && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 5,
-            fontSize: 12,
-            color: '#475569',
-            marginTop: 4,
-            marginBottom: 4,
-            lineHeight: 1.35,
-          }}
-        >
-          <MapPin size={12} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
-          <span><Highlight text={row.address} tokens={searchTokens} /></span>
-        </div>
-      )}
+      {(() => {
+        const canonicalArea = getOrderCanonicalArea(row.order);
+        const fullAddr = getOrderFullAddr(row);
+        if (!canonicalArea && !fullAddr) return null;
+        return (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 6,
+              flexWrap: 'wrap',
+              fontSize: 12,
+              color: '#334155',
+              marginTop: 4,
+              marginBottom: 4,
+              lineHeight: 1.35,
+            }}
+          >
+            {canonicalArea && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  borderRadius: 6,
+                  border: '1px solid #93c5fd',
+                  background: '#eff6ff',
+                  color: '#1e3a8a',
+                  padding: '1px 7px',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  flexShrink: 0,
+                }}
+              >
+                <MapPin size={10} /> <Highlight text={canonicalArea} tokens={searchTokens} />
+              </span>
+            )}
+            {fullAddr && (
+              <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 4, color: '#475569' }}>
+                <Highlight text={fullAddr} tokens={searchTokens} />
+              </span>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 3. Schedule & Slots */}
       <div className="b2c-schedule-strip">
@@ -1463,6 +1727,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
 export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags }) {
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
+  const [riderFilter, setRiderFilter] = useState('all');
+  const [areaFilter, setAreaFilter] = useState('all');
+  const [groupByRider, setGroupByRider] = useState(false);
   const [editing, setEditing] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
   const [upgrading, setUpgrading] = useState(null); // { row, upgrade|null }
@@ -1593,11 +1860,37 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     return c;
   }, [isSearching, searchMatchedRows, rows, filter, stage, lastEditedId, range?.from, range?.to]);
 
+  const riderFilterOptions = useMemo(() => {
+    const names = new Set();
+    (allRows || []).forEach((r) => {
+      const n = String(r.pickupRider || r.riderName || '').trim();
+      if (n && n !== 'Assigned Rider' && n !== 'Not assigned') names.add(n);
+    });
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [allRows]);
+
   const { list, matchMap } = useMemo(() => {
+    const matchesAreaAndRider = (r) => {
+      const rName = String(r.pickupRider || r.riderName || '').trim();
+      const hasRider = Boolean(rName && rName !== 'Not assigned');
+      if (riderFilter === 'unassigned' && hasRider) return false;
+      if (riderFilter !== 'all' && riderFilter !== 'unassigned' && rName !== riderFilter) return false;
+      if (areaFilter !== 'all') {
+        const canon = getOrderCanonicalArea(r.order);
+        if (areaFilter === 'no_area') {
+          if (canon) return false;
+        } else if (normalizeAreaKey(canon) !== normalizeAreaKey(areaFilter)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     if (isSearching && searchMatchedRows) {
-      const filtered = leadFilter === 'all'
-        ? searchMatchedRows.rows
-        : searchMatchedRows.rows.filter((r) => (r.leadSource || 'other') === leadFilter);
+      const filtered = searchMatchedRows.rows.filter((r) => {
+        if (leadFilter !== 'all' && (r.leadSource || 'other') !== leadFilter) return false;
+        return matchesAreaAndRider(r);
+      });
       return { list: filtered, matchMap: searchMatchedRows.matches };
     }
 
@@ -1606,11 +1899,8 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       if (!inStage(r) && r.id !== lastEditedId) return false;
       if (!matchesFilter(r, filter, lastEditedId)) return false;
       if (leadFilter !== 'all' && (r.leadSource || 'other') !== leadFilter) return false;
+      if (!matchesAreaAndRider(r)) return false;
 
-      // Filter by date range:
-      // If user is explicitly viewing 'delayed', show delayed orders.
-      // Otherwise, only show orders belonging to the selected date range OR if it was just edited.
-      // This stops past delayed orders from 22 Oct of last year from dominating today's view!
       if (filter !== 'delayed' && range?.from && range?.to) {
         const inRange = (r.pickupDay >= range.from && r.pickupDay <= range.to) ||
                         (r.dropDay && r.dropDay >= range.from && r.dropDay <= range.to);
@@ -1620,7 +1910,22 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       return true;
     });
     return { list: out, matchMap: matches };
-  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, range, lastEditedId, stage]);
+  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, riderFilter, areaFilter, range, lastEditedId, stage]);
+
+  const groupedByRider = useMemo(() => {
+    if (!groupByRider) return [];
+    const groups = new Map();
+    for (const r of list) {
+      const key = String(r.pickupRider || r.riderName || '').trim() || 'Unassigned';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    return [...groups.entries()].sort((a, b) => {
+      if (a[0] === 'Unassigned') return 1;
+      if (b[0] === 'Unassigned') return -1;
+      return b[1].length - a[1].length || a[0].localeCompare(b[0]);
+    });
+  }, [groupByRider, list]);
 
   // Keep the open sheets on live rows (across allRows + dbSearch results so whole-DB matches can be edited too).
   const modalRows = useMemo(
@@ -1754,6 +2059,45 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
             ))}
           </div>
         </div>
+        <div className="b2c-filter-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <span className="b2c-filter-lbl">Dispatch</span>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <select
+              className="form-input"
+              value={riderFilter}
+              onChange={(e) => setRiderFilter(e.target.value)}
+              aria-label="Filter B2C orders by rider"
+              style={{ width: 'auto', minWidth: 165, margin: 0, padding: '6px 10px', fontSize: 12, fontWeight: 700 }}
+            >
+              <option value="all">All Riders</option>
+              <option value="unassigned">Unassigned Only</option>
+              {riderFilterOptions.map((n) => (
+                <option key={n} value={n}>Rider: {n}</option>
+              ))}
+            </select>
+            <select
+              className="form-input"
+              value={areaFilter}
+              onChange={(e) => setAreaFilter(e.target.value)}
+              aria-label="Filter B2C orders by canonical area"
+              style={{ width: 'auto', minWidth: 160, margin: 0, padding: '6px 10px', fontSize: 12, fontWeight: 700 }}
+            >
+              <option value="all">All Areas (19)</option>
+              <option value="no_area">Unknown Area</option>
+              {ALL_AREA_NAMES.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setGroupByRider((v) => !v)}
+              className={`chip ${groupByRider ? 'chip-active' : ''}`}
+              style={groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : undefined}
+            >
+              <Bike size={12} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+            </button>
+          </div>
+        </div>
       </div>
 
       {allRows.length === 0 ? (
@@ -1790,6 +2134,54 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               View all {counts.all} orders
             </button>
           )}
+        </div>
+      ) : groupByRider ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {groupedByRider.map(([riderName, groupRows]) => (
+            <div key={riderName} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '9px 14px',
+                  borderRadius: 12,
+                  background: '#0b1329',
+                  color: '#f8fafc',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 13 }}>
+                  <Bike size={14} color="#93c5fd" /> {riderName}
+                </span>
+                <span style={{ borderRadius: 999, background: 'rgba(147,197,253,0.2)', color: '#bfdbfe', padding: '2px 9px', fontSize: 11, fontWeight: 800 }}>
+                  {groupRows.length} order{groupRows.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="ops-cards">
+                {groupRows.map((r) => (
+                  <OrderRow
+                    key={r.id}
+                    row={r}
+                    highlight={r.id === focusId}
+                    isJustEdited={r.id === lastEditedId}
+                    searchMatch={isSearching ? matchMap.get(r.id) : null}
+                    searchTokens={isSearching ? searchTokens : null}
+                    onOpenCustomer={setSelectedCustomer}
+                    onEdit={setEditing}
+                    onCancel={setCancelling}
+                    onEditPayment={setEditingPayment}
+                    onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
+                    onReschedule={setRescheduling}
+                    onDelay={setDelaying}
+                    onAssign={setAssigning}
+                    onEditDetails={setEditingDetails}
+                    onChangeStatus={setChangingStatus}
+                    onManageBags={onManageBags}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       ) : (
         <div className="ops-cards">
