@@ -4554,6 +4554,11 @@ export default function StoreViewHub({
                             <Clock size={10} /> {schedule.overviewRangeLabel}
                             {schedule.isMultiShift ? ` · ${schedule.shiftCount} Shifts` : ''}
                           </span>
+                          {(w.linked_staff_email || w.linked_staff_uid) && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10, fontWeight: 800, background: '#e0f2fe', color: '#0369a1', border: '1px solid #7dd3fc', borderRadius: 6, padding: '1px 7px' }}>
+                              Staff Linked
+                            </span>
+                          )}
                           {!schedule.isMultiShift && (
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, background: isNoBreak ? '#f1f5f9' : '#fffbeb', color: isNoBreak ? '#475569' : '#92400e', border: `1px solid ${isNoBreak ? '#cbd5e1' : '#fde68a'}`, borderRadius: 6, padding: '1px 7px' }}>
                               <Coffee size={10} /> {breakText}

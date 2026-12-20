@@ -1096,6 +1096,11 @@ export default function LiveActivityBoard({
                                     {c.schedule.shiftCount} Shifts
                                   </span>
                                 )}
+                                {(c.worker?.linked_staff_email || c.worker?.linked_staff_uid) && (
+                                  <span style={{ background: '#e0f2fe', color: '#0369a1', borderRadius: 5, padding: '1px 5px', fontSize: 9.5, fontWeight: 900 }}>
+                                    Staff Linked
+                                  </span>
+                                )}
                               </div>
                             )}
 

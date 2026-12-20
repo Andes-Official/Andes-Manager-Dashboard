@@ -2,11 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Clock,
+  ExternalLink,
   Loader2,
   MapPin,
   Navigation,
   Pencil,
+  Radio,
   RefreshCw,
+  Route,
   Search,
   UserCheck,
   X,
@@ -17,6 +21,117 @@ import { db, functions } from '../../firebase';
 import { ALL_AREA_NAMES, directActivatedMatch, normalizeAreaKey } from '../../lib/puneAreas';
 
 const SYSTEM_AREA_SET = new Set(ALL_AREA_NAMES);
+const HQ_LAT = 18.4916667;
+const HQ_LNG = 73.8190278;
+const LIVE_WINDOW_MS = 12 * 60 * 1000;
+
+function toMillis(val) {
+  if (!val) return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val.toMillis === 'function') return val.toMillis();
+  if (typeof val.seconds === 'number') return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1e6);
+  const parsed = Date.parse(String(val));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function formatAge(ageMs) {
+  if (!Number.isFinite(ageMs) || ageMs < 0) return 'Unknown';
+  const sec = Math.floor(ageMs / 1000);
+  if (sec < 60) return 'Just now';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  const remMin = min % 60;
+  if (hr < 24) return remMin > 0 ? `${hr}h ${remMin}m ago` : `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+function formatIstTime(ms) {
+  if (!ms) return '—';
+  try {
+    return new Date(ms).toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return '—';
+  }
+}
+
+function normalizeLiveDoc(id, data) {
+  if (!data) return null;
+  const lat = Number(data.latitude ?? data.lat ?? data.currentLatitude);
+  const lng = Number(data.longitude ?? data.lng ?? data.currentLongitude);
+  const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+  const updatedAtMs = Math.max(
+    toMillis(data.updatedAt),
+    toMillis(data.timestamp),
+    toMillis(data.locationUpdatedAt),
+    toMillis(data.lastPingAt)
+  );
+  const rawTrail = Array.isArray(data.trail) ? data.trail : [];
+  const trail = rawTrail
+    .map((pt) => {
+      const pLat = Number(pt?.lat ?? pt?.latitude);
+      const pLng = Number(pt?.lng ?? pt?.longitude);
+      if (!Number.isFinite(pLat) || !Number.isFinite(pLng) || (pLat === 0 && pLng === 0)) return null;
+      return {
+        lat: pLat,
+        lng: pLng,
+        atMs: toMillis(pt?.at ?? pt?.atMs ?? pt?.ts ?? pt?.timestamp),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.atMs - b.atMs);
+  return {
+    id,
+    riderName: data.riderName || data.name || '',
+    lat: hasCoords ? lat : null,
+    lng: hasCoords ? lng : null,
+    updatedAtMs,
+    accuracy: Number.isFinite(Number(data.accuracy)) ? Math.round(Number(data.accuracy)) : null,
+    activeOrderId: data.activeOrderId || data.orderId || '',
+    status: String(data.status || data.mode || '').toLowerCase(),
+    isActive: data.isActive !== false && data.signedOut !== true,
+    onDuty: data.onDuty === true,
+    distanceKm: hasCoords ? haversineKm(HQ_LAT, HQ_LNG, lat, lng) : null,
+    trail,
+    trailDate: data.trailDate || '',
+  };
+}
+
+function buildMapsRouteUrl(row) {
+  const pts = row.trail || [];
+  if (pts.length >= 2) {
+    const origin = `${pts[0].lat},${pts[0].lng}`;
+    const dest = `${pts[pts.length - 1].lat},${pts[pts.length - 1].lng}`;
+    const middle = pts.slice(1, -1);
+    const step = Math.max(1, Math.ceil(middle.length / 8));
+    const waypoints = middle
+      .filter((_, i) => i % step === 0)
+      .slice(0, 8)
+      .map((p) => `${p.lat},${p.lng}`)
+      .join('|');
+    return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}${waypoints ? `&waypoints=${encodeURIComponent(waypoints)}` : ''}&travelmode=driving`;
+  }
+  if (row.lat != null && row.lng != null) {
+    return `https://www.google.com/maps?q=${row.lat},${row.lng}`;
+  }
+  return `https://www.google.com/maps?q=${HQ_LAT},${HQ_LNG}`;
+}
 
 function canonicalizeRiderAreas(list) {
   const out = [];
@@ -36,6 +151,12 @@ const errMsg = (e) =>
 
 export default function RidersTab({ permissions, isAdmin = false, isDeveloper = false, isViewer = false }) {
   const [riders, setRiders] = useState(null);
+  const [liveLocationsMap, setLiveLocationsMap] = useState({});
+  const [viewMode, setViewMode] = useState('roster'); // roster | live
+  const [liveFilter, setLiveFilter] = useState('all'); // all | live | in_transit | on_duty
+  const [focusedRiderId, setFocusedRiderId] = useState('');
+  const [expandedTrailId, setExpandedTrailId] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [autoAssignConfigOn, setAutoAssignConfigOn] = useState(false);
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState('all'); // all | on_duty | auto_on | no_region
@@ -87,6 +208,28 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       ),
     []
   );
+
+  useEffect(
+    () =>
+      onSnapshot(
+        query(collection(db, 'rider_live_locations'), limit(300)),
+        (snap) => {
+          const next = {};
+          snap.docs.forEach((d) => {
+            const norm = normalizeLiveDoc(d.id, d.data());
+            if (norm) next[d.id] = norm;
+          });
+          setLiveLocationsMap(next);
+        },
+        () => {}
+      ),
+    []
+  );
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const flashNotice = (msg) => {
     setNotice(msg);
@@ -142,6 +285,114 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       );
     });
   }, [dispatchRiders, filterMode, search]);
+
+  const liveRows = useMemo(() => {
+    const seen = new Set();
+    const rows = [];
+    const pushRow = (riderId, riderObj, liveObj) => {
+      seen.add(riderId);
+      const fallbackLat = Number(riderObj?.currentLatitude);
+      const fallbackLng = Number(riderObj?.currentLongitude);
+      const hasFallback =
+        Number.isFinite(fallbackLat) && Number.isFinite(fallbackLng) && !(fallbackLat === 0 && fallbackLng === 0);
+      const lat = liveObj?.lat ?? (hasFallback ? fallbackLat : null);
+      const lng = liveObj?.lng ?? (hasFallback ? fallbackLng : null);
+      const updatedAtMs = Math.max(
+        liveObj?.updatedAtMs || 0,
+        toMillis(riderObj?.locationUpdatedAt)
+      );
+      const ageMs = updatedAtMs > 0 ? Math.max(0, nowMs - updatedAtMs) : Infinity;
+      const isLive = lat != null && lng != null && updatedAtMs > 0 && ageMs <= LIVE_WINDOW_MS && liveObj?.isActive !== false;
+      const isOnDuty = riderObj ? riderObj.onDuty === true : Boolean(liveObj?.onDuty);
+      const activeOrderId = liveObj?.activeOrderId || '';
+      const isTransit =
+        isLive &&
+        (liveObj?.status === 'in_transit' ||
+          liveObj?.status === 'active_transit' ||
+          liveObj?.status === 'en_route' ||
+          Boolean(activeOrderId));
+      const statusBucket = isTransit
+        ? 'in_transit'
+        : isLive
+          ? 'on_duty'
+          : isOnDuty
+            ? 'standby'
+            : 'offline';
+      const distanceKm = lat != null && lng != null ? haversineKm(HQ_LAT, HQ_LNG, lat, lng) : null;
+      rows.push({
+        id: riderId,
+        name: riderObj?.name || liveObj?.riderName || 'Rider',
+        phone: riderObj?.phone || '',
+        email: riderObj?.email || '',
+        vehicleNumber: riderObj?.vehicleNumber || '',
+        activeOrderCount: Number(riderObj?.activeOrderCount) || 0,
+        activeOrderId,
+        lat,
+        lng,
+        updatedAtMs,
+        ageMs,
+        accuracy: liveObj?.accuracy ?? null,
+        distanceKm,
+        isLive,
+        isTransit,
+        isOnDuty,
+        statusBucket,
+        trail: liveObj?.trail || [],
+        trailDate: liveObj?.trailDate || '',
+      });
+    };
+
+    for (const r of dispatchRiders) {
+      pushRow(r.id, r, liveLocationsMap[r.id] || null);
+    }
+    for (const [id, liveObj] of Object.entries(liveLocationsMap)) {
+      if (!seen.has(id) && liveObj.isActive) {
+        pushRow(id, null, liveObj);
+      }
+    }
+
+    const rank = { in_transit: 0, on_duty: 1, standby: 2, offline: 3 };
+    return rows.sort((a, b) => {
+      if (rank[a.statusBucket] !== rank[b.statusBucket]) return rank[a.statusBucket] - rank[b.statusBucket];
+      if (a.updatedAtMs !== b.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }, [dispatchRiders, liveLocationsMap, nowMs]);
+
+  const liveStats = useMemo(() => {
+    const liveNow = liveRows.filter((r) => r.isLive).length;
+    const inTransit = liveRows.filter((r) => r.statusBucket === 'in_transit').length;
+    const onDuty = liveRows.filter((r) => r.statusBucket === 'on_duty').length;
+    const offline = liveRows.filter((r) => r.statusBucket === 'offline').length;
+    return { liveNow, inTransit, onDuty, offline };
+  }, [liveRows]);
+
+  const filteredLiveRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return liveRows.filter((r) => {
+      if (liveFilter === 'live' && !r.isLive) return false;
+      if (liveFilter === 'in_transit' && r.statusBucket !== 'in_transit') return false;
+      if (liveFilter === 'on_duty' && !r.isOnDuty && r.statusBucket !== 'on_duty') return false;
+      if (!q) return true;
+      return [r.name, r.phone, r.email, r.vehicleNumber, r.activeOrderId].some((v) =>
+        String(v || '').toLowerCase().includes(q)
+      );
+    });
+  }, [liveRows, liveFilter, search]);
+
+  const activeFocusRow = useMemo(() => {
+    if (focusedRiderId) {
+      const hit = filteredLiveRows.find((r) => r.id === focusedRiderId && r.lat != null && r.lng != null);
+      if (hit) return hit;
+    }
+    return filteredLiveRows.find((r) => r.lat != null && r.lng != null) || null;
+  }, [filteredLiveRows, focusedRiderId]);
+
+  const liveRowById = useMemo(() => {
+    const m = new Map();
+    for (const row of liveRows) m.set(row.id, row);
+    return m;
+  }, [liveRows]);
 
   const areaOwnerMap = useMemo(() => {
     const m = new Map();
@@ -487,6 +738,416 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
         </div>
       </div>
 
+      {/* View Switcher: Rider Roster vs Live Rider Tracking */}
+      <div
+        style={{
+          display: 'inline-flex',
+          alignSelf: 'flex-start',
+          gap: 6,
+          padding: 4,
+          borderRadius: 12,
+          border: '1px solid #bfdbfe',
+          background: '#eff6ff',
+          flexWrap: 'wrap',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setViewMode('roster')}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            borderRadius: 9,
+            border: 'none',
+            padding: '7px 14px',
+            fontSize: 12.5,
+            fontWeight: 800,
+            cursor: 'pointer',
+            background: viewMode === 'roster' ? '#1d4ed8' : 'transparent',
+            color: viewMode === 'roster' ? '#ffffff' : '#1e3a8a',
+          }}
+        >
+          <MapPin size={14} />
+          Rider Roster &amp; Areas
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('live')}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            borderRadius: 9,
+            border: 'none',
+            padding: '7px 14px',
+            fontSize: 12.5,
+            fontWeight: 800,
+            cursor: 'pointer',
+            background: viewMode === 'live' ? '#1d4ed8' : 'transparent',
+            color: viewMode === 'live' ? '#ffffff' : '#1e3a8a',
+          }}
+        >
+          <Radio size={14} />
+          Live Rider Tracking
+          <span
+            style={{
+              borderRadius: 999,
+              padding: '1px 7px',
+              fontSize: 11,
+              fontWeight: 800,
+              background: viewMode === 'live' ? 'rgba(255,255,255,0.22)' : '#dbeafe',
+              color: viewMode === 'live' ? '#ffffff' : '#1e40af',
+            }}
+          >
+            {liveStats.liveNow}
+          </span>
+        </button>
+      </div>
+
+      {viewMode === 'live' ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
+            <div className="panel" style={{ padding: 14, borderColor: '#bfdbfe' }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Live Now</div>
+              <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#1d4ed8' }}>{liveStats.liveNow}</div>
+              <div style={{ fontSize: 11.5, color: '#64748b' }}>Ping within 12 min</div>
+            </div>
+            <div className="panel" style={{ padding: 14, borderColor: '#c7d2fe' }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>In Transit</div>
+              <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#4338ca' }}>{liveStats.inTransit}</div>
+              <div style={{ fontSize: 11.5, color: '#64748b' }}>2 min cadence</div>
+            </div>
+            <div className="panel" style={{ padding: 14, borderColor: '#bae6fd' }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>On Duty</div>
+              <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0369a1' }}>{liveStats.onDuty}</div>
+              <div style={{ fontSize: 11.5, color: '#64748b' }}>5 min / 15m parked</div>
+            </div>
+            <div className="panel" style={{ padding: 14 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Offline</div>
+              <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#475569' }}>{liveStats.offline}</div>
+              <div style={{ fontSize: 11.5, color: '#64748b' }}>No recent live ping</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 340 }}>
+              <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search rider, phone, order…"
+                className="form-input"
+                style={{ paddingLeft: 32 }}
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {[
+                ['all', 'All'],
+                ['live', 'Live Now'],
+                ['in_transit', 'In Transit'],
+                ['on_duty', 'On Duty'],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setLiveFilter(key)}
+                  style={{
+                    borderRadius: 9,
+                    border: liveFilter === key ? '1px solid #2563eb' : '1px solid #e2e8f0',
+                    background: liveFilter === key ? '#eff6ff' : '#ffffff',
+                    color: liveFilter === key ? '#1d4ed8' : '#475569',
+                    padding: '6px 12px',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 14, alignItems: 'start' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {filteredLiveRows.length === 0 ? (
+                <div className="panel" style={{ padding: 28, textAlign: 'center', fontSize: 13, color: '#64748b', fontWeight: 600 }}>
+                  No riders match this live filter right now.
+                </div>
+              ) : (
+                filteredLiveRows.map((row) => {
+                  const isFocused = activeFocusRow?.id === row.id;
+                  const trailOpen = expandedTrailId === row.id;
+                  const badgeStyle =
+                    row.statusBucket === 'in_transit'
+                      ? { bg: '#eef2ff', border: '#c7d2fe', color: '#4338ca', label: 'IN TRANSIT · 2m' }
+                      : row.statusBucket === 'on_duty'
+                        ? { bg: '#dbeafe', border: '#93c5fd', color: '#1e40af', label: 'ON DUTY · LIVE' }
+                        : row.statusBucket === 'standby'
+                          ? { bg: '#fffbeb', border: '#fde68a', color: '#b45309', label: 'STANDBY' }
+                          : { bg: '#f1f5f9', border: '#cbd5e1', color: '#475569', label: 'OFFLINE' };
+                  return (
+                    <div
+                      key={row.id}
+                      className="panel"
+                      style={{
+                        padding: 14,
+                        border: isFocused ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                        background: isFocused ? '#f8fbff' : '#ffffff',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                        <div>
+                          <div style={{ fontSize: 14, fontWeight: 800, color: '#0f172a' }}>{row.name}</div>
+                          <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                            {row.phone || row.email || '—'}
+                            {row.vehicleNumber ? ` · ${row.vehicleNumber}` : ''}
+                          </div>
+                        </div>
+                        <span
+                          style={{
+                            borderRadius: 999,
+                            border: `1px solid ${badgeStyle.border}`,
+                            background: badgeStyle.bg,
+                            color: badgeStyle.color,
+                            padding: '2px 9px',
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {badgeStyle.label}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11.5, color: '#334155', fontWeight: 600 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <Clock size={12} style={{ color: '#2563eb' }} />
+                          {row.updatedAtMs > 0 ? `${formatAge(row.ageMs)} (${formatIstTime(row.updatedAtMs)})` : 'No ping yet'}
+                        </span>
+                        {row.distanceKm != null && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <MapPin size={12} style={{ color: '#0369a1' }} />
+                            {row.distanceKm.toFixed(1)} km from HQ
+                          </span>
+                        )}
+                        {row.activeOrderId && (
+                          <span
+                            style={{
+                              borderRadius: 6,
+                              background: '#eef2ff',
+                              border: '1px solid #c7d2fe',
+                              color: '#4338ca',
+                              padding: '1px 7px',
+                              fontSize: 11,
+                              fontWeight: 700,
+                            }}
+                          >
+                            Order #{row.activeOrderId}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                        {row.lat != null && row.lng != null && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setFocusedRiderId(row.id)}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                borderRadius: 8,
+                                border: isFocused ? '1px solid #1d4ed8' : '1px solid #bfdbfe',
+                                background: isFocused ? '#1d4ed8' : '#eff6ff',
+                                color: isFocused ? '#ffffff' : '#1d4ed8',
+                                padding: '5px 10px',
+                                fontSize: 11.5,
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Navigation size={11} />
+                              Focus Map
+                            </button>
+                            <a
+                              href={`https://www.google.com/maps?q=${row.lat},${row.lng}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                borderRadius: 8,
+                                border: '1px solid #cbd5e1',
+                                background: '#ffffff',
+                                color: '#1e293b',
+                                padding: '5px 10px',
+                                fontSize: 11.5,
+                                fontWeight: 700,
+                                textDecoration: 'none',
+                              }}
+                            >
+                              <ExternalLink size={11} />
+                              Open Maps
+                            </a>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setExpandedTrailId(trailOpen ? '' : row.id)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            borderRadius: 8,
+                            border: '1px solid #cbd5e1',
+                            background: trailOpen ? '#eff6ff' : '#ffffff',
+                            color: trailOpen ? '#1d4ed8' : '#334155',
+                            padding: '5px 10px',
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Route size={11} />
+                          Today&apos;s Trail ({row.trail.length})
+                        </button>
+                      </div>
+
+                      {trailOpen && (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            padding: 10,
+                            borderRadius: 10,
+                            border: '1px solid #dbeafe',
+                            background: '#f8fafc',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                          }}
+                        >
+                          {row.trail.length === 0 ? (
+                            <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                              No trail breadcrumbs recorded yet today.
+                            </div>
+                          ) : (
+                            <>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                <span style={{ fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
+                                  {row.trail.length} points{row.trailDate ? ` · ${row.trailDate}` : ''}
+                                </span>
+                                <a
+                                  href={buildMapsRouteUrl(row)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  style={{ fontSize: 11, fontWeight: 700, color: '#1d4ed8', textDecoration: 'none' }}
+                                >
+                                  Full route in Maps →
+                                </a>
+                              </div>
+                              <div style={{ maxHeight: 160, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                {[...row.trail].reverse().map((pt, idx) => (
+                                  <div
+                                    key={`${pt.atMs}-${idx}`}
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      fontSize: 11,
+                                      color: '#334155',
+                                      borderBottom: idx === row.trail.length - 1 ? 'none' : '1px solid #e2e8f0',
+                                      paddingBottom: 3,
+                                    }}
+                                  >
+                                    <span style={{ fontWeight: 700 }}>{formatIstTime(pt.atMs)}</span>
+                                    <span>
+                                      {pt.lat.toFixed(5)}, {pt.lng.toFixed(5)} · {haversineKm(HQ_LAT, HQ_LNG, pt.lat, pt.lng).toFixed(1)} km
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="panel" style={{ overflow: 'hidden', borderColor: '#bfdbfe', position: 'sticky', top: 16 }}>
+              {(() => {
+                const mapLat = activeFocusRow?.lat ?? HQ_LAT;
+                const mapLng = activeFocusRow?.lng ?? HQ_LNG;
+                const d = 0.012;
+                const osmSrc = `https://www.openstreetmap.org/export/embed.html?bbox=${mapLng - d}%2C${mapLat - d}%2C${mapLng + d}%2C${mapLat + d}&layer=mapnik&marker=${mapLat}%2C${mapLng}`;
+                return (
+                  <>
+                    <div
+                      style={{
+                        padding: '12px 14px',
+                        background: '#eff6ff',
+                        borderBottom: '1px solid #bfdbfe',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a' }}>
+                          {activeFocusRow ? `${activeFocusRow.name} · Live Map` : 'Store HQ · Live Map'}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#475569' }}>
+                          {activeFocusRow
+                            ? `${mapLat.toFixed(5)}, ${mapLng.toFixed(5)} · ${activeFocusRow.updatedAtMs > 0 ? formatIstTime(activeFocusRow.updatedAtMs) : '—'}${activeFocusRow.accuracy != null ? ` · ±${activeFocusRow.accuracy}m` : ''}`
+                            : 'Select a rider with GPS to center the map'}
+                        </div>
+                      </div>
+                      <a
+                        href={activeFocusRow ? buildMapsRouteUrl(activeFocusRow) : `https://www.google.com/maps?q=${HQ_LAT},${HQ_LNG}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          borderRadius: 8,
+                          background: '#1d4ed8',
+                          color: '#ffffff',
+                          padding: '6px 11px',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          textDecoration: 'none',
+                        }}
+                      >
+                        <ExternalLink size={12} />
+                        Open in Google Maps
+                      </a>
+                    </div>
+                    <iframe
+                      title={activeFocusRow ? `Map for ${activeFocusRow.name}` : 'Store HQ Map'}
+                      src={osmSrc}
+                      style={{ width: '100%', height: 420, border: 'none', display: 'block', background: '#f1f5f9' }}
+                      loading="lazy"
+                    />
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* KPI Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
         <div className="panel" style={{ padding: 14 }}>
@@ -584,6 +1245,32 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                       <div style={{ fontSize: 11.5, color: '#64748b' }}>
                         {r.phone || r.email || '—'} · {Number(r.activeOrderCount) || 0} open
                       </div>
+                      {(() => {
+                        const liveRow = liveRowById.get(r.id);
+                        if (!liveRow || !liveRow.updatedAtMs) return null;
+                        return (
+                          <div style={{ marginTop: 4 }}>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                borderRadius: 999,
+                                border: liveRow.isLive ? '1px solid #93c5fd' : '1px solid #cbd5e1',
+                                background: liveRow.isLive ? '#eff6ff' : '#f1f5f9',
+                                color: liveRow.isLive ? '#1d4ed8' : '#475569',
+                                padding: '1px 7px',
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                              }}
+                            >
+                              <Radio size={10} />
+                              GPS {formatAge(liveRow.ageMs)}
+                              {liveRow.distanceKm != null ? ` · ${liveRow.distanceKm.toFixed(1)} km` : ''}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
                       {canEditRiders ? (
@@ -767,6 +1454,8 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
           </table>
         )}
       </div>
+        </>
+      )}
 
       {/* Admin / Dev Rider Profile Edit Modal */}
       {editingProfileRider && (
