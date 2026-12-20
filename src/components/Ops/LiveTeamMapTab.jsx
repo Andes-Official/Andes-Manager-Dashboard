@@ -1,0 +1,1023 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  Clock,
+  Compass,
+  ExternalLink,
+  Layers,
+  MapPin,
+  Maximize2,
+  Phone,
+  Route,
+  Search,
+} from 'lucide-react';
+import { db } from '../../firebase';
+import { STORE_HQ } from '../../lib/puneAreas';
+
+const HQ_GEOFENCE_METERS = 200;
+const RIDER_LIVE_WINDOW_MS = 12 * 60 * 1000;
+const WORKER_LIVE_WINDOW_MS = 25 * 60 * 1000;
+
+const TILE_LAYERS = {
+  osm: {
+    label: 'Map',
+    url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
+    options: {
+      subdomains: ['a', 'b', 'c'],
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    },
+  },
+  street: {
+    label: 'Street',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    options: { attribution: 'Tiles &copy; Esri', maxZoom: 19 },
+  },
+  satellite: {
+    label: 'Satellite',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    options: { attribution: 'Tiles &copy; Esri', maxZoom: 19 },
+  },
+};
+
+function todayIst() {
+  return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+}
+
+function toMs(val) {
+  if (!val) return 0;
+  if (typeof val?.toMillis === 'function') return val.toMillis();
+  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
+  const parsed = Date.parse(String(val));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function fmtDist(meters) {
+  if (!Number.isFinite(meters)) return '';
+  return meters < 1000 ? `${Math.round(meters)} m` : `${(meters / 1000).toFixed(1)} km`;
+}
+
+function fmtAge(ms, nowMs) {
+  if (!ms) return 'Never';
+  const diffSec = Math.max(0, Math.round((nowMs - ms) / 1000));
+  if (diffSec < 15) return 'Just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const mins = Math.round(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  return `${Math.round(mins / 60)}h ago`;
+}
+
+function fmtIstTime(ms) {
+  if (!ms) return '--';
+  const d = new Date(ms + 5.5 * 3600 * 1000);
+  const hh = d.getUTCHours();
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  const suf = hh >= 12 ? 'PM' : 'AM';
+  const h12 = hh % 12 === 0 ? 12 : hh % 12;
+  return `${h12}:${mm} ${suf}`;
+}
+
+function fmtMins(mins) {
+  const m = Math.max(0, Math.round(Number(mins) || 0));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return h > 0 ? `${h}h ${rem}m` : `${rem}m`;
+}
+
+function workerRoleLabel(w) {
+  const role = String(w?.store_role || '').toLowerCase();
+  if (w?.is_b2b || role === 'b2b_delivery') return 'B2B Delivery';
+  if (role === 'manager') return 'Manager';
+  if (role === 'washer') return 'Washer';
+  if (role === 'ironing_folding') return 'Iron & Fold';
+  if (role === 'shoe_tech') return 'Shoe Tech';
+  if (role === 'tagging') return 'Tagging';
+  return role ? role.replaceAll('_', ' ') : 'Floor Worker';
+}
+
+function computeWorkedMins(shift, nowMs) {
+  if (!shift) return 0;
+  const st = String(shift.status || '').toLowerCase();
+  const checkedOut = st === 'checked_out' || st === 'checked_out_stale' || (!st && Boolean(shift.check_out_at));
+  if (checkedOut) return Number(shift.worked_minutes) || 0;
+  const prior = Number(shift.prior_worked_minutes ?? shift.worked_minutes ?? 0);
+  if (st === 'between_blocks' || st === 'reopened') return prior;
+  const ciMs = toMs(shift.check_in_at);
+  if (!ciMs) return prior;
+  const total = Math.max(0, Math.floor((nowMs - ciMs) / 60000));
+  const priorBrk = Number(shift.prior_break_minutes) || 0;
+  const allBrk = Number(shift.break_minutes) || 0;
+  const sessionBrk = Math.max(0, allBrk - priorBrk);
+  let ongoingBrk = 0;
+  if (shift.break_start_at && !shift.break_end_at) {
+    ongoingBrk = Math.max(0, Math.floor((nowMs - toMs(shift.break_start_at)) / 60000));
+  }
+  return Math.max(0, Math.min(1440, prior + Math.max(0, total - sessionBrk - ongoingBrk)));
+}
+
+function buildWorkerTrail(shift) {
+  if (!shift) return [];
+  const points = [];
+  const pushPt = (raw, kind, fallbackMs = 0) => {
+    if (!raw || raw.lat == null || raw.lng == null) return;
+    const lat = Number(raw.lat);
+    const lng = Number(raw.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+    const tsMs =
+      toMs(raw.tsMs) ||
+      toMs(raw.capturedAtMs) ||
+      toMs(raw.at) ||
+      toMs(raw.timestamp) ||
+      fallbackMs;
+    const acc = Number(raw.acc ?? raw.accuracy ?? 0);
+    points.push({
+      lat,
+      lng,
+      tsMs,
+      accuracy: Number.isFinite(acc) && acc > 0 ? acc : null,
+      kind,
+    });
+  };
+  pushPt(shift.check_in_location, 'check_in', toMs(shift.check_in_at));
+  pushPt(shift.break_start_location, 'break_start', toMs(shift.break_start_at));
+  pushPt(shift.break_end_location, 'break_end', toMs(shift.break_end_at));
+  pushPt(shift.check_out_location, 'check_out', toMs(shift.check_out_at));
+  if (Array.isArray(shift.location_pings)) {
+    for (const p of shift.location_pings) pushPt(p, String(p?.kind || 'auto_15m'));
+  }
+  pushPt(shift.last_location, 'last_ping', toMs(shift.last_location_ms));
+  points.sort((a, b) => (a.tsMs || 0) - (b.tsMs || 0));
+  const deduped = [];
+  for (const pt of points) {
+    const prev = deduped[deduped.length - 1];
+    if (
+      prev &&
+      Math.abs((pt.tsMs || 0) - (prev.tsMs || 0)) < 60000 &&
+      Math.abs(pt.lat - prev.lat) < 0.0001 &&
+      Math.abs(pt.lng - prev.lng) < 0.0001
+    ) {
+      continue;
+    }
+    deduped.push(pt);
+  }
+  return deduped;
+}
+
+function spiderfyPoints(items) {
+  const groups = [];
+  for (const item of items) {
+    if (item.lat == null || item.lng == null) continue;
+    let placed = false;
+    for (const g of groups) {
+      if (haversineMeters(g.anchorLat, g.anchorLng, item.lat, item.lng) < 20) {
+        g.members.push(item);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) groups.push({ anchorLat: item.lat, anchorLng: item.lng, members: [item] });
+  }
+  const coordsByKey = new Map();
+  for (const g of groups) {
+    if (g.members.length === 1) {
+      const m = g.members[0];
+      coordsByKey.set(m.key, [m.lat, m.lng]);
+    } else {
+      const radiusDeg = 0.00013;
+      g.members.forEach((m, idx) => {
+        const angle = (2 * Math.PI * idx) / g.members.length;
+        coordsByKey.set(m.key, [
+          g.anchorLat + radiusDeg * Math.sin(angle),
+          g.anchorLng + radiusDeg * Math.cos(angle),
+        ]);
+      });
+    }
+  }
+  return coordsByKey;
+}
+
+function buildMapsRouteUrl(item) {
+  const pts = item?.trail || [];
+  if (pts.length >= 2) {
+    const origin = `${pts[0].lat},${pts[0].lng}`;
+    const dest = `${pts[pts.length - 1].lat},${pts[pts.length - 1].lng}`;
+    const middle = pts.slice(1, -1);
+    const step = Math.max(1, Math.ceil(middle.length / 8));
+    const waypoints = middle
+      .filter((_, i) => i % step === 0)
+      .slice(0, 8)
+      .map((p) => `${p.lat},${p.lng}`)
+      .join('|');
+    return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}${waypoints ? `&waypoints=${encodeURIComponent(waypoints)}` : ''}&travelmode=driving`;
+  }
+  if (item?.lat != null && item?.lng != null) {
+    return `https://www.google.com/maps?q=${item.lat},${item.lng}`;
+  }
+  return `https://www.google.com/maps?q=${STORE_HQ.lat},${STORE_HQ.lng}`;
+}
+
+export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
+  const [liveRows, setLiveRows] = useState([]);
+  const [ridersMap, setRidersMap] = useState(() => new Map());
+  const [workersList, setWorkersList] = useState([]);
+  const [todayShiftsMap, setTodayShiftsMap] = useState(() => new Map());
+
+  const [entityFilter, setEntityFilter] = useState(initialEntityFilter);
+  const [search, setSearch] = useState('');
+  const [showOffline, setShowOffline] = useState(true);
+  const [focusedKey, setFocusedKey] = useState('');
+  const [expandedTrailKey, setExpandedTrailKey] = useState('');
+  const [basemap, setBasemap] = useState('osm');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const mapContainerRef = useRef(null);
+  const mapInstanceRef = useRef(null);
+  const tileLayerRef = useRef(null);
+  const markersLayerRef = useRef(null);
+  const lastCenteredKeyRef = useRef('');
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const unsubLive = onSnapshot(
+      collection(db, 'rider_live_locations'),
+      (snap) => setLiveRows(snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))),
+      () => {},
+    );
+    const unsubRiders = onSnapshot(
+      collection(db, 'riders'),
+      (snap) => {
+        const m = new Map();
+        for (const d of snap.docs) m.set(d.id, { id: d.id, ...(d.data() || {}) });
+        setRidersMap(m);
+      },
+      () => {},
+    );
+    const unsubWorkers = onSnapshot(
+      collection(db, 'salary_workers'),
+      (snap) => setWorkersList(snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))),
+      () => {},
+    );
+    const unsubShifts = onSnapshot(
+      query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
+      (snap) => {
+        const m = new Map();
+        for (const d of snap.docs) {
+          const data = { id: d.id, ...(d.data() || {}) };
+          const wid = String(data.workerId || d.id.split('_')[0] || '');
+          if (wid) m.set(wid, data);
+        }
+        setTodayShiftsMap(m);
+      },
+      () => {},
+    );
+    return () => {
+      unsubLive();
+      unsubRiders();
+      unsubWorkers();
+      unsubShifts();
+    };
+  }, []);
+
+  const mergedRiders = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const r of liveRows) {
+      seen.add(r.id);
+      const profile = ridersMap.get(r.id) || {};
+      if (profile.removedAt || profile.role === 'admin' || profile.role === 'riderManager') continue;
+      const updatedMs = toMs(r.updatedAt) || Number(r.updatedAtMs) || toMs(profile.locationUpdatedAt);
+      const isFresh = updatedMs > 0 && nowMs - updatedMs <= RIDER_LIVE_WINDOW_MS;
+      const lat = r.lat != null ? Number(r.lat) : (profile.currentLatitude != null ? Number(profile.currentLatitude) : null);
+      const lng = r.lng != null ? Number(r.lng) : (profile.currentLongitude != null ? Number(profile.currentLongitude) : null);
+      const validCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+      const activeOrderId = r.activeOrderId || '';
+      const mode = String(r.trackingMode || (activeOrderId ? 'transit' : 'on_duty')).toLowerCase();
+      const trackingActive = Boolean(r.trackingActive !== false && isFresh && validCoords);
+      const inTransit = trackingActive && (mode === 'transit' || Boolean(activeOrderId));
+      const trail = Array.isArray(r.trail)
+        ? r.trail
+            .map((p) => ({
+              lat: Number(p?.lat),
+              lng: Number(p?.lng),
+              tsMs: toMs(p?.tsMs ?? p?.at ?? p?.timestamp),
+              kind: String(p?.kind || 'ping'),
+            }))
+            .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && !(p.lat === 0 && p.lng === 0))
+            .sort((a, b) => a.tsMs - b.tsMs)
+        : [];
+      const isOnDuty = Boolean(r.onDuty || profile.onDuty);
+      list.push({
+        key: `rider:${r.id}`,
+        entityType: 'rider',
+        id: r.id,
+        name: r.riderName || profile.name || 'Rider',
+        roleLabel: 'Delivery Rider',
+        phone: r.riderPhone || profile.phone || profile.mobile || '',
+        lat: validCoords ? lat : null,
+        lng: validCoords ? lng : null,
+        distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng) : null,
+        accuracy: Number.isFinite(Number(r.accuracy)) ? Math.round(Number(r.accuracy)) : null,
+        isLive: trackingActive,
+        inTransit,
+        isOnShift: isOnDuty,
+        isOnBreak: false,
+        statusBucket: inTransit ? 'in_transit' : trackingActive ? 'rider_live' : isOnDuty ? 'standby' : 'offline',
+        statusLabel: inTransit ? 'IN TRANSIT · 2m' : trackingActive ? 'ON DUTY · LIVE' : isOnDuty ? 'Standby' : 'Offline',
+        updatedMs,
+        activeOrderId,
+        activeOrderNumber: r.activeOrderNumber || activeOrderId || '',
+        activeStage: r.activeStage || '',
+        trail,
+      });
+    }
+    for (const [id, profile] of ridersMap.entries()) {
+      if (seen.has(id) || profile.removedAt || profile.isActive === false) continue;
+      if (profile.role === 'admin' || profile.role === 'riderManager') continue;
+      const lat = profile.currentLatitude != null ? Number(profile.currentLatitude) : null;
+      const lng = profile.currentLongitude != null ? Number(profile.currentLongitude) : null;
+      const validCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+      list.push({
+        key: `rider:${id}`,
+        entityType: 'rider',
+        id,
+        name: profile.name || 'Rider',
+        roleLabel: 'Delivery Rider',
+        phone: profile.phone || profile.mobile || '',
+        lat: validCoords ? lat : null,
+        lng: validCoords ? lng : null,
+        distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng) : null,
+        accuracy: null,
+        isLive: false,
+        inTransit: false,
+        isOnShift: Boolean(profile.onDuty),
+        isOnBreak: false,
+        statusBucket: profile.onDuty ? 'standby' : 'offline',
+        statusLabel: profile.onDuty ? 'Standby' : 'Offline',
+        updatedMs: toMs(profile.locationUpdatedAt),
+        activeOrderId: '',
+        activeOrderNumber: '',
+        activeStage: '',
+        trail: [],
+      });
+    }
+    return list;
+  }, [liveRows, ridersMap, nowMs]);
+
+  const mergedWorkers = useMemo(() => {
+    return workersList
+      .filter((w) => w.is_active !== false)
+      .map((w) => {
+        const shift = todayShiftsMap.get(w.id) || null;
+        const trail = buildWorkerTrail(shift);
+        const latestTrail = trail.length > 0 ? trail[trail.length - 1] : null;
+        const posSrc =
+          shift?.last_location?.lat != null && shift?.last_location?.lng != null
+            ? {
+                lat: Number(shift.last_location.lat),
+                lng: Number(shift.last_location.lng),
+                tsMs: toMs(shift.last_location_ms) || toMs(shift.last_location.tsMs) || latestTrail?.tsMs || 0,
+                accuracy: Number(shift.last_location.acc ?? shift.last_location.accuracy ?? 0) || null,
+              }
+            : latestTrail
+              ? { lat: latestTrail.lat, lng: latestTrail.lng, tsMs: latestTrail.tsMs, accuracy: latestTrail.accuracy }
+              : shift?.check_out_location?.lat != null && shift?.check_out_location?.lng != null
+                ? { lat: Number(shift.check_out_location.lat), lng: Number(shift.check_out_location.lng), tsMs: toMs(shift.check_out_at), accuracy: null }
+                : shift?.check_in_location?.lat != null && shift?.check_in_location?.lng != null
+                  ? { lat: Number(shift.check_in_location.lat), lng: Number(shift.check_in_location.lng), tsMs: toMs(shift.check_in_at), accuracy: null }
+                  : null;
+        const validCoords =
+          posSrc != null && Number.isFinite(posSrc.lat) && Number.isFinite(posSrc.lng) && !(posSrc.lat === 0 && posSrc.lng === 0);
+        const updatedMs = validCoords ? posSrc.tsMs : 0;
+        const st = String(shift?.status || '').toLowerCase();
+        const checkedOut = st === 'checked_out' || st === 'checked_out_stale' || (!st && Boolean(shift?.check_out_at));
+        const onBreak = Boolean(shift?.break_start_at && !shift?.break_end_at && !checkedOut && st !== 'reopened');
+        const betweenShifts = !checkedOut && (st === 'between_blocks' || st === 'reopened');
+        const working = Boolean(shift?.check_in_at && !checkedOut && !onBreak && !betweenShifts);
+        const hasFreshGps = validCoords && updatedMs > 0 && nowMs - updatedMs <= WORKER_LIVE_WINDOW_MS && !checkedOut;
+        const isLinkedStaff = Boolean(w.linked_staff_uid || w.linked_staff_email);
+        const isB2b = Boolean(w.is_b2b || String(w.store_role || '').toLowerCase() === 'b2b_delivery');
+        const statusBucket = onBreak
+          ? 'on_break'
+          : working
+            ? (isB2b ? 'worker_b2b' : 'worker_on_shift')
+            : betweenShifts
+              ? 'between_shifts'
+              : 'off_shift';
+        const statusLabel = onBreak
+          ? 'On Break'
+          : working
+            ? 'On Shift'
+            : betweenShifts
+              ? 'Between Shifts'
+              : checkedOut
+                ? 'Checked Out'
+                : 'Off Shift';
+
+        return {
+          key: `worker:${w.id}`,
+          entityType: 'worker',
+          id: w.id,
+          name: w.name || w.id,
+          roleLabel: workerRoleLabel(w),
+          phone: w.phone || w.mobile || '',
+          lat: validCoords ? posSrc.lat : null,
+          lng: validCoords ? posSrc.lng : null,
+          distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, posSrc.lat, posSrc.lng) : null,
+          accuracy: validCoords && posSrc.accuracy ? Math.round(posSrc.accuracy) : null,
+          isLive: hasFreshGps || working || onBreak,
+          hasFreshGps,
+          inTransit: false,
+          isOnShift: working,
+          isOnBreak: onBreak,
+          isLinkedStaff,
+          statusBucket,
+          statusLabel,
+          updatedMs,
+          workedMins: computeWorkedMins(shift, nowMs),
+          bagsProcessed: Number(shift?.bags_processed) || 0,
+          trail,
+        };
+      });
+  }, [workersList, todayShiftsMap, nowMs]);
+
+  const allTeam = useMemo(() => {
+    const rank = {
+      in_transit: 0,
+      rider_live: 1,
+      worker_b2b: 2,
+      worker_on_shift: 3,
+      on_break: 4,
+      between_shifts: 5,
+      standby: 6,
+      off_shift: 7,
+      offline: 8,
+    };
+    return [...mergedRiders, ...mergedWorkers].sort((a, b) => {
+      const ra = rank[a.statusBucket] ?? 9;
+      const rb = rank[b.statusBucket] ?? 9;
+      if (ra !== rb) return ra - rb;
+      if (a.updatedMs !== b.updatedMs) return b.updatedMs - a.updatedMs;
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }, [mergedRiders, mergedWorkers]);
+
+  const stats = useMemo(
+    () => ({
+      liveRiders: mergedRiders.filter((r) => r.isLive).length,
+      workersOnShift: mergedWorkers.filter((w) => w.isOnShift).length,
+      workersOnBreak: mergedWorkers.filter((w) => w.isOnBreak).length,
+      mappedPins: allTeam.filter((x) => x.lat != null && x.lng != null).length,
+    }),
+    [mergedRiders, mergedWorkers, allTeam],
+  );
+
+  const visibleList = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allTeam.filter((item) => {
+      if (entityFilter === 'riders' && item.entityType !== 'rider') return false;
+      if (entityFilter === 'workers' && item.entityType !== 'worker') return false;
+      if (entityFilter === 'live') {
+        const active = item.entityType === 'rider' ? item.isLive : Boolean(item.hasFreshGps || item.isOnShift || item.isOnBreak);
+        if (!active) return false;
+      }
+      if (!showOffline && item.lat == null) return false;
+      if (!showOffline && item.statusBucket === 'offline') return false;
+      if (!showOffline && item.statusBucket === 'off_shift' && item.lat == null) return false;
+      if (!q) return true;
+      return [item.name, item.phone, item.roleLabel, item.activeOrderNumber, item.statusLabel].some((v) =>
+        String(v || '').toLowerCase().includes(q),
+      );
+    });
+  }, [allTeam, entityFilter, search, showOffline]);
+
+  const focusedItem = useMemo(() => {
+    if (focusedKey) {
+      const hit = allTeam.find((r) => r.key === focusedKey && r.lat != null && r.lng != null);
+      if (hit) return hit;
+    }
+    return visibleList.find((r) => r.lat != null && r.lng != null) || null;
+  }, [focusedKey, allTeam, visibleList]);
+
+  useEffect(() => {
+    const container = mapContainerRef.current;
+    if (!container || mapInstanceRef.current) return undefined;
+    const map = L.map(container, {
+      center: [focusedItem?.lat ?? STORE_HQ.lat, focusedItem?.lng ?? STORE_HQ.lng],
+      zoom: focusedItem ? 14 : 13,
+      zoomControl: true,
+    });
+    const preset = TILE_LAYERS[basemap] || TILE_LAYERS.osm;
+    const tile = L.tileLayer(preset.url, preset.options).addTo(map);
+    const layer = L.layerGroup().addTo(map);
+    mapInstanceRef.current = map;
+    tileLayerRef.current = tile;
+    markersLayerRef.current = layer;
+
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => map.invalidateSize({ animate: false }));
+      ro.observe(container);
+    }
+    const t = window.setTimeout(() => map.invalidateSize({ animate: false }), 120);
+    return () => {
+      window.clearTimeout(t);
+      ro?.disconnect();
+      map.remove();
+      mapInstanceRef.current = null;
+      tileLayerRef.current = null;
+      markersLayerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const preset = TILE_LAYERS[basemap] || TILE_LAYERS.osm;
+    if (tileLayerRef.current) map.removeLayer(tileLayerRef.current);
+    tileLayerRef.current = L.tileLayer(preset.url, preset.options).addTo(map);
+    tileLayerRef.current.bringToBack();
+  }, [basemap]);
+
+  useEffect(() => {
+    const layer = markersLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+
+    // 200m Store HQ blue geofence ring
+    L.circle([STORE_HQ.lat, STORE_HQ.lng], {
+      radius: HQ_GEOFENCE_METERS,
+      color: '#2563eb',
+      weight: 1.5,
+      opacity: 0.6,
+      dashArray: '6 5',
+      fillColor: '#3b82f6',
+      fillOpacity: 0.08,
+    }).addTo(layer);
+
+    const hqIcon = L.divIcon({
+      className: 'andes-mgr-hq',
+      html: `<div style="background:#0f172a;color:#7dd3fc;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 10px rgba(15,23,42,.28);">HQ Store</div>`,
+      iconSize: [76, 24],
+      iconAnchor: [38, 12],
+    });
+    L.marker([STORE_HQ.lat, STORE_HQ.lng], { icon: hqIcon })
+      .bindTooltip('Andes Dark Store HQ (200m zone)')
+      .addTo(layer);
+
+    const plotList = visibleList.filter((r) => r.lat != null && r.lng != null);
+    const coordsByKey = spiderfyPoints(plotList);
+
+    const pinColors = (item) => {
+      if (item.statusBucket === 'in_transit') return { bg: '#4338ca', badge: '#c7d2fe' };
+      if (item.statusBucket === 'rider_live') return { bg: '#1d4ed8', badge: '#bfdbfe' };
+      if (item.statusBucket === 'worker_b2b') return { bg: '#312e81', badge: '#c7d2fe' };
+      if (item.statusBucket === 'worker_on_shift') return { bg: '#0284c7', badge: '#bae6fd' };
+      if (item.statusBucket === 'on_break') return { bg: '#d97706', badge: '#fde68a' };
+      if (item.entityType === 'worker') return { bg: '#64748b', badge: '#e2e8f0' };
+      return { bg: '#475569', badge: '#e2e8f0' };
+    };
+
+    for (const item of plotList) {
+      const [plotLat, plotLng] = coordsByKey.get(item.key) || [item.lat, item.lng];
+      const isFocused = focusedItem?.key === item.key;
+      const { bg, badge } = pinColors(item);
+      const border = isFocused ? '#7dd3fc' : '#ffffff';
+      const tag = item.entityType === 'worker' ? 'W' : 'R';
+      const safeName = String(item.name || '').replace(/[<>&"]/g, '');
+      const icon = L.divIcon({
+        className: 'andes-mgr-team-pin',
+        html: `<div style="transform:translate(-50%,-50%) scale(${isFocused ? 1.1 : 1});display:flex;align-items:center;gap:4px;padding:3px 8px 3px 4px;border-radius:999px;background:${bg};color:#ffffff;font-size:10.5px;font-weight:800;white-space:nowrap;border:2.5px solid ${border};box-shadow:0 5px 14px rgba(15,23,42,.28);cursor:pointer;">
+          <span style="width:16px;height:16px;border-radius:999px;background:rgba(255,255,255,0.22);color:${badge};font-size:9px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;">${tag}</span>
+          <span>${safeName}</span>
+        </div>`,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+      const marker = L.marker([plotLat, plotLng], {
+        icon,
+        zIndexOffset: isFocused ? 500 : item.isLive ? 250 : 100,
+      }).addTo(layer);
+      marker.on('click', () => setFocusedKey(item.key));
+      marker.bindTooltip(
+        `${item.name} (${item.roleLabel}) · ${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}`,
+        { direction: 'top', offset: [0, -14] },
+      );
+    }
+
+    if (focusedItem && Array.isArray(focusedItem.trail) && focusedItem.trail.length > 0) {
+      const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#4338ca';
+      const coords = focusedItem.trail.map((p) => [p.lat, p.lng]);
+      if (coords.length >= 2) {
+        L.polyline(coords, {
+          color: trailColor,
+          weight: 3.5,
+          opacity: 0.82,
+          dashArray: '6 6',
+        }).addTo(layer);
+      }
+      focusedItem.trail.forEach((p, idx) => {
+        const dotIcon = L.divIcon({
+          className: 'andes-mgr-trail-dot',
+          html: `<div style="width:18px;height:18px;border-radius:999px;background:${trailColor};color:#ffffff;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;border:1.5px solid #ffffff;box-shadow:0 2px 6px rgba(15,23,42,.24);">${idx + 1}</div>`,
+          iconSize: [18, 18],
+          iconAnchor: [9, 9],
+        });
+        L.marker([p.lat, p.lng], { icon: dotIcon, zIndexOffset: 150 })
+          .bindTooltip(`#${idx + 1} · ${fmtIstTime(Number(p.tsMs) || 0)} · ${String(p.kind || 'ping').replaceAll('_', ' ')}`)
+          .addTo(layer);
+      });
+    }
+  }, [visibleList, focusedItem]);
+
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !focusedItem || focusedItem.lat == null || focusedItem.lng == null) return;
+    if (lastCenteredKeyRef.current === focusedItem.key) return;
+    lastCenteredKeyRef.current = focusedItem.key;
+    map.setView([focusedItem.lat, focusedItem.lng], Math.max(map.getZoom(), 15), { animate: true });
+  }, [focusedItem?.key]);
+
+  const handleFitAll = () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    const pts = [
+      [STORE_HQ.lat, STORE_HQ.lng],
+      ...visibleList.filter((r) => r.lat != null && r.lng != null).map((r) => [r.lat, r.lng]),
+    ];
+    if (pts.length <= 1) {
+      map.setView([STORE_HQ.lat, STORE_HQ.lng], 14, { animate: true });
+      return;
+    }
+    map.fitBounds(pts, { padding: [44, 44], maxZoom: 16 });
+  };
+
+  const badgeStyleFor = (item) => {
+    if (item.statusBucket === 'in_transit') return { bg: '#eef2ff', border: '#c7d2fe', color: '#4338ca' };
+    if (item.statusBucket === 'rider_live') return { bg: '#dbeafe', border: '#93c5fd', color: '#1e40af' };
+    if (item.statusBucket === 'worker_b2b') return { bg: '#eef2ff', border: '#c7d2fe', color: '#312e81' };
+    if (item.statusBucket === 'worker_on_shift') return { bg: '#e0f2fe', border: '#bae6fd', color: '#075985' };
+    if (item.statusBucket === 'on_break') return { bg: '#fef3c7', border: '#fde68a', color: '#b45309' };
+    return { bg: '#f1f5f9', border: '#cbd5e1', color: '#475569' };
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* Bluish KPI Strip */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+        <div className="panel" style={{ padding: 14, borderColor: '#bfdbfe' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Live Riders</div>
+          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#1d4ed8' }}>{stats.liveRiders}</div>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>12m live window</div>
+        </div>
+        <div className="panel" style={{ padding: 14, borderColor: '#bae6fd' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Workers On Shift</div>
+          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0369a1' }}>{stats.workersOnShift}</div>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>Active floor &amp; B2B</div>
+        </div>
+        <div className="panel" style={{ padding: 14, borderColor: '#fde68a' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Workers On Break</div>
+          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#b45309' }}>{stats.workersOnBreak}</div>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>Timed break active</div>
+        </div>
+        <div className="panel" style={{ padding: 14, borderColor: '#cbd5e1' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Mapped Pins</div>
+          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0f172a' }}>{stats.mappedPins}</div>
+          <div style={{ fontSize: 11.5, color: '#64748b' }}>Riders + workers with GPS</div>
+        </div>
+      </div>
+
+      {/* Filters Toolbar */}
+      <div
+        className="panel"
+        style={{
+          padding: 12,
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+        }}
+      >
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {[
+            ['all', 'All Team'],
+            ['riders', 'Riders'],
+            ['workers', 'Workers'],
+            ['live', 'Live GPS'],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setEntityFilter(key)}
+              style={{
+                borderRadius: 9,
+                border: entityFilter === key ? '1px solid #1d4ed8' : '1px solid #cbd5e1',
+                background: entityFilter === key ? '#1d4ed8' : '#ffffff',
+                color: entityFilter === key ? '#ffffff' : '#334155',
+                padding: '6px 12px',
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+          <div style={{ position: 'relative', width: 220 }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search rider, worker, role…"
+              className="form-input"
+              style={{ paddingLeft: 30, fontSize: 12 }}
+            />
+          </div>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 700, color: '#475569', cursor: 'pointer' }}>
+            <input type="checkbox" checked={showOffline} onChange={(e) => setShowOffline(e.target.checked)} />
+            Show offline / no GPS
+          </label>
+        </div>
+      </div>
+
+      {/* Main Split: Cards + Interactive Leaflet Map */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 14, alignItems: 'start' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 620, overflowY: 'auto', paddingRight: 2 }}>
+          {visibleList.length === 0 ? (
+            <div className="panel" style={{ padding: 28, textAlign: 'center', fontSize: 13, color: '#64748b', fontWeight: 600 }}>
+              No riders or workers match this filter right now.
+            </div>
+          ) : (
+            visibleList.map((item) => {
+              const isFocused = focusedItem?.key === item.key;
+              const bs = badgeStyleFor(item);
+              const trailOpen = expandedTrailKey === item.key;
+              return (
+                <div
+                  key={item.key}
+                  className="panel"
+                  onClick={() => {
+                    if (item.lat != null) {
+                      lastCenteredKeyRef.current = '';
+                      setFocusedKey(item.key);
+                    }
+                  }}
+                  style={{
+                    padding: 13,
+                    border: isFocused ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                    background: isFocused ? '#f0f9ff' : '#ffffff',
+                    cursor: item.lat != null ? 'pointer' : 'default',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 7,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            borderRadius: 5,
+                            padding: '1px 6px',
+                            fontSize: 9.5,
+                            fontWeight: 800,
+                            textTransform: 'uppercase',
+                            background: item.entityType === 'worker' ? '#e0f2fe' : '#dbeafe',
+                            color: item.entityType === 'worker' ? '#075985' : '#1e40af',
+                          }}
+                        >
+                          {item.entityType === 'worker' ? 'Worker' : 'Rider'}
+                        </span>
+                        <span style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a' }}>{item.name}</span>
+                        <span
+                          style={{
+                            borderRadius: 999,
+                            border: `1px solid ${bs.border}`,
+                            background: bs.bg,
+                            color: bs.color,
+                            padding: '1px 8px',
+                            fontSize: 10,
+                            fontWeight: 800,
+                          }}
+                        >
+                          {item.statusLabel}
+                        </span>
+                        {item.isLinkedStaff && (
+                          <span style={{ borderRadius: 999, background: '#eef2ff', color: '#4338ca', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
+                            Staff Linked
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ marginTop: 2, fontSize: 11.5, color: '#64748b', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span>{item.roleLabel}</span>
+                        {item.phone && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <Phone size={10} /> {item.phone}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: '#475569', fontWeight: 600 }}>
+                      <Clock size={11} style={{ color: '#2563eb' }} />
+                      {fmtAge(item.updatedMs, nowMs)}
+                    </span>
+                  </div>
+
+                  {item.entityType === 'rider' && item.activeOrderId && (
+                    <div style={{ borderRadius: 8, border: '1px solid #c7d2fe', background: '#eef2ff', padding: '5px 8px', fontSize: 11, fontWeight: 700, color: '#4338ca' }}>
+                      Order #{item.activeOrderNumber} {item.activeStage ? `· ${item.activeStage}` : ''}
+                    </div>
+                  )}
+
+                  {item.entityType === 'worker' && (item.workedMins > 0 || item.bagsProcessed > 0) && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11, fontWeight: 700 }}>
+                      <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '2px 7px' }}>
+                        Shift: {fmtMins(item.workedMins)}
+                      </span>
+                      {item.bagsProcessed > 0 && (
+                        <span style={{ borderRadius: 6, background: '#e0f2fe', color: '#0369a1', padding: '2px 7px' }}>
+                          {item.bagsProcessed} bags
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 11 }}>
+                    <span style={{ color: '#475569', fontWeight: 600 }}>
+                      {item.lat != null && item.lng != null
+                        ? `${fmtDist(item.distFromHqM)} from HQ${item.accuracy != null ? ` · ±${item.accuracy}m` : ''}`
+                        : 'No GPS fix yet'}
+                    </span>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {item.lat != null && item.lng != null && (
+                        <a
+                          href={`https://www.google.com/maps?q=${item.lat},${item.lng}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            borderRadius: 7,
+                            border: '1px solid #bfdbfe',
+                            background: '#eff6ff',
+                            color: '#1d4ed8',
+                            padding: '3px 8px',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            textDecoration: 'none',
+                          }}
+                        >
+                          <ExternalLink size={10} /> Maps
+                        </a>
+                      )}
+                      {item.trail.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedTrailKey(trailOpen ? '' : item.key);
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            borderRadius: 7,
+                            border: '1px solid #cbd5e1',
+                            background: trailOpen ? '#dbeafe' : '#ffffff',
+                            color: trailOpen ? '#1e40af' : '#334155',
+                            padding: '3px 8px',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <Route size={10} /> Trail ({item.trail.length})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {trailOpen && item.trail.length > 0 && (
+                    <div style={{ marginTop: 4, padding: 8, borderRadius: 8, border: '1px solid #bfdbfe', background: '#f8fafc', maxHeight: 150, overflowY: 'auto' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 10.5, fontWeight: 800, color: '#1e3a8a' }}>
+                        <span>{item.trail.length} breadcrumbs</span>
+                        <a href={buildMapsRouteUrl(item)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: '#1d4ed8', textDecoration: 'none' }}>
+                          Full route →
+                        </a>
+                      </div>
+                      {[...item.trail].reverse().map((pt, idx) => (
+                        <div key={`${pt.tsMs}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: '#334155', padding: '2px 0', borderBottom: idx === item.trail.length - 1 ? 'none' : '1px solid #e2e8f0' }}>
+                          <span style={{ fontWeight: 700 }}>{fmtIstTime(pt.tsMs)} · {String(pt.kind || 'ping').replaceAll('_', ' ')}</span>
+                          <span>{fmtDist(haversineMeters(STORE_HQ.lat, STORE_HQ.lng, pt.lat, pt.lng))}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Right: Interactive Leaflet Map */}
+        <div className="panel" style={{ overflow: 'hidden', borderColor: '#bfdbfe', position: 'sticky', top: 16 }}>
+          <div style={{ padding: '12px 14px', background: '#eff6ff', borderBottom: '1px solid #bfdbfe', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <MapPin size={14} style={{ color: '#1d4ed8' }} />
+                {focusedItem ? `${focusedItem.name} · ${focusedItem.roleLabel}` : 'Store Region Overview (Pune)'}
+              </div>
+              <div style={{ fontSize: 11, color: '#475569' }}>
+                {focusedItem
+                  ? `${focusedItem.lat.toFixed(5)}, ${focusedItem.lng.toFixed(5)} · ${fmtDist(focusedItem.distFromHqM)} from HQ · ${fmtIstTime(focusedItem.updatedMs)}`
+                  : 'Click any rider or worker pin to focus and show their daily trail'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={handleFitAll}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 8, border: '1px solid #93c5fd', background: '#ffffff', color: '#1d4ed8', padding: '5px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer' }}
+              >
+                <Maximize2 size={11} /> Fit All
+              </button>
+              <button
+                type="button"
+                onClick={() => mapInstanceRef.current?.setView([STORE_HQ.lat, STORE_HQ.lng], 15, { animate: true })}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 8, border: '1px solid #93c5fd', background: '#ffffff', color: '#1d4ed8', padding: '5px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer' }}
+              >
+                <Compass size={11} /> Store HQ
+              </button>
+              {focusedItem && (
+                <a
+                  href={buildMapsRouteUrl(focusedItem)}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 8, background: '#1d4ed8', color: '#ffffff', padding: '5px 10px', fontSize: 11.5, fontWeight: 700, textDecoration: 'none' }}
+                >
+                  <ExternalLink size={11} /> Open Maps
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div style={{ position: 'relative', height: 480, width: '100%', background: '#f1f5f9' }}>
+            <div ref={mapContainerRef} style={{ height: '100%', width: '100%', zIndex: 0 }} />
+            <div style={{ position: 'absolute', right: 12, top: 12, zIndex: 400, display: 'flex', alignItems: 'center', gap: 4, borderRadius: 10, border: '1px solid #bfdbfe', background: 'rgba(255,255,255,0.95)', padding: 4, boxShadow: '0 4px 12px rgba(15,23,42,0.14)' }}>
+              <Layers size={11} style={{ color: '#475569', marginLeft: 4 }} />
+              {Object.entries(TILE_LAYERS).map(([key, cfg]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setBasemap(key)}
+                  style={{
+                    borderRadius: 7,
+                    border: 'none',
+                    padding: '3px 8px',
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    background: basemap === key ? '#1d4ed8' : 'transparent',
+                    color: basemap === key ? '#ffffff' : '#334155',
+                  }}
+                >
+                  {cfg.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ position: 'absolute', left: 12, bottom: 12, zIndex: 400, display: 'flex', flexWrap: 'wrap', gap: 8, borderRadius: 10, border: '1px solid #bfdbfe', background: 'rgba(255,255,255,0.95)', padding: '6px 10px', fontSize: 10.5, fontWeight: 700, color: '#1e293b', boxShadow: '0 4px 12px rgba(15,23,42,0.14)' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#4338ca', display: 'inline-block' }} />Rider Transit</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#1d4ed8', display: 'inline-block' }} />Rider Live</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#0284c7', display: 'inline-block' }} />Worker On Shift</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#d97706', display: 'inline-block' }} />On Break</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#64748b', display: 'inline-block' }} />Off Shift</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

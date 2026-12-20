@@ -1,7 +1,7 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, SlidersHorizontal, Download, Store,
-  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList,
+  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList, MapPin,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -29,6 +29,7 @@ const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersT
 const B2BTab = lazyWithRetry(() => import('./components/Ops/B2BTab'));
 const IssuesTab = lazyWithRetry(() => import('./components/Issues/IssuesTab'));
 const RidersTab = lazyWithRetry(() => import('./components/Ops/RidersTab'));
+const LiveTeamMapTab = lazyWithRetry(() => import('./components/Ops/LiveTeamMapTab'));
 const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 
 const TABS = [
@@ -37,6 +38,7 @@ const TABS = [
   { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Entries' },
   { id: 'b2c', label: 'B2C', icon: Users, title: 'B2C Orders' },
   { id: 'riders', label: 'Riders', icon: Navigation, title: 'Riders & Auto-Assign' },
+  { id: 'live_map', label: 'Live Map', icon: MapPin, title: 'Live Team Map (Riders & Workers)' },
   { id: 'issues', label: 'Issues', icon: AlertCircle, title: 'Operations Issues' },
   // Hidden from the menu (the pages and their code are kept). To show them again,
   // add these two entries back to this list:
@@ -66,6 +68,7 @@ const STORE_SIDEBAR_SECTIONS = [
   { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
   { id: 'footwear', label: 'Footwear & Bags', icon: Footprints },
   { id: 'live_board', label: 'Live Activity Board', icon: Columns3 },
+  { id: 'live_map', label: 'Live Team Map', icon: MapPin },
   { id: 'ops', label: 'Workers & Shifts', icon: WashingMachine },
 ];
 
@@ -933,6 +936,7 @@ export default function App() {
             <p>{isDayTab
               ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
               : tab === 'all_orders' ? 'Live incoming orders & complete history · click any order for controls'
+              : tab === 'live_map' ? 'Live GPS positions & daily trails for all riders and store workers'
               : tab === 'issues' ? 'Report & monitor B2B and B2C operational issues'
               : tab === 'inventory' ? 'Daily stock, cleanliness, vehicle & utility log' : 'Old hand-typed records'}</p>
           </div>
@@ -1071,6 +1075,8 @@ export default function App() {
                 isDeveloper={accessState.isDeveloper}
                 isViewer={isViewer}
               />
+            ) : tab === 'live_map' ? (
+              <LiveTeamMapTab />
             ) : tab === 'issues' ? (
               <IssuesTab clients={hostels} canDelete={permissions.canDelete} />
             ) : tab === 'inventory' ? (

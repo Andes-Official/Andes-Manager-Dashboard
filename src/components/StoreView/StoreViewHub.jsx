@@ -81,6 +81,7 @@ import {
 import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import LiveActivityBoard from './LiveActivityBoard';
+import LiveTeamMapTab from '../Ops/LiveTeamMapTab';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
 import WorkerBreakPolicyModal from './WorkerBreakPolicyModal';
 import {
@@ -117,6 +118,7 @@ const STORE_SECTIONS = [
   { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
   { id: 'footwear', label: 'Footwear & Bags (2-Day)', icon: Footprints },
   { id: 'live_board', label: 'Live Activity Board', icon: Columns3 },
+  { id: 'live_map', label: 'Live Team Map', icon: MapPin },
   { id: 'ops', label: 'Complaints, Machines & Shifts', icon: WashingMachine },
 ];
 
@@ -4478,6 +4480,11 @@ export default function StoreViewHub({
           onDismissSignOutWarning={dismissSignOutWarning}
           onInspectBag={(b) => setOverrideTarget({ bag: b })}
         />
+      )}
+
+      {/* 5C. LIVE TEAM MAP (RIDERS & WORKERS) */}
+      {section === 'live_map' && (
+        <LiveTeamMapTab />
       )}
 
       {/* 6. COMPLAINTS, MACHINES & WORKER SHIFTS */}
