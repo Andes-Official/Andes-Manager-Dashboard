@@ -1,13 +1,12 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, KeyRound, Search, X, Clock, ShieldAlert, SlidersHorizontal, Download, Store,
+  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, Search, X, Clock, ShieldAlert, Settings, Download, Store,
   Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList, MapPin,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
-import ChangePasswordModal from './components/ChangePasswordModal';
-import PrintSettingsModal from './components/PrintSettingsModal';
+import ManagerSettingsModal from './components/ManagerSettingsModal';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
@@ -364,8 +363,7 @@ export default function App() {
   const [deletionModalOpen, setDeletionModalOpen] = useState(false);
   const [activeDeletionReport, setActiveDeletionReport] = useState(null);
   const [deletionToast, setDeletionToast] = useState(null);
-  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
-  const [printSettingsModalOpen, setPrintSettingsModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
   const forcingLogoutRef = useRef(false);
   const lastTokenCheckRef = useRef(0);
@@ -884,19 +882,11 @@ export default function App() {
           </button>
           <button
             className="menu-item"
-            onClick={() => setPrintSettingsModalOpen(true)}
-            title="Edit your default QR label print dimensions"
+            onClick={() => setSettingsModalOpen(true)}
+            title="Print settings, security & password"
           >
-            <SlidersHorizontal size={18} />
-            <span>Print Settings</span>
-          </button>
-          <button
-            className="menu-item"
-            onClick={() => setPasswordModalOpen(true)}
-            title="Change your account password"
-          >
-            <KeyRound size={18} />
-            <span>Change Password</span>
+            <Settings size={18} />
+            <span>Settings</span>
           </button>
           <button className="menu-item" onClick={handleSignOut} title="Sign out">
             <LogOut size={18} />
@@ -963,17 +953,10 @@ export default function App() {
             </button>
             <button
               className="icon-btn"
-              onClick={() => setPrintSettingsModalOpen(true)}
-              title="Print Settings"
+              onClick={() => setSettingsModalOpen(true)}
+              title="Settings"
             >
-              <SlidersHorizontal size={16} />
-            </button>
-            <button
-              className="icon-btn"
-              onClick={() => setPasswordModalOpen(true)}
-              title="Change Password"
-            >
-              <KeyRound size={16} />
+              <Settings size={16} />
             </button>
             <button className="icon-btn" onClick={handleSignOut} title="Sign out"><LogOut size={16} /></button>
           </div>
@@ -1229,22 +1212,16 @@ export default function App() {
         />
       )}
 
-      {/* Default QR Print Settings Modal */}
-      {printSettingsModalOpen && (
-        <PrintSettingsModal
+      {/* Unified Settings Modal (Print Settings, Security & Password, Maps) */}
+      {settingsModalOpen && (
+        <ManagerSettingsModal
           userUid={user?.uid || null}
           userEmail={user?.email || ''}
-          onClose={() => setPrintSettingsModalOpen(false)}
-        />
-      )}
-
-      {/* Self-service Change Password Modal */}
-      {passwordModalOpen && (
-        <ChangePasswordModal
-          userEmail={user?.email || ''}
-          onClose={() => setPasswordModalOpen(false)}
+          isAdmin={Boolean(staffAccess?.isAdmin)}
+          isDeveloper={Boolean(staffAccess?.isDeveloper)}
+          onClose={() => setSettingsModalOpen(false)}
           onPasswordChanged={(msg) => {
-            setPasswordModalOpen(false);
+            setSettingsModalOpen(false);
             handleForcedLogout(msg);
           }}
         />

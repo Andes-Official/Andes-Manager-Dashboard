@@ -55,25 +55,25 @@ html, body {
 
 /* Sidebar navigation */
 .sidebar {
-  width: 260px;
-  background: #0b1329; /* Dark navy from screenshot 2 */
+  width: 244px;
+  background: linear-gradient(180deg, #0b1329 0%, #0f1b3d 100%);
   color: #f8fafc;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 24px;
+  padding: 18px 16px;
   position: fixed;
   height: 100vh;
   left: 0;
   top: 0;
   z-index: 10;
-  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  border-right: 1px solid rgba(148, 163, 184, 0.12);
 }
 
 .sidebar-top {
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 18px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -312,11 +312,11 @@ html, body {
 
 /* Main Area */
 .main-area {
-  margin-left: 260px;
+  margin-left: 244px;
   flex: 1;
   min-width: 0;
-  width: calc(100% - 260px);
-  max-width: calc(100% - 260px);
+  width: calc(100% - 244px);
+  max-width: calc(100% - 244px);
   background: #f0f4f8; /* Soft blue-gray backdrop */
   padding: 22px 26px;
   min-height: 100vh;
