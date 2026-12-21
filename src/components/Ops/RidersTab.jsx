@@ -2,31 +2,41 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
+  Eye,
   Loader2,
   MapPin,
   Navigation,
   Pencil,
+  Phone,
   Radio,
   RefreshCw,
   Route,
   Search,
+  Slash,
   UserCheck,
+  UserMinus,
   X,
 } from 'lucide-react';
-import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import {
   adminMassReassignRider,
   adminReAutoAssignAll,
   adminUpdateRiderShift,
   assignRiderToOrder,
+  cancelOrderAsManager,
+  changeOrderStatus,
   db,
   functions,
+  MANUAL_STATUSES,
   subscribePastDaysAlert,
   subscribeRiderShifts,
   subscribeStoreConfig,
+  unassignRiderFromOrder,
 } from '../../firebase';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import LiveTeamMapTab from './LiveTeamMapTab';
@@ -38,7 +48,76 @@ const CLOSED_ORDER_STATUSES = new Set([
   'cancelled',
   'canceled',
   'archived',
+  'abandoned',
+  'rejected',
+  'refunded',
 ]);
+
+const IN_STORE_STATUSES = new Set([
+  'order picked up',
+  'picked up',
+  'picked_up',
+  'reached laundry facility',
+  'reached_laundry',
+  'at_store',
+  'in_store',
+  'washing',
+  'ironing',
+  'folding',
+  'processing',
+]);
+
+const CLOSED_QUERY_STATUSES = [
+  'delivered',
+  'Delivered',
+  'completed',
+  'Completed',
+  'cancelled',
+  'Cancelled',
+  'canceled',
+  'delivered_at_next_door',
+  'archived',
+];
+
+const CANCEL_REASON_PRESETS = [
+  'Customer requested cancellation',
+  'Duplicate order',
+  'Customer unreachable',
+  'Outside serviceable area',
+  'Wrong address / details',
+];
+
+function formatOrderServices(o) {
+  const list = [];
+  if (Array.isArray(o?.services) && o.services.length > 0) {
+    for (const s of o.services) {
+      if (typeof s === 'string') list.push(s);
+      else if (s && typeof s === 'object') {
+        const name = s.name || s.serviceName || s.title || s.service || 'Service';
+        const qty = s.quantity ?? s.count ?? s.weight;
+        list.push(qty ? `${name} (${qty})` : name);
+      }
+    }
+  } else if (Array.isArray(o?.items) && o.items.length > 0) {
+    for (const it of o.items) {
+      if (typeof it === 'string') list.push(it);
+      else if (it && typeof it === 'object') {
+        const name = it.name || it.itemName || it.service || 'Item';
+        const qty = it.quantity ?? it.count ?? it.weight;
+        list.push(qty ? `${name} × ${qty}` : name);
+      }
+    }
+  } else if (o?.serviceType || o?.service) {
+    list.push(String(o.serviceType || o.service));
+  }
+  return list;
+}
+
+function formatOrderTotal(o) {
+  const raw = o?.totalAmount ?? o?.totalCost ?? o?.finalAmount ?? o?.amount ?? o?.price ?? o?.total;
+  const n = Number(raw);
+  return Number.isFinite(n) ? `₹${Math.round(n)}` : '—';
+}
 
 function todayIst() {
   return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -101,8 +180,10 @@ function isOrderOverdue(o, refDay) {
 }
 
 function getOrderLeg(o) {
-  const st = String(o?.status || '').toLowerCase().trim();
-  if (st.includes('ready') || st.includes('out for delivery') || st.includes('delivery partner')) {
+  if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) return null;
+  const st = String(o?.rawStatus || o?.status || o?.zoneStatus || '').toLowerCase().trim();
+  if (CLOSED_ORDER_STATUSES.has(st) || IN_STORE_STATUSES.has(st)) return null;
+  if (st.includes('ready for delivery') || st.includes('out for delivery') || st.includes('delivery partner')) {
     return 'delivery';
   }
   return 'pickup';
@@ -110,10 +191,11 @@ function getOrderLeg(o) {
 
 function getOrderAssignedRiderId(o) {
   const leg = getOrderLeg(o);
+  if (!leg) return '';
   if (leg === 'delivery') {
     return String(o?.deliveryRiderId || o?.riderId || '').trim();
   }
-  return String(o?.pickupRiderId || o?.riderId || '').trim();
+  return String(o?.riderId || o?.pickupRiderId || '').trim();
 }
 
 const SYSTEM_AREA_SET = new Set(ALL_AREA_NAMES);
@@ -276,6 +358,14 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
   const [quickReassignOrder, setQuickReassignOrder] = useState(null); // { order, toRiderId }
   const [quickReassignBusy, setQuickReassignBusy] = useState(false);
   const [quickReassignErr, setQuickReassignErr] = useState('');
+  const [expandedOrderId, setExpandedOrderId] = useState('');
+  const [unassignTarget, setUnassignTarget] = useState(null);
+  const [unassignReason, setUnassignReason] = useState('');
+  const [unassignBusy, setUnassignBusy] = useState(false);
+  const [statusTarget, setStatusTarget] = useState(null); // { order, nextStatus, reason }
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState(null); // { order, step: 1 | 2, reason }
+  const [cancelBusy, setCancelBusy] = useState(false);
   const [shiftDraftNote, setShiftDraftNote] = useState('');
   const [shiftBusy, setShiftBusy] = useState(false);
   const [busyId, setBusyId] = useState('');
@@ -331,20 +421,33 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     const today = todayIst();
     const unsubShifts = subscribeRiderShifts(today, setRiderShifts, () => {});
     const unsubAlert = subscribePastDaysAlert(today, setPastDaysAlert, () => {});
-    const unsubOrders = onSnapshot(
-      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(450)),
+    let cartList = [];
+    let hostelList = [];
+    const mergeAndSet = () => {
+      const merged = [...cartList, ...hostelList].filter((o) => getOrderLeg(o) !== null);
+      setOpenOrders(merged);
+    };
+    const unsubCart = onSnapshot(
+      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
       (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() || {}) }))
-          .filter((o) => !CLOSED_ORDER_STATUSES.has(String(o.status || '').toLowerCase().trim()));
-        setOpenOrders(list);
+        cartList = snap.docs.map((d) => ({ id: d.id, _collection: 'cartdetails', ...(d.data() || {}) }));
+        mergeAndSet();
+      },
+      () => {}
+    );
+    const unsubHostels = onSnapshot(
+      query(collection(db, 'hostels_orders'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
+      (snap) => {
+        hostelList = snap.docs.map((d) => ({ id: d.id, _collection: 'hostels_orders', ...(d.data() || {}) }));
+        mergeAndSet();
       },
       () => {}
     );
     return () => {
       unsubShifts();
       unsubAlert();
-      unsubOrders();
+      unsubCart();
+      unsubHostels();
     };
   }, []);
 
@@ -435,7 +538,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     const map = new Map();
     for (const r of dispatchRiders) {
       const assignedList = ordersByRiderId.get(r.id) || [];
-      map.set(r.id, Math.max(assignedList.length, Number(r.activeOrderCount) || 0));
+      map.set(r.id, assignedList.length);
     }
     return map;
   }, [dispatchRiders, ordersByRiderId]);
@@ -527,7 +630,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
         quickReassignOrder.order.id,
         quickReassignOrder.toRiderId,
         targetRider?.name || quickReassignOrder.toRiderId,
-        'cartdetails'
+        quickReassignOrder.order._collection || 'cartdetails'
       );
       flashNotice(`Order #${quickReassignOrder.order.globalOrderNumber || quickReassignOrder.order.id.slice(-6)} reassigned to ${targetRider?.name || 'Rider'}.`);
       setQuickReassignOrder(null);
@@ -535,6 +638,69 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       setQuickReassignErr(e?.message || 'Could not reassign order.');
     } finally {
       setQuickReassignBusy(false);
+    }
+  };
+
+  const handleConfirmUnassignOrder = async () => {
+    if (!unassignTarget?.id || unassignBusy) return;
+    setUnassignBusy(true);
+    setError('');
+    try {
+      await unassignRiderFromOrder(
+        unassignTarget.id,
+        unassignReason.trim() || `Unassigned from ${drawerRider?.name || 'rider'} by manager`,
+        unassignTarget._collection || 'cartdetails'
+      );
+      flashNotice(`Order #${unassignTarget.globalOrderNumber || unassignTarget.id.slice(-6)} unassigned and returned to queue.`);
+      setUnassignTarget(null);
+      setUnassignReason('');
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setUnassignBusy(false);
+    }
+  };
+
+  const handleConfirmOrderStatus = async () => {
+    if (!statusTarget?.order?.id || !statusTarget?.nextStatus || statusBusy) return;
+    setStatusBusy(true);
+    setError('');
+    try {
+      await changeOrderStatus(
+        statusTarget.order.id,
+        statusTarget.nextStatus,
+        statusTarget.reason?.trim() || 'Updated from Riders drawer'
+      );
+      flashNotice(`Order #${statusTarget.order.globalOrderNumber || statusTarget.order.id.slice(-6)} status set to "${statusTarget.nextStatus}".`);
+      setStatusTarget(null);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  const handleConfirmCancelOrder = async () => {
+    if (!cancelTarget?.order?.id || cancelBusy) return;
+    const reason = (cancelTarget.reason || '').trim();
+    if (reason.length < 3) {
+      setError('Enter a cancellation reason (at least 3 characters).');
+      return;
+    }
+    setCancelBusy(true);
+    setError('');
+    try {
+      await cancelOrderAsManager(
+        cancelTarget.order.id,
+        reason,
+        cancelTarget.order._collection || 'cartdetails'
+      );
+      flashNotice(`Order #${cancelTarget.order.globalOrderNumber || cancelTarget.order.id.slice(-6)} cancelled and removed from rider load.`);
+      setCancelTarget(null);
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setCancelBusy(false);
     }
   };
 
@@ -1984,9 +2150,14 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                         No open {grp.key} assigned.
                       </div>
                     ) : (
-                      grp.items.map(({ order: o, address, area, bags: oBags, overdue }) => (
+                      grp.items.map(({ order: o, address, area, bags: oBags, overdue }) => {
+                        const isExpanded = expandedOrderId === o.id;
+                        const services = formatOrderServices(o);
+                        const totalLabel = formatOrderTotal(o);
+                        const phone = o.userMobile || o.customerNumber || o.phoneNumber || '';
+                        return (
                         <div
-                          key={o.id}
+                          key={`${o._collection || 'cartdetails'}-${o.id}`}
                           style={{
                             background: overdue ? '#fff1f2' : '#ffffff',
                             border: `1px solid ${overdue ? '#fda4af' : '#bfdbfe'}`,
@@ -1994,10 +2165,13 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                             padding: 12,
                             display: 'flex',
                             flexDirection: 'column',
-                            gap: 5,
+                            gap: 6,
                           }}
                         >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <div
+                            onClick={() => setExpandedOrderId(isExpanded ? '' : o.id)}
+                            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', cursor: 'pointer' }}
+                          >
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                               <strong style={{ fontFamily: 'monospace', fontSize: 13.5, color: '#0b1329' }}>
                                 #{o.globalOrderNumber || o.id.slice(-6).toUpperCase()}
@@ -2015,23 +2189,35 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                               <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '1px 7px', fontSize: 10, fontWeight: 700, textTransform: 'capitalize' }}>
                                 {o.status || 'pending'}
                               </span>
+                              {totalLabel !== '—' && (
+                                <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
+                                  {totalLabel}
+                                </span>
+                              )}
                             </div>
-                            {canEditRiders && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setQuickReassignErr('');
-                                  setQuickReassignOrder({ order: o, toRiderId: '' });
-                                }}
-                                style={{ borderRadius: 7, border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', padding: '3px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
-                              >
-                                Reassign
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedOrderId(isExpanded ? '' : o.id);
+                              }}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', padding: '3px 8px', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
+                            >
+                              <Eye size={11} /> {isExpanded ? 'Hide' : 'Details'}
+                              {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                            </button>
                           </div>
-                          <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
-                            {o.userName || o.customerName || 'Customer'}
-                            {o.userMobile || o.phoneNumber ? ` · ${o.userMobile || o.phoneNumber}` : ''}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                            <span>{o.userName || o.customerName || 'Customer'}</span>
+                            {phone && (
+                              <a
+                                href={`tel:${phone}`}
+                                onClick={(e) => e.stopPropagation()}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontFamily: 'monospace', fontSize: 11, color: '#1d4ed8', textDecoration: 'none' }}
+                              >
+                                <Phone size={10} /> {phone}
+                              </a>
+                            )}
                           </div>
                           {address && (
                             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, fontSize: 11.5, color: '#475569' }}>
@@ -2048,8 +2234,108 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                               ))}
                             </div>
                           )}
+
+                          {isExpanded && (
+                            <div style={{ marginTop: 4, padding: 10, borderRadius: 9, background: '#f8fafc', border: '1px solid #dbeafe', fontSize: 11, color: '#334155', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
+                                <div>
+                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Order ID</div>
+                                  <div style={{ fontFamily: 'monospace', fontWeight: 700, wordBreak: 'break-all' }}>{o.id}</div>
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Bill / Payment</div>
+                                  <div style={{ fontWeight: 700 }}>
+                                    {totalLabel} · {o.paymentStatus || (o.paymentDone ? 'Paid' : 'Unpaid')}
+                                    {o.paymentMethod ? ` (${o.paymentMethod})` : ''}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Pickup / Drop</div>
+                                  <div style={{ fontWeight: 600 }}>
+                                    {o.pickupDate || '—'} → {o.dropDate || '—'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Clothes / Weight</div>
+                                  <div style={{ fontWeight: 600 }}>
+                                    {o.clothesCount ?? o.totalClothes ?? '—'} pcs · {o.weight ?? o.totalWeight ?? '—'} kg
+                                  </div>
+                                </div>
+                              </div>
+                              {services.length > 0 && (
+                                <div>
+                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b', marginBottom: 4 }}>Services</div>
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                    {services.map((svc, idx) => (
+                                      <span key={idx} style={{ borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', padding: '2px 7px', fontSize: 10.5, fontWeight: 600 }}>
+                                        {svc}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                              {(o.instructions || o.notes || o.specialInstructions) && (
+                                <div>
+                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Notes</div>
+                                  <div>{o.instructions || o.notes || o.specialInstructions}</div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {canEditRiders && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, borderTop: '1px solid #e2e8f0', paddingTop: 8, marginTop: 2 }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuickReassignErr('');
+                                  setQuickReassignOrder({ order: o, toRiderId: '' });
+                                }}
+                                style={{ borderRadius: 7, border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                              >
+                                Reassign
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUnassignReason('');
+                                  setUnassignTarget(o);
+                                }}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #fcd34d', background: '#fffbeb', color: '#b45309', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                              >
+                                <UserMinus size={11} /> Unassign
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setStatusTarget({
+                                    order: o,
+                                    nextStatus: String(o.status || 'pending').toLowerCase(),
+                                    reason: '',
+                                  })
+                                }
+                                style={{ borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                              >
+                                Status
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCancelTarget({
+                                    order: o,
+                                    step: 1,
+                                    reason: '',
+                                  })
+                                }
+                                style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #fecdd3', background: '#fff1f2', color: '#be123c', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                              >
+                                <Slash size={11} /> Cancel Order
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 ))}
@@ -2102,6 +2388,181 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                   {quickReassignBusy ? 'Reassigning…' : 'Confirm Reassign'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unassign Order Confirmation Modal */}
+      {unassignTarget && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 92, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(11, 19, 41, 0.65)', padding: 16 }}
+          onClick={() => !unassignBusy && setUnassignTarget(null)}
+        >
+          <div className="panel" style={{ width: '100%', maxWidth: 460, background: '#fff', borderRadius: 16, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: '#0b1329', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 14 }}>
+                Unassign Order #{unassignTarget.globalOrderNumber || unassignTarget.id.slice(-6).toUpperCase()}?
+              </strong>
+              <button type="button" onClick={() => !unassignBusy && setUnassignTarget(null)} style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
+                <X size={17} />
+              </button>
+            </div>
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12.5 }}>
+              <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', color: '#92400e', borderRadius: 10, padding: '10px 12px', fontWeight: 600 }}>
+                Removes this order from <strong>{drawerRider?.name || 'this rider'}</strong> and moves it back to the Unassigned queue. Auto-assign will skip it until manually assigned.
+              </div>
+              <input
+                className="form-input"
+                type="text"
+                value={unassignReason}
+                onChange={(e) => setUnassignReason(e.target.value)}
+                placeholder="Reason (optional, e.g. rider overloaded)"
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="jb-btn" disabled={unassignBusy} onClick={() => setUnassignTarget(null)}>Keep Assigned</button>
+                <button
+                  type="button"
+                  disabled={unassignBusy}
+                  onClick={handleConfirmUnassignOrder}
+                  style={{ borderRadius: 9, border: 'none', background: '#d97706', color: '#fff', padding: '8px 14px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
+                >
+                  {unassignBusy ? 'Unassigning…' : 'Confirm Unassign'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Change Status Modal */}
+      {statusTarget && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 92, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(11, 19, 41, 0.65)', padding: 16 }}
+          onClick={() => !statusBusy && setStatusTarget(null)}
+        >
+          <div className="panel" style={{ width: '100%', maxWidth: 460, background: '#fff', borderRadius: 16, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: '#0b1329', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 14 }}>
+                Change Status · #{statusTarget.order.globalOrderNumber || statusTarget.order.id.slice(-6).toUpperCase()}
+              </strong>
+              <button type="button" onClick={() => !statusBusy && setStatusTarget(null)} style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
+                <X size={17} />
+              </button>
+            </div>
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12.5 }}>
+              <select
+                className="form-input"
+                value={statusTarget.nextStatus}
+                onChange={(e) => setStatusTarget((p) => ({ ...p, nextStatus: e.target.value }))}
+              >
+                {MANUAL_STATUSES.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+              <input
+                className="form-input"
+                type="text"
+                value={statusTarget.reason}
+                onChange={(e) => setStatusTarget((p) => ({ ...p, reason: e.target.value }))}
+                placeholder="Note (optional)"
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="jb-btn" disabled={statusBusy} onClick={() => setStatusTarget(null)}>Cancel</button>
+                <button type="button" className="btn-primary" disabled={statusBusy} onClick={handleConfirmOrderStatus}>
+                  {statusBusy ? 'Updating…' : 'Update Status'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Restricted 2-Step Cancel Order Modal */}
+      {cancelTarget && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 94, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(11, 19, 41, 0.7)', padding: 16 }}
+          onClick={() => !cancelBusy && setCancelTarget(null)}
+        >
+          <div className="panel" style={{ width: '100%', maxWidth: 480, background: '#fff', borderRadius: 16, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: '#881337', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: 10, fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#fecdd3' }}>
+                  Step {cancelTarget.step} of 2 · Destructive Action
+                </div>
+                <strong style={{ fontSize: 14 }}>
+                  Cancel Order #{cancelTarget.order.globalOrderNumber || cancelTarget.order.id.slice(-6).toUpperCase()}?
+                </strong>
+              </div>
+              <button type="button" onClick={() => !cancelBusy && setCancelTarget(null)} style={{ border: 'none', background: 'transparent', color: '#fecdd3', cursor: 'pointer' }}>
+                <X size={17} />
+              </button>
+            </div>
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12.5 }}>
+              {cancelTarget.step === 1 ? (
+                <>
+                  <div style={{ background: '#fff1f2', border: '1px solid #fecdd3', color: '#881337', borderRadius: 10, padding: '10px 12px', fontWeight: 600 }}>
+                    Warning: Cancelling marks this order as <strong>cancelled</strong> everywhere, removes it from {drawerRider?.name || 'the rider'}&apos;s load immediately, and releases any linked jute bags &amp; rack slots.
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {CANCEL_REASON_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCancelTarget((p) => ({ ...p, reason: preset }))}
+                        style={{
+                          borderRadius: 8,
+                          border: `1px solid ${cancelTarget.reason === preset ? '#be123c' : '#cbd5e1'}`,
+                          background: cancelTarget.reason === preset ? '#be123c' : '#f8fafc',
+                          color: cancelTarget.reason === preset ? '#fff' : '#334155',
+                          padding: '4px 8px',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    className="form-input"
+                    type="text"
+                    value={cancelTarget.reason}
+                    onChange={(e) => setCancelTarget((p) => ({ ...p, reason: e.target.value }))}
+                    placeholder="Cancellation reason (min 3 characters)…"
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="button" className="jb-btn" onClick={() => setCancelTarget(null)}>Go Back</button>
+                    <button
+                      type="button"
+                      disabled={cancelTarget.reason.trim().length < 3}
+                      onClick={() => setCancelTarget((p) => ({ ...p, step: 2 }))}
+                      style={{ borderRadius: 9, border: 'none', background: '#be123c', color: '#fff', padding: '8px 14px', fontSize: 12, fontWeight: 800, cursor: 'pointer', opacity: cancelTarget.reason.trim().length < 3 ? 0.45 : 1 }}
+                    >
+                      Continue to Final Warning
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ background: '#fff1f2', border: '2px solid #fb7185', color: '#881337', borderRadius: 10, padding: 12, fontWeight: 700 }}>
+                    Final confirmation: permanently cancel Order #{cancelTarget.order.globalOrderNumber || cancelTarget.order.id.slice(-6).toUpperCase()}?
+                    <div style={{ marginTop: 6, fontSize: 11.5, fontWeight: 600 }}>Reason: &ldquo;{cancelTarget.reason.trim()}&rdquo;</div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="button" className="jb-btn" disabled={cancelBusy} onClick={() => setCancelTarget((p) => ({ ...p, step: 1 }))}>Back</button>
+                    <button
+                      type="button"
+                      disabled={cancelBusy}
+                      onClick={handleConfirmCancelOrder}
+                      style={{ borderRadius: 9, border: 'none', background: '#9f1239', color: '#fff', padding: '8px 14px', fontSize: 12, fontWeight: 900, cursor: 'pointer' }}
+                    >
+                      {cancelBusy ? 'Cancelling…' : 'Yes, Cancel Order Permanently'}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

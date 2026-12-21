@@ -1169,6 +1169,44 @@ export async function assignRiderToOrder(orderId, riderId, riderName = '', colle
   }
 }
 
+/** Unassigns an order from its current rider and returns it to the unassigned queue. */
+export async function unassignRiderFromOrder(orderId, reason = '', collectionName = 'cartdetails') {
+  const res = await httpsCallable(functions, 'managerUnassignOrder')({
+    orderId,
+    reason: String(reason || '').trim() || 'Unassigned by manager',
+    collection: collectionName || 'cartdetails',
+  });
+  if (collectionName === 'cartdetails') {
+    await setDoc(doc(verCol, orderId), {
+      history: arrayUnion(historyEntry('unassign_rider', `Unassigned rider${reason ? ` — ${reason}` : ''}`)),
+      updatedAt: serverTimestamp(),
+      updatedBy: actor(),
+    }, { merge: true }).catch(() => {});
+  }
+  return res?.data || {};
+}
+
+/** Cancels an order with audit trail, clearing rider assignment and releasing any linked bags/slots. */
+export async function cancelOrderAsManager(orderId, reason, collectionName = 'cartdetails') {
+  const cleanReason = String(reason || '').trim();
+  if (cleanReason.length < 3) {
+    throw new Error('Please provide a cancellation reason (at least 3 characters).');
+  }
+  const res = await httpsCallable(functions, 'managerCancelOrder')({
+    orderId,
+    reason: cleanReason,
+    collection: collectionName || 'cartdetails',
+  });
+  if (collectionName === 'cartdetails') {
+    await setDoc(doc(verCol, orderId), {
+      history: arrayUnion(historyEntry('cancel_order', `Order cancelled — ${cleanReason}`)),
+      updatedAt: serverTimestamp(),
+      updatedBy: actor(),
+    }, { merge: true }).catch(() => {});
+  }
+  return res?.data || {};
+}
+
 /** Re-runs area-based auto assignment across all open orders. */
 export async function adminReAutoAssignAll({ resetManualLocks = false } = {}) {
   const res = await httpsCallable(functions, 'adminReAutoAssignAll', { timeout: 120000 })({
