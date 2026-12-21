@@ -364,6 +364,7 @@ export default function App() {
   const [activeDeletionReport, setActiveDeletionReport] = useState(null);
   const [deletionToast, setDeletionToast] = useState(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
   const forcingLogoutRef = useRef(false);
   const lastTokenCheckRef = useRef(0);
@@ -1210,6 +1211,165 @@ export default function App() {
           canExportData={permissions.canExportData}
           onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
         />
+      )}
+
+      {/* Mobile-only native bottom navigation bar (hidden on desktop) */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        {workspaceMode === 'manager' ? (
+          <>
+            <button type="button" className={`mobile-bnav-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('overview'); }}>
+              <LayoutDashboard size={17} />
+              <span>Overview</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${tab === 'all_orders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('all_orders'); }}>
+              <ClipboardList size={17} />
+              <span>Orders</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${tab === 'b2c' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('b2c'); }}>
+              <Users size={17} />
+              <span>B2C</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${tab === 'riders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('riders'); }}>
+              <Navigation size={17} />
+              <span>Riders</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${mobileMoreOpen ? 'active' : ''}`} onClick={() => setMobileMoreOpen((v) => !v)}>
+              <Grid3X3 size={17} />
+              <span>More</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className={`mobile-bnav-btn ${storeSection === 'floor' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setStoreSection('floor'); }}>
+              <Grid3X3 size={17} />
+              <span>Floor</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${storeSection === 'priority' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setStoreSection('priority'); }}>
+              <Star size={17} />
+              <span>Priority</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${storeSection === 'orders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setStoreSection('orders'); }}>
+              <Layers size={17} />
+              <span>Orders</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${storeSection === 'bags' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setStoreSection('bags'); }}>
+              <Package size={17} />
+              <span>Bags</span>
+            </button>
+            <button type="button" className={`mobile-bnav-btn ${mobileMoreOpen ? 'active' : ''}`} onClick={() => setMobileMoreOpen((v) => !v)}>
+              <Store size={17} />
+              <span>More</span>
+            </button>
+          </>
+        )}
+      </nav>
+
+      {/* Mobile More Sheet (strictly bluish) */}
+      {mobileMoreOpen && (
+        <div
+          onClick={() => setMobileMoreOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            background: 'rgba(11, 19, 41, 0.55)',
+            backdropFilter: 'blur(3px)',
+            display: 'flex',
+            alignItems: 'flex-end',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxHeight: '78vh',
+              overflowY: 'auto',
+              background: '#ffffff',
+              borderRadius: '20px 20px 0 0',
+              padding: '16px 16px calc(20px + env(safe-area-inset-bottom, 0px))',
+              boxShadow: '0 -12px 36px rgba(11, 19, 41, 0.25)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <strong style={{ fontSize: 15, color: '#0b1329' }}>
+                {workspaceMode === 'manager' ? 'All Manager Sections' : 'All Store Sections'}
+              </strong>
+              <button type="button" onClick={() => setMobileMoreOpen(false)} style={{ border: 'none', background: '#f1f5f9', borderRadius: 8, padding: 6, color: '#334155', cursor: 'pointer' }}>
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+              {workspaceMode === 'manager' ? (
+                <>
+                  {TABS.map((t) => {
+                    const Icon = t.icon;
+                    const active = tab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => { setMobileMoreOpen(false); go(t.id); }}
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: 8, padding: '11px 12px', borderRadius: 12,
+                          border: `1px solid ${active ? '#2563eb' : '#e2e8f0'}`,
+                          background: active ? '#eff6ff' : '#f8fafc',
+                          color: active ? '#1d4ed8' : '#0f172a',
+                          fontWeight: 800, fontSize: 12.5, cursor: 'pointer', textAlign: 'left',
+                        }}
+                      >
+                        <Icon size={15} /><span>{t.label}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => { setMobileMoreOpen(false); openStoreSection('bags'); }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '11px 12px', borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc', color: '#0f172a', fontWeight: 800, fontSize: 12.5, cursor: 'pointer' }}
+                  >
+                    <QrCode size={15} /><span>Jute Bags &amp; QR</span>
+                  </button>
+                </>
+              ) : (
+                STORE_SIDEBAR_SECTIONS.map((s) => {
+                  const Icon = s.icon;
+                  const active = storeSection === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => { setMobileMoreOpen(false); setStoreSection(s.id); }}
+                      style={{
+                        display: 'flex', alignItems: 'center', gap: 8, padding: '11px 12px', borderRadius: 12,
+                        border: `1px solid ${active ? '#2563eb' : '#e2e8f0'}`,
+                        background: active ? '#eff6ff' : '#f8fafc',
+                        color: active ? '#1d4ed8' : '#0f172a',
+                        fontWeight: 800, fontSize: 12.5, cursor: 'pointer', textAlign: 'left',
+                      }}
+                    >
+                      <Icon size={15} /><span>{s.label}</span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
+              <button
+                type="button"
+                onClick={() => { setMobileMoreOpen(false); setActiveDeletionReport(null); setDeletionModalOpen(true); }}
+                style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#ffffff', color: '#334155', fontWeight: 800, fontSize: 12, cursor: 'pointer' }}
+              >
+                <ShieldAlert size={14} /> Deletion Reports
+              </button>
+              <button
+                type="button"
+                onClick={() => { setMobileMoreOpen(false); setSettingsModalOpen(true); }}
+                style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 12px', borderRadius: 10, border: '1px solid #2563eb', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800, fontSize: 12, cursor: 'pointer' }}
+              >
+                <Settings size={14} /> Settings
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Unified Settings Modal (Print Settings, Security & Password, Maps) */}
