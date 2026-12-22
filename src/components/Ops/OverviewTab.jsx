@@ -84,17 +84,17 @@ export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, subsc
             sub={subscriptions.loaded ? `${subscriptions.count} plan${subscriptions.count === 1 ? '' : 's'} started in these dates` : 'Loading…'} />
         </div>
 
-        {SHOW_DELAYED_BANNER && b2c.delayed > 0 && (
-          <div className="delayed-banner" style={{ marginTop: 14, cursor: 'pointer' }} onClick={() => onGo('b2c')}>
+        {b2c.delayed > 0 && (
+          <div className="delayed-banner" style={{ marginTop: 14, cursor: 'pointer' }} onClick={() => onGo('delayed_hold')}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <AlertTriangle size={20} />
               <div>
                 <div className="delayed-banner-title">{b2c.delayed} Active B2C Order{b2c.delayed === 1 ? '' : 's'} Delayed</div>
-                <div className="delayed-banner-sub">Orders from earlier dates that have not been delivered yet. Tap to view and take action.</div>
+                <div className="delayed-banner-sub">Review delayed deliveries, customer-denied holds, and follow-up attempts.</div>
               </div>
             </div>
             <button type="button" className="btn-ghost btn-ghost-red" style={{ background: '#fff', fontSize: 13 }}>
-              View Delayed <ArrowRight size={14} />
+              Open Delayed & On Hold <ArrowRight size={14} />
             </button>
           </div>
         )}

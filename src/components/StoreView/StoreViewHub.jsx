@@ -68,6 +68,7 @@ import {
   subscribeStoreConfig,
 } from '../../firebase';
 import { normalizeAreaKey } from '../../lib/puneAreas';
+import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { buildB2cRow } from '../../lib/orders';
@@ -617,7 +618,7 @@ export default function StoreViewHub({
       setDimsSavedMsg(`Saved ${saved.widthMm} × ${saved.heightMm} mm for your profile.`);
       notify(`Saved default print size: ${saved.widthMm} × ${saved.heightMm} mm`);
     } catch (err) {
-      setDimsErr(err?.message || 'Could not save print dimensions.');
+      setDimsErr(formatActionableError(err, 'Save print dimensions'));
     } finally {
       setSavingDims(false);
     }
@@ -736,7 +737,7 @@ export default function StoreViewHub({
       await batch.commit();
       notify(`Updated Rack ${rackCode} areas (${nextAreas.length})`);
     } catch (err) {
-      notify(err?.message || 'Failed to save rack areas');
+      notify(formatActionableError(err, 'Save rack areas'));
     }
   };
 
@@ -758,7 +759,7 @@ export default function StoreViewHub({
       await batch.commit();
       notify(`Updated Rack ${rackCode} Shelf ${shelf} areas`);
     } catch (err) {
-      notify(err?.message || 'Failed to save shelf areas');
+      notify(formatActionableError(err, 'Save shelf areas'));
     }
   };
 
@@ -768,7 +769,7 @@ export default function StoreViewHub({
       await setDoc(doc(db, 'dark_store_slots', slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
       notify(`Updated Rack ${slotId} areas (${nextAreas.length})`);
     } catch (err) {
-      notify(err?.message || 'Failed to save rack areas');
+      notify(formatActionableError(err, 'Save rack areas'));
     }
   };
 
@@ -1023,7 +1024,7 @@ export default function StoreViewHub({
       });
       notify(`Moved ${bagDisplayCode(bag)} -> ${cleanTarget}`);
     } catch (err) {
-      notify(err?.message || `Failed to move ${bagDisplayCode(bag)}`);
+      notify(formatActionableError(err, `Move ${bagDisplayCode(bag)}`));
     }
   };
 
@@ -1038,7 +1039,7 @@ export default function StoreViewHub({
       }, { merge: true });
       notify(pinned ? `Pinned ${bagDisplayCode(bag)} to top` : `Unpinned ${bagDisplayCode(bag)}`);
     } catch (err) {
-      notify(err?.message || 'Failed to update pin');
+      notify(formatActionableError(err, 'Update pin'));
     }
   };
 
@@ -1069,7 +1070,7 @@ export default function StoreViewHub({
       }, { merge: true });
       notify(`Updated ${bagDisplayCode(bag)} -> ${stageMeta(newStage).label}`);
     } catch (err) {
-      notify(err?.message || 'Failed to update stage');
+      notify(formatActionableError(err, 'Update bag stage'));
     }
   };
 
@@ -1084,7 +1085,7 @@ export default function StoreViewHub({
       }, { merge: true });
       notify(`Re-tagged ${bagDisplayCode(bag)} -> ${laneMeta(newLane).label}`);
     } catch (err) {
-      notify(err?.message || 'Failed to update lane');
+      notify(formatActionableError(err, 'Update lane'));
     }
   };
 
@@ -1099,7 +1100,7 @@ export default function StoreViewHub({
       }, { merge: true });
       notify(`Generated 4-char QR ${code} for ${bag.id}`);
     } catch (err) {
-      notify(err?.message || 'Failed to generate QR');
+      notify(formatActionableError(err, 'Generate QR'));
     }
   };
 
@@ -1145,7 +1146,7 @@ export default function StoreViewHub({
       }
       notify(`Activated ${code} as primary QR`);
     } catch (err) {
-      notify(err?.message || 'Failed to activate QR');
+      notify(formatActionableError(err, 'Activate QR'));
     }
   };
 
@@ -1174,7 +1175,7 @@ export default function StoreViewHub({
       setScanNotice({ type: 'amber', text: `Undid paste for ${prevCode}` });
       notify(`Reverted paste confirmation on ${prevCode}`);
     } catch (err) {
-      notify(err?.message || 'Failed to undo paste');
+      notify(formatActionableError(err, 'Undo paste'));
     }
   };
 
@@ -1400,7 +1401,7 @@ export default function StoreViewHub({
       );
       notify(`Order #${orderLabel || '—'} marked delivered · Put ${bagCode} in Crate 1 (CR1) or Crate 2 (CR2)`);
     } catch (err) {
-      notify(err?.message || 'Failed to mark order delivered');
+      notify(formatActionableError(err, 'Mark order delivered'));
     }
   };
 

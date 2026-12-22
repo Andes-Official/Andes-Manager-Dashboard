@@ -24,6 +24,7 @@ const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/Crea
 const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
 const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
 const AllOrdersTab = lazyWithRetry(() => import('./components/Ops/AllOrdersTab'));
+const DelayedOnHoldTab = lazyWithRetry(() => import('./components/Ops/DelayedOnHoldTab'));
 const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
 const B2BTab = lazyWithRetry(() => import('./components/Ops/B2BTab'));
 const IssuesTab = lazyWithRetry(() => import('./components/Issues/IssuesTab'));
@@ -36,6 +37,7 @@ const TABS = [
   { id: 'all_orders', label: 'All Orders', icon: ClipboardList, title: 'All Orders' },
   { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Entries' },
   { id: 'b2c', label: 'B2C', icon: Users, title: 'B2C Orders' },
+  { id: 'delayed_hold', label: 'Delayed & On Hold', icon: AlertTriangle, title: 'Delayed & On Hold' },
   { id: 'riders', label: 'Riders', icon: Navigation, title: 'Riders & Auto-Assign' },
   { id: 'live_map', label: 'Live Map', icon: MapPin, title: 'Live Team Map (Riders & Workers)' },
   { id: 'issues', label: 'Issues', icon: AlertCircle, title: 'Operations Issues' },
@@ -927,6 +929,7 @@ export default function App() {
             <p>{isDayTab
               ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
               : tab === 'all_orders' ? 'Live incoming orders & complete history · click any order for controls'
+              : tab === 'delayed_hold' ? 'Delayed deliveries & customer-denied holds · WhatsApp/call logging & disposition actions'
               : tab === 'live_map' ? 'Live GPS positions & daily trails for all riders and store workers'
               : tab === 'issues' ? 'Report & monitor B2B and B2C operational issues'
               : tab === 'inventory' ? 'Daily stock, cleanliness, vehicle & utility log' : 'Old hand-typed records'}</p>
@@ -1035,6 +1038,8 @@ export default function App() {
               <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
             ) : tab === 'all_orders' ? (
               <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} />
+            ) : tab === 'delayed_hold' ? (
+              <DelayedOnHoldTab staffUser={user} />
             ) : tab === 'b2b' ? (
               <B2BTab range={range} entries={data.b2bEntries} clients={hostels} properties={properties} adding={adding} onAddClose={() => setAdding(false)} canDelete={permissions.canDelete} />
             ) : tab === 'b2c' && b2cStage === 'subscribers' ? (

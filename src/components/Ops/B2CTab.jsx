@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
+import { formatActionableError } from '../../lib/errorGuidance';
 
 function getOrderCanonicalArea(order) {
   if (!order) return '';
@@ -109,7 +110,7 @@ export function EditPaymentSheet({ row, onClose }) {
       onClose();
     } catch (err) {
       console.error(err);
-      setError(err.message || 'Failed to update payment.');
+      setError(formatActionableError(err, 'Update payment'));
       setSaving(false);
     }
   };
@@ -272,7 +273,7 @@ export function AssignRiderSheet({ row, onClose }) {
     } catch (err) {
       console.error(err);
       setConfirmOpen(false);
-      setError(err.message || 'Could not assign the rider.');
+      setError(formatActionableError(err, 'Assign rider'));
       setSaving(false);
     }
   };
@@ -425,7 +426,7 @@ export function StatusSheet({ row, onClose }) {
       onClose();
     } catch (err) {
       console.error(err);
-      setError(err.message || 'Could not change the status.');
+      setError(formatActionableError(err, 'Change order status'));
       setSaving(false);
     }
   };
@@ -486,7 +487,7 @@ export function EditDetailsSheet({ row, onClose }) {
       onClose();
     } catch (err) {
       console.error(err);
-      setError(err.message || 'Could not save the changes.');
+      setError(formatActionableError(err, 'Save changes'));
       setSaving(false);
     }
   };
@@ -545,7 +546,7 @@ export function DelaySheet({ row, onClose }) {
       onClose();
     } catch (err) {
       console.error(err);
-      setError(err.message || 'Could not save the delay.');
+      setError(formatActionableError(err, 'Save delay'));
       setSaving(false);
     }
   };
@@ -601,7 +602,7 @@ export function RescheduleSheet({ row, onClose }) {
       onClose();
     } catch (err) {
       console.error(err);
-      setError(err.message || 'Could not reschedule this order.');
+      setError(formatActionableError(err, 'Reschedule order'));
       setSaving(false);
     }
   };
@@ -1003,7 +1004,7 @@ export function UpgradeSheet({ row, editing, onClose, pricesCatalog = {} }) {
       });
       onClose();
     } catch (err) {
-      setError(err.message || 'Could not save the upgrade.');
+      setError(formatActionableError(err, 'Save upgrade'));
       setSaving(false);
     }
   };
@@ -1175,7 +1176,7 @@ function PriorityToggle({ row }) {
       await setB2cPriority(row.id, !on);
       setConfirmOpen(false);
     } catch (e) {
-      setErr(e?.message || 'Could not update priority.');
+      setErr(formatActionableError(e, 'Update priority'));
     } finally {
       setBusy(false);
     }
