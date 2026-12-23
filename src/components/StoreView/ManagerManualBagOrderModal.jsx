@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
 import { auth, db } from '../../firebase';
+import { logManagerActivity } from '../../lib/staffActivityLog';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isBagReadyForDelivery, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import BagTimelinePanel from './BagTimelinePanel';
 import {
@@ -900,14 +901,11 @@ export default function ManagerManualBagOrderModal({
         timestamp: serverTimestamp(),
       }).catch(() => {});
 
-      await addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
+      logManagerActivity(db, auth, {
         action: 'dark_store_bag_swapped',
-        portal: 'manager',
-        by: actorEmail,
         details: `Swapped bag ${oldCode} -> ${newCode} on Order #${freshOrder?.globalOrderNumber || savedOrderId}`,
-        at: serverTimestamp(),
-        atMs: Date.now(),
-      }).catch(() => {});
+        metadata: { oldCode, newCode, orderId: savedOrderId },
+      });
 
       onSaved?.(`Swapped ${oldCode} -> ${newCode} on order #${freshOrder?.globalOrderNumber || savedOrderId}`);
       setSelectedBagId(newBag.id);
@@ -1050,14 +1048,11 @@ export default function ManagerManualBagOrderModal({
         timestamp: serverTimestamp(),
       }).catch(() => {});
 
-      await addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
+      logManagerActivity(db, auth, {
         action: 'dark_store_bag_split_added',
-        portal: 'manager',
-        by: actorEmail,
         details: `Added bag ${newCode} (${newBagPayload.current_service}) to Order #${freshOrder?.globalOrderNumber || savedOrderId}`,
-        at: serverTimestamp(),
-        atMs: Date.now(),
-      }).catch(() => {});
+        metadata: { newCode, service: newBagPayload.current_service, orderId: savedOrderId },
+      });
 
       const orderLabel = `#${freshOrder?.globalOrderNumber || savedOrderId}`;
       onSaved?.(`Attached bag ${newCode} to Order ${orderLabel}`);
@@ -1247,16 +1242,13 @@ export default function ManagerManualBagOrderModal({
         timestamp: serverTimestamp(),
       }).catch(() => {});
 
-      await addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
+      logManagerActivity(db, auth, {
         action: isConflictReassign ? 'dark_store_conflict_reassigned' : (isFreshAssign ? 'dark_store_bag_assigned' : 'dark_store_bag_moved_order'),
-        portal: 'manager',
-        by: actorEmail,
         details: isConflictReassign
           ? `Resolved conflict on bag ${bagDisplayCode(activeBag)} -> Order #${targetLabel}${effectivePrevOrderId ? ` (prev Order #${prevLabel} auto-marked delivered)` : ''}`
           : `${isFreshAssign ? 'Assigned' : 'Moved'} bag ${bagDisplayCode(activeBag)} -> Order #${targetLabel}`,
-        at: serverTimestamp(),
-        atMs: Date.now(),
-      }).catch(() => {});
+        metadata: { bagCode: bagDisplayCode(activeBag), orderId: targetLabel },
+      });
 
       onSaved?.(
         isConflictReassign
@@ -1837,14 +1829,11 @@ export default function ManagerManualBagOrderModal({
           timestamp: serverTimestamp(),
         }).catch(() => {});
 
-        await addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
+        logManagerActivity(db, auth, {
           action: 'dark_store_manual_override',
-          portal: 'manager',
-          by: actorEmail,
           details: `Manager manual override${bagSummary ? ` · ${bagSummary}` : ''}${displayOrderId ? ` · Order ${displayOrderId}` : ''}${orderChanges.status ? ` · Status -> ${orderChanges.status}` : ''} · Reason: ${reason}`,
-          at: serverTimestamp(),
-          atMs: Date.now(),
-        }).catch(() => {});
+          metadata: { orderId: displayOrderId || '', reason },
+        });
       }
 
       onSaved?.(`Saved manual override${activeBag ? ` for ${bagDisplayCode(activeBag)}` : ''}`);

@@ -13,7 +13,8 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { changeOwnPasswordSelf, db } from '../firebase';
+import { auth, changeOwnPasswordSelf, db } from '../firebase';
+import { logManagerActivity } from '../lib/staffActivityLog';
 import { computeQrLabelMetrics, DEFAULT_QR_PRINT_DIMS, generateQrDataUrl, normalizeQrPrintDims } from '../lib/darkStore';
 import {
   loadProfileQrPrintDims,
@@ -130,6 +131,11 @@ export default function ManagerSettingsModal({
       setHeightMm(saved.heightMm);
       setMarginMm(saved.marginMm);
       setPrintNotice(`Saved ${saved.widthMm} × ${saved.heightMm} mm (${saved.marginMm} mm margin) to your profile.`);
+      logManagerActivity(db, auth, {
+        action: 'print_settings_updated',
+        details: `Saved QR print dimensions ${saved.widthMm}×${saved.heightMm} mm (margin ${saved.marginMm} mm)`,
+        metadata: saved,
+      });
     } catch (err) {
       setPrintError(err?.message || 'Could not save print settings.');
     } finally {
@@ -189,6 +195,10 @@ export default function ManagerSettingsModal({
           ? 'Google Maps API key saved.'
           : 'Google Maps API key cleared. Free Esri / OpenStreetMap tiles are active.'
       );
+      logManagerActivity(db, auth, {
+        action: 'maps_settings_updated',
+        details: trimmed ? 'Updated Google Maps API key' : 'Cleared Google Maps API key (using free Esri/OSM)',
+      });
     } catch (err) {
       setMapError(err?.message || 'Could not save Google Maps API key.');
     } finally {

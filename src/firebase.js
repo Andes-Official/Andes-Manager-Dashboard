@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { logManagerActivity, setManagerActivityContext } from './lib/staffActivityLog';
 import {
   initializeFirestore,
   persistentLocalCache,
@@ -100,30 +101,13 @@ const ALLOWED_EMAILS = [
   'ceo@andes.co.in',
 ];
 
-function logMgrStaffActivity(action, details = '', roleOverride = '') {
-  try {
-    const u = auth.currentUser;
-    if (!u) return;
-    const now = Date.now();
-    const id = `act_${now}_${Math.random().toString(36).slice(2, 8)}`;
-    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
-    const browser = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
-    const os = /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : 'Device';
-    setDoc(doc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), id), {
-      id,
-      action,
-      portal: 'manager',
-      by: u.email || u.uid,
-      byUid: u.uid,
-      byName: u.displayName || (u.email || '').split('@')[0] || '',
-      byRole: roleOverride || '',
-      details,
-      device: `${browser} on ${os}`,
-      atMs: now,
-    }).catch(() => {});
-  } catch {
-    // ignore
-  }
+function logMgrStaffActivity(action, details = '', roleOverride = '', metadata = null) {
+  logManagerActivity(db, auth, {
+    action,
+    details,
+    metadata,
+    role: roleOverride,
+  });
 }
 
 export const MGR_AUTH_ACK_PREFIX = 'andes_mgr_auth_ack_v1_';
@@ -438,6 +422,7 @@ export async function resolveManagerAccess(user) {
   if (!user) return denied('');
 
   if (ALLOWED_EMAILS.includes(user.email)) {
+    setManagerActivityContext({ role: 'admin', name: user.displayName || '', email: user.email || '' });
     return {
       allowed: true,
       isAdmin: true,
@@ -449,6 +434,7 @@ export async function resolveManagerAccess(user) {
     };
   }
   if (MANAGER_EMAILS.includes(user.email)) {
+    setManagerActivityContext({ role: 'manager', name: user.displayName || 'Manager', email: user.email || '' });
     return {
       allowed: true,
       isAdmin: false,
@@ -498,6 +484,11 @@ export async function resolveManagerAccess(user) {
         return denied(role);
       }
 
+      setManagerActivityContext({
+        role: role || 'manager',
+        name: d.name || user.displayName || '',
+        email: d.email || user.email || '',
+      });
       return {
         allowed: true,
         isAdmin: adminPermissions,
@@ -519,6 +510,11 @@ export async function resolveManagerAccess(user) {
   const isFullClaim = ['dashboardAdmin', 'admin', 'developer'].includes(claimRole) || ['admin', 'developer'].includes(staffRole);
   if (isFullClaim || claimPortals.includes('manager') || ['riderManager', 'manager', 'ops'].includes(claimRole)) {
     const adminPerm = ['dashboardAdmin', 'admin'].includes(claimRole) || (staffRole === 'developer' && Boolean(claims.adminPermissions));
+    setManagerActivityContext({
+      role: staffRole || 'manager',
+      name: user.displayName || '',
+      email: user.email || '',
+    });
     return {
       allowed: true,
       isAdmin: adminPerm,
@@ -1042,6 +1038,7 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
       console.warn('saveB2cVerification bag sync skipped:', syncErr?.message || syncErr);
     }
   }
+  logMgrStaffActivity('order_items_verified', `Verified/edited items on order ${row?.id || ''} (${action})${reason ? ` · ${reason}` : ''}`, '', { orderId: row?.id || '', action, reason });
 }
 
 /**
@@ -1074,6 +1071,7 @@ export async function saveStoreReceipt(row, bags, reason = '') {
       updatedBy: actor(),
     }, { merge: true });
   });
+  logMgrStaffActivity('store_receipt_confirmed', `Confirmed ${n} bag(s) received at store for order ${row.id}`, '', { orderId: row.id, bags: n });
 }
 
 /**
@@ -1088,6 +1086,7 @@ export async function setB2cPriority(orderId, on) {
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
+  logMgrStaffActivity('order_priority_updated', `${on ? 'Marked priority on' : 'Removed priority from'} order ${orderId}`, '', { orderId, priority: Boolean(on) });
 }
 
 /** Statuses where the pickup can still be moved / the delivery can be moved (mirrors the server). */
@@ -1119,6 +1118,7 @@ export async function rescheduleB2cOrder(orderId, { leg, date, time = '', reason
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
+  logMgrStaffActivity('order_rescheduled', `${orderId}: ${text}`, '', { orderId, leg, date, time, reason });
 }
 
 /**
@@ -1140,6 +1140,7 @@ export async function setOrderChannel(orderId, channel, previous = '') {
     updatedBy: actor(),
   }, { merge: true });
   await batch.commit();
+  logMgrStaffActivity('order_channel_changed', `Changed channel on ${orderId}${previous ? ` from ${previous}` : ''} to ${channel}`, '', { orderId, channel, previous });
 }
 
 /** Everyone who bought a subscription (managerSubscribers). light = revenue only, without orders or addresses. */
@@ -1162,6 +1163,7 @@ export async function changeOrderStatus(orderId, status, reason = '') {
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
+  logMgrStaffActivity('order_status_changed', `Set order ${orderId} status to "${status}"${reason ? ` · ${reason}` : ''}`, '', { orderId, status, reason });
 }
 
 /** Formats callable errors from managerAssignOrder / mass reassignment with crisp cap messages. */
@@ -1191,6 +1193,7 @@ export async function assignRiderToOrder(orderId, riderId, riderName = '', colle
         updatedBy: actor(),
       }, { merge: true }).catch(() => {});
     }
+    logMgrStaffActivity('rider_assigned', `Assigned order ${orderId} to ${riderName || riderId}`, '', { orderId, riderId, riderName, collection: collectionName });
     return res?.data || {};
   } catch (err) {
     const wrapped = new Error(formatAssignError(err));
@@ -1214,6 +1217,7 @@ export async function unassignRiderFromOrder(orderId, reason = '', collectionNam
       updatedBy: actor(),
     }, { merge: true }).catch(() => {});
   }
+  logMgrStaffActivity('rider_unassigned', `Unassigned rider from ${orderId}${reason ? ` · ${reason}` : ''}`, '', { orderId, reason, collection: collectionName });
   return res?.data || {};
 }
 
@@ -1235,6 +1239,12 @@ export async function cancelOrderAsManager(orderId, reason, collectionName = 'ca
       updatedBy: actor(),
     }, { merge: true }).catch(() => {});
   }
+  setDoc(doc(db, collectionName || 'cartdetails', orderId), {
+    zoneStatus: 'cancelled',
+    cancelledByEmail: actor(),
+    updatedAt: serverTimestamp(),
+  }, { merge: true }).catch(() => {});
+  logMgrStaffActivity('order_cancelled', `Cancelled order ${orderId} · Reason: ${cleanReason}`, '', { orderId, reason: cleanReason, collection: collectionName });
   return res?.data || {};
 }
 
@@ -1243,6 +1253,7 @@ export async function adminReAutoAssignAll({ resetManualLocks = false } = {}) {
   const res = await httpsCallable(functions, 'adminReAutoAssignAll', { timeout: 120000 })({
     resetManualLocks: Boolean(resetManualLocks),
   });
+  logMgrStaffActivity('re_auto_assign_all', `Triggered Re-Auto-Assign All (resetManualLocks: ${Boolean(resetManualLocks)})`, '', { resetManualLocks: Boolean(resetManualLocks) });
   return res?.data || {};
 }
 
@@ -1262,6 +1273,7 @@ export async function adminMassReassignRider({
   if (mode === 'to_rider' && toRiderId) payload.toRiderId = toRiderId;
   if (Array.isArray(orderIds) && orderIds.length > 0) payload.orderIds = orderIds;
   const res = await httpsCallable(functions, 'adminMassReassignRider', { timeout: 120000 })(payload);
+  logMgrStaffActivity('rider_mass_reassigned', `Mass reassigned from ${fromRiderId} (${mode}${toRiderId ? ` → ${toRiderId}` : ''})`, '', payload);
   return res?.data || {};
 }
 
@@ -1282,6 +1294,7 @@ export async function adminUpdateRiderShift({
   if (note !== undefined) payload.note = note;
   if (syncOnDuty !== undefined) payload.syncOnDuty = Boolean(syncOnDuty);
   const res = await httpsCallable(functions, 'adminUpdateRiderShift', { timeout: 60000 })(payload);
+  logMgrStaffActivity('rider_shift_updated', `Updated shift for rider ${riderId} on ${date}${status ? ` → ${status}` : ''}`, '', payload);
   return res?.data || {};
 }
 
@@ -1374,6 +1387,7 @@ export async function editOrderDetails(orderId, patch, summary = '') {
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
+  logMgrStaffActivity('order_edited', `Edited order ${orderId}${summary ? ` · ${summary}` : ''}`, '', { orderId, fields: Object.keys(patch || {}) });
 }
 
 /**
@@ -1389,6 +1403,7 @@ export async function setB2cDelay(orderId, date, reason = '') {
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
+  logMgrStaffActivity('order_delay_updated', clear ? `Cleared delay note on ${orderId}` : `Set delay ETA ${date} on ${orderId}${reason ? ` · ${reason}` : ''}`, '', { orderId, date, cleared: clear });
 }
 
 /** Statuses from pickup until processing starts (mirrors the server). */
@@ -1410,6 +1425,7 @@ export async function upgradeB2cOrder(orderId, op, { id, upgrade } = {}) {
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
+  logMgrStaffActivity('order_upgraded', `Upgrade (${op}) on order ${orderId}: ${describe(upgrade) || 'removed'}`, '', { orderId, op });
 }
 
 /**
@@ -1463,6 +1479,7 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       updatedBy: actor(),
     }, { merge: true });
   });
+  logMgrStaffActivity('order_payment_updated', `Updated payment on ${orderId}: ${status} (${method})${amount !== undefined ? ` ₹${amount}` : ''}`, '', { orderId, status, method, amount });
 }
 
 /**
@@ -2078,14 +2095,12 @@ export async function createWalkInOrder({
     ).catch(() => {});
   }
 
-  addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
-    action: 'create_manual_order',
-    portal: 'manager',
-    by: actorEmail,
-    details: `Created ${ch.orderChannel} Order #${orderNum} (${trimmedName})${isSubLinked ? ` [Sub: ${resolvedSubId || resolvedSubPlanId}]` : ''}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
-    at: serverTimestamp(),
-    atMs: Date.now(),
-  }).catch(() => {});
+  logMgrStaffActivity(
+    'order_created',
+    `Created ${ch.orderChannel} Order #${orderNum} (${trimmedName})${isSubLinked ? ` [Sub: ${resolvedSubId || resolvedSubPlanId}]` : ''}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
+    '',
+    { orderId, orderNumber: orderNum, channel: ch.source, customerName: trimmedName },
+  );
 
   return { id: orderId, globalOrderNumber: orderNum, linkedBags: linkedBagEntries };
 }
@@ -2122,6 +2137,7 @@ export async function addB2bEntry(entry) {
       updatedAt: serverTimestamp(),
     });
   });
+  logMgrStaffActivity('b2b_entry_created', `Added B2B entry for ${entry.client} (${entry.date}, batch ${entry.batchNo || '1'})`, '', { id, client: entry.client, date: entry.date });
 }
 
 /** action: 'verify' | 'edit' | 'cancel' | 'restore'. `patch` only for edits. */
@@ -2164,6 +2180,7 @@ export async function updateB2bEntry(id, action, { patch = {}, reason = '', chan
       tx.set(ref, updatedData, { merge: true });
     }
   });
+  logMgrStaffActivity('b2b_entry_updated', `B2B entry ${id} (${action})${reason ? ` · ${reason}` : ''}`, '', { id, action, reason });
 }
 
 /** Permanently deletes a B2B entry and archives a deletion report. */
@@ -2252,13 +2269,14 @@ export async function getInventoryLog(date) {
 
 export async function saveInventoryLog(date, data) {
   const { id, createdAt, updatedAt, ...rest } = data;
-  return setDoc(doc(db, 'inventoryLogs', date), {
+  await setDoc(doc(db, 'inventoryLogs', date), {
     ...rest,
     date,
     createdAt: createdAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
     updatedBy: auth.currentUser?.email || '',
   }, { merge: true });
+  logMgrStaffActivity('inventory_saved', `Saved daily inventory log for ${date}`, '', { date });
 }
 
 export async function deleteInventoryLog(date) {
@@ -2351,6 +2369,7 @@ export async function addJuteBag(rawId) {
         });
         bagHistory(tx, bagId, 'created');
     });
+    logMgrStaffActivity('jute_bag_created', `Created new jute bag ${bagId}`, '', { bagId });
     return bagId;
 }
 
@@ -2383,6 +2402,7 @@ export async function unassignJuteBag(bagId) {
         });
         bagHistory(tx, bagId, 'unassigned', orderId);
     });
+    logMgrStaffActivity('bag_unassigned', `Unassigned jute bag ${bagId}`, '', { bagId });
 }
 
 /** Deletes a bag. Only unassigned bags can be deleted. */
@@ -2459,6 +2479,7 @@ export async function addManagerIssue(issue) {
   };
 
   await setDoc(ref, issueDoc);
+  logMgrStaffActivity('issue_created', `Created ops issue "${issue.title || issue.type || id}" (${issueDoc.scope})`, '', { issueId: id, scope: issueDoc.scope, severity: issueDoc.severity });
   return id;
 }
 
@@ -2470,6 +2491,7 @@ export async function updateManagerIssue(id, patch = {}) {
     updatedAt: serverTimestamp(),
     lastUpdatedBy: actor(),
   }, { merge: true });
+  logMgrStaffActivity('issue_updated', `Updated ops issue ${id}${patch.status ? ` → ${patch.status}` : ''}`, '', { issueId: id, fields: Object.keys(patch || {}) });
 }
 
 /** Delete a manager issue and archive a deletion report */

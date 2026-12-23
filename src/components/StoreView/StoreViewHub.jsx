@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { logManagerActivity } from '../../lib/staffActivityLog';
 import {
   addDoc,
   arrayRemove,
@@ -1249,16 +1250,8 @@ export default function StoreViewHub({
     setCreateBagsModal({ count: '1', customCode: '' });
   };
 
-  const logBagStaffActivity = (action, details) => {
-    const actor = auth.currentUser?.email || 'manager';
-    addDoc(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), {
-      action,
-      portal: 'manager',
-      by: actor,
-      details,
-      at: serverTimestamp(),
-      atMs: Date.now(),
-    }).catch(() => {});
+  const logBagStaffActivity = (action, details, metadata = null) => {
+    logManagerActivity(db, auth, { action, details, metadata });
   };
 
   const detachBagsFromLinkedOrders = async (freedBags) => {

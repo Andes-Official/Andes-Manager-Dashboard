@@ -1,4 +1,5 @@
 import { collection, doc, getDocs, limit, orderBy, query, setDoc } from 'firebase/firestore';
+import { logManagerActivity } from './staffActivityLog';
 
 const LOCAL_KEY = 'andes_deletion_reports_v1';
 const SESSION_CACHE_KEY = 'andes_mgr_deletion_reports_session_v1';
@@ -167,6 +168,22 @@ export async function recordManagerDeletionReport(db, auth, {
   } catch (err) {
     console.warn('Could not sync deletion report to Firestore (saved locally):', err?.message || err);
   }
+
+  const actionMap = {
+    wallet_clear: 'wallet_clear',
+    wallet_deduct: 'wallet_deduct',
+    order_delete: 'order_deleted',
+    b2b_entry_delete: 'b2b_entry_deleted',
+    inventory_delete: 'inventory_deleted',
+    jute_bag_delete: 'jute_bag_deleted',
+    manager_issue_delete: 'issue_deleted',
+    issue_delete: 'issue_deleted',
+  };
+  logManagerActivity(db, auth, {
+    action: actionMap[category] || 'deletion_report',
+    details: `${actionLabel}${reason ? ` · Reason: ${reason}` : ''}`,
+    metadata: { reportId: id, recordCount: fullRecords.length, totalAmount: report.totalAmount, category },
+  });
 
   const fullReport = { ...report, records: fullRecords };
   try {
