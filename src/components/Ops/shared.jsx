@@ -161,6 +161,7 @@ export const STATUS_FILTERS = [
   { id: 'awaiting', label: 'Awaiting receipt' },
   { id: 'bagdiff', label: 'Bag difference' },
   { id: 'pickedup', label: 'Picked up' },
+  { id: 'completed', label: 'Completed' },
   { id: 'delivered', label: 'Delivered' },
   { id: 'verified', label: 'Verified' },
   { id: 'cancelled', label: 'Cancelled' },
@@ -171,8 +172,7 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null) => {
   const isCancelled =
     status === 'cancelled' ||
     (isObject &&
-      (String(rowOrStatus.orderStatus || '').toLowerCase() === 'cancelled' ||
-       String(rowOrStatus.orderStatus || '').toLowerCase() === 'canceled'));
+      /cancel/i.test(String(rowOrStatus.orderStatus || rowOrStatus.order?.status || '')));
 
   if (keepRowId && isObject && rowOrStatus.id === keepRowId) {
     return true;
@@ -183,7 +183,7 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null) => {
     return isCancelled;
   }
 
-  // For any other filter (including 'all', 'todo', 'delayed', 'verified'):
+  // For any other filter (including 'all', 'todo', 'delayed', 'verified', 'completed'):
   // NEVER show cancelled orders unless explicitly on the 'cancelled' filter!
   if (isCancelled) {
     return false;
@@ -204,7 +204,7 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null) => {
   if (filter === 'awaiting') return !!(isObject && rowOrStatus.receiptState === 'pending');
   if (filter === 'bagdiff') return !!(isObject && (rowOrStatus.receiptState === 'short' || rowOrStatus.receiptState === 'extra'));
   if (filter === 'pickedup') return !!(isObject && rowOrStatus.pickedUp);
-  if (filter === 'delivered') return !!(isObject && rowOrStatus.isDelivered);
+  if (filter === 'completed' || filter === 'delivered') return !!(isObject && rowOrStatus.isDelivered);
 
   return status === filter;
 };

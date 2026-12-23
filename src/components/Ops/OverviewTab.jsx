@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Building2, Users, Package, Shirt, IndianRupee, AlertTriangle, ArrowRight, Sigma } from 'lucide-react';
 import { fmtKg, Tile } from './shared';
 import { receiptTotals } from '../../lib/orders';
+import { classifyOrderDelay } from '../../lib/delayClassification';
 
 const rupees = (n) => `₹${(n || 0).toLocaleString('en-IN')}`;
 
@@ -46,6 +47,18 @@ export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, subsc
   const b2cTotalRevenue = (b2c.totalRevenue || 0) + subRevenue; // orders + subscriptions bought
   const overallRevenue = (b2bSum.totalRevenue || 0) + b2cTotalRevenue;
 
+  const delayCounts = useMemo(() => {
+    const out = { pickup: 0, processing: 0, delivery: 0, customer: 0, opsTotal: 0 };
+    for (const r of rows || []) {
+      const info = classifyOrderDelay(r.order || r);
+      if (info.category === 'pickup_delay') { out.pickup += 1; out.opsTotal += 1; }
+      else if (info.category === 'processing_delay') { out.processing += 1; out.opsTotal += 1; }
+      else if (info.category === 'delivery_delay') { out.delivery += 1; out.opsTotal += 1; }
+      else if (info.category === 'customer_delay') { out.customer += 1; }
+    }
+    return out;
+  }, [rows]);
+
   return (
     <div className="ops-overview">
       <section>
@@ -84,17 +97,25 @@ export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, subsc
             sub={subscriptions.loaded ? `${subscriptions.count} plan${subscriptions.count === 1 ? '' : 's'} started in these dates` : 'Loading…'} />
         </div>
 
-        {b2c.delayed > 0 && (
-          <div className="delayed-banner" style={{ marginTop: 14, cursor: 'pointer' }} onClick={() => onGo('delayed_hold')}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        {(delayCounts.opsTotal > 0 || delayCounts.customer > 0) && (
+          <div className="delayed-banner" style={{ marginTop: 14, cursor: 'pointer', flexWrap: 'wrap', gap: 10 }} onClick={() => onGo('delayed_hold')}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <AlertTriangle size={20} />
               <div>
-                <div className="delayed-banner-title">{b2c.delayed} Active B2C Order{b2c.delayed === 1 ? '' : 's'} Delayed</div>
-                <div className="delayed-banner-sub">Review delayed deliveries, customer-denied holds, and follow-up attempts.</div>
+                <div className="delayed-banner-title">
+                  {delayCounts.opsTotal} Operational Delay{delayCounts.opsTotal === 1 ? '' : 's'}
+                  {delayCounts.customer > 0 ? ` · ${delayCounts.customer} Customer Hold${delayCounts.customer === 1 ? '' : 's'}` : ''}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 5, fontSize: 11.5, fontWeight: 700 }}>
+                  <span style={{ background: '#fee2e2', color: '#991b1b', padding: '2px 8px', borderRadius: 999 }}>Pickup: {delayCounts.pickup}</span>
+                  <span style={{ background: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: 999 }}>Processing: {delayCounts.processing}</span>
+                  <span style={{ background: '#ffedd5', color: '#9a3412', padding: '2px 8px', borderRadius: 999 }}>Delivery: {delayCounts.delivery}</span>
+                  <span style={{ background: '#dbeafe', color: '#1e3a8a', padding: '2px 8px', borderRadius: 999 }}>Customer Hold: {delayCounts.customer}</span>
+                </div>
               </div>
             </div>
             <button type="button" className="btn-ghost btn-ghost-red" style={{ background: '#fff', fontSize: 13 }}>
-              Open Delayed & On Hold <ArrowRight size={14} />
+              Open Delayed &amp; On Hold <ArrowRight size={14} />
             </button>
           </div>
         )}

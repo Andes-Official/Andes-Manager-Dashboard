@@ -16,6 +16,7 @@ import {
 import { db, subscribeRiderShifts, subscribeStoreConfig } from '../../firebase';
 import { loadGoogleMapsApi } from '../../lib/googleMapsLoader';
 import { directActivatedMatch, STORE_HQ } from '../../lib/puneAreas';
+import TrackingStatusLegend from './TrackingStatusLegend';
 
 const CLOSED_STATUSES = new Set(['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled', 'archived']);
 
@@ -954,6 +955,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <TrackingStatusLegend compact />
       {/* Bluish KPI Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
         <div className="panel" style={{ padding: 14, borderColor: '#bfdbfe' }}>

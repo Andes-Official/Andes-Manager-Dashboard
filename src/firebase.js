@@ -1,5 +1,8 @@
 import { initializeApp } from 'firebase/app';
 import {
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   getFirestore,
   collection,
   doc,
@@ -63,7 +66,15 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+let dbInstance;
+try {
+  dbInstance = initializeFirestore(app, {
+    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+  });
+} catch {
+  dbInstance = getFirestore(app);
+}
+export const db = dbInstance;
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const functions = getFunctions(app, 'us-central1');
@@ -229,9 +240,18 @@ export function subscribeStaffSession(user, { onRevoked, onAccessChange } = {}) 
         try {
           await user.getIdTokenResult(true);
           writeMgrAuthAck(uid, revokedAt);
-        } catch {
-          onRevoked?.(mgrRevokeReasonMessage(d.session_revoke_reason));
-          return;
+        } catch (err) {
+          const code = String(err?.code || '');
+          const isTrueRevocation =
+            code === 'auth/user-token-expired'
+            || code === 'auth/invalid-user-token'
+            || code === 'auth/token-expired'
+            || code === 'auth/user-disabled';
+          if (isTrueRevocation) {
+            onRevoked?.(mgrRevokeReasonMessage(code === 'auth/user-disabled' ? 'account_disabled' : d.session_revoke_reason));
+            return;
+          }
+          // Transient network/deploy blip: do not boot an active session.
         }
       } else if (revokedAt > ack) {
         onRevoked?.(mgrRevokeReasonMessage(d.session_revoke_reason));
@@ -450,8 +470,19 @@ export async function resolveManagerAccess(user) {
 
   // Always read b2b_managers/{uid} so disabled state, portals, and fine-grained permissions apply live.
   try {
-    const snap = await getDoc(doc(db, 'b2b_managers', user.uid));
-    if (snap.exists()) {
+    let snap;
+    try {
+      snap = await getDoc(doc(db, 'b2b_managers', user.uid));
+    } catch (firstErr) {
+      const code = String(firstErr?.code || '');
+      if (code === 'permission-denied' || code === 'unauthenticated') {
+        await user.getIdToken(true).catch(() => {});
+        snap = await getDoc(doc(db, 'b2b_managers', user.uid));
+      } else {
+        throw firstErr;
+      }
+    }
+    if (snap && snap.exists()) {
       const d = snap.data() || {};
       if (d.disabled === true) return denied('disabled');
       const role = String(d.role || claims.staffRole || claims.role || '').trim();

@@ -42,7 +42,9 @@ import {
 } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
+import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatShortIstDateTime } from '../../lib/delayClassification';
 import LiveTeamMapTab from './LiveTeamMapTab';
+import TrackingStatusLegend from './TrackingStatusLegend';
 
 const CLOSED_ORDER_STATUSES = new Set([
   'delivered',
@@ -371,6 +373,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
   const [cancelBusy, setCancelBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null); // { order, step: 1 | 2, reason, confirmWord }
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [upcomingOpen, setUpcomingOpen] = useState(false);
   const [shiftDraftNote, setShiftDraftNote] = useState('');
   const [shiftBusy, setShiftBusy] = useState(false);
   const [busyId, setBusyId] = useState('');
@@ -526,17 +529,24 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       const rid = getOrderAssignedRiderId(o);
       if (!rid) continue;
       if (!map.has(rid)) map.set(rid, []);
+      const delayInfo = classifyOrderDelay(o, { referenceDay: today });
+      const leg = getOrderLeg(o);
+      const isFuture =
+        (leg === 'pickup' && Boolean(delayInfo.pickupDay && delayInfo.pickupDay > today)) ||
+        (leg === 'delivery' && Boolean(delayInfo.dropDay && delayInfo.dropDay > today) && !delayInfo.isOperationalDelay);
       map.get(rid).push({
         order: o,
-        leg: getOrderLeg(o),
+        leg,
         address: getOrderAddress(o),
         area: getOrderArea(o),
         bags: getOrderBagCodes(o),
-        overdue: isOrderOverdue(o, today),
+        overdue: delayInfo.isOperationalDelay,
+        isFuture,
+        delayInfo,
       });
     }
     for (const list of map.values()) {
-      list.sort((a, b) => Number(b.overdue) - Number(a.overdue) || String(a.leg).localeCompare(String(b.leg)));
+      list.sort((a, b) => compareDelayedOrders(a, b) || String(a.leg).localeCompare(String(b.leg)));
     }
     return map;
   }, [openOrders]);
@@ -1423,7 +1433,10 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       </div>
 
       {viewMode === 'live' ? (
-        <LiveTeamMapTab initialEntityFilter="riders" />
+        <>
+          <TrackingStatusLegend />
+          <LiveTeamMapTab initialEntityFilter="riders" />
+        </>
       ) : (
         <>
       {/* KPI Strip */}
@@ -1532,6 +1545,9 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                 const willReceiveAuto = autoToggleOn && r.onDuty === true && areas.length > 0;
                 const isBusy = busyId === r.id;
                 const assignedList = ordersByRiderId.get(r.id) || [];
+                const activeAssigned = assignedList.filter((x) => !x.isFuture);
+                const upcomingCount = assignedList.length - activeAssigned.length;
+                const delayedCount = activeAssigned.filter((x) => x.delayInfo?.isOperationalDelay).length;
                 const dailyLoad = dailyLoadByRiderId.get(r.id) || 0;
                 const loadPct = Math.min(100, Math.round((dailyLoad / Math.max(1, riderDailyOrderCap)) * 100));
                 const rShift = riderShifts[r.id] || null;
@@ -1560,8 +1576,18 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
-                        {r.phone || r.email || '—'} · {assignedList.length} open
+                      <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                        <span>{r.phone || r.email || '—'} · {activeAssigned.length} active</span>
+                        {upcomingCount > 0 && (
+                          <span style={{ borderRadius: 999, background: '#e0f2fe', color: '#0369a1', padding: '1px 6px', fontSize: 10, fontWeight: 800 }}>
+                            {upcomingCount} upcoming
+                          </span>
+                        )}
+                        {delayedCount > 0 && (
+                          <span style={{ borderRadius: 999, background: '#fee2e2', color: '#be123c', padding: '1px 6px', fontSize: 10, fontWeight: 800 }}>
+                            {delayedCount} delayed
+                          </span>
+                        )}
                       </div>
                       <div style={{ marginTop: 5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <div style={{ width: 92, height: 6, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden' }}>
@@ -2082,12 +2108,255 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       {drawerRider && (() => {
         const dAreas = canonicalizeRiderAreas(drawerRider.assignedAreas);
         const dOrders = ordersByRiderId.get(drawerRider.id) || [];
-        const dPickups = dOrders.filter((x) => x.leg === 'pickup');
-        const dDeliveries = dOrders.filter((x) => x.leg === 'delivery');
+        const dPickups = dOrders.filter((x) => x.leg === 'pickup' && !x.isFuture).sort(compareDelayedOrders);
+        const dDeliveries = dOrders.filter((x) => x.leg === 'delivery' && !x.isFuture).sort(compareDelayedOrders);
+        const dUpcoming = dOrders
+          .filter((x) => x.isFuture)
+          .sort((a, b) =>
+            String(a.delayInfo?.pickupDay || a.delayInfo?.dropDay || '').localeCompare(
+              String(b.delayInfo?.pickupDay || b.delayInfo?.dropDay || '')
+            )
+          );
         const dLoad = dailyLoadByRiderId.get(drawerRider.id) || 0;
         const dLoadPct = Math.min(100, Math.round((dLoad / Math.max(1, riderDailyOrderCap)) * 100));
         const dShift = riderShifts[drawerRider.id] || null;
         const dType = String(drawerRider.riderType || 'b2c').toLowerCase();
+        const renderDrawerCard = ({ order: o, address, area, bags: oBags, overdue, isFuture, delayInfo }) => {
+          const isExpanded = expandedOrderId === o.id;
+          const services = formatOrderServices(o);
+          const totalLabel = formatOrderTotal(o);
+          const phone = o.userMobile || o.customerNumber || o.phoneNumber || '';
+          const pSlot = o.pickupSlot || (typeof o.pickupTime === 'string' && !/^\d{4}-\d{2}-\d{2}/.test(o.pickupTime) ? o.pickupTime : '');
+          const dSlot = o.dropSlot || (typeof o.dropTime === 'string' && !/^\d{4}-\d{2}-\d{2}/.test(o.dropTime) ? o.dropTime : '');
+          const badgeColors = isFuture
+            ? { bg: '#0284c7', fg: '#ffffff', label: `UPCOMING · ${formatShortIstDate(delayInfo?.pickupDay || delayInfo?.dropDay)}` }
+            : delayInfo?.category === 'pickup_delay'
+              ? { bg: '#be123c', fg: '#ffffff', label: `Pickup Delayed${delayInfo.delayDays >= 1 ? ` · ${delayInfo.delayDays}d` : ` · ${delayInfo.delayHours}h`}` }
+              : delayInfo?.category === 'processing_delay'
+                ? { bg: '#b45309', fg: '#ffffff', label: `Processing Delayed${delayInfo.delayDays >= 1 ? ` · ${delayInfo.delayDays}d` : ` · ${delayInfo.delayHours}h`}` }
+                : delayInfo?.category === 'delivery_delay'
+                  ? { bg: '#c2410c', fg: '#ffffff', label: `Delivery Delayed${delayInfo.delayDays >= 1 ? ` · ${delayInfo.delayDays}d` : ` · ${delayInfo.delayHours}h`}` }
+                  : delayInfo?.isCustomerHold
+                    ? { bg: '#312e81', fg: '#e0e7ff', label: delayInfo.delayText }
+                    : null;
+          return (
+            <div
+              key={`${o._collection || 'cartdetails'}-${o.id}`}
+              style={{
+                background: delayInfo?.category === 'pickup_delay' ? '#fff1f2' : overdue ? '#fffbeb' : isFuture ? '#f0f9ff' : '#ffffff',
+                border: `1px solid ${delayInfo?.category === 'pickup_delay' ? '#fda4af' : overdue ? '#fcd34d' : isFuture ? '#bae6fd' : '#bfdbfe'}`,
+                borderRadius: 11,
+                padding: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div
+                onClick={() => setExpandedOrderId(isExpanded ? '' : o.id)}
+                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', cursor: 'pointer' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <strong style={{ fontFamily: 'monospace', fontSize: 13.5, color: '#0b1329' }}>
+                    #{o.globalOrderNumber || o.id.slice(-6).toUpperCase()}
+                  </strong>
+                  {area && (
+                    <span style={{ borderRadius: 6, background: '#dbeafe', color: '#1e3a8a', padding: '1px 7px', fontSize: 10.5, fontWeight: 800 }}>
+                      {area}
+                    </span>
+                  )}
+                  {badgeColors && (
+                    <span style={{ borderRadius: 6, background: badgeColors.bg, color: badgeColors.fg, padding: '1px 7px', fontSize: 10, fontWeight: 900 }}>
+                      {badgeColors.label}
+                    </span>
+                  )}
+                  <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '1px 7px', fontSize: 10, fontWeight: 700, textTransform: 'capitalize' }}>
+                    {o.status || 'pending'}
+                  </span>
+                  {totalLabel !== '—' && (
+                    <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
+                      {totalLabel}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedOrderId(isExpanded ? '' : o.id);
+                  }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', padding: '3px 8px', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
+                >
+                  <Eye size={11} /> {isExpanded ? 'Hide' : 'Details'}
+                  {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                </button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                <span>{o.userName || o.customerName || 'Customer'}</span>
+                {phone && (
+                  <a
+                    href={`tel:${phone}`}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontFamily: 'monospace', fontSize: 11, color: '#1d4ed8', textDecoration: 'none' }}
+                  >
+                    <Phone size={10} /> {phone}
+                  </a>
+                )}
+              </div>
+              {/* Front-screen dates strip (always visible without clicking Details) */}
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  background: '#eff6ff',
+                  border: '1px solid #dbeafe',
+                  borderRadius: 8,
+                  padding: '5px 8px',
+                  fontSize: 11,
+                  color: '#1e3a8a',
+                }}
+              >
+                <span>Booked: <strong>{formatShortIstDateTime(delayInfo?.bookedMs)}</strong></span>
+                <span style={{ color: '#93c5fd' }}>|</span>
+                <span>Pickup: <strong>{formatShortIstDate(delayInfo?.pickupDay)}</strong>{pSlot ? ` (${pSlot})` : ''}</span>
+                <span style={{ color: '#93c5fd' }}>|</span>
+                <span>Delivery: <strong>{formatShortIstDate(delayInfo?.dropDay)}</strong>{dSlot ? ` (${dSlot})` : ''}</span>
+              </div>
+              {address && (
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, fontSize: 11.5, color: '#475569' }}>
+                  <MapPin size={11} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
+                  <span>{address}</span>
+                </div>
+              )}
+              {oBags.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 2 }}>
+                  {oBags.map((code) => (
+                    <span key={code} style={{ borderRadius: 5, background: '#1e3a8a', color: '#dbeafe', padding: '1px 6px', fontFamily: 'monospace', fontSize: 10, fontWeight: 800 }}>
+                      {code}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {isExpanded && (
+                <div style={{ marginTop: 4, padding: 10, borderRadius: 9, background: '#f8fafc', border: '1px solid #dbeafe', fontSize: 11, color: '#334155', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
+                    <div>
+                      <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Order ID</div>
+                      <div style={{ fontFamily: 'monospace', fontWeight: 700, wordBreak: 'break-all' }}>{o.id}</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Bill / Payment</div>
+                      <div style={{ fontWeight: 700 }}>
+                        {totalLabel} · {o.paymentStatus || (o.paymentDone ? 'Paid' : 'Unpaid')}
+                        {o.paymentMethod ? ` (${o.paymentMethod})` : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Pickup / Drop</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {delayInfo?.pickupDay || o.pickupDate || '—'} → {delayInfo?.dropDay || o.dropDate || '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Clothes / Weight</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {o.clothesCount ?? o.totalClothes ?? '—'} pcs · {o.weight ?? o.totalWeight ?? '—'} kg
+                      </div>
+                    </div>
+                  </div>
+                  {services.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b', marginBottom: 4 }}>Services</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {services.map((svc, idx) => (
+                          <span key={idx} style={{ borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', padding: '2px 7px', fontSize: 10.5, fontWeight: 600 }}>
+                            {svc}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {(o.instructions || o.notes || o.specialInstructions) && (
+                    <div>
+                      <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Notes</div>
+                      <div>{o.instructions || o.notes || o.specialInstructions}</div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {canEditRiders && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, borderTop: '1px solid #e2e8f0', paddingTop: 8, marginTop: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickReassignErr('');
+                      setQuickReassignOrder({ order: o, toRiderId: '' });
+                    }}
+                    style={{ borderRadius: 7, border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    Reassign
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUnassignReason('');
+                      setUnassignTarget(o);
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #fcd34d', background: '#fffbeb', color: '#b45309', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    <UserMinus size={11} /> Unassign
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStatusTarget({
+                        order: o,
+                        nextStatus: String(o.status || 'pending').toLowerCase(),
+                        reason: '',
+                      })
+                    }
+                    style={{ borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    Status
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCancelTarget({
+                        order: o,
+                        step: 1,
+                        reason: '',
+                      })
+                    }
+                    style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #fecdd3', background: '#fff1f2', color: '#be123c', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  >
+                    <Slash size={11} /> Cancel Order
+                  </button>
+                  {canDeleteOrders && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDeleteTarget({
+                          order: o,
+                          step: 1,
+                          reason: '',
+                          confirmWord: '',
+                        })
+                      }
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #dc2626', background: '#dc2626', color: '#ffffff', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                    >
+                      <Trash2 size={11} /> Delete
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        };
+
         return (
           <div
             style={{ position: 'fixed', inset: 0, zIndex: 70, background: 'rgba(11, 19, 41, 0.58)', backdropFilter: 'blur(2px)', display: 'flex', justifyContent: 'flex-end' }}
@@ -2095,7 +2364,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              style={{ width: '100%', maxWidth: 620, height: '100%', background: '#ffffff', display: 'flex', flexDirection: 'column', boxShadow: '-12px 0 40px rgba(11, 19, 41, 0.3)' }}
+              style={{ width: '100%', maxWidth: 640, height: '100%', background: '#ffffff', display: 'flex', flexDirection: 'column', boxShadow: '-12px 0 40px rgba(11, 19, 41, 0.3)' }}
             >
               {/* Drawer Header */}
               <div style={{ padding: '16px 20px', background: '#0b1329', color: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
@@ -2137,7 +2406,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                 <div style={{ background: '#ffffff', border: '1px solid #bfdbfe', borderRadius: 12, padding: 13 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                     <span style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
-                      Daily Order Load
+                      Daily Order Load ({dPickups.length} pickups · {dDeliveries.length} drops · {dUpcoming.length} upcoming)
                     </span>
                     <span style={{ fontSize: 13, fontWeight: 900, color: dLoad >= riderDailyOrderCap ? '#be123c' : '#1d4ed8' }}>
                       {dLoad} / {riderDailyOrderCap}{dLoad >= riderDailyOrderCap ? ' (AT CAP)' : ''}
@@ -2219,10 +2488,10 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                   )}
                 </div>
 
-                {/* All Assigned Open Orders */}
+                {/* Active Pickups & Deliveries (due today & overdue only) */}
                 {[
-                  { key: 'pickups', title: `Assigned Pickups (${dPickups.length})`, items: dPickups, accent: '#0284c7' },
-                  { key: 'deliveries', title: `Assigned Deliveries (${dDeliveries.length})`, items: dDeliveries, accent: '#4338ca' },
+                  { key: 'pickups', title: `Assigned Pickups · Due Today & Overdue (${dPickups.length})`, items: dPickups, accent: '#0284c7' },
+                  { key: 'deliveries', title: `Assigned Deliveries · Due Today & Overdue (${dDeliveries.length})`, items: dDeliveries, accent: '#4338ca' },
                 ].map((grp) => (
                   <div key={grp.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase', color: grp.accent }}>
@@ -2230,214 +2499,42 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                     </div>
                     {grp.items.length === 0 ? (
                       <div style={{ background: '#ffffff', border: '1px dashed #cbd5e1', borderRadius: 10, padding: 14, fontSize: 12, color: '#64748b', textAlign: 'center' }}>
-                        No open {grp.key} assigned.
+                        No active {grp.key} due today or overdue.
                       </div>
                     ) : (
-                      grp.items.map(({ order: o, address, area, bags: oBags, overdue }) => {
-                        const isExpanded = expandedOrderId === o.id;
-                        const services = formatOrderServices(o);
-                        const totalLabel = formatOrderTotal(o);
-                        const phone = o.userMobile || o.customerNumber || o.phoneNumber || '';
-                        return (
-                        <div
-                          key={`${o._collection || 'cartdetails'}-${o.id}`}
-                          style={{
-                            background: overdue ? '#fff1f2' : '#ffffff',
-                            border: `1px solid ${overdue ? '#fda4af' : '#bfdbfe'}`,
-                            borderRadius: 11,
-                            padding: 12,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 6,
-                          }}
-                        >
-                          <div
-                            onClick={() => setExpandedOrderId(isExpanded ? '' : o.id)}
-                            style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', cursor: 'pointer' }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <strong style={{ fontFamily: 'monospace', fontSize: 13.5, color: '#0b1329' }}>
-                                #{o.globalOrderNumber || o.id.slice(-6).toUpperCase()}
-                              </strong>
-                              {area && (
-                                <span style={{ borderRadius: 6, background: '#dbeafe', color: '#1e3a8a', padding: '1px 7px', fontSize: 10.5, fontWeight: 800 }}>
-                                  {area}
-                                </span>
-                              )}
-                              {overdue && (
-                                <span style={{ borderRadius: 6, background: '#be123c', color: '#ffffff', padding: '1px 7px', fontSize: 10, fontWeight: 900 }}>
-                                  OVERDUE
-                                </span>
-                              )}
-                              <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '1px 7px', fontSize: 10, fontWeight: 700, textTransform: 'capitalize' }}>
-                                {o.status || 'pending'}
-                              </span>
-                              {totalLabel !== '—' && (
-                                <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#1e3a8a' }}>
-                                  {totalLabel}
-                                </span>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setExpandedOrderId(isExpanded ? '' : o.id);
-                              }}
-                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', padding: '3px 8px', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
-                            >
-                              <Eye size={11} /> {isExpanded ? 'Hide' : 'Details'}
-                              {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                            </button>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
-                            <span>{o.userName || o.customerName || 'Customer'}</span>
-                            {phone && (
-                              <a
-                                href={`tel:${phone}`}
-                                onClick={(e) => e.stopPropagation()}
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontFamily: 'monospace', fontSize: 11, color: '#1d4ed8', textDecoration: 'none' }}
-                              >
-                                <Phone size={10} /> {phone}
-                              </a>
-                            )}
-                          </div>
-                          {address && (
-                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, fontSize: 11.5, color: '#475569' }}>
-                              <MapPin size={11} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
-                              <span>{address}</span>
-                            </div>
-                          )}
-                          {oBags.length > 0 && (
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 2 }}>
-                              {oBags.map((code) => (
-                                <span key={code} style={{ borderRadius: 5, background: '#1e3a8a', color: '#dbeafe', padding: '1px 6px', fontFamily: 'monospace', fontSize: 10, fontWeight: 800 }}>
-                                  {code}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          {isExpanded && (
-                            <div style={{ marginTop: 4, padding: 10, borderRadius: 9, background: '#f8fafc', border: '1px solid #dbeafe', fontSize: 11, color: '#334155', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
-                                <div>
-                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Order ID</div>
-                                  <div style={{ fontFamily: 'monospace', fontWeight: 700, wordBreak: 'break-all' }}>{o.id}</div>
-                                </div>
-                                <div>
-                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Bill / Payment</div>
-                                  <div style={{ fontWeight: 700 }}>
-                                    {totalLabel} · {o.paymentStatus || (o.paymentDone ? 'Paid' : 'Unpaid')}
-                                    {o.paymentMethod ? ` (${o.paymentMethod})` : ''}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Pickup / Drop</div>
-                                  <div style={{ fontWeight: 600 }}>
-                                    {o.pickupDate || '—'} → {o.dropDate || '—'}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Clothes / Weight</div>
-                                  <div style={{ fontWeight: 600 }}>
-                                    {o.clothesCount ?? o.totalClothes ?? '—'} pcs · {o.weight ?? o.totalWeight ?? '—'} kg
-                                  </div>
-                                </div>
-                              </div>
-                              {services.length > 0 && (
-                                <div>
-                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b', marginBottom: 4 }}>Services</div>
-                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                                    {services.map((svc, idx) => (
-                                      <span key={idx} style={{ borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', padding: '2px 7px', fontSize: 10.5, fontWeight: 600 }}>
-                                        {svc}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                              {(o.instructions || o.notes || o.specialInstructions) && (
-                                <div>
-                                  <div style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', color: '#64748b' }}>Notes</div>
-                                  <div>{o.instructions || o.notes || o.specialInstructions}</div>
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {canEditRiders && (
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, borderTop: '1px solid #e2e8f0', paddingTop: 8, marginTop: 2 }}>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setQuickReassignErr('');
-                                  setQuickReassignOrder({ order: o, toRiderId: '' });
-                                }}
-                                style={{ borderRadius: 7, border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
-                              >
-                                Reassign
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setUnassignReason('');
-                                  setUnassignTarget(o);
-                                }}
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #fcd34d', background: '#fffbeb', color: '#b45309', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
-                              >
-                                <UserMinus size={11} /> Unassign
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setStatusTarget({
-                                    order: o,
-                                    nextStatus: String(o.status || 'pending').toLowerCase(),
-                                    reason: '',
-                                  })
-                                }
-                                style={{ borderRadius: 7, border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
-                              >
-                                Status
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setCancelTarget({
-                                    order: o,
-                                    step: 1,
-                                    reason: '',
-                                  })
-                                }
-                                style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #fecdd3', background: '#fff1f2', color: '#be123c', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
-                              >
-                                <Slash size={11} /> Cancel Order
-                              </button>
-                              {canDeleteOrders && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setDeleteTarget({
-                                      order: o,
-                                      step: 1,
-                                      reason: '',
-                                      confirmWord: '',
-                                    })
-                                  }
-                                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 7, border: '1px solid #dc2626', background: '#dc2626', color: '#ffffff', padding: '4px 9px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
-                                >
-                                  <Trash2 size={11} /> Delete
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        );
-                      })
+                      grp.items.map(renderDrawerCard)
                     )}
                   </div>
                 ))}
+
+                {/* Upcoming / Future Scheduled Orders (collapsed by default) */}
+                {dUpcoming.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid #dbeafe', paddingTop: 10 }}>
+                    <button
+                      type="button"
+                      onClick={() => setUpcomingOpen((v) => !v)}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        width: '100%',
+                        border: '1px solid #bae6fd',
+                        background: '#f0f9ff',
+                        color: '#0369a1',
+                        borderRadius: 10,
+                        padding: '9px 12px',
+                        fontSize: 11.5,
+                        fontWeight: 900,
+                        textTransform: 'uppercase',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span>Upcoming / Scheduled (Future) ({dUpcoming.length})</span>
+                      {upcomingOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                    </button>
+                    {upcomingOpen && dUpcoming.map(renderDrawerCard)}
+                  </div>
+                )}
               </div>
             </div>
           </div>

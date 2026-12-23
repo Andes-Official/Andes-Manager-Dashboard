@@ -46,14 +46,15 @@ const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label])
 const leadLabels = Object.fromEntries(LEAD_SOURCE_TYPES.map((l) => [l.id, l.label]));
 
 const STATUS_TABS = [
-  { id: 'all', label: 'All Orders' },
+  { id: 'all', label: 'All Active & Done' },
   { id: 'active', label: 'Live Active' },
   { id: 'placed', label: 'New / Placed' },
   { id: 'unassigned', label: 'Unassigned' },
   { id: 'pickup', label: 'Pickup' },
   { id: 'store', label: 'At Store' },
   { id: 'delivery', label: 'Out / Ready' },
-  { id: 'closed', label: 'Delivered / Closed' },
+  { id: 'completed', label: 'Completed' },
+  { id: 'cancelled', label: 'Cancelled' },
   { id: 'conflicts', label: 'Conflicts' },
 ];
 
@@ -285,6 +286,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
   const [channelFilter, setChannelFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
   const [areaFilter, setAreaFilter] = useState('all');
+  const [hideCancelled, setHideCancelled] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
 
@@ -577,20 +579,28 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
 
   const statusCounts = useMemo(() => {
     const c = {
-      all: enrichedRows.length,
+      all: 0,
       active: 0,
       placed: 0,
       unassigned: 0,
       pickup: 0,
       store: 0,
       delivery: 0,
-      closed: 0,
+      completed: 0,
+      cancelled: 0,
       conflicts: 0,
     };
     enrichedRows.forEach((r) => {
+      const isCanc = isCancelledOrder(r.order || {}) || /cancel/i.test(String(r.orderStatus || ''));
       if (r.order?.conflictFlag) c.conflicts += 1;
+      if (isCanc) {
+        c.cancelled += 1;
+        if (!hideCancelled) c.all += 1;
+        return;
+      }
+      c.all += 1;
       if (r._bucket === 'closed') {
-        c.closed += 1;
+        c.completed += 1;
       } else {
         c.active += 1;
         if (!r._riderInfo?.isAssigned) c.unassigned += 1;
@@ -598,7 +608,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
       }
     });
     return c;
-  }, [enrichedRows]);
+  }, [enrichedRows, hideCancelled]);
 
   const filteredRows = useMemo(() => {
     let base = enrichedRows;
@@ -619,11 +629,23 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
     }
 
     return base.filter((r) => {
-      if (statusTab === 'conflicts') {
+      const isCanc = isCancelledOrder(r.order || {}) || /cancel/i.test(String(r.orderStatus || ''));
+      if (statusTab === 'cancelled') {
+        if (!isCanc) return false;
+      } else if (statusTab === 'completed') {
+        if (isCanc || r._bucket !== 'closed') return false;
+      } else if (statusTab === 'conflicts') {
         if (!r.order?.conflictFlag) return false;
-      } else if (statusTab === 'active' && r._bucket === 'closed') return false;
-      else if (statusTab === 'unassigned' && (r._bucket === 'closed' || r._riderInfo?.isAssigned)) return false;
-      else if (statusTab !== 'all' && statusTab !== 'active' && statusTab !== 'unassigned' && r._bucket !== statusTab) return false;
+        if (hideCancelled && isCanc) return false;
+      } else if (statusTab === 'active') {
+        if (isCanc || r._bucket === 'closed') return false;
+      } else if (statusTab === 'unassigned') {
+        if (isCanc || r._bucket === 'closed' || r._riderInfo?.isAssigned) return false;
+      } else if (statusTab !== 'all') {
+        if (isCanc || r._bucket !== statusTab) return false;
+      } else if (hideCancelled && isCanc) {
+        return false;
+      }
 
       if (channelFilter === 'subscription') {
         if (!isSubscriptionRow(r)) return false;
@@ -633,6 +655,8 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
 
       if (riderFilter === 'unassigned') {
         if (r._riderInfo?.isAssigned) return false;
+        if (statusTab !== 'cancelled' && isCanc) return false;
+        if (statusTab !== 'completed' && r._bucket === 'closed') return false;
       } else if (riderFilter !== 'all') {
         if ((r._riderInfo?.name || '') !== riderFilter) return false;
       }
@@ -645,7 +669,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
 
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, hideCancelled]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -717,7 +741,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
             {enrichedRows.length} orders loaded
           </span>
           <span style={{ fontSize: 12, color: '#64748b' }}>
-            {statusCounts.active} active · {statusCounts.unassigned} unassigned · {statusCounts.closed} completed/closed
+            {statusCounts.active} active · {statusCounts.unassigned} unassigned · {statusCounts.completed} completed · {statusCounts.cancelled} cancelled
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -827,6 +851,18 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
             }}
           >
             <Bike size={14} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHideCancelled((v) => !v)}
+            className={`chip ${hideCancelled ? 'chip-active' : ''}`}
+            style={{
+              minHeight: 44,
+              padding: '0 14px',
+              ...(hideCancelled ? { background: '#1e3a8a', borderColor: '#1e3a8a', color: '#dbeafe', fontWeight: 800 } : {}),
+            }}
+          >
+            {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
           </button>
         </div>
       </div>

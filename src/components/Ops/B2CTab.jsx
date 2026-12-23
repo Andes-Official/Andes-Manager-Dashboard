@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
+import { classifyOrderDelay } from '../../lib/delayClassification';
 import { formatActionableError } from '../../lib/errorGuidance';
 
 function getOrderCanonicalArea(order) {
@@ -70,8 +71,8 @@ import CustomerDrawer from './CustomerDrawer';
 // The red "N Active Orders Delayed" banner is hidden for now. Set to true to show it again.
 const SHOW_DELAYED_BANNER = false;
 
-// The B2C page offers only these status chips (B2B keeps the full list).
-const B2C_FILTER_IDS = ['all', 'todo', 'verified', 'cancelled'];
+// The B2C page offers these status chips (B2B keeps the full list).
+const B2C_FILTER_IDS = ['all', 'todo', 'verified', 'completed', 'cancelled', 'delayed'];
 const B2C_STATUS_FILTERS = STATUS_FILTERS.filter((f) => B2C_FILTER_IDS.includes(f.id));
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
@@ -1379,11 +1380,25 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               <AlertTriangle size={12} /> Delayed · delivery {fmtDay(row.managerDelay.deliveryDate)}
             </span>
           )}
-          {row.isDelayed && !row.managerDelay && (
-            <span className="badge badge-delayed" title={`Active order not delivered yet. Scheduled: ${fmtDay(row.dropDay || row.pickupDay)}`}>
-              <AlertTriangle size={12} /> Delayed by {row.delayedDays} {row.delayedDays === 1 ? 'day' : 'days'}
-            </span>
-          )}
+          {!row.managerDelay && (() => {
+            const dInfo = classifyOrderDelay(row.order || row);
+            if (dInfo.isCustomerHold) {
+              return (
+                <span className="badge" style={{ background: '#312e81', color: '#e0e7ff', border: '1px solid #4338ca' }} title={dInfo.delayText}>
+                  <AlertTriangle size={12} /> {dInfo.delayText}
+                </span>
+              );
+            }
+            if (dInfo.isOperationalDelay) {
+              const bg = dInfo.category === 'pickup_delay' ? '#be123c' : dInfo.category === 'processing_delay' ? '#b45309' : '#c2410c';
+              return (
+                <span className="badge" style={{ background: bg, color: '#ffffff' }} title={`Scheduled: ${fmtDay(row.dropDay || row.pickupDay)}`}>
+                  <AlertTriangle size={12} /> {dInfo.delayText}
+                </span>
+              );
+            }
+            return null;
+          })()}
           {row.order?.conflictFlag && (
             <span
               className="badge"
@@ -1730,6 +1745,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   const [leadFilter, setLeadFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
   const [areaFilter, setAreaFilter] = useState('all');
+  const [hideCancelled, setHideCancelled] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
   const [editing, setEditing] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
@@ -1870,11 +1886,25 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     return [...names].sort((a, b) => a.localeCompare(b));
   }, [allRows]);
 
-  const { list, matchMap } = useMemo(() => {
-    const matchesAreaAndRider = (r) => {
+  const isCancelledRow = (r) =>
+    r.status === 'cancelled' || /cancel/i.test(String(r.orderStatus || r.order?.status || ''));
+
+  const hasAssignedRider = (r) => {
+    const rName = String(r.pickupRider || r.riderName || '').trim();
+    const hasId = Boolean(r.order?.riderId || r.order?.pickupRiderId || r.order?.deliveryRiderId);
+    return hasId || Boolean(rName && rName !== 'Not assigned');
+  };
+
+  const { list, matchMap, hiddenCancelledMatches } = useMemo(() => {
+    const matchesAreaAndRider = (r, activeStatusFilter) => {
       const rName = String(r.pickupRider || r.riderName || '').trim();
-      const hasRider = Boolean(rName && rName !== 'Not assigned');
-      if (riderFilter === 'unassigned' && hasRider) return false;
+      const hasRider = hasAssignedRider(r);
+      if (riderFilter === 'unassigned') {
+        if (hasRider) return false;
+        // Never clutter "Unassigned Only" with cancelled or already-completed orders unless explicitly requested.
+        if (activeStatusFilter !== 'cancelled' && isCancelledRow(r)) return false;
+        if (activeStatusFilter !== 'completed' && activeStatusFilter !== 'delivered' && r.isDelivered) return false;
+      }
       if (riderFilter !== 'all' && riderFilter !== 'unassigned' && rName !== riderFilter) return false;
       if (areaFilter !== 'all') {
         const canon = getOrderCanonicalArea(r.order);
@@ -1888,19 +1918,29 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     };
 
     if (isSearching && searchMatchedRows) {
+      let cancelledHidden = 0;
       const filtered = searchMatchedRows.rows.filter((r) => {
         if (leadFilter !== 'all' && (r.leadSource || 'other') !== leadFilter) return false;
-        return matchesAreaAndRider(r);
+        if (hideCancelled && isCancelledRow(r)) {
+          cancelledHidden += 1;
+          return false;
+        }
+        return matchesAreaAndRider(r, 'all');
       });
-      return { list: filtered, matchMap: searchMatchedRows.matches };
+      return { list: filtered, matchMap: searchMatchedRows.matches, hiddenCancelledMatches: cancelledHidden };
     }
 
     const matches = new Map();
     const out = rows.filter((r) => {
       if (!inStage(r) && r.id !== lastEditedId) return false;
-      if (!matchesFilter(r, filter, lastEditedId)) return false;
+      if (filter === 'cancelled') {
+        if (!matchesFilter(r, 'cancelled', lastEditedId)) return false;
+      } else {
+        if (hideCancelled && isCancelledRow(r) && r.id !== lastEditedId) return false;
+        if (!matchesFilter(r, filter, lastEditedId)) return false;
+      }
       if (leadFilter !== 'all' && (r.leadSource || 'other') !== leadFilter) return false;
-      if (!matchesAreaAndRider(r)) return false;
+      if (!matchesAreaAndRider(r, filter)) return false;
 
       if (filter !== 'delayed' && range?.from && range?.to) {
         const inRange = (r.pickupDay >= range.from && r.pickupDay <= range.to) ||
@@ -1910,8 +1950,8 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
 
       return true;
     });
-    return { list: out, matchMap: matches };
-  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, riderFilter, areaFilter, range, lastEditedId, stage]);
+    return { list: out, matchMap: matches, hiddenCancelledMatches: 0 };
+  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, riderFilter, areaFilter, hideCancelled, range, lastEditedId, stage]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -1948,6 +1988,16 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {hiddenCancelledMatches > 0 && (
+              <button
+                type="button"
+                className="chip"
+                onClick={() => setHideCancelled(false)}
+                style={{ background: '#eff6ff', borderColor: '#bfdbfe', color: '#1e3a8a', fontWeight: 700 }}
+              >
+                + {hiddenCancelledMatches} cancelled hidden · Show
+              </button>
+            )}
             {canSearchDb && (
               <button
                 type="button"
@@ -2096,6 +2146,15 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               style={groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : undefined}
             >
               <Bike size={12} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setHideCancelled((v) => !v)}
+              className={`chip ${hideCancelled ? 'chip-active' : ''}`}
+              style={hideCancelled ? { background: '#1e3a8a', borderColor: '#1e3a8a', color: '#dbeafe', fontWeight: 800 } : undefined}
+              title="Toggle hiding cancelled orders by default"
+            >
+              {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
             </button>
           </div>
         </div>

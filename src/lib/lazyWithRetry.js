@@ -8,8 +8,18 @@ export function isChunkLoadError(err) {
   return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk [\w-]+ failed|Unable to preload CSS|error loading dynamically imported module/i.test(msg);
 }
 
+export function emitDeployUpdateEvent(detail = {}) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('andes:deploy-update', { detail }));
+  } catch {
+    // ignore
+  }
+}
+
 export function triggerSafeReload() {
   if (typeof window === 'undefined') return false;
+  emitDeployUpdateEvent({ reloading: true, reason: 'chunk_skew' });
   try {
     const last = Number(window.sessionStorage.getItem(RELOAD_KEY) || 0);
     if (last && Date.now() - last < RELOAD_COOLDOWN_MS) return false;
@@ -24,7 +34,8 @@ export function triggerSafeReload() {
 
 /**
  * Wraps React.lazy so a browser holding an older index.html after a new deploy
- * automatically reloads once instead of crashing on missing hashed chunks.
+ * retries once briefly, notifies the deploy banner, and reloads once safely
+ * instead of crashing or forcing a sign-out.
  */
 export function lazyWithRetry(importer) {
   return lazy(async () => {
@@ -36,11 +47,19 @@ export function lazyWithRetry(importer) {
         // ignore
       }
       return mod;
-    } catch (err) {
-      if (isChunkLoadError(err) && triggerSafeReload()) {
-        return new Promise(() => {});
+    } catch (firstErr) {
+      if (!isChunkLoadError(firstErr)) throw firstErr;
+      emitDeployUpdateEvent({ reloading: false, reason: 'retry' });
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      try {
+        const mod = await importer();
+        return mod;
+      } catch (err) {
+        if (isChunkLoadError(err) && triggerSafeReload()) {
+          return new Promise(() => {});
+        }
+        throw err;
       }
-      throw err;
     }
   });
 }

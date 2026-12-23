@@ -83,6 +83,8 @@ import {
 } from '../../lib/orderBagDetails';
 import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
+import BagHoverPopover from './BagHoverPopover';
+import { evaluateStaleRackBag } from '../../lib/delayClassification';
 import LiveActivityBoard from './LiveActivityBoard';
 import LiveTeamMapTab from '../Ops/LiveTeamMapTab';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
@@ -128,6 +130,12 @@ const STORE_SECTIONS = [
 
 const SHELF_ORDER = ['U', '1', '2', '3', '4'];
 const todayIst = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+
+const storeViewCache = {
+  layout: null,
+  slots: [],
+  bags: [],
+};
 
 function istDayBounds(dateStr) {
   const startMs = Date.parse(`${dateStr}T00:00:00.000+05:30`);
@@ -221,14 +229,19 @@ export default function StoreViewHub({
   const canManageQueuePolicy = Boolean(!isViewer && (isAdmin || permissions?.canManageQueuePolicy));
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)
-  const [layout, setLayout] = useState(null);
+  const [layout, setLayout] = useState(() => storeViewCache.layout);
   const [queuePolicy, setQueuePolicy] = useState(DEFAULT_QUEUE_POLICY);
   const [savingQueuePolicy, setSavingQueuePolicy] = useState(false);
-  const [slots, setSlots] = useState([]);
-  const [bags, setBags] = useState([]);
+  const [slots, setSlots] = useState(() => storeViewCache.slots);
+  const [bags, setBags] = useState(() => storeViewCache.bags);
   const [orders, setOrders] = useState([]);
-  const [coreLoaded, setCoreLoaded] = useState({ bags: false, orders: false, shifts: false });
+  const [coreLoaded, setCoreLoaded] = useState(() => ({
+    bags: storeViewCache.bags.length > 0,
+    orders: false,
+    shifts: false,
+  }));
   const [complaints, setComplaints] = useState([]);
+  const [complaintsLoaded, setComplaintsLoaded] = useState(false);
   const [machineLogs, setMachineLogs] = useState([]);
   const [workers, setWorkers] = useState([]);
   const [todayShifts, setTodayShifts] = useState([]);
@@ -311,6 +324,7 @@ export default function StoreViewHub({
   const [lookedUpOrderFallback, setLookedUpOrderFallback] = useState(null);
   const [showCustomerHover, setShowCustomerHover] = useState(false);
   const [hoverPreview, setHoverPreview] = useState(null);
+  const [bagHover, setBagHover] = useState(null);
   const [drawerRow, setDrawerRow] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pinResetModal, setPinResetModal] = useState(null); // { worker, pin }
@@ -383,30 +397,43 @@ export default function StoreViewHub({
     onPendingOrderHandled?.();
   }, [pendingOrderTarget, coreLoaded.bags, bags, onPendingOrderHandled]);
 
-  // Core listeners: floor layout, slots, bags + top KPI counts (orders, today shifts, complaints)
+  // Core listeners: floor layout, slots, bags + top KPI counts (orders, today shifts)
   useEffect(() => {
     const unsubs = [];
     let active = true;
     let cartFallbackUnsub = null;
-    const normComplaintMs = (c) => tsToMs(c?.createdAt) ?? tsToMs(c?.updatedAt) ?? tsToMs(c?.timestamp) ?? 0;
+    let tokenRetried = false;
 
     const onSubErr = (label) => (err) => {
+      const code = String(err?.code || '').toLowerCase();
+      if (!tokenRetried && (code.includes('permission-denied') || code.includes('unauthenticated')) && auth.currentUser) {
+        tokenRetried = true;
+        auth.currentUser.getIdToken(true).catch(() => {});
+        return;
+      }
       console.error(`StoreViewHub ${label} listener failed:`, err);
-      notify(`${label}: ${err?.message || 'sync error'}`);
+      notify(formatActionableError(err, label));
     };
 
     unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'layout'), (s) => {
-      if (s.exists()) setLayout(s.data());
+      if (s.exists()) {
+        const data = s.data();
+        storeViewCache.layout = data;
+        setLayout(data);
+      }
     }, onSubErr('floor layout')));
     unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'queue_policy'), (s) => {
       if (s.exists()) setQueuePolicy({ ...DEFAULT_QUEUE_POLICY, ...s.data() });
     }, () => {}));
     unsubs.push(onSnapshot(collection(db, 'dark_store_slots'), (s) => {
-      setSlots(s.docs.map((d) => ({ slotId: d.id, ...d.data() })));
+      const list = s.docs.map((d) => ({ slotId: d.id, ...d.data() }));
+      storeViewCache.slots = list;
+      setSlots(list);
     }, onSubErr('slots')));
     unsubs.push(onSnapshot(collection(db, 'jute_bags'), (s) => {
       const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
       list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' }));
+      storeViewCache.bags = list;
       setBags(list);
       setCoreLoaded((prev) => (prev.bags ? prev : { ...prev, bags: true }));
     }, (err) => {
@@ -427,15 +454,6 @@ export default function StoreViewHub({
     unsubs.push(onSnapshot(collection(db, 'salary_workers'), (s) => {
       setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
     }, () => {}));
-    unsubs.push(onSnapshot(
-      query(collection(db, 'normal_complaint'), limit(40)),
-      (s) => {
-        const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-        rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
-        setComplaints(rows);
-      },
-      onSubErr('complaints'),
-    ));
     unsubs.push(onSnapshot(
       query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(300)),
       (s) => {
@@ -464,9 +482,11 @@ export default function StoreViewHub({
     };
   }, []);
 
-  // Lazy-attach machine logs & activity logs on Ops or Live Activity Board tab
+  // Lazy-attach complaints, machine logs & activity logs on Ops or Live Activity Board tab
   useEffect(() => {
+    setBagHover(null);
     if (section !== 'ops' && section !== 'live_board') return undefined;
+    const normComplaintMs = (c) => tsToMs(c?.createdAt) ?? tsToMs(c?.updatedAt) ?? tsToMs(c?.timestamp) ?? 0;
     const unsubs = [
       onSnapshot(
         query(collection(db, 'worker_activity_logs'), where('date', '==', todayIst())),
@@ -480,6 +500,19 @@ export default function StoreViewHub({
     ];
     if (section === 'ops') {
       unsubs.push(
+        onSnapshot(
+          query(collection(db, 'normal_complaint'), limit(40)),
+          (s) => {
+            const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+            rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
+            setComplaints(rows);
+            setComplaintsLoaded(true);
+          },
+          (err) => {
+            setComplaintsLoaded(true);
+            notify(formatActionableError(err, 'complaints'));
+          },
+        ),
         onSnapshot(
           query(collection(db, 'machine_logs'), orderBy('startedAt', 'desc'), limit(40)),
           (s) => setMachineLogs(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
@@ -861,6 +894,39 @@ export default function StoreViewHub({
     }
     return m;
   }, [bags]);
+  const ordersByIdMap = useMemo(() => {
+    const m = new Map();
+    for (const o of orders || []) {
+      if (o?.id) m.set(String(o.id).trim(), o);
+    }
+    return m;
+  }, [orders]);
+  const bagsByOrderIdMap = useMemo(() => {
+    const m = new Map();
+    for (const b of bags || []) {
+      if (!bagIsInCirculation(b)) continue;
+      const oid = String(b?.current_order_id || '').trim();
+      if (!oid) continue;
+      if (!m.has(oid)) m.set(oid, []);
+      m.get(oid).push(b);
+    }
+    return m;
+  }, [bags]);
+  const bindBagHover = (b) => {
+    if (!b) return {};
+    const updateHover = (e) => {
+      if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return;
+      const oid = String(b?.current_order_id || '').trim();
+      const order = oid ? ordersByIdMap.get(oid) || null : null;
+      const siblingBags = oid ? bagsByOrderIdMap.get(oid) || [b] : [b];
+      setBagHover({ bag: b, order, siblingBags, x: e.clientX, y: e.clientY });
+    };
+    return {
+      onMouseEnter: updateHover,
+      onMouseMove: updateHover,
+      onMouseLeave: () => setBagHover(null),
+    };
+  };
   const orderNumById = useMemo(() => {
     const m = new Map();
     for (const o of orders) {
@@ -1013,7 +1079,7 @@ export default function StoreViewHub({
         const oldSlotRef = liveSlotId && liveSlotId !== cleanTarget ? doc(db, 'dark_store_slots', liveSlotId) : null;
         const oldSlotSnap = oldSlotRef ? await tx.get(oldSlotRef) : null;
 
-        tx.set(bagRef, { slot_id: cleanTarget, updated_at: serverTimestamp() }, { merge: true });
+        tx.set(bagRef, { slot_id: cleanTarget, slot_placed_at: serverTimestamp(), updated_at: serverTimestamp() }, { merge: true });
         if (oldSlotSnap && oldSlotSnap.exists()) {
           const nextOldIds = (oldSlotSnap.data()?.bagIds || []).filter((x) => x !== bag.id);
           tx.set(oldSlotRef, { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
@@ -1323,6 +1389,7 @@ export default function StoreViewHub({
         current_service: null,
         bag_stage: null,
         slot_id: null,
+        slot_placed_at: null,
         delivery_rack_override: null,
         assigned_worker_id: null,
         assigned_worker_name: null,
@@ -1578,6 +1645,7 @@ export default function StoreViewHub({
         current_service: null,
         bag_stage: null,
         slot_id: null,
+        slot_placed_at: null,
         cloth_count: null,
         cloth_count_verified: null,
         verified_cloth_count: null,
@@ -1697,6 +1765,7 @@ export default function StoreViewHub({
       current_service: null,
       bag_stage: null,
       slot_id: null,
+      slot_placed_at: null,
       cloth_count: null,
       cloth_count_verified: null,
       verified_cloth_count: null,
@@ -1841,6 +1910,7 @@ export default function StoreViewHub({
             bag_stage: oldBag.bag_stage || null,
             service_lane: oldBag.service_lane || targetBag.service_lane || null,
             slot_id: oldBag.slot_id || null,
+            slot_placed_at: oldBag.slot_id ? (oldBag.slot_placed_at || serverTimestamp()) : null,
             current_order_id: oldBag.current_order_id || null,
             current_collection: oldBag.current_collection || null,
             current_customer_name: oldBag.current_customer_name || null,
@@ -1872,6 +1942,7 @@ export default function StoreViewHub({
             status: 'unassigned',
             bag_stage: null,
             slot_id: null,
+            slot_placed_at: null,
             current_order_id: null,
             current_collection: null,
             current_customer_name: null,
@@ -2342,7 +2413,7 @@ export default function StoreViewHub({
           { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, loaded: coreLoaded.bags, color: '#d97706', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
           { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, color: '#4f46e5', onClick: () => setSection('footwear') },
           { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, color: '#3b82f6', onClick: () => setSection('ops') },
-          { label: 'Normal Complaints', val: complaints.length, loaded: coreLoaded.orders, color: '#dc2626', onClick: () => setSection('ops') },
+          { label: 'Normal Complaints', val: complaintsLoaded ? complaints.length : '—', loaded: section !== 'ops' || complaintsLoaded, color: '#dc2626', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}
@@ -2653,6 +2724,7 @@ export default function StoreViewHub({
                                   key={b.id}
                                   type="button"
                                   onClick={() => openManualModal(b)}
+                                  {...bindBagHover(b)}
                                   className="jb-btn"
                                   style={{ fontFamily: 'monospace', fontWeight: 800 }}
                                 >
@@ -2759,11 +2831,32 @@ export default function StoreViewHub({
                                 <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
                                   {sBags.length === 0 ? (
                                     <span style={{ fontSize: 10, opacity: 0.5 }}>{blocked ? 'Excluded' : 'Empty'}</span>
-                                  ) : sBags.map((b) => (
-                                    <span key={b.id} style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 800, background: b.conflict_flag ? '#a21caf' : b.priority_pinned ? '#e11d48' : sel ? 'rgba(255,255,255,0.2)' : '#0f172a', color: '#fff', padding: '1px 5px', borderRadius: 4 }}>
-                                      {b.conflict_flag ? '! ' : ''}{bagDisplayCode(b)}
-                                    </span>
-                                  ))}
+                                  ) : sBags.map((b) => {
+                                    const oid = String(b?.current_order_id || '').trim();
+                                    const linkedOrd = oid ? ordersByIdMap.get(oid) || null : null;
+                                    const staleInfo = evaluateStaleRackBag(b, linkedOrd);
+                                    return (
+                                      <span
+                                        key={b.id}
+                                        {...bindBagHover(b)}
+                                        style={{
+                                          fontSize: 10,
+                                          fontFamily: 'monospace',
+                                          fontWeight: 800,
+                                          background: b.conflict_flag ? '#a21caf' : staleInfo.isStale ? '#d97706' : b.priority_pinned ? '#e11d48' : sel ? 'rgba(255,255,255,0.2)' : '#0f172a',
+                                          color: '#fff',
+                                          padding: '1px 5px',
+                                          borderRadius: 4,
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 3,
+                                        }}
+                                      >
+                                        {b.conflict_flag ? '! ' : ''}{bagDisplayCode(b)}
+                                        {staleInfo.isStale && <span style={{ fontSize: 8.5, background: '#78350f', color: '#fef3c7', padding: '0 3px', borderRadius: 3 }}>24h+</span>}
+                                      </span>
+                                    );
+                                  })}
                                 </div>
                               </button>
                             );
@@ -2809,14 +2902,24 @@ export default function StoreViewHub({
                     </div>
                     {selectedSlotBags.length === 0 ? (
                       <div style={{ fontSize: 12, color: '#94a3b8' }}>No bags on this shelf section.</div>
-                    ) : selectedSlotBags.map((b) => (
+                    ) : selectedSlotBags.map((b) => {
+                      const oid = String(b?.current_order_id || '').trim();
+                      const linkedOrd = oid ? ordersByIdMap.get(oid) || null : null;
+                      const staleInfo = evaluateStaleRackBag(b, linkedOrd);
+                      return (
                       <div
                         key={b.id}
                         onClick={() => setOverrideTarget({ bag: b })}
-                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '2px solid #e879f9' : '1px solid #e2e8f0', background: b.conflict_flag ? '#fdf4ff' : '#f8fafc', marginBottom: 6, cursor: 'pointer' }}
+                        {...bindBagHover(b)}
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '2px solid #e879f9' : staleInfo.isStale ? '1.5px solid #f59e0b' : '1px solid #e2e8f0', background: b.conflict_flag ? '#fdf4ff' : staleInfo.isStale ? '#fffbeb' : '#f8fafc', marginBottom: 6, cursor: 'pointer' }}
                       >
                         <div style={{ minWidth: 0 }}>
                           <strong style={{ fontFamily: 'monospace', fontSize: 13 }}>{bagDisplayCode(b)}</strong>{' '}
+                          {staleInfo.isStale && (
+                            <span style={{ fontSize: 10, fontWeight: 900, background: '#d97706', color: '#fff', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <Clock size={10} /> 24h+ ({staleInfo.dwellLabel})
+                            </span>
+                          )}
                           {b.conflict_flag && (
                             <span style={{ fontSize: 10, fontWeight: 900, background: '#a21caf', color: '#fff', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                               <AlertTriangle size={10} /> CONFLICT
@@ -2880,7 +2983,8 @@ export default function StoreViewHub({
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </>
@@ -5279,6 +5383,8 @@ export default function StoreViewHub({
         }}
         onClose={() => setAreaPickerState(null)}
       />
+
+      <BagHoverPopover data={bagHover} />
     </div>
   );
 }
