@@ -289,6 +289,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
   const [hideCancelled, setHideCancelled] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
+  const dbLookupSeqRef = useRef(0);
 
   const [newArrivalIds, setNewArrivalIds] = useState(() => new Set());
   const seenIdsRef = useRef(null);
@@ -520,37 +521,42 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
   const searchTokens = useMemo(() => tokenizeQuery(deferredSearch), [deferredSearch]);
   const isSearching = searchTokens.length > 0;
   const trimmedSearch = deferredSearch.trim();
-  const canSearchDb = useMemo(() => {
+  const shouldAutoSearchDb = useMemo(() => {
     const clean = trimmedSearch.replace(/^#/, '');
     if (!clean) return false;
-    const digits = clean.replace(/\D/g, '');
-    return (
-      /^\d{1,7}$/.test(clean)
-      || (digits.length >= 10 && digits.length <= 13)
-      || (clean.length >= 12 && /^[a-zA-Z0-9_-]+$/.test(clean))
-    );
+    return clean.length >= 2 || /^\d+$/.test(clean);
   }, [trimmedSearch]);
 
-  const runDbLookup = async () => {
-    if (!canSearchDb || dbLookup.loading) return;
-    setDbLookup({ loading: true, query: trimmedSearch, error: '', count: 0 });
-    try {
-      const { orders, verifications } = await searchOrdersInDatabase(trimmedSearch);
-      if (orders.length > 0) {
-        setDbExtraOrders((prev) => {
-          const byId = new Map(prev.map((o) => [o.id, o]));
-          orders.forEach((o) => byId.set(o.id, o));
-          return [...byId.values()];
-        });
-      }
-      if (verifications && Object.keys(verifications).length > 0) {
-        setExtraVerifications((prev) => ({ ...prev, ...verifications }));
-      }
-      setDbLookup({ loading: false, query: trimmedSearch, error: '', count: orders.length });
-    } catch (err) {
-      setDbLookup({ loading: false, query: trimmedSearch, error: err?.message || 'Database search failed.', count: 0 });
+  useEffect(() => {
+    if (!shouldAutoSearchDb) {
+      dbLookupSeqRef.current += 1;
+      setDbLookup((prev) => (prev.loading || prev.query || prev.error || prev.count ? { loading: false, query: '', error: '', count: 0 } : prev));
+      return undefined;
     }
-  };
+    const seq = ++dbLookupSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      setDbLookup({ loading: true, query: trimmedSearch, error: '', count: 0 });
+      try {
+        const { orders, verifications } = await searchOrdersInDatabase(trimmedSearch);
+        if (seq !== dbLookupSeqRef.current) return;
+        if (orders.length > 0) {
+          setDbExtraOrders((prev) => {
+            const byId = new Map(prev.map((o) => [o.id, o]));
+            orders.forEach((o) => byId.set(o.id, o));
+            return [...byId.values()];
+          });
+        }
+        if (verifications && Object.keys(verifications).length > 0) {
+          setExtraVerifications((prev) => ({ ...prev, ...verifications }));
+        }
+        setDbLookup({ loading: false, query: trimmedSearch, error: '', count: orders.length });
+      } catch (err) {
+        if (seq !== dbLookupSeqRef.current) return;
+        setDbLookup({ loading: false, query: trimmedSearch, error: err?.message || 'Database search failed.', count: 0 });
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [shouldAutoSearchDb, trimmedSearch]);
 
   const activeCursor = olderCursor || recentLastDoc;
   const hasMore = olderHasMore !== null ? olderHasMore : recentHasMore;
@@ -770,33 +776,16 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && canSearchDb) {
-                e.preventDefault();
-                runDbLookup();
-              } else if (e.key === 'Escape' && search) {
+              if (e.key === 'Escape' && search) {
                 setSearch('');
               }
             }}
           />
           <div className="b2c-search-right">
-            {canSearchDb && (
-              <button
-                type="button"
-                className="chip"
-                onClick={runDbLookup}
-                disabled={dbLookup.loading}
-                style={{
-                  background: '#eff6ff',
-                  borderColor: '#93c5fd',
-                  color: '#1d4ed8',
-                  fontWeight: 700,
-                  padding: '4px 10px',
-                }}
-                title="Look up older orders anywhere in Firestore by #Order, Phone, or Doc ID"
-              >
-                {dbLookup.loading ? <Loader2 size={12} className="spin" /> : <Database size={12} />}
-                <span>{dbLookup.loading ? 'Searching…' : 'Search Full DB'}</span>
-              </button>
+            {dbLookup.loading && (
+              <span className="b2c-search-pill">
+                <Loader2 size={12} className="spin" /> Searching DB…
+              </span>
             )}
             {search && (
               <button
@@ -868,33 +857,6 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
       </div>
 
       {dbLookup.error && <div className="form-error" style={{ marginBottom: 10 }}>{dbLookup.error}</div>}
-      {dbLookup.query && !dbLookup.loading && !dbLookup.error && (
-        <div
-          style={{
-            marginBottom: 10,
-            padding: '8px 12px',
-            borderRadius: 10,
-            background: '#eff6ff',
-            border: '1px solid #bfdbfe',
-            fontSize: 12,
-            fontWeight: 700,
-            color: '#1e3a8a',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span>Full-DB lookup for “{dbLookup.query}” returned {dbLookup.count} order{dbLookup.count === 1 ? '' : 's'}.</span>
-          <button
-            type="button"
-            className="btn-ghost"
-            style={{ minHeight: 24, fontSize: 11, padding: '0 8px' }}
-            onClick={() => setDbLookup({ loading: false, query: '', error: '', count: 0 })}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
 
       {/* Filter Chips: Lifecycle Status + Source Channel */}
       <div className="b2c-filter-group" style={{ marginBottom: 14 }}>
@@ -944,12 +906,17 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
           <Loader2 size={22} className="spin" />
           <span>Loading live orders…</span>
         </div>
+      ) : dbLookup.loading && filteredRows.length === 0 ? (
+        <div className="loading-state">
+          <Loader2 size={22} className="spin" />
+          <span>Searching full database for “{trimmedSearch}”…</span>
+        </div>
       ) : filteredRows.length === 0 ? (
         <EmptyState
-          title={isSearching ? `No loaded orders match “${trimmedSearch}”` : 'No orders match these filters'}
+          title={isSearching ? `No orders matched “${trimmedSearch}”` : 'No orders match these filters'}
           sub={
-            canSearchDb && !dbLookup.query
-              ? 'Press Enter or click Search Full DB to check older records in Firestore.'
+            isSearching
+              ? 'Searched live and historical orders in Firestore. Try clearing stage, source, or rider filters or changing your query.'
               : hasMore
                 ? 'Try clearing filters or loading older orders below.'
                 : 'Try adjusting the stage, source, or rider filters.'

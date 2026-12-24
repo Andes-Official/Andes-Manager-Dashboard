@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useDeferredValue } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
 import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
   Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Package, Plus, ArrowUpCircle, Trash2, Zap
@@ -1353,6 +1353,15 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               {row.orderStatus}
             </span>
           )}
+          {row._fromFullDb && (
+            <span
+              className="badge"
+              style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+              title="Loaded automatically from outside the selected date range"
+            >
+              <Database size={10} /> Full DB
+            </span>
+          )}
           {row.rewash?.isRewash && (
             <span className="badge badge-rewash">
               REWASH{row.rewash.parent ? ` · of #${row.rewash.parent}` : ''}
@@ -1763,44 +1772,79 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   const [cancelling, setCancelling] = useState(null);
   const [lastEditedId, setLastEditedId] = useState(null);
   const [pricesCatalog, setPricesCatalog] = useState({});
-  const [dbSearch, setDbSearch] = useState({ loading: false, query: '', rows: [], error: '' });
+  const [dbSearch, setDbSearch] = useState({ loading: false, query: '', orders: [], verifications: {}, error: '' });
+  const dbSearchSeqRef = useRef(0);
   const deferredSearch = useDeferredValue(search);
   const searchTokens = useMemo(() => tokenizeQuery(deferredSearch), [deferredSearch]);
   const isSearching = searchTokens.length > 0;
   const trimmedSearch = deferredSearch.trim();
-  const canSearchDb = useMemo(() => {
+  const shouldAutoSearchDb = useMemo(() => {
     const clean = trimmedSearch.replace(/^#/, '');
     if (!clean) return false;
-    const digits = clean.replace(/\D/g, '');
-    return /^\d{1,7}$/.test(clean) || (digits.length >= 10 && digits.length <= 13) || (clean.length >= 12 && /^[a-zA-Z0-9_-]+$/.test(clean));
+    return clean.length >= 2 || /^\d+$/.test(clean);
   }, [trimmedSearch]);
 
   useEffect(() => {
-    if (!trimmedSearch || dbSearch.query !== trimmedSearch) {
-      setDbSearch((prev) => (prev.rows.length || prev.error || prev.query ? { loading: false, query: '', rows: [], error: '' } : prev));
+    if (!shouldAutoSearchDb) {
+      dbSearchSeqRef.current += 1;
+      setDbSearch((prev) => (prev.loading || prev.orders.length || prev.error || prev.query ? { loading: false, query: '', orders: [], verifications: {}, error: '' } : prev));
+      return undefined;
     }
-  }, [trimmedSearch]);
-
-  const runDbSearch = async () => {
-    if (!canSearchDb || dbSearch.loading) return;
-    setDbSearch({ loading: true, query: trimmedSearch, rows: [], error: '' });
-    try {
-      const { orders, verifications } = await searchOrdersInDatabase(trimmedSearch);
-      const built = orders.map((o) => buildB2cRow(o, verifications[o.id], categoriesMap));
-      setDbSearch({ loading: false, query: trimmedSearch, rows: built, error: '' });
-    } catch (err) {
-      setDbSearch({ loading: false, query: trimmedSearch, rows: [], error: err?.message || 'Database lookup failed.' });
-    }
-  };
-
-  const searchIndex = useMemo(
-    () => buildB2cSearchIndex(allRows, { fmtDay, groupLabel, leadLabels, stageOf, isSubscriptionRow }),
-    [allRows],
-  );
+    const seq = ++dbSearchSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      setDbSearch({ loading: true, query: trimmedSearch, orders: [], verifications: {}, error: '' });
+      try {
+        const { orders, verifications } = await searchOrdersInDatabase(trimmedSearch);
+        if (seq !== dbSearchSeqRef.current) return;
+        setDbSearch({
+          loading: false,
+          query: trimmedSearch,
+          orders: Array.isArray(orders) ? orders : [],
+          verifications: verifications || {},
+          error: '',
+        });
+      } catch (err) {
+        if (seq !== dbSearchSeqRef.current) return;
+        setDbSearch({
+          loading: false,
+          query: trimmedSearch,
+          orders: [],
+          verifications: {},
+          error: err?.message || 'Database lookup failed.',
+        });
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [shouldAutoSearchDb, trimmedSearch]);
 
   useEffect(() => {
     fetchPricesCatalog().then(setPricesCatalog).catch((err) => console.error('fetchPricesCatalog error:', err));
   }, []);
+
+  const categoriesMap = useMemo(
+    () => Object.fromEntries(Object.entries(pricesCatalog).map(([k, v]) => [k, v?.category || ''])),
+    [pricesCatalog],
+  );
+
+  const dbSearchRows = useMemo(() => {
+    if (!shouldAutoSearchDb || dbSearch.query !== trimmedSearch || !dbSearch.orders.length) return [];
+    return dbSearch.orders.map((o) => ({
+      ...buildB2cRow(o, dbSearch.verifications[o.id], categoriesMap),
+      _fromFullDb: true,
+    }));
+  }, [shouldAutoSearchDb, dbSearch.query, dbSearch.orders, dbSearch.verifications, trimmedSearch, categoriesMap]);
+
+  const allSearchRows = useMemo(() => {
+    if (!dbSearchRows.length) return allRows;
+    const seen = new Set(allRows.map((r) => r.id));
+    const extras = dbSearchRows.filter((r) => !seen.has(r.id));
+    return extras.length ? [...allRows, ...extras] : allRows;
+  }, [allRows, dbSearchRows]);
+
+  const searchIndex = useMemo(
+    () => buildB2cSearchIndex(allSearchRows, { fmtDay, groupLabel, leadLabels, stageOf, isSubscriptionRow }),
+    [allSearchRows],
+  );
 
   useEffect(() => {
     if (!focusId) return;
@@ -1835,26 +1879,29 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
 
   const delayedCount = useMemo(() => rows.filter((r) => r.isDelayed && !matchesFilter(r, 'cancelled')).length, [rows]);
 
-  const categoriesMap = useMemo(
-    () => Object.fromEntries(Object.entries(pricesCatalog).map(([k, v]) => [k, v?.category || ''])),
-    [pricesCatalog],
-  );
-
   const searchMatchedRows = useMemo(() => {
     if (!isSearching) return null;
     const scored = [];
     const matches = new Map();
-    for (let i = 0; i < allRows.length; i += 1) {
-      const r = allRows[i];
+    for (let i = 0; i < allSearchRows.length; i += 1) {
+      const r = allSearchRows[i];
       const m = matchB2cRow(searchIndex.get(r.id), searchTokens);
       if (m) {
         matches.set(r.id, m);
         scored.push({ row: r, score: m.score, idx: i });
+      } else if (r._fromFullDb && dbSearch.query === trimmedSearch) {
+        const fallbackMatch = {
+          score: 80,
+          sectionLabel: 'Full database match',
+          matches: [{ label: 'Found via', value: 'Full database' }],
+        };
+        matches.set(r.id, fallbackMatch);
+        scored.push({ row: r, score: fallbackMatch.score, idx: i });
       }
     }
     scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
     return { rows: scored.map((x) => x.row), matches };
-  }, [isSearching, allRows, searchIndex, searchTokens]);
+  }, [isSearching, allSearchRows, searchIndex, searchTokens, dbSearch.query, trimmedSearch]);
 
   const leadCounts = useMemo(() => {
     const inRange = (r) => !range?.from || !range?.to
@@ -1968,11 +2015,8 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     });
   }, [groupByRider, list]);
 
-  // Keep the open sheets on live rows (across allRows + dbSearch results so whole-DB matches can be edited too).
-  const modalRows = useMemo(
-    () => (dbSearch.rows?.length ? [...allRows, ...dbSearch.rows] : allRows),
-    [allRows, dbSearch.rows],
-  );
+  // Keep the open sheets on live rows (across loaded + auto-searched full-DB results).
+  const modalRows = allSearchRows;
   const liveEditing = editing && modalRows.find((r) => r.id === editing.id);
   const liveEditingPayment = editingPayment && modalRows.find((r) => r.id === editingPayment.id);
 
@@ -1981,10 +2025,11 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       {isSearching && (
         <div className="b2c-search-banner" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Search size={14} style={{ color: '#2563eb' }} />
+            {dbSearch.loading ? <Loader2 size={14} className="spin" style={{ color: '#2563eb' }} /> : <Search size={14} style={{ color: '#2563eb' }} />}
             <span>
               <strong>{list.length}</strong> {list.length === 1 ? 'match' : 'matches'} for{' '}
-              <span className="b2c-search-query-pill">“{deferredSearch.trim()}”</span> across loaded dates
+              <span className="b2c-search-query-pill">“{deferredSearch.trim()}”</span>{' '}
+              {dbSearch.loading ? '· Searching full database…' : 'across full database'}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1998,19 +2043,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 + {hiddenCancelledMatches} cancelled hidden · Show
               </button>
             )}
-            {canSearchDb && (
-              <button
-                type="button"
-                className="chip"
-                disabled={dbSearch.loading}
-                onClick={runDbSearch}
-                title="Runs an exact indexed Firestore lookup (1–2 reads) outside the currently loaded date range"
-                style={{ background: '#eff6ff', borderColor: '#93c5fd', color: '#1d4ed8', fontWeight: 700 }}
-              >
-                {dbSearch.loading ? <Loader2 size={12} className="spin" /> : <Database size={12} />}
-                {dbSearch.loading ? 'Searching DB…' : `Search entire database for "${trimmedSearch}" (1–2 DB reads)`}
-              </button>
-            )}
             {onClearSearch && (
               <button type="button" className="btn-ghost" style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }} onClick={onClearSearch}>
                 Clear search
@@ -2021,43 +2053,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       )}
 
       {dbSearch.error && <div className="form-error" style={{ marginBottom: 10 }}>{dbSearch.error}</div>}
-      {dbSearch.query && !dbSearch.loading && (
-        <div style={{ marginBottom: 14, padding: 12, borderRadius: 14, border: '1px solid #bfdbfe', background: '#eff6ff' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: dbSearch.rows.length ? 10 : 0 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#1e3a8a', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Database size={13} /> Whole-database lookup for “{dbSearch.query}”: {dbSearch.rows.length} {dbSearch.rows.length === 1 ? 'order' : 'orders'} found
-            </span>
-            <button type="button" className="btn-ghost" style={{ minHeight: 26, fontSize: 11 }} onClick={() => setDbSearch({ loading: false, query: '', rows: [], error: '' })}>
-              Hide
-            </button>
-          </div>
-          {dbSearch.rows.length > 0 && (
-            <div className="ops-cards">
-              {dbSearch.rows.map((r) => (
-                <OrderRow
-                  key={`db-${r.id}`}
-                  row={r}
-                  highlight={false}
-                  isJustEdited={r.id === lastEditedId}
-                  searchMatch={null}
-                  searchTokens={searchTokens}
-                  onOpenCustomer={setSelectedCustomer}
-                  onEdit={setEditing}
-                  onCancel={setCancelling}
-                  onEditPayment={setEditingPayment}
-                  onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-                  onReschedule={setRescheduling}
-                  onDelay={setDelaying}
-                  onAssign={setAssigning}
-                  onEditDetails={setEditingDetails}
-                  onChangeStatus={setChangingStatus}
-                  onManageBags={onManageBags}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
 
       {SHOW_DELAYED_BANNER && delayedCount > 0 && (
         <div className="delayed-banner">
@@ -2160,8 +2155,10 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
         </div>
       </div>
 
-      {allRows.length === 0 ? (
+      {allSearchRows.length === 0 && !dbSearch.loading ? (
         <EmptyState title="No rider orders for these dates" sub="Orders show here by their pickup or delivery date." />
+      ) : dbSearch.loading && list.length === 0 ? (
+        <div className="loading-state"><Loader2 size={20} className="spin" /><span>Searching full database for “{trimmedSearch}”…</span></div>
       ) : list.length === 0 ? (
         <div style={{ textAlign: 'center' }}>
           <EmptyState
@@ -2178,7 +2175,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
             }
             sub={
               isSearching
-                ? 'Try a different keyword or switch the date filter above (e.g. Last month or Upcoming).'
+                ? 'Searched across all loaded dates and the full database. Try clearing filters or another keyword.'
                 : filter === 'cancelled'
                 ? 'No cancelled orders for these dates.'
                 : 'Try another filter or search.'

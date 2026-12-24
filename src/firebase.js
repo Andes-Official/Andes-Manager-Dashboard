@@ -2671,57 +2671,292 @@ export async function fetchCustomerWalletSummary(userId) {
   }
 }
 
+const FULL_DB_CACHE_TTL_MS = 90000;
+const _recentOrdersCache = { list: null, ts: 0, promise: null };
+const _recentB2bCache = { list: null, ts: 0, promise: null };
+const _ridersSearchCache = { list: null, ts: 0, promise: null };
+const _bagsSearchCache = { list: null, ts: 0, promise: null };
+
+async function getRecentOrdersCache() {
+  const now = Date.now();
+  if (_recentOrdersCache.list && now - _recentOrdersCache.ts < FULL_DB_CACHE_TTL_MS) {
+    return _recentOrdersCache.list;
+  }
+  if (!_recentOrdersCache.promise) {
+    _recentOrdersCache.promise = getDocs(
+      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(500)),
+    )
+      .then((snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        _recentOrdersCache.list = list;
+        _recentOrdersCache.ts = Date.now();
+        return list;
+      })
+      .catch(() => _recentOrdersCache.list || [])
+      .finally(() => { _recentOrdersCache.promise = null; });
+  }
+  return _recentOrdersCache.promise;
+}
+
+async function getRecentB2bCache() {
+  const now = Date.now();
+  if (_recentB2bCache.list && now - _recentB2bCache.ts < FULL_DB_CACHE_TTL_MS) {
+    return _recentB2bCache.list;
+  }
+  if (!_recentB2bCache.promise) {
+    _recentB2bCache.promise = Promise.all([
+      getDocs(query(collection(db, 'managerB2bEntries'), orderBy('createdAt', 'desc'), limit(250))).catch(() => null),
+      getDocs(query(collection(db, 'hostels_orders'), orderBy('createdAt', 'desc'), limit(200))).catch(() => null),
+    ])
+      .then(([mgrSnap, hostelSnap]) => {
+        const list = [];
+        (mgrSnap?.docs || []).forEach((d) => list.push({ id: d.id, _source: 'managerB2bEntries', ...d.data() }));
+        (hostelSnap?.docs || []).forEach((d) => list.push({ id: d.id, _source: 'hostels_orders', ...d.data() }));
+        _recentB2bCache.list = list;
+        _recentB2bCache.ts = Date.now();
+        return list;
+      })
+      .catch(() => _recentB2bCache.list || [])
+      .finally(() => { _recentB2bCache.promise = null; });
+  }
+  return _recentB2bCache.promise;
+}
+
+async function getRidersCache() {
+  const now = Date.now();
+  if (_ridersSearchCache.list && now - _ridersSearchCache.ts < FULL_DB_CACHE_TTL_MS) {
+    return _ridersSearchCache.list;
+  }
+  if (!_ridersSearchCache.promise) {
+    _ridersSearchCache.promise = fetchActiveRiders()
+      .then((list) => {
+        _ridersSearchCache.list = list || [];
+        _ridersSearchCache.ts = Date.now();
+        return _ridersSearchCache.list;
+      })
+      .catch(() => _ridersSearchCache.list || [])
+      .finally(() => { _ridersSearchCache.promise = null; });
+  }
+  return _ridersSearchCache.promise;
+}
+
+async function getBagsCache() {
+  const now = Date.now();
+  if (_bagsSearchCache.list && now - _bagsSearchCache.ts < FULL_DB_CACHE_TTL_MS) {
+    return _bagsSearchCache.list;
+  }
+  if (!_bagsSearchCache.promise) {
+    _bagsSearchCache.promise = getDocs(collection(db, 'jute_bags'))
+      .then((snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        _bagsSearchCache.list = list;
+        _bagsSearchCache.ts = Date.now();
+        return list;
+      })
+      .catch(() => _bagsSearchCache.list || [])
+      .finally(() => { _bagsSearchCache.promise = null; });
+  }
+  return _bagsSearchCache.promise;
+}
+
+function orderSearchHaystack(o) {
+  const addr = typeof o?.deliveryAddress === 'string'
+    ? o.deliveryAddress
+    : (o?.deliveryAddress?.address || o?.deliveryAddress?.addressLine || '');
+  const svcKeys = o?.services && typeof o.services === 'object' ? Object.keys(o.services).join(' ') : '';
+  const bagBits = [
+    o?.bagCode,
+    o?.juteBagCode,
+    ...(Array.isArray(o?.bagCodes) ? o.bagCodes : []),
+    ...(Array.isArray(o?.assignedBags) ? o.assignedBags.map((b) => (typeof b === 'string' ? b : b?.bagCode || b?.code || '')) : []),
+  ].filter(Boolean).join(' ');
+  return [
+    o?.id,
+    o?.globalOrderNumber != null ? `${o.globalOrderNumber} #${o.globalOrderNumber}` : '',
+    o?.userName, o?.customerName, o?.name,
+    o?.userMobile, o?.phoneNumber, o?.mobile, o?.phone,
+    addr, o?.address, o?.location?.address, o?.location?.userEnteredAddress, o?.formattedAddress,
+    o?.area, o?.areaKey, o?.areaZone, o?.society, o?.hostel,
+    o?.riderName, o?.pickupRiderName, o?.deliveryRiderName,
+    o?.status, o?.paymentId, o?.merchantTransactionId, o?.transactionId, o?.razorpayPaymentId, o?.zohoPaymentId,
+    o?.channel, o?.leadSource, o?.orderSource,
+    svcKeys,
+    bagBits,
+  ].filter(Boolean).join(' ').toLowerCase();
+}
+
+function matchesAllTokens(haystack, tokens) {
+  if (!tokens.length) return false;
+  return tokens.every((t) => haystack.includes(t));
+}
+
 /**
- * Targeted, low-cost whole-database lookup for B2C orders by Order Number (#3278),
- * 10-digit phone number, or exact Firestore document ID.
- * Uses only exact indexed equality queries (1–2 reads), never a full collection scan.
+ * Automatic whole-database lookup for B2C orders across:
+ * 1) Exact indexed queries (Order #globalOrderNumber, 10-digit phone + users fallback, doc ID, jute bag code)
+ * 2) Lazy 90s cached scan of the 500 most recent orders across ALL dates for partial text/name/area/service/payment queries.
  */
 export async function searchOrdersInDatabase(rawQuery) {
-  const cleaned = String(rawQuery || '').trim().replace(/^#/, '');
+  const raw = String(rawQuery || '').trim();
+  const cleaned = raw.replace(/^#/, '');
   if (!cleaned) return { orders: [], verifications: {} };
 
   const found = new Map();
   const digits = cleaned.replace(/\D/g, '');
+  const tokens = cleaned.toLowerCase().split(/\s+/).map((t) => t.replace(/^#/, '')).filter(Boolean);
+  const jobs = [];
 
   // 1. Short numeric query -> globalOrderNumber (e.g. 3278)
   if (/^\d{1,7}$/.test(cleaned)) {
     const numVal = Number(cleaned);
-    const snap = await getDocs(query(collection(db, 'cartdetails'), where('globalOrderNumber', '==', numVal), limit(10)));
-    snap.docs.forEach((d) => found.set(d.id, { id: d.id, ...d.data() }));
+    jobs.push(
+      getDocs(query(collection(db, 'cartdetails'), where('globalOrderNumber', '==', numVal), limit(15)))
+        .then((snap) => snap.docs.forEach((d) => found.set(d.id, { id: d.id, ...d.data() })))
+        .catch(() => null),
+    );
   }
 
-  // 2. 10-digit phone number (with or without +91) -> userMobile / phoneNumber
+  // 2. 10-digit phone number (with or without +91) -> cartdetails + users fallback
   if (digits.length >= 10 && digits.length <= 13) {
     const ten = digits.slice(-10);
-    const variants = [...new Set([ten, `+91${ten}`, `91${ten}`, cleaned])];
-    const snaps = await Promise.all([
-      getDocs(query(collection(db, 'cartdetails'), where('userMobile', 'in', variants.slice(0, 4)), limit(25))).catch(() => null),
-      getDocs(query(collection(db, 'cartdetails'), where('phoneNumber', 'in', variants.slice(0, 4)), limit(25))).catch(() => null),
-    ]);
-    snaps.forEach((s) => s?.docs?.forEach((d) => found.set(d.id, { id: d.id, ...d.data() })));
+    const variants = [...new Set([ten, `+91${ten}`, `91${ten}`, cleaned])].slice(0, 4);
+    jobs.push(
+      Promise.all([
+        getDocs(query(collection(db, 'cartdetails'), where('userMobile', 'in', variants), limit(25))).catch(() => null),
+        getDocs(query(collection(db, 'cartdetails'), where('phoneNumber', 'in', variants), limit(25))).catch(() => null),
+        getDocs(query(collection(db, 'users'), where('mobile', 'in', variants), limit(5))).catch(() => null),
+        getDocs(query(collection(db, 'users'), where('phoneNumber', 'in', variants), limit(5))).catch(() => null),
+      ]).then(async ([mSnap, pSnap, uMSnap, uPSnap]) => {
+        mSnap?.docs?.forEach((d) => found.set(d.id, { id: d.id, ...d.data() }));
+        pSnap?.docs?.forEach((d) => found.set(d.id, { id: d.id, ...d.data() }));
+        const uids = new Set();
+        uMSnap?.docs?.forEach((d) => uids.add(d.id));
+        uPSnap?.docs?.forEach((d) => uids.add(d.id));
+        if (uids.size > 0) {
+          const uOrders = await Promise.all(
+            [...uids].slice(0, 3).map((uid) =>
+              getDocs(query(collection(db, 'cartdetails'), where('userId', '==', uid), limit(20))).catch(() => null),
+            ),
+          );
+          uOrders.forEach((s) => s?.docs?.forEach((d) => found.set(d.id, { id: d.id, ...d.data() })));
+        }
+      }),
+    );
   }
 
   // 3. Exact Firestore document ID (12+ alphanumeric chars)
   if (cleaned.length >= 12 && /^[a-zA-Z0-9_-]+$/.test(cleaned)) {
-    const docSnap = await getDoc(doc(db, 'cartdetails', cleaned)).catch(() => null);
-    if (docSnap?.exists()) found.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
+    jobs.push(
+      getDoc(doc(db, 'cartdetails', cleaned))
+        .then((docSnap) => { if (docSnap?.exists()) found.set(docSnap.id, { id: docSnap.id, ...docSnap.data() }); })
+        .catch(() => null),
+    );
   }
+
+  // 4. Jute bag code lookup (e.g. A-12, BAG05) -> fetch linked order
+  if (/^[a-zA-Z]{1,4}-?\d{1,6}$/.test(cleaned)) {
+    const codeUpper = cleaned.toUpperCase();
+    jobs.push(
+      getBagsCache().then(async (bags) => {
+        const hits = bags.filter((b) => {
+          const bc = String(b.bagCode || b.bag_code || b.code || b.id || '').toUpperCase();
+          return bc === codeUpper || bc.replace(/-/g, '') === codeUpper.replace(/-/g, '');
+        });
+        const orderIds = [...new Set(hits.map((b) => b.current_order_id || b.currentOrderId).filter(Boolean))].slice(0, 5);
+        const oSnaps = await Promise.all(orderIds.map((oid) => getDoc(doc(db, 'cartdetails', oid)).catch(() => null)));
+        oSnaps.forEach((s) => { if (s?.exists()) found.set(s.id, { id: s.id, ...s.data() }); });
+      }),
+    );
+  }
+
+  // 5. Partial / text / multi-word search across 90s-cached 500 most recent orders (all dates)
+  if (cleaned.length >= 2 && tokens.length > 0) {
+    jobs.push(
+      getRecentOrdersCache().then((list) => {
+        for (const o of list) {
+          if (found.has(o.id)) continue;
+          if (matchesAllTokens(orderSearchHaystack(o), tokens)) {
+            found.set(o.id, o);
+            if (found.size >= 60) break;
+          }
+        }
+      }),
+    );
+  }
+
+  await Promise.all(jobs);
 
   const orders = [...found.values()].sort((a, b) => {
     const ms = (o) => (o?.createdAt?.toMillis ? o.createdAt.toMillis() : 0);
     return ms(b) - ms(a);
   });
 
-  // Fetch matching verification docs in parallel (1 read per matched order, capped at 10)
+  // Fetch matching verification docs in parallel (1 read per matched order, capped at 15)
   const verifications = {};
   if (orders.length > 0) {
     const vSnaps = await Promise.all(
-      orders.slice(0, 10).map((o) => getDoc(doc(verCol, o.id)).catch(() => null)),
+      orders.slice(0, 15).map((o) => getDoc(doc(verCol, o.id)).catch(() => null)),
     );
     vSnaps.forEach((s) => { if (s?.exists()) verifications[s.id] = s.data(); });
   }
 
   return { orders, verifications };
+}
+
+/**
+ * Global "Search Everything" across Orders (full DB), B2B entries/properties,
+ * Customers & Subscribers, Riders, and Jute Bags using cached + indexed queries.
+ */
+export async function searchEverythingInManager(rawQuery, { b2cRows = [], b2bEntries = [] } = {}) {
+  const cleaned = String(rawQuery || '').trim().replace(/^#/, '');
+  const tokens = cleaned.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!cleaned || tokens.length === 0) {
+    return { orders: [], b2b: [], customers: [], riders: [], bags: [] };
+  }
+
+  const [orderRes, customerRes, b2bCached, ridersList, bagsList] = await Promise.all([
+    searchOrdersInDatabase(rawQuery).catch(() => ({ orders: [], verifications: {} })),
+    searchCustomersAndSubscriptions(rawQuery, b2cRows).catch(() => []),
+    getRecentB2bCache().catch(() => []),
+    getRidersCache().catch(() => []),
+    getBagsCache().catch(() => []),
+  ]);
+
+  // Orders (deduped, max 20)
+  const orders = (orderRes.orders || []).slice(0, 20);
+
+  // B2B entries (live prop entries + cached DB entries, deduped, max 20)
+  const b2bMap = new Map();
+  [...(b2bEntries || []), ...(b2bCached || [])].forEach((e) => {
+    if (!e?.id || b2bMap.has(e.id)) return;
+    const hay = [
+      e.id, e.client, e.clientName, e.hostel, e.propertyName, e.area,
+      e.date, e.note, e.notes, e.status, e.batchNo,
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (matchesAllTokens(hay, tokens)) b2bMap.set(e.id, e);
+  });
+  const b2b = [...b2bMap.values()].slice(0, 20);
+
+  // Customers & subscribers (max 20)
+  const customers = (Array.isArray(customerRes) ? customerRes : []).slice(0, 20);
+
+  // Riders (max 20)
+  const riders = (ridersList || []).filter((r) => {
+    const hay = [r.id, r.name, r.fullName, r.phone, r.mobile, r.phoneNumber, r.area, r.status, r.email]
+      .filter(Boolean).join(' ').toLowerCase();
+    return matchesAllTokens(hay, tokens);
+  }).slice(0, 20);
+
+  // Jute Bags (max 20)
+  const bags = (bagsList || []).filter((b) => {
+    const hay = [
+      b.id, b.bagCode, b.bag_code, b.code, b.label, b.status,
+      b.rack, b.current_rack, b.current_order_id, b.currentOrderId,
+      b.customer_name, b.customerName, b.area,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return matchesAllTokens(hay, tokens);
+  }).slice(0, 20);
+
+  return { orders, b2b, customers, riders, bags };
 }
 
 /** Full wallet audit (normalized legacy + current transactions, ledger mismatch check, and top-level gateway payments). */

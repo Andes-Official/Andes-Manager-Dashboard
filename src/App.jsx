@@ -32,6 +32,7 @@ const IssuesTab = lazyWithRetry(() => import('./components/Issues/IssuesTab'));
 const RidersTab = lazyWithRetry(() => import('./components/Ops/RidersTab'));
 const LiveTeamMapTab = lazyWithRetry(() => import('./components/Ops/LiveTeamMapTab'));
 const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
+const GlobalSearchModal = lazyWithRetry(() => import('./components/Ops/GlobalSearchModal'));
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
@@ -367,6 +368,7 @@ export default function App() {
   const [activeDeletionReport, setActiveDeletionReport] = useState(null);
   const [deletionToast, setDeletionToast] = useState(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
   const forcingLogoutRef = useRef(false);
@@ -637,6 +639,17 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleSignIn = async (e) => {
     e.preventDefault();
     setAuthError('');
@@ -801,6 +814,45 @@ export default function App() {
                 <span>Store</span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setGlobalSearchOpen(true)}
+              title="Search everything across orders, B2B, customers, riders & bags (Ctrl+K)"
+              style={{
+                width: '100%',
+                marginTop: 10,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '9px 11px',
+                borderRadius: 11,
+                border: '1px solid rgba(147, 197, 253, 0.28)',
+                background: 'rgba(30, 58, 138, 0.35)',
+                color: '#e0f2fe',
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Search size={14} style={{ color: '#93c5fd' }} />
+                <span>Search everything</span>
+              </span>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  padding: '2px 5px',
+                  borderRadius: 5,
+                  background: 'rgba(255,255,255,0.12)',
+                  color: '#bfdbfe',
+                  letterSpacing: '0.02em',
+                }}
+              >
+                Ctrl K
+              </span>
+            </button>
           </div>
 
           {workspaceMode === 'manager' && (
@@ -914,6 +966,16 @@ export default function App() {
           <div className="header-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
+              className="btn-ghost"
+              onClick={() => setGlobalSearchOpen(true)}
+              title="Search everything (Ctrl+K)"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', fontWeight: 700, padding: '8px 12px', borderRadius: 10 }}
+            >
+              <Search size={15} style={{ color: '#2563eb' }} />
+              <span>Search everything</span>
+            </button>
+            <button
+              type="button"
               className="btn-action-primary"
               style={{ background: '#1e3a8a', borderColor: '#1e3a8a' }}
               onClick={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
@@ -937,7 +999,19 @@ export default function App() {
               : tab === 'issues' ? 'Report & monitor B2B and B2C operational issues'
               : tab === 'inventory' ? 'Daily stock, cleanliness, vehicle & utility log' : 'Old hand-typed records'}</p>
           </div>
-          <div className="header-actions">{addButton}</div>
+          <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setGlobalSearchOpen(true)}
+              title="Search everything (Ctrl+K)"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', fontWeight: 700, padding: '8px 12px', borderRadius: 10 }}
+            >
+              <Search size={15} style={{ color: '#2563eb' }} />
+              <span>Search everything</span>
+            </button>
+            {addButton}
+          </div>
         </header>
         )}
 
@@ -951,6 +1025,14 @@ export default function App() {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              className="icon-btn"
+              onClick={() => setGlobalSearchOpen(true)}
+              title="Search everything"
+              aria-label="Search everything"
+            >
+              <Search size={16} />
+            </button>
             <button
               className="icon-btn"
               onClick={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
@@ -1378,6 +1460,41 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Unified Global Search Modal (Ctrl+K / Search everything) */}
+      {globalSearchOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            open={globalSearchOpen}
+            onClose={() => setGlobalSearchOpen(false)}
+            b2cRows={data.b2cRows}
+            b2bEntries={data.b2bEntries}
+            onSelectOrder={(o) => {
+              setWorkspaceMode('manager');
+              setTab('all_orders');
+              setFocusId(o.id);
+            }}
+            onSelectB2b={() => {
+              setWorkspaceMode('manager');
+              setTab('b2b');
+            }}
+            onSelectCustomer={(c) => {
+              setWorkspaceMode('manager');
+              setTab('b2c');
+              setB2cStage('placed');
+              setB2cSearch(c.phone || c.name || '');
+            }}
+            onSelectRider={() => {
+              setWorkspaceMode('manager');
+              setTab('riders');
+            }}
+            onSelectBag={() => {
+              setWorkspaceMode('store');
+              setSvSection('bags');
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Unified Settings Modal (Print Settings, Security & Password, Maps) */}
