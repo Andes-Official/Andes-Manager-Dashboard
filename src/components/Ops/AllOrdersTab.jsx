@@ -262,7 +262,7 @@ function channelStyle(leadSource) {
   }
 }
 
-export default function AllOrdersTab({ focusId = null, onManageBags }) {
+export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGlobalSearch }) {
   const [recentOrders, setRecentOrders] = useState([]);
   const [olderOrders, setOlderOrders] = useState([]);
   const [dbExtraOrders, setDbExtraOrders] = useState([]);
@@ -767,39 +767,96 @@ export default function AllOrdersTab({ focusId = null, onManageBags }) {
           marginBottom: 12,
         }}
       >
-        <div className={`b2c-search-bar ${search ? 'has-query' : ''}`} style={{ flex: '1 1 320px', marginBottom: 0 }}>
-          <Search size={17} className="b2c-search-icon" />
-          <input
-            type="text"
-            className="b2c-search-input"
-            placeholder="Search #order ID, customer, phone, area, service, rider, or bag tag…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && search) {
-                setSearch('');
-              }
-            }}
-          />
-          <div className="b2c-search-right">
-            {dbLookup.loading && (
-              <span className="b2c-search-pill">
-                <Loader2 size={12} className="spin" /> Searching DB…
-              </span>
-            )}
-            {search && (
-              <button
-                type="button"
-                className="b2c-search-clear"
-                onClick={() => {
+        <div style={{ flex: '1 1 320px', position: 'relative' }}>
+          <div className={`b2c-search-bar ${search ? 'has-query' : ''}`} style={{ marginBottom: 0 }}>
+            <Search size={17} className="b2c-search-icon" />
+            <input
+              type="text"
+              className="b2c-search-input"
+              placeholder="Search #order, customer, phone, area, rider, bag… or type /all for everything"
+              value={search}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                const slashAuto = String(nextVal || '').match(/^\/(all|everything|search|global)\s+(.*)$/i);
+                if (slashAuto && onOpenGlobalSearch) {
                   setSearch('');
-                  setDbLookup({ loading: false, query: '', error: '', count: 0 });
-                }}
-              >
-                <X size={14} /> Clear
-              </button>
-            )}
+                  onOpenGlobalSearch(slashAuto[2].trim());
+                  return;
+                }
+                setSearch(nextVal);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && search.trim().startsWith('/') && onOpenGlobalSearch) {
+                  e.preventDefault();
+                  const rest = search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim();
+                  setSearch('');
+                  onOpenGlobalSearch(rest);
+                  return;
+                }
+                if (e.key === 'Escape' && search) {
+                  setSearch('');
+                }
+              }}
+            />
+            <div className="b2c-search-right">
+              {dbLookup.loading ? (
+                <span className="b2c-search-pill">
+                  <Loader2 size={12} className="spin" /> Searching DB…
+                </span>
+              ) : (
+                !search && onOpenGlobalSearch && (
+                  <button
+                    type="button"
+                    className="b2c-search-kbd"
+                    style={{ cursor: 'pointer', border: '1px solid #cbd5e1', background: '#f8fafc', padding: '2px 7px' }}
+                    title="Type /all or press Ctrl+K to search everything"
+                    onClick={() => onOpenGlobalSearch('')}
+                  >
+                    /all
+                  </button>
+                )
+              )}
+              {search && (
+                <button
+                  type="button"
+                  className="b2c-search-clear"
+                  onClick={() => {
+                    setSearch('');
+                    setDbLookup({ loading: false, query: '', error: '', count: 0 });
+                  }}
+                >
+                  <X size={14} /> Clear
+                </button>
+              )}
+            </div>
           </div>
+          {search.trim().startsWith('/') && onOpenGlobalSearch && (
+            <button
+              type="button"
+              onClick={() => {
+                const rest = search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim();
+                setSearch('');
+                onOpenGlobalSearch(rest);
+              }}
+              style={{
+                position: 'absolute', left: 0, right: 0, top: 'calc(100% + 4px)', zIndex: 35,
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                padding: '9px 12px', borderRadius: 10, border: '1px solid #bfdbfe', background: '#eff6ff',
+                color: '#0f172a', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', textAlign: 'left',
+                boxShadow: '0 8px 20px rgba(15,23,42,0.1)',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 800, fontSize: 11.5, color: '#1d4ed8', background: '#dbeafe', padding: '1px 6px', borderRadius: 5 }}>/all</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  Search everything{search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()
+                    ? ` for “${search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()}”`
+                    : ' (Orders, B2B, Customers, Riders & Bags)'}
+                </span>
+              </span>
+              <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>Enter</span>
+            </button>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'stretch' }}>

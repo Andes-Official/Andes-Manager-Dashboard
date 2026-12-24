@@ -37,6 +37,7 @@ const CATEGORIES = [
 export default function GlobalSearchModal({
   open,
   onClose,
+  initialQuery = '',
   b2cRows = [],
   b2bEntries = [],
   onSelectOrder,
@@ -45,7 +46,7 @@ export default function GlobalSearchModal({
   onSelectRider,
   onSelectBag,
 }) {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(() => String(initialQuery || ''));
   const [activeCat, setActiveCat] = useState('all');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -56,6 +57,8 @@ export default function GlobalSearchModal({
 
   useEffect(() => {
     if (!open) return undefined;
+    setQuery(String(initialQuery || ''));
+    setActiveCat('all');
     const t = window.setTimeout(() => inputRef.current?.focus(), 40);
     const onKey = (e) => {
       if (e.key === 'Escape') {

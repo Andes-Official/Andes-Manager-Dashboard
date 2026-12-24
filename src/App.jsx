@@ -127,8 +127,8 @@ function writeSearchHistory(list) {
   }
 }
 
-/** Persistent, top-level B2C search bar with per-device search history. */
-function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
+/** Persistent, top-level B2C search bar with per-device search history and /all slash command. */
+function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearch }) {
   const inputRef = useRef(null);
   const wrapRef = useRef(null);
   const [history, setHistory] = useState(() => readSearchHistory());
@@ -136,7 +136,7 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
 
   const saveQuery = (raw) => {
     const q = String(raw || '').trim();
-    if (q.length < 2) return;
+    if (q.length < 2 || q.startsWith('/')) return;
     setHistory((prev) => {
       const next = [q, ...prev.filter((item) => item.toLowerCase() !== q.toLowerCase())].slice(0, MAX_SEARCH_HISTORY);
       writeSearchHistory(next);
@@ -144,10 +144,25 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
     });
   };
 
+  const triggerGlobal = (seed = '') => {
+    onChange('');
+    setOpenHistory(false);
+    onOpenGlobalSearch?.(String(seed || '').trim());
+  };
+
+  const handleInputChange = (nextVal) => {
+    const slashAuto = String(nextVal || '').match(/^\/(all|everything|search|global)\s+(.*)$/i);
+    if (slashAuto && onOpenGlobalSearch) {
+      triggerGlobal(slashAuto[2]);
+      return;
+    }
+    onChange(nextVal);
+  };
+
   // Auto-save settled queries (after 1.2s pause) so normal typing builds device history automatically.
   useEffect(() => {
     const q = String(value || '').trim();
-    if (q.length < 2) return undefined;
+    if (q.length < 2 || q.startsWith('/')) return undefined;
     const t = setTimeout(() => saveQuery(q), 1200);
     return () => clearTimeout(t);
   }, [value]);
@@ -173,8 +188,14 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
     };
   }, []);
 
+  const trimmedVal = String(value || '').trim();
+  const isSlashInput = trimmedVal.startsWith('/');
+  const slashRemainder = isSlashInput
+    ? trimmedVal.replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()
+    : '';
+
   const filteredHistory = history.filter((item) => {
-    const q = String(value || '').trim().toLowerCase();
+    const q = trimmedVal.toLowerCase();
     return !q || item.toLowerCase().includes(q);
   });
 
@@ -200,12 +221,17 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
           ref={inputRef}
           type="text"
           className="b2c-search-input"
-          placeholder="Search everything in B2C — name, phone, #ID, payment ID, rider, service, amount…"
+          placeholder="Search B2C orders… or type /all to search everything"
           value={value}
           onFocus={() => setOpenHistory(true)}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => handleInputChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && value.trim()) {
+            if (e.key === 'Enter' && trimmedVal) {
+              if (isSlashInput && onOpenGlobalSearch) {
+                e.preventDefault();
+                triggerGlobal(slashRemainder);
+                return;
+              }
               saveQuery(value);
               setOpenHistory(false);
             }
@@ -222,8 +248,20 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
               <Loader2 size={12} className="spin" /> Loading…
             </span>
           ) : (
-            !value && totalLoaded > 0 && (
-              <span className="b2c-search-kbd" title="Press / to search">/</span>
+            !value && onOpenGlobalSearch ? (
+              <button
+                type="button"
+                className="b2c-search-kbd"
+                style={{ cursor: 'pointer', border: '1px solid #cbd5e1', background: '#f8fafc', padding: '2px 7px' }}
+                title="Type /all or press Ctrl+K to search everything"
+                onClick={() => triggerGlobal('')}
+              >
+                /all
+              </button>
+            ) : (
+              !value && totalLoaded > 0 && (
+                <span className="b2c-search-kbd" title="Press / to search">/</span>
+              )
             )
           )}
           {value && (
@@ -242,7 +280,7 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
         </div>
       </div>
 
-      {openHistory && filteredHistory.length > 0 && (
+      {(isSlashInput || (openHistory && (onOpenGlobalSearch || filteredHistory.length > 0))) && (
         <div
           style={{
             position: 'absolute', left: 0, right: 0, top: 'calc(100% + 6px)', zIndex: 40,
@@ -250,58 +288,93 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded }) {
             boxShadow: '0 10px 25px rgba(15,23,42,0.12)', overflow: 'hidden',
           }}
         >
-          <div style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            padding: '6px 12px', borderBottom: '1px solid #f1f5f9', fontSize: 11, color: '#64748b', fontWeight: 700,
-          }}>
-            <span>Recent searches (this device)</span>
+          {onOpenGlobalSearch && (isSlashInput || !trimmedVal) && (
             <button
               type="button"
-              onClick={clearHistory}
-              style={{ border: 'none', background: 'transparent', color: '#dc2626', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+              onClick={() => triggerGlobal(slashRemainder)}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '9px 12px',
+                border: 'none',
+                borderBottom: filteredHistory.length > 0 && !isSlashInput ? '1px solid #f1f5f9' : 'none',
+                background: isSlashInput ? '#eff6ff' : '#f8fafc',
+                color: '#0f172a',
+                fontSize: 12.5,
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
             >
-              Clear
-            </button>
-          </div>
-          <div style={{ maxHeight: 220, overflowY: 'auto' }}>
-            {filteredHistory.map((item) => (
-              <div
-                key={item}
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  onChange(item);
-                  saveQuery(item);
-                  setOpenHistory(false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    onChange(item);
-                    saveQuery(item);
-                    setOpenHistory(false);
-                  }
-                }}
-                style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-                  padding: '8px 12px', cursor: 'pointer', fontSize: 13, color: '#0f172a',
-                  borderBottom: '1px solid #f8fafc',
-                }}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <Clock size={13} style={{ color: '#94a3b8', flexShrink: 0 }} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 800, fontSize: 11.5, color: '#1d4ed8', background: '#dbeafe', padding: '1px 6px', borderRadius: 5 }}>/all</span>
+                <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {slashRemainder
+                    ? `Search everything for “${slashRemainder}”`
+                    : 'Search everything (Orders, B2B, Customers, Riders & Bags)'}
                 </span>
+              </span>
+              <span style={{ fontSize: 10.5, fontWeight: 700, color: '#64748b', flexShrink: 0 }}>Enter</span>
+            </button>
+          )}
+          {!isSlashInput && filteredHistory.length > 0 && (
+            <>
+              <div style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                padding: '6px 12px', borderBottom: '1px solid #f1f5f9', fontSize: 11, color: '#64748b', fontWeight: 700,
+              }}>
+                <span>Recent searches (this device)</span>
                 <button
                   type="button"
-                  onClick={(e) => removeHistoryItem(item, e)}
-                  title="Remove from history"
-                  style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer', padding: 2 }}
+                  onClick={clearHistory}
+                  style={{ border: 'none', background: 'transparent', color: '#dc2626', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                 >
-                  <X size={13} />
+                  Clear
                 </button>
               </div>
-            ))}
-          </div>
+              <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+                {filteredHistory.map((item) => (
+                  <div
+                    key={item}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      onChange(item);
+                      saveQuery(item);
+                      setOpenHistory(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        onChange(item);
+                        saveQuery(item);
+                        setOpenHistory(false);
+                      }
+                    }}
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                      padding: '8px 12px', cursor: 'pointer', fontSize: 13, color: '#0f172a',
+                      borderBottom: '1px solid #f8fafc',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <Clock size={13} style={{ color: '#94a3b8', flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => removeHistoryItem(item, e)}
+                      title="Remove from history"
+                      style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer', padding: 2 }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -369,7 +442,12 @@ export default function App() {
   const [deletionToast, setDeletionToast] = useState(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalSearchSeed, setGlobalSearchSeed] = useState('');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const openGlobalSearch = (seed = '') => {
+    setGlobalSearchSeed(String(seed || ''));
+    setGlobalSearchOpen(true);
+  };
   const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
   const forcingLogoutRef = useRef(false);
   const lastTokenCheckRef = useRef(0);
@@ -814,45 +892,6 @@ export default function App() {
                 <span>Store</span>
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setGlobalSearchOpen(true)}
-              title="Search everything across orders, B2B, customers, riders & bags (Ctrl+K)"
-              style={{
-                width: '100%',
-                marginTop: 10,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-                padding: '9px 11px',
-                borderRadius: 11,
-                border: '1px solid rgba(147, 197, 253, 0.28)',
-                background: 'rgba(30, 58, 138, 0.35)',
-                color: '#e0f2fe',
-                fontSize: 12.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                <Search size={14} style={{ color: '#93c5fd' }} />
-                <span>Search everything</span>
-              </span>
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 800,
-                  padding: '2px 5px',
-                  borderRadius: 5,
-                  background: 'rgba(255,255,255,0.12)',
-                  color: '#bfdbfe',
-                  letterSpacing: '0.02em',
-                }}
-              >
-                Ctrl K
-              </span>
-            </button>
           </div>
 
           {workspaceMode === 'manager' && (
@@ -966,16 +1005,6 @@ export default function App() {
           <div className="header-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="btn-ghost"
-              onClick={() => setGlobalSearchOpen(true)}
-              title="Search everything (Ctrl+K)"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', fontWeight: 700, padding: '8px 12px', borderRadius: 10 }}
-            >
-              <Search size={15} style={{ color: '#2563eb' }} />
-              <span>Search everything</span>
-            </button>
-            <button
-              type="button"
               className="btn-action-primary"
               style={{ background: '#1e3a8a', borderColor: '#1e3a8a' }}
               onClick={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
@@ -999,19 +1028,7 @@ export default function App() {
               : tab === 'issues' ? 'Report & monitor B2B and B2C operational issues'
               : tab === 'inventory' ? 'Daily stock, cleanliness, vehicle & utility log' : 'Old hand-typed records'}</p>
           </div>
-          <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => setGlobalSearchOpen(true)}
-              title="Search everything (Ctrl+K)"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid #cbd5e1', background: '#fff', color: '#0f172a', fontWeight: 700, padding: '8px 12px', borderRadius: 10 }}
-            >
-              <Search size={15} style={{ color: '#2563eb' }} />
-              <span>Search everything</span>
-            </button>
-            {addButton}
-          </div>
+          <div className="header-actions">{addButton}</div>
         </header>
         )}
 
@@ -1113,6 +1130,7 @@ export default function App() {
                 onChange={setB2cSearch}
                 loading={data.loading}
                 totalLoaded={data.b2cRows.length}
+                onOpenGlobalSearch={openGlobalSearch}
               />
             )}
             {isDayTab && <RangeBar range={range} hideDates={false} onChange={(r) => { setRange(r); setFocusId(null); }} />}
@@ -1122,7 +1140,7 @@ export default function App() {
             ) : tab === 'overview' ? (
               <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
             ) : tab === 'all_orders' ? (
-              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} />
+              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} onOpenGlobalSearch={openGlobalSearch} />
             ) : tab === 'delayed_hold' ? (
               <DelayedOnHoldTab staffUser={user} />
             ) : tab === 'b2b' ? (
@@ -1467,7 +1485,11 @@ export default function App() {
         <Suspense fallback={null}>
           <GlobalSearchModal
             open={globalSearchOpen}
-            onClose={() => setGlobalSearchOpen(false)}
+            initialQuery={globalSearchSeed}
+            onClose={() => {
+              setGlobalSearchOpen(false);
+              setGlobalSearchSeed('');
+            }}
             b2cRows={data.b2cRows}
             b2bEntries={data.b2bEntries}
             onSelectOrder={(o) => {
