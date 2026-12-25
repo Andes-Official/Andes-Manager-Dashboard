@@ -1546,6 +1546,8 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                 const isBusy = busyId === r.id;
                 const assignedList = ordersByRiderId.get(r.id) || [];
                 const activeAssigned = assignedList.filter((x) => !x.isFuture);
+                const pickupCount = assignedList.filter((x) => x.leg === 'pickup').length;
+                const deliveryCount = assignedList.filter((x) => x.leg === 'delivery').length;
                 const upcomingCount = assignedList.length - activeAssigned.length;
                 const delayedCount = activeAssigned.filter((x) => x.delayInfo?.isOperationalDelay).length;
                 const dailyLoad = dailyLoadByRiderId.get(r.id) || 0;
@@ -1601,6 +1603,12 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                         </div>
                         <span style={{ fontSize: 10.5, fontWeight: 800, color: dailyLoad >= riderDailyOrderCap ? '#be123c' : '#1e3a8a' }}>
                           {dailyLoad} / {riderDailyOrderCap} cap
+                        </span>
+                        <span style={{ borderRadius: 999, border: '1px solid #7dd3fc', background: '#e0f2fe', color: '#0369a1', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
+                          P: {pickupCount}
+                        </span>
+                        <span style={{ borderRadius: 999, border: '1px solid #c7d2fe', background: '#eef2ff', color: '#3730a3', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
+                          D: {deliveryCount}
                         </span>
                         {rShift?.status && (
                           <span style={{ borderRadius: 999, background: rShift.status === 'checked_in' ? '#dbeafe' : '#f1f5f9', color: rShift.status === 'checked_in' ? '#1e40af' : '#475569', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>

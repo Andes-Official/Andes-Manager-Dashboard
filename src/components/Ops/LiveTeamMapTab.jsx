@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
+  Calendar,
   Clock,
   Compass,
   ExternalLink,
@@ -16,9 +17,33 @@ import {
 import { db, subscribeRiderShifts, subscribeStoreConfig } from '../../firebase';
 import { loadGoogleMapsApi } from '../../lib/googleMapsLoader';
 import { directActivatedMatch, STORE_HQ } from '../../lib/puneAreas';
+import {
+  buildRiderRouteChronology,
+  buildRiderTasksMap,
+  getOrderActiveLeg,
+  mergeTrailPoints,
+} from '../../lib/riderRouteChronology';
 import TrackingStatusLegend from './TrackingStatusLegend';
 
-const CLOSED_STATUSES = new Set(['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled', 'archived']);
+const CLOSED_QUERY_STATUSES = [
+  'delivered',
+  'Delivered',
+  'completed',
+  'Completed',
+  'cancelled',
+  'Cancelled',
+  'canceled',
+  'delivered_at_next_door',
+  'archived',
+];
+
+function yesterdayIst() {
+  return new Date(Date.now() + 5.5 * 3600e3 - 86400e3).toISOString().slice(0, 10);
+}
+
+function minDateIst() {
+  return new Date(Date.now() + 5.5 * 3600e3 - 60 * 86400e3).toISOString().slice(0, 10);
+}
 
 function canonicalAreas(list) {
   const out = [];
@@ -254,8 +279,18 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
   const [todayShiftsMap, setTodayShiftsMap] = useState(() => new Map());
   const [riderShiftsMap, setRiderShiftsMap] = useState({});
   const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
-  const [riderOpenLoadMap, setRiderOpenLoadMap] = useState({});
+  const [openOrders, setOpenOrders] = useState([]);
+  const [selectedDate, setSelectedDate] = useState(() => todayIst());
+  const [loadingHistoryDate, setLoadingHistoryDate] = useState(false);
+  const [routeHistoryMap, setRouteHistoryMap] = useState(() => new Map());
+  const [histRiderShiftsMap, setHistRiderShiftsMap] = useState({});
+  const [histWorkerShiftsMap, setHistWorkerShiftsMap] = useState(() => new Map());
+  const [expandedTaskKeys, setExpandedTaskKeys] = useState(() => new Set());
+  const [chronoNewestFirst, setChronoNewestFirst] = useState(false);
+  const [riderOrdersCache, setRiderOrdersCache] = useState(() => ({}));
+  const [loadingRiderOrdersId, setLoadingRiderOrdersId] = useState('');
   const [googleMapsApiKey, setGoogleMapsApiKey] = useState('');
+  const isTodaySelected = selectedDate === todayIst();
   const [gmapsReady, setGmapsReady] = useState(false);
   const [gmapsFailed, setGmapsFailed] = useState(false);
   const [gmapType, setGmapType] = useState('roadmap'); // roadmap | satellite
@@ -336,21 +371,37 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       },
       () => {},
     );
+    let cartOrders = [];
+    let hostelOrders = [];
+    const syncOpen = () => {
+      setOpenOrders([...cartOrders, ...hostelOrders].filter((o) => getOrderActiveLeg(o) !== null));
+    };
     const unsubOpenOrders = onSnapshot(
-      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(400)),
+      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
       (snap) => {
-        const counts = {};
-        snap.docs.forEach((d) => {
-          const o = d.data() || {};
-          const st = String(o.status || '').toLowerCase().trim();
-          if (CLOSED_STATUSES.has(st)) return;
-          const isDel = st.includes('ready') || st.includes('out for delivery') || st.includes('delivery partner');
-          const rid = String(
-            (isDel ? (o.deliveryRiderId || o.riderId) : (o.pickupRiderId || o.riderId)) || o.riderId || ''
-          ).trim();
-          if (rid) counts[rid] = (counts[rid] || 0) + 1;
-        });
-        setRiderOpenLoadMap(counts);
+        cartOrders = snap.docs.map((d) => ({ id: d.id, _collection: 'cartdetails', ...(d.data() || {}) }));
+        syncOpen();
+      },
+      () => {},
+    );
+    const unsubOpenHostels = onSnapshot(
+      query(collection(db, 'hostels_orders'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
+      (snap) => {
+        hostelOrders = snap.docs.map((d) => ({ id: d.id, _collection: 'hostels_orders', ...(d.data() || {}) }));
+        syncOpen();
+      },
+      () => {},
+    );
+    const unsubRouteToday = onSnapshot(
+      query(collection(db, 'rider_route_history'), where('date', '==', todayIst())),
+      (snap) => {
+        const m = new Map();
+        for (const d of snap.docs) {
+          const data = d.data() || {};
+          const rid = String(data.rider_id || d.id.split('_')[0] || '').trim();
+          if (rid) m.set(rid, Array.isArray(data.trail) ? data.trail : []);
+        }
+        setRouteHistoryMap(m);
       },
       () => {},
     );
@@ -363,8 +414,50 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       unsubStoreCfg();
       unsubLiveTrackingCfg();
       unsubOpenOrders();
+      unsubOpenHostels();
+      unsubRouteToday();
     };
   }, []);
+
+  useEffect(() => {
+    if (isTodaySelected) return undefined;
+    let alive = true;
+    setLoadingHistoryDate(true);
+    Promise.all([
+      getDocs(query(collection(db, 'rider_route_history'), where('date', '==', selectedDate))),
+      getDocs(query(collection(db, 'rider_shifts'), where('date', '==', selectedDate))),
+      getDocs(query(collection(db, 'worker_shifts'), where('date', '==', selectedDate))),
+    ])
+      .then(([routeSnap, rShiftSnap, wShiftSnap]) => {
+        if (!alive) return;
+        const rMap = new Map();
+        routeSnap.forEach((d) => {
+          const data = d.data() || {};
+          const rid = String(data.rider_id || d.id.split('_')[0] || '').trim();
+          if (rid) rMap.set(rid, Array.isArray(data.trail) ? data.trail : []);
+        });
+        const rsObj = {};
+        rShiftSnap.forEach((d) => {
+          const data = { id: d.id, ...(d.data() || {}) };
+          const rid = String(data.rider_id || d.id.split('_')[0] || '').trim();
+          if (rid) rsObj[rid] = data;
+        });
+        const wsMap = new Map();
+        wShiftSnap.forEach((d) => {
+          const data = { id: d.id, ...(d.data() || {}) };
+          const wid = String(data.workerId || d.id.split('_')[0] || '').trim();
+          if (wid) wsMap.set(wid, data);
+        });
+        setRouteHistoryMap(rMap);
+        setHistRiderShiftsMap(rsObj);
+        setHistWorkerShiftsMap(wsMap);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoadingHistoryDate(false);
+      });
+    return () => { alive = false; };
+  }, [selectedDate, isTodaySelected]);
 
   useEffect(() => {
     if (!effectiveGmapsKey) {
@@ -387,74 +480,89 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
     return () => { alive = false; };
   }, [effectiveGmapsKey]);
 
+  const riderTasksMap = useMemo(() => buildRiderTasksMap(openOrders), [openOrders]);
+
   const mergedRiders = useMemo(() => {
+    const activeShifts = isTodaySelected ? riderShiftsMap : histRiderShiftsMap;
     const seen = new Set();
     const list = [];
-    for (const r of liveRows) {
-      seen.add(r.id);
-      const profile = ridersMap.get(r.id) || {};
-      if (profile.removedAt || profile.role === 'admin' || profile.role === 'riderManager') continue;
-      const updatedMs = toMs(r.updatedAt) || Number(r.updatedAtMs) || toMs(profile.locationUpdatedAt);
-      const isFresh = updatedMs > 0 && nowMs - updatedMs <= RIDER_LIVE_WINDOW_MS;
-      const lat = r.lat != null ? Number(r.lat) : (profile.currentLatitude != null ? Number(profile.currentLatitude) : null);
-      const lng = r.lng != null ? Number(r.lng) : (profile.currentLongitude != null ? Number(profile.currentLongitude) : null);
-      const validCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
-      const activeOrderId = r.activeOrderId || '';
-      const mode = String(r.trackingMode || (activeOrderId ? 'transit' : 'on_duty')).toLowerCase();
-      const trackingActive = Boolean(r.trackingActive !== false && isFresh && validCoords);
-      const inTransit = trackingActive && (mode === 'transit' || Boolean(activeOrderId));
-      const trail = Array.isArray(r.trail)
-        ? r.trail
-            .map((p) => ({
-              lat: Number(p?.lat),
-              lng: Number(p?.lng),
-              tsMs: toMs(p?.tsMs ?? p?.at ?? p?.timestamp),
-              kind: String(p?.kind || 'ping'),
-            }))
-            .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && !(p.lat === 0 && p.lng === 0))
-            .sort((a, b) => a.tsMs - b.tsMs)
-        : [];
-      const isOnDuty = Boolean(r.onDuty || profile.onDuty);
-      const rShift = riderShiftsMap[r.id] || null;
-      const areas = canonicalAreas(profile.assignedAreas);
-      const dailyLoad = Math.max(Number(riderOpenLoadMap[r.id] || 0), Number(profile.activeOrderCount) || 0);
-      list.push({
-        key: `rider:${r.id}`,
-        entityType: 'rider',
-        id: r.id,
-        name: r.riderName || profile.name || 'Rider',
-        roleLabel: 'Delivery Rider',
-        phone: r.riderPhone || profile.phone || profile.mobile || '',
-        areas,
-        dailyLoad,
-        checkInMs: Number(rShift?.check_in_at_ms || 0) || toMs(rShift?.check_in_at),
-        shiftStatus: rShift?.status || '',
-        lat: validCoords ? lat : null,
-        lng: validCoords ? lng : null,
-        distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng) : null,
-        accuracy: Number.isFinite(Number(r.accuracy)) ? Math.round(Number(r.accuracy)) : null,
-        isLive: trackingActive,
-        inTransit,
-        isOnShift: isOnDuty,
-        isOnBreak: false,
-        statusBucket: inTransit ? 'in_transit' : trackingActive ? 'rider_live' : isOnDuty ? 'standby' : 'offline',
-        statusLabel: inTransit ? 'IN TRANSIT · 2m' : trackingActive ? 'ON DUTY · LIVE' : isOnDuty ? 'Standby' : 'Offline',
-        updatedMs,
-        activeOrderId,
-        activeOrderNumber: r.activeOrderNumber || activeOrderId || '',
-        activeStage: r.activeStage || '',
-        trail,
-      });
+    if (isTodaySelected) {
+      for (const r of liveRows) {
+        seen.add(r.id);
+        const profile = ridersMap.get(r.id) || {};
+        if (profile.removedAt || profile.role === 'admin' || profile.role === 'riderManager') continue;
+        const updatedMs = toMs(r.updatedAt) || Number(r.updatedAtMs) || toMs(profile.locationUpdatedAt);
+        const isFresh = updatedMs > 0 && nowMs - updatedMs <= RIDER_LIVE_WINDOW_MS;
+        const lat = r.lat != null ? Number(r.lat) : (profile.currentLatitude != null ? Number(profile.currentLatitude) : null);
+        const lng = r.lng != null ? Number(r.lng) : (profile.currentLongitude != null ? Number(profile.currentLongitude) : null);
+        const validCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+        const activeOrderId = r.activeOrderId || '';
+        const mode = String(r.trackingMode || (activeOrderId ? 'transit' : 'on_duty')).toLowerCase();
+        const trackingActive = Boolean(r.trackingActive !== false && isFresh && validCoords);
+        const inTransit = trackingActive && (mode === 'transit' || Boolean(activeOrderId));
+        const trail = mergeTrailPoints(r.trail, routeHistoryMap.get(r.id));
+        const isOnDuty = Boolean(r.onDuty || profile.onDuty);
+        const rShift = activeShifts[r.id] || null;
+        const areas = canonicalAreas(profile.assignedAreas);
+        const taskBucket = riderTasksMap.get(r.id) || { pickups: [], deliveries: [], total: 0, activeTask: null };
+        const activeTask = taskBucket.activeTask;
+        const rawLeg = String(r.activeLeg || '').toLowerCase().trim();
+        const activeLeg = activeTask?.leg || rawLeg || (/deliver/i.test(String(r.activeStage || '')) ? 'delivery' : (activeOrderId ? 'pickup' : ''));
+        list.push({
+          key: `rider:${r.id}`,
+          entityType: 'rider',
+          id: r.id,
+          name: r.riderName || profile.name || 'Rider',
+          roleLabel: 'Delivery Rider',
+          phone: r.riderPhone || profile.phone || profile.mobile || '',
+          areas,
+          dailyLoad: taskBucket.total,
+          checkInMs: Number(rShift?.check_in_at_ms || 0) || toMs(rShift?.check_in_at),
+          shiftStatus: rShift?.status || '',
+          shiftDoc: rShift,
+          lat: validCoords ? lat : null,
+          lng: validCoords ? lng : null,
+          distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng) : null,
+          accuracy: Number.isFinite(Number(r.accuracy)) ? Math.round(Number(r.accuracy)) : null,
+          isLive: trackingActive,
+          inTransit,
+          isOnShift: isOnDuty,
+          isOnBreak: false,
+          statusBucket: inTransit ? 'in_transit' : trackingActive ? 'rider_live' : isOnDuty ? 'standby' : 'offline',
+          statusLabel: inTransit ? 'IN TRANSIT · 2m' : trackingActive ? 'ON DUTY · LIVE' : isOnDuty ? 'Standby' : 'Offline',
+          updatedMs,
+          activeOrderId: activeTask?.id || activeOrderId,
+          activeOrderNumber: activeTask?.orderNumber || r.activeOrderNumber || activeOrderId || '',
+          activeStage: activeTask?.status || r.activeStage || '',
+          activeLeg,
+          activeCustomerName: activeTask?.customerName || r.activeCustomerName || '',
+          activeArea: activeTask?.area || '',
+          pickups: taskBucket.pickups,
+          deliveries: taskBucket.deliveries,
+          pickupCount: taskBucket.pickups.length || Number(r.activePickupCount || 0),
+          deliveryCount: taskBucket.deliveries.length || Number(r.activeDeliveryCount || 0),
+          trail,
+        });
+      }
     }
     for (const [id, profile] of ridersMap.entries()) {
       if (seen.has(id) || profile.removedAt || profile.isActive === false) continue;
       if (profile.role === 'admin' || profile.role === 'riderManager') continue;
-      const lat = profile.currentLatitude != null ? Number(profile.currentLatitude) : null;
-      const lng = profile.currentLongitude != null ? Number(profile.currentLongitude) : null;
+      const histTrail = mergeTrailPoints(routeHistoryMap.get(id));
+      const tail = histTrail.length > 0 ? histTrail[histTrail.length - 1] : null;
+      const lat = isTodaySelected
+        ? (profile.currentLatitude != null ? Number(profile.currentLatitude) : null)
+        : (tail ? tail.lat : null);
+      const lng = isTodaySelected
+        ? (profile.currentLongitude != null ? Number(profile.currentLongitude) : null)
+        : (tail ? tail.lng : null);
       const validCoords = Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
-      const rShift = riderShiftsMap[id] || null;
+      const rShift = activeShifts[id] || null;
       const areas = canonicalAreas(profile.assignedAreas);
-      const dailyLoad = Math.max(Number(riderOpenLoadMap[id] || 0), Number(profile.activeOrderCount) || 0);
+      const taskBucket = isTodaySelected
+        ? (riderTasksMap.get(id) || { pickups: [], deliveries: [], total: 0, activeTask: null })
+        : { pickups: [], deliveries: [], total: 0, activeTask: null };
+      const activeTask = taskBucket.activeTask;
       list.push({
         key: `rider:${id}`,
         entityType: 'rider',
@@ -463,34 +571,47 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
         roleLabel: 'Delivery Rider',
         phone: profile.phone || profile.mobile || '',
         areas,
-        dailyLoad,
+        dailyLoad: taskBucket.total,
         checkInMs: Number(rShift?.check_in_at_ms || 0) || toMs(rShift?.check_in_at),
         shiftStatus: rShift?.status || '',
+        shiftDoc: rShift,
         lat: validCoords ? lat : null,
         lng: validCoords ? lng : null,
         distFromHqM: validCoords ? haversineMeters(STORE_HQ.lat, STORE_HQ.lng, lat, lng) : null,
         accuracy: null,
         isLive: false,
         inTransit: false,
-        isOnShift: Boolean(profile.onDuty),
+        isOnShift: isTodaySelected ? Boolean(profile.onDuty) : Boolean(rShift),
         isOnBreak: false,
-        statusBucket: profile.onDuty ? 'standby' : 'offline',
-        statusLabel: profile.onDuty ? 'Standby' : 'Offline',
-        updatedMs: toMs(profile.locationUpdatedAt),
-        activeOrderId: '',
-        activeOrderNumber: '',
-        activeStage: '',
-        trail: [],
+        statusBucket: isTodaySelected
+          ? (profile.onDuty ? 'standby' : 'offline')
+          : (histTrail.length > 0 || rShift ? 'standby' : 'offline'),
+        statusLabel: isTodaySelected
+          ? (profile.onDuty ? 'Standby' : 'Offline')
+          : (histTrail.length > 0 ? `${histTrail.length} pings` : rShift ? 'Worked Shift' : 'No Data'),
+        updatedMs: isTodaySelected ? toMs(profile.locationUpdatedAt) : (tail?.tsMs || 0),
+        activeOrderId: activeTask?.id || '',
+        activeOrderNumber: activeTask?.orderNumber || '',
+        activeStage: activeTask?.status || '',
+        activeLeg: activeTask?.leg || '',
+        activeCustomerName: activeTask?.customerName || '',
+        activeArea: activeTask?.area || '',
+        pickups: taskBucket.pickups,
+        deliveries: taskBucket.deliveries,
+        pickupCount: taskBucket.pickups.length,
+        deliveryCount: taskBucket.deliveries.length,
+        trail: histTrail,
       });
     }
     return list;
-  }, [liveRows, ridersMap, riderShiftsMap, riderOpenLoadMap, nowMs]);
+  }, [liveRows, ridersMap, riderShiftsMap, histRiderShiftsMap, routeHistoryMap, riderTasksMap, nowMs, isTodaySelected]);
 
   const mergedWorkers = useMemo(() => {
+    const activeWShifts = isTodaySelected ? todayShiftsMap : histWorkerShiftsMap;
     return workersList
       .filter((w) => w.is_active !== false)
       .map((w) => {
-        const shift = todayShiftsMap.get(w.id) || null;
+        const shift = activeWShifts.get(w.id) || null;
         const trail = buildWorkerTrail(shift);
         const latestTrail = trail.length > 0 ? trail[trail.length - 1] : null;
         const posSrc =
@@ -561,7 +682,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
           trail,
         };
       });
-  }, [workersList, todayShiftsMap, nowMs]);
+  }, [workersList, todayShiftsMap, histWorkerShiftsMap, isTodaySelected, nowMs]);
 
   const allTeam = useMemo(() => {
     const rank = {
@@ -615,11 +736,62 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
 
   const focusedItem = useMemo(() => {
     if (focusedKey) {
-      const hit = allTeam.find((r) => r.key === focusedKey && r.lat != null && r.lng != null);
+      const hit = allTeam.find((r) => r.key === focusedKey);
       if (hit) return hit;
     }
-    return visibleList.find((r) => r.lat != null && r.lng != null) || null;
+    return visibleList.find((r) => r.lat != null && r.lng != null) || visibleList[0] || null;
   }, [focusedKey, allTeam, visibleList]);
+
+  useEffect(() => {
+    if (!focusedItem || focusedItem.entityType !== 'rider') return undefined;
+    const rid = focusedItem.id;
+    if (!rid || Object.prototype.hasOwnProperty.call(riderOrdersCache, rid)) return undefined;
+    let alive = true;
+    setLoadingRiderOrdersId(rid);
+    Promise.all([
+      getDocs(query(collection(db, 'cartdetails'), where('riderId', '==', rid), limit(120))),
+      getDocs(query(collection(db, 'cartdetails'), where('pickupRiderId', '==', rid), limit(120))),
+      getDocs(query(collection(db, 'cartdetails'), where('deliveryRiderId', '==', rid), limit(120))),
+    ])
+      .then((snaps) => {
+        if (!alive) return;
+        const byId = new Map();
+        for (const s of snaps) {
+          s.forEach((d) => byId.set(d.id, { id: d.id, ...(d.data() || {}) }));
+        }
+        setRiderOrdersCache((prev) => ({ ...prev, [rid]: [...byId.values()] }));
+      })
+      .catch(() => {
+        if (alive) setRiderOrdersCache((prev) => ({ ...prev, [rid]: [] }));
+      })
+      .finally(() => {
+        if (alive) setLoadingRiderOrdersId('');
+      });
+    return () => { alive = false; };
+  }, [focusedItem?.key, focusedItem?.id, riderOrdersCache]);
+
+  const focusedChronology = useMemo(() => {
+    if (!focusedItem || focusedItem.entityType !== 'rider') return null;
+    return buildRiderRouteChronology({
+      dateStr: selectedDate,
+      gpsTrail: focusedItem.trail || [],
+      shiftDoc: focusedItem.shiftDoc || null,
+      orders: riderOrdersCache[focusedItem.id] || [],
+      hq: STORE_HQ,
+    });
+  }, [focusedItem, selectedDate, riderOrdersCache]);
+
+  const panMapToPoint = (lat, lng) => {
+    if (lat == null || lng == null) return;
+    if (useGoogleMaps && gmapInstanceRef.current) {
+      gmapInstanceRef.current.panTo({ lat, lng });
+      if ((gmapInstanceRef.current.getZoom() || 0) < 16) gmapInstanceRef.current.setZoom(16);
+      return;
+    }
+    if (mapInstanceRef.current) {
+      mapInstanceRef.current.setView([lat, lng], Math.max(mapInstanceRef.current.getZoom(), 16), { animate: true });
+    }
+  };
 
   // Initialize Leaflet ONLY when Google Maps is not active (automatic seamless fallback).
   useEffect(() => {
@@ -769,7 +941,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       }).addTo(layer);
       marker.on('click', () => setFocusedKey(item.key));
       const riderExtra = item.entityType === 'rider'
-        ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong>${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.areas?.length ? `<div style="margin-top:2px;color:#1e3a8a;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
+        ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong> (<strong>P:</strong> ${item.pickupCount || 0} · <strong>D:</strong> ${item.deliveryCount || 0})${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.activeOrderNumber ? `<div style="margin-top:2px;color:${item.activeLeg === 'delivery' ? '#3730a3' : '#0369a1'};font-weight:700;">${item.activeLeg === 'delivery' ? 'DELIVERY' : 'PICKUP'}: #${item.activeOrderNumber}</div>` : ''}${item.areas?.length ? `<div style="margin-top:2px;color:#1e3a8a;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
         : '';
       const popupHtml = `<div style="font-family:sans-serif;font-size:11.5px;line-height:1.4;color:#0f172a;min-width:170px;">
         <strong style="color:#0b1329;">${safeName}</strong> <span style="color:#475569;">(${item.roleLabel})</span>
@@ -783,9 +955,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       );
     }
 
-    if (focusedItem && Array.isArray(focusedItem.trail) && focusedItem.trail.length > 0) {
-      const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#4338ca';
-      const coords = focusedItem.trail.map((p) => [p.lat, p.lng]);
+    const chronoPins =
+      focusedItem?.entityType === 'rider' && focusedChronology
+        ? focusedChronology.events.filter((e) => e.lat != null && e.lng != null)
+        : (Array.isArray(focusedItem?.trail) ? focusedItem.trail.map((p) => ({ ...p, pinKind: 'ping', title: String(p.kind || 'ping').replaceAll('_', ' ') })) : []);
+
+    if (chronoPins.length > 0) {
+      const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#1d4ed8';
+      const coords = chronoPins.map((p) => [p.lat, p.lng]);
       if (coords.length >= 2) {
         L.polyline(coords, {
           color: trailColor,
@@ -794,19 +971,21 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
           dashArray: '6 6',
         }).addTo(layer);
       }
-      focusedItem.trail.forEach((p, idx) => {
+      chronoPins.forEach((p, idx) => {
+        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#4338ca' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#0b1329' : trailColor;
+        const sz = p.pinKind === 'ping' ? 18 : 22;
         const dotIcon = L.divIcon({
           className: 'andes-mgr-trail-dot',
-          html: `<div style="width:18px;height:18px;border-radius:999px;background:${trailColor};color:#ffffff;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;border:1.5px solid #ffffff;box-shadow:0 2px 6px rgba(15,23,42,.24);">${idx + 1}</div>`,
-          iconSize: [18, 18],
-          iconAnchor: [9, 9],
+          html: `<div style="width:${sz}px;height:${sz}px;border-radius:999px;background:${pc};color:#ffffff;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;border:1.5px solid #ffffff;box-shadow:0 2px 6px rgba(15,23,42,.24);">${idx + 1}</div>`,
+          iconSize: [sz, sz],
+          iconAnchor: [sz / 2, sz / 2],
         });
-        L.marker([p.lat, p.lng], { icon: dotIcon, zIndexOffset: 150 })
-          .bindTooltip(`#${idx + 1} · ${fmtIstTime(Number(p.tsMs) || 0)} · ${String(p.kind || 'ping').replaceAll('_', ' ')}`)
+        L.marker([p.lat, p.lng], { icon: dotIcon, zIndexOffset: p.pinKind === 'ping' ? 150 : 320 })
+          .bindTooltip(`#${idx + 1} · ${fmtIstTime(Number(p.tsMs) || 0)} · ${p.title || 'ping'}${p.subtitle ? ` · ${p.subtitle}` : ''}`)
           .addTo(layer);
       });
     }
-  }, [visibleList, focusedItem, useGoogleMaps, riderDailyOrderCap]);
+  }, [visibleList, focusedItem, focusedChronology, useGoogleMaps, riderDailyOrderCap]);
 
   // Render overlays on Google Maps when active.
   useEffect(() => {
@@ -891,19 +1070,47 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
       nextOverlays.push(marker);
     }
 
-    if (focusedItem && Array.isArray(focusedItem.trail) && focusedItem.trail.length >= 2) {
-      const poly = new gmaps.Polyline({
-        map,
-        path: focusedItem.trail.map((p) => ({ lat: p.lat, lng: p.lng })),
-        strokeColor: focusedItem.entityType === 'worker' ? '#0284c7' : '#4338ca',
-        strokeOpacity: 0.85,
-        strokeWeight: 3.5,
+    const chronoPins =
+      focusedItem?.entityType === 'rider' && focusedChronology
+        ? focusedChronology.events.filter((e) => e.lat != null && e.lng != null)
+        : (Array.isArray(focusedItem?.trail) ? focusedItem.trail.map((p) => ({ ...p, pinKind: 'ping', title: String(p.kind || 'ping').replaceAll('_', ' ') })) : []);
+
+    if (chronoPins.length > 0) {
+      const coords = chronoPins.map((p) => ({ lat: p.lat, lng: p.lng }));
+      if (coords.length >= 2) {
+        const poly = new gmaps.Polyline({
+          map,
+          path: coords,
+          strokeColor: focusedItem.entityType === 'worker' ? '#0284c7' : '#1d4ed8',
+          strokeOpacity: 0.85,
+          strokeWeight: 3.5,
+        });
+        nextOverlays.push(poly);
+      }
+      chronoPins.forEach((p, idx) => {
+        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#4338ca' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#0b1329' : '#1d4ed8';
+        nextOverlays.push(
+          new gmaps.Marker({
+            map,
+            position: { lat: p.lat, lng: p.lng },
+            title: `#${idx + 1} · ${fmtIstTime(p.tsMs)} · ${p.title || ''}`,
+            label: { text: String(idx + 1), color: '#ffffff', fontSize: '9px', fontWeight: 'bold' },
+            icon: {
+              path: gmaps.SymbolPath.CIRCLE,
+              scale: p.pinKind === 'ping' ? 8 : 10,
+              fillColor: pc,
+              fillOpacity: 1,
+              strokeColor: '#ffffff',
+              strokeWeight: 1.5,
+            },
+            zIndex: p.pinKind === 'ping' ? 160 : 320,
+          }),
+        );
       });
-      nextOverlays.push(poly);
     }
 
     gmapOverlaysRef.current = nextOverlays;
-  }, [useGoogleMaps, visibleList, focusedItem, riderDailyOrderCap]);
+  }, [useGoogleMaps, visibleList, focusedItem, focusedChronology, riderDailyOrderCap]);
 
   useEffect(() => {
     if (!focusedItem || focusedItem.lat == null || focusedItem.lng == null) return;
@@ -977,6 +1184,70 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
           <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Mapped Pins</div>
           <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0f172a' }}>{stats.mappedPins}</div>
           <div style={{ fontSize: 11.5, color: '#64748b' }}>Riders + workers with GPS</div>
+        </div>
+      </div>
+
+      {/* Strictly Bluish Date Selector */}
+      <div
+        className="panel"
+        style={{
+          padding: '10px 12px',
+          borderColor: '#bfdbfe',
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: '#1e3a8a', marginRight: 4 }}>
+            <Calendar size={13} /> Date
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedDate(todayIst())}
+            style={{
+              borderRadius: 9,
+              border: isTodaySelected ? '1px solid #1d4ed8' : '1px solid #bfdbfe',
+              background: isTodaySelected ? '#1d4ed8' : '#eff6ff',
+              color: isTodaySelected ? '#ffffff' : '#1e3a8a',
+              padding: '5px 11px',
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Live · Today
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedDate(yesterdayIst())}
+            style={{
+              borderRadius: 9,
+              border: selectedDate === yesterdayIst() ? '1px solid #1d4ed8' : '1px solid #bfdbfe',
+              background: selectedDate === yesterdayIst() ? '#1d4ed8' : '#eff6ff',
+              color: selectedDate === yesterdayIst() ? '#ffffff' : '#1e3a8a',
+              padding: '5px 11px',
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Yesterday
+          </button>
+          <input
+            type="date"
+            value={selectedDate}
+            min={minDateIst()}
+            max={todayIst()}
+            onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+            className="form-input"
+            style={{ width: 'auto', padding: '4px 9px', fontSize: 12, fontWeight: 700, borderColor: '#bfdbfe' }}
+          />
+        </div>
+        <div style={{ fontSize: 11.5, fontWeight: 600, color: '#475569' }}>
+          {loadingHistoryDate ? 'Loading historical route…' : isTodaySelected ? 'Live telemetry & full-day history' : `Historical route snapshot · ${selectedDate}`}
         </div>
       </div>
 
@@ -1125,13 +1396,19 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
                       <span style={{ borderRadius: 6, background: (item.dailyLoad || 0) >= riderDailyOrderCap ? '#fff1f2' : '#eff6ff', border: `1px solid ${(item.dailyLoad || 0) >= riderDailyOrderCap ? '#fecdd3' : '#bfdbfe'}`, color: (item.dailyLoad || 0) >= riderDailyOrderCap ? '#be123c' : '#1e3a8a', padding: '1px 7px' }}>
                         Load: {item.dailyLoad || 0} / {riderDailyOrderCap}
                       </span>
+                      <span style={{ borderRadius: 6, background: '#e0f2fe', border: '1px solid #7dd3fc', color: '#0369a1', padding: '1px 7px' }}>
+                        Pickup: {item.pickupCount || 0}
+                      </span>
+                      <span style={{ borderRadius: 6, background: '#eef2ff', border: '1px solid #c7d2fe', color: '#3730a3', padding: '1px 7px' }}>
+                        Delivery: {item.deliveryCount || 0}
+                      </span>
                       {item.checkInMs > 0 && (
-                        <span style={{ borderRadius: 6, background: '#e0f2fe', color: '#075985', padding: '1px 7px' }}>
+                        <span style={{ borderRadius: 6, background: '#dbeafe', color: '#1e40af', padding: '1px 7px' }}>
                           In {fmtIstTime(item.checkInMs)}
                         </span>
                       )}
                       {item.areas?.length > 0 && (
-                        <span style={{ borderRadius: 6, background: '#eef2ff', color: '#3730a3', padding: '1px 7px' }}>
+                        <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '1px 7px' }}>
                           {item.areas.slice(0, 2).join(', ')}{item.areas.length > 2 ? ` +${item.areas.length - 2}` : ''}
                         </span>
                       )}
@@ -1139,8 +1416,58 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
                   )}
 
                   {item.entityType === 'rider' && item.activeOrderId && (
-                    <div style={{ borderRadius: 8, border: '1px solid #c7d2fe', background: '#eef2ff', padding: '5px 8px', fontSize: 11, fontWeight: 700, color: '#4338ca' }}>
-                      Order #{item.activeOrderNumber} {item.activeStage ? `· ${item.activeStage}` : ''}
+                    <div
+                      style={{
+                        borderRadius: 8,
+                        border: item.activeLeg === 'delivery' ? '1px solid #c7d2fe' : '1px solid #7dd3fc',
+                        background: item.activeLeg === 'delivery' ? '#eef2ff' : '#e0f2fe',
+                        padding: '5px 8px',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: item.activeLeg === 'delivery' ? '#3730a3' : '#0369a1',
+                      }}
+                    >
+                      {item.activeLeg === 'delivery' ? 'LIVE DELIVERY' : 'LIVE PICKUP'} · #{item.activeOrderNumber}
+                      {item.activeCustomerName ? ` · ${item.activeCustomerName}` : ''}
+                      {item.activeArea ? ` (${item.activeArea})` : ''}
+                    </div>
+                  )}
+
+                  {item.entityType === 'rider' && ((item.pickups?.length || 0) + (item.deliveries?.length || 0) > 0) && (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedTaskKeys((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(item.key)) next.delete(item.key);
+                            else next.add(item.key);
+                            return next;
+                          });
+                        }}
+                        style={{ border: 'none', background: 'transparent', color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer', padding: 0 }}
+                      >
+                        {expandedTaskKeys.has(item.key)
+                          ? 'Hide assigned tasks'
+                          : `View tasks (P: ${item.pickups?.length || 0} · D: ${item.deliveries?.length || 0})`}
+                      </button>
+                      {expandedTaskKeys.has(item.key) && (
+                        <div style={{ marginTop: 5, padding: 7, borderRadius: 8, border: '1px solid #bfdbfe', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          {[...(item.deliveries || []), ...(item.pickups || [])].map((t) => (
+                            <div key={`${t.leg}-${t.id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10.5, background: '#ffffff', padding: '4px 7px', borderRadius: 6, border: '1px solid #e2e8f0' }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                                <span style={{ borderRadius: 4, padding: '1px 5px', fontSize: 9, fontWeight: 800, background: t.leg === 'delivery' ? '#eef2ff' : '#e0f2fe', color: t.leg === 'delivery' ? '#3730a3' : '#0369a1' }}>
+                                  {t.leg === 'delivery' ? 'DEL' : 'PKP'}
+                                </span>
+                                <strong style={{ color: '#0f172a' }}>#{t.orderNumber}</strong>
+                                {t.customerName && <span style={{ color: '#475569' }}>{t.customerName}</span>}
+                              </span>
+                              <span style={{ color: '#64748b', fontSize: 9.5, fontWeight: 700 }}>{t.area || t.status}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1245,9 +1572,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
                 {focusedItem ? `${focusedItem.name} · ${focusedItem.roleLabel}` : 'Store Region Overview (Pune)'}
               </div>
               <div style={{ fontSize: 11, color: '#475569' }}>
-                {focusedItem
+                {focusedItem && focusedItem.lat != null && focusedItem.lng != null
                   ? `${focusedItem.lat.toFixed(5)}, ${focusedItem.lng.toFixed(5)} · ${fmtDist(focusedItem.distFromHqM)} from HQ · ${fmtIstTime(focusedItem.updatedMs)}`
-                  : 'Click any rider or worker pin to focus and show their daily trail'}
+                  : 'Click any rider or worker pin to focus and inspect route chronology'}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1360,13 +1687,88 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
               )}
             </div>
             <div style={{ position: 'absolute', left: 12, bottom: 12, zIndex: 400, display: 'flex', flexWrap: 'wrap', gap: 8, borderRadius: 10, border: '1px solid #bfdbfe', background: 'rgba(255,255,255,0.95)', padding: '6px 10px', fontSize: 10.5, fontWeight: 700, color: '#1e293b', boxShadow: '0 4px 12px rgba(15,23,42,0.14)' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#4338ca', display: 'inline-block' }} />Rider Transit</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#4338ca', display: 'inline-block' }} />Delivery / Transit</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#0284c7', display: 'inline-block' }} />Pickup / Worker</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#1d4ed8', display: 'inline-block' }} />Rider Live</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#0284c7', display: 'inline-block' }} />Worker On Shift</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#0b1329', display: 'inline-block' }} />Shift / HQ</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#d97706', display: 'inline-block' }} />On Break</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#64748b', display: 'inline-block' }} />Off Shift</span>
             </div>
           </div>
+
+          {focusedItem && focusedItem.entityType === 'rider' && focusedChronology && (
+            <div style={{ borderTop: '1px solid #bfdbfe', background: '#f8fafc', padding: '12px 14px' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 12, fontWeight: 800, color: '#0f172a' }}>
+                    {focusedItem.name} · Route Chronology ({selectedDate})
+                  </span>
+                  <span style={{ borderRadius: 999, background: '#e2e8f0', color: '#0f172a', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.events.length} events</span>
+                  <span style={{ borderRadius: 999, background: '#e0f2fe', color: '#0369a1', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.pickupsDone} pickups</span>
+                  <span style={{ borderRadius: 999, background: '#eef2ff', color: '#3730a3', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.deliveriesDone} deliveries</span>
+                  <span style={{ borderRadius: 999, background: '#dbeafe', color: '#1d4ed8', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.pingCount} pings</span>
+                  <span style={{ borderRadius: 999, background: '#0b1329', color: '#dbeafe', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.totalKm.toFixed(1)} km</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChronoNewestFirst((v) => !v)}
+                  style={{ border: 'none', background: 'transparent', color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                >
+                  {chronoNewestFirst ? 'Latest First ↓' : 'Chronological ↑'}
+                </button>
+              </div>
+              {loadingRiderOrdersId === focusedItem.id && (
+                <div style={{ marginTop: 5, fontSize: 11, color: '#475569', fontWeight: 600 }}>Loading order stops…</div>
+              )}
+              {focusedChronology.events.length === 0 ? (
+                <div style={{ marginTop: 8, padding: 12, borderRadius: 9, border: '1px dashed #cbd5e1', background: '#ffffff', textAlign: 'center', fontSize: 11.5, color: '#64748b' }}>
+                  No GPS pings or order milestones recorded for {focusedItem.name} on {selectedDate}.
+                </div>
+              ) : (
+                <div style={{ marginTop: 8, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {(chronoNewestFirst ? [...focusedChronology.events].reverse() : focusedChronology.events).map((ev, idx, arr) => {
+                    const stepNo = chronoNewestFirst ? arr.length - idx : idx + 1;
+                    const dotBg = ev.pinKind === 'pickup' ? '#0284c7' : ev.pinKind === 'delivery' ? '#4338ca' : ev.pinKind === 'shift' || ev.pinKind === 'hq' ? '#0b1329' : '#1d4ed8';
+                    return (
+                      <div
+                        key={`${ev.kind}-${ev.tsMs}-${idx}`}
+                        onClick={() => ev.lat != null && ev.lng != null && panMapToPoint(ev.lat, ev.lng)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '6px 9px',
+                          borderRadius: 8,
+                          border: '1px solid #e2e8f0',
+                          background: '#ffffff',
+                          cursor: ev.lat != null ? 'pointer' : 'default',
+                          fontSize: 11,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <span style={{ width: 20, height: 20, borderRadius: 999, background: dotBg, color: '#ffffff', fontSize: 9.5, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                            {stepNo}
+                          </span>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 800, color: '#0f172a' }}>{fmtIstTime(ev.tsMs)} · {ev.title}</div>
+                            <div style={{ fontSize: 10, color: '#64748b' }}>{ev.subtitle}</div>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                          {ev.segmentMeters > 0 && <span style={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>+{fmtDist(ev.segmentMeters)}</span>}
+                          {ev.lat != null && ev.lng != null && (
+                            <a href={`https://www.google.com/maps?q=${ev.lat},${ev.lng}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: '#1d4ed8', fontWeight: 800, textDecoration: 'none' }}>
+                              Maps
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
