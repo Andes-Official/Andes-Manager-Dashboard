@@ -11,6 +11,7 @@ import {
   searchCustomersAndSubscriptions,
   fetchCreateOrderBagContext,
   fetchPricesCatalog,
+  validateCustomerName,
 } from '../../firebase';
 import { bagDisplayCode, bagIsInCirculation, parseBagCode, WORKFLOW_LANES } from '../../lib/darkStore';
 
@@ -325,7 +326,8 @@ export default function CreateWalkInOrderSheet({
   };
 
   const applySelectedCustomer = (c) => {
-    setCustomerName(c.name || customerName);
+    const validName = !validateCustomerName(c.name) ? String(c.name).trim() : '';
+    setCustomerName(validName);
     if (c.phone) setCustomerPhone(c.phone);
     if (c.address) setAddress(c.address);
     setUserId(c.isRealUserId === false ? '' : (c.uid || ''));
@@ -625,8 +627,9 @@ export default function CreateWalkInOrderSheet({
     setError('');
 
     const trimmedName = customerName.trim();
-    if (!trimmedName) {
-      setError('Please enter the customer name.');
+    const nameErr = validateCustomerName(trimmedName);
+    if (nameErr) {
+      setError(nameErr);
       return;
     }
 

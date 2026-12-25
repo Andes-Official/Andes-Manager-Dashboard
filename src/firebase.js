@@ -1746,6 +1746,43 @@ export async function fetchCreateOrderBagContext() {
  * Unified B2C Manual Order Creation (Walk-in / Missed Online / Phone Call / WhatsApp)
  * with optional Phone Number, Subscription Backlinking, and atomic 1-step Jute Bag linking.
  */
+const PLACEHOLDER_CUSTOMER_NAMES = new Set([
+  'unknown',
+  'unknown order',
+  'unknown customer',
+  'unnamed',
+  'unnamed customer',
+  'andes customer',
+  'website customer',
+  'regular customer',
+  'customer',
+  'walk-in',
+  'walk in',
+  'walk-in customer',
+  'walkin',
+  'user',
+  'guest',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'undefined',
+]);
+
+export function validateCustomerName(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (trimmed.length < 2) {
+    return 'Please enter a valid customer name (at least 2 characters).';
+  }
+  if (/^[0-9\s\-_.,/#+()]+$/.test(trimmed)) {
+    return 'Customer name cannot be only numbers or symbols.';
+  }
+  if (PLACEHOLDER_CUSTOMER_NAMES.has(trimmed.toLowerCase())) {
+    return "Please enter the customer's actual name, not a placeholder.";
+  }
+  return null;
+}
+
 export async function createWalkInOrder({
   customerName,
   customerPhone = '',
@@ -1770,6 +1807,10 @@ export async function createWalkInOrder({
   const ch = ORDER_CHANNEL_META[orderChannelType] || ORDER_CHANNEL_META.walk_in;
   const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
   const trimmedName = String(customerName || '').trim();
+  const nameErr = validateCustomerName(trimmedName);
+  if (nameErr) {
+    throw new Error(nameErr);
+  }
   const trimmedAddress = String(address || '').trim();
   const cleanBags = Array.isArray(linkedBags)
     ? linkedBags.filter((b) => b && String(b.bagId || b.id || '').trim())
