@@ -64,7 +64,14 @@ function washGroup(name) {
   const n = name.toLowerCase().replace(/_/g, ' ').replace(/\s+and\s+/g, ' & ')
     .replace(/\s*\((general|regular)\)\s*$/, '').replace(/\s+/g, ' ').trim();
   if (n === 'wash & fold' || n === 'wash fold') return 'wash_fold';
-  if (n === 'wash & iron' || n === 'wash iron') return 'wash_iron';
+  if (
+    n === 'wash & iron' ||
+    n === 'wash iron' ||
+    n === 'wash & steam iron' ||
+    n === 'wash steam iron' ||
+    n === 'wash & iron (wash & steam iron)' ||
+    n === 'wash & iron (steam iron)'
+  ) return 'wash_iron';
   return null;
 }
 
@@ -715,7 +722,7 @@ const subExpress = (name) => /_(instant|premium)$/i.test(String(name || '').trim
 function subKgKey(name) {
   if (subExpress(name)) return null;
   const n = subBase(name);
-  if (n === 'wash & iron' || n === 'wash iron') return 'wash_iron';
+  if (n === 'wash & iron' || n === 'wash iron' || n === 'wash & steam iron' || n === 'wash steam iron') return 'wash_iron';
   if (n === 'wash & fold' || n === 'wash fold') return 'wash_fold';
   return null;
 }
@@ -821,7 +828,12 @@ export function calculateB2cPrice(order, lines, pricesCatalog = {}) {
       const wt = round1(l.kg);
       let rate = perKgRate;
       const bItem = order.breakdown?.perKg?.items?.find((it) => cleanName(it.name).toLowerCase() === cleanName(l.name).toLowerCase());
-      if (bItem && num(bItem.rate) > 0) rate = num(bItem.rate);
+      if (bItem && num(bItem.rate) > 0) {
+        rate = num(bItem.rate);
+      } else {
+        const pDoc = pricesCatalog[lineKey] || pricesCatalog[String(l.name).toLowerCase()];
+        if (num(pDoc?.pricePerKg) > 0) rate = num(pDoc.pricePerKg);
+      }
       const freeKg = takeFree(l.name, wt);
       const lineAmt = Math.round((wt - freeKg) * rate);
       campaignDiscount += Math.round(freeKg * rate);

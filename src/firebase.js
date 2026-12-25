@@ -586,6 +586,27 @@ export async function fetchPricesCatalog() {
             unit: data.unit || data.unitName || '',
             active,
           };
+          if (Array.isArray(data.subServices)) {
+            data.subServices.forEach((sub) => {
+              if (!sub || typeof sub !== 'object') return;
+              const subName = String(sub.serviceName || sub.name || '').trim();
+              if (!subName) return;
+              const subStatus = String(sub.status || '').toLowerCase();
+              const subActive = active && sub.isActive !== false && subStatus !== 'hidden' && subStatus !== 'archived';
+              const entry = {
+                name: subName,
+                category: data.category || '',
+                price: Number(sub.rateByPiece ?? sub.rateByPair ?? sub.price ?? 0),
+                pricePerKg: Number(sub.rateByKg ?? sub.originalRateByKg ?? sub.pricePerKg ?? 0),
+                unit: sub.unit || data.unit || '',
+                active: subActive,
+              };
+              const qualKey = `${name} (${subName.toLowerCase()})`;
+              if (!(map[qualKey]?.active && !subActive)) map[qualKey] = entry;
+              const bareKey = subName.toLowerCase();
+              if (!(map[bareKey]?.active && !subActive)) map[bareKey] = entry;
+            });
+          }
         }
       });
       return map;
