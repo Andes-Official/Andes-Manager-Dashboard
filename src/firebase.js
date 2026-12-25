@@ -2656,6 +2656,14 @@ export async function fetchUserProfile(userId) {
     const email = rawEmail.toLowerCase().endsWith('@laundry.app') ? '' : rawEmail;
     const plan = u.subscriptionPlan && typeof u.subscriptionPlan === 'object' ? u.subscriptionPlan : null;
     const rawAddr = String(u.defaultAddress || u.address || '').trim();
+    const removedPhoto =
+      u.profilePhotoRemoved === true ||
+      (Object.prototype.hasOwnProperty.call(u, 'profilePhotoUrl') && !String(u.profilePhotoUrl || '').trim());
+    const rawPhoto = removedPhoto
+      ? ''
+      : [u.profilePhotoUrl, u.photoURL, u.photoUrl, u.profileImage, u.profilePicture, u.avatarUrl]
+          .map((s) => String(s || '').trim())
+          .find((s) => /^https?:\/\//i.test(s)) || '';
     return {
       profile: {
         uid,
@@ -2665,6 +2673,7 @@ export async function fetchUserProfile(userId) {
         email,
         studentEmail: String(u.studentEmail || '').trim(),
         defaultAddress: rawAddr,
+        profilePhotoUrl: rawPhoto,
         society: String(u.society || u.hostel || u.hostelName || '').trim(),
         room: String(u.room || u.roomNo || u.flatNo || '').trim(),
         subscriptionActive: Boolean(u.subscriptionActive),

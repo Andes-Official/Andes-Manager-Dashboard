@@ -27,6 +27,7 @@ import {
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery } from '../../lib/b2cSearch';
 import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { fmtDay, fmtKg, EmptyState, ReasonSheet, StatusBadge } from './shared';
+import CustomerAvatar from './CustomerAvatar';
 import CustomerDrawer from './CustomerDrawer';
 import {
   OrderRow,
@@ -1450,12 +1451,20 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                 flexShrink: 0,
               }}
             >
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontFamily: 'Outfit, sans-serif', fontWeight: 800, fontSize: 16, color: '#0f172a' }}>
-                  Order {selectedRow.globalOrderNumber ? `#${selectedRow.globalOrderNumber}` : `#${selectedRow.id.slice(-6).toUpperCase()}`} · {selectedRow.customer}
-                </div>
-                <div style={{ fontSize: 12, color: '#64748b' }}>
-                  All order controls: assign rider, verify items, edit status, payment, dates, priority &amp; bags
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                <CustomerAvatar
+                  userId={selectedRow.order?.userId || selectedRow.order?.uid || ''}
+                  phone={selectedRow.phone}
+                  name={selectedRow.customer}
+                  size={40}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontFamily: 'Outfit, sans-serif', fontWeight: 800, fontSize: 16, color: '#0f172a' }}>
+                    Order {selectedRow.globalOrderNumber ? `#${selectedRow.globalOrderNumber}` : `#${selectedRow.id.slice(-6).toUpperCase()}`} · {selectedRow.customer}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                    All order controls: assign rider, verify items, edit status, payment, dates, priority &amp; bags
+                  </div>
                 </div>
               </div>
               <button

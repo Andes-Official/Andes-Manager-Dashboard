@@ -12,6 +12,7 @@ import {
 } from '../../firebase';
 import { buildB2cRow, isPlaceholderPhone, SERVICE_GROUPS, num, isCancelledOrder } from '../../lib/orders';
 import { fmtDay, fmtKg } from './shared';
+import CustomerAvatar from './CustomerAvatar';
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 const isKgLine = (l) => l.group === 'wash_fold' || l.group === 'wash_iron';
@@ -510,27 +511,36 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
       <aside className="cd-drawer" onClick={(e) => e.stopPropagation()} aria-label="Customer details">
         {/* Header */}
         <div className="cd-header">
-          <div style={{ minWidth: 0 }}>
-            <h2 className="cd-name">{customer.name || walletState.wallet?.userName || 'Customer'}</h2>
-            <div className="cd-sub">
-              {displayPhone && (
-                <a href={`tel:${displayPhone}`} className="b2c-cust-phone">
-                  <Phone size={12} /> {displayPhone}
-                </a>
-              )}
-              {isPlaceholder && (
-                <span className="badge badge-sky" style={{ fontSize: 10 }}>
-                  Individual order (placeholder phone)
-                </span>
-              )}
-              {uid && <span className="ops-muted" title={uid}>UID: {uid.slice(0, 8)}…</span>}
-            </div>
-            {address && (
-              <div className="cd-address">
-                <MapPin size={12} style={{ flexShrink: 0, marginTop: 2, color: '#2563eb' }} />
-                <span>{address}</span>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, minWidth: 0, flex: 1 }}>
+            <CustomerAvatar
+              userId={uid}
+              phone={displayPhone}
+              name={customer.name || walletState.wallet?.userName || 'Customer'}
+              photoUrl={profileState.profile?.profilePhotoUrl || ''}
+              size={46}
+            />
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <h2 className="cd-name">{customer.name || walletState.wallet?.userName || 'Customer'}</h2>
+              <div className="cd-sub">
+                {displayPhone && (
+                  <a href={`tel:${displayPhone}`} className="b2c-cust-phone">
+                    <Phone size={12} /> {displayPhone}
+                  </a>
+                )}
+                {isPlaceholder && (
+                  <span className="badge badge-sky" style={{ fontSize: 10 }}>
+                    Individual order (placeholder phone)
+                  </span>
+                )}
+                {uid && <span className="ops-muted" title={uid}>UID: {uid.slice(0, 8)}…</span>}
               </div>
-            )}
+              {address && (
+                <div className="cd-address">
+                  <MapPin size={12} style={{ flexShrink: 0, marginTop: 2, color: '#2563eb' }} />
+                  <span>{address}</span>
+                </div>
+              )}
+            </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <button

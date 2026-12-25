@@ -5,6 +5,7 @@ import { auth, db } from '../../firebase';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import BagTimelinePanel from './BagTimelinePanel';
+import CustomerAvatar from '../Ops/CustomerAvatar';
 import {
   buildBagSyncFieldsFromOrder,
   buildCompactServiceBreakdown,
@@ -2913,11 +2914,19 @@ export default function ManagerManualBagOrderModal({
                   )}
                 </div>
                 {linkedOrderLookup && (
-                  <div style={{ marginTop: 4, fontSize: 10.5, fontWeight: 800, color: '#1d4ed8' }}>
-                    Matched #{linkedOrderLookup.globalOrderNumber || linkedOrderLookup.id} · {linkedOrderLookup.userName || linkedOrderLookup.customerName || 'Customer'}
-                    {form.current_service ? ` · ${form.current_service}` : ''}
-                    {linkedOrderLookup.status ? ` · ${linkedOrderLookup.status}` : ''}
-                    {!savedOrderId && !order ? ' · Save below to link' : ''}
+                  <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5, fontWeight: 800, color: '#1d4ed8' }}>
+                    <CustomerAvatar
+                      userId={linkedOrderLookup.userId || linkedOrderLookup.uid || ''}
+                      phone={linkedOrderLookup.userMobile || linkedOrderLookup.phone || ''}
+                      name={linkedOrderLookup.userName || linkedOrderLookup.customerName || 'Customer'}
+                      size={32}
+                    />
+                    <span>
+                      Matched #{linkedOrderLookup.globalOrderNumber || linkedOrderLookup.id} · {linkedOrderLookup.userName || linkedOrderLookup.customerName || 'Customer'}
+                      {form.current_service ? ` · ${form.current_service}` : ''}
+                      {linkedOrderLookup.status ? ` · ${linkedOrderLookup.status}` : ''}
+                      {!savedOrderId && !order ? ' · Save below to link' : ''}
+                    </span>
                   </div>
                 )}
               </div>
