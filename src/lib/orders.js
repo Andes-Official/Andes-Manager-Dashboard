@@ -3,6 +3,7 @@
 // revenue lives only in the Admin site.
 
 import { buildCompactServiceBreakdown, buildOrderServiceBreakdownFromLines } from './orderBagDetails';
+import { effectiveOrderStatus } from './darkStore';
 
 export const SERVICE_GROUPS = [
   { id: 'wash_iron', label: 'Wash & Iron', byKg: true },
@@ -33,6 +34,7 @@ const qtyOf = (val) => (typeof val === 'number'
   : val && typeof val === 'object' ? num(val.qty ?? val.quantity ?? 1) || 1 : 1);
 
 // "Iron_Saree Ironing_regular" -> "Saree Ironing"
+// "Wash & Iron (Wash & Steam Iron)_regular" -> "Wash & Steam Iron"
 function cleanName(key) {
   let k = String(key).trim();
   if (k.toLowerCase().endsWith('_piece')) k = k.slice(0, -6);
@@ -40,7 +42,15 @@ function cleanName(key) {
     const last = k.lastIndexOf('_');
     if (last > 4) k = k.slice(5, last) || 'Iron';
   }
-  return k.replace(/_(regular|instant)$/i, '').trim();
+  k = k.replace(/_(regular|instant)$/i, '').trim();
+  const lower = k.toLowerCase();
+  if (lower === 'wash & iron (wash & steam iron)' || lower === 'wash & iron (steam iron)') {
+    return 'Wash & Steam Iron';
+  }
+  if (lower.startsWith('wash & iron (') && k.endsWith(')')) {
+    return k.slice('wash & iron ('.length, -1).trim() || k;
+  }
+  return k;
 }
 
 // Same formats the server's normalizeServices() accepts.
@@ -342,6 +352,8 @@ const orderWeight = (o) => num(o.riderRecordedWeightKg ?? o.clothesWeightKg ?? o
 /** Lines as the rider recorded them: [{ name, group, kg, qty }]. */
 export function riderLines(order, categories) {
   const details = order.perKgDetails || {};
+  const scMap = order.serviceClothesCount && typeof order.serviceClothesCount === 'object' ? order.serviceClothesCount : {};
+  const sb = order.service_breakdown && typeof order.service_breakdown === 'object' ? order.service_breakdown : {};
   const parsed = parseServices(order.services);
   const kgCount = parsed.filter((s) => washGroup(cleanName(s.key))).length;
   return parsed.map(({ key, qty }) => {
@@ -350,9 +362,16 @@ export function riderLines(order, categories) {
     if (group === 'wash_fold' || group === 'wash_iron') {
       const d = details[key] || details[name] || Object.entries(details)
         .find(([k]) => washGroup(k) === group)?.[1] || {};
-      // A single kg service with no own weight uses the order weight.
-      const kg = num(d.weight) || (kgCount === 1 ? orderWeight(order) : 0);
-      const clothes = num(d.count) || (kgCount === 1 ? num(order.clothesCount) : 0);
+      const sbBucket = sb[group === 'wash_iron' ? 'wash_and_iron' : 'wash_and_fold'] || {};
+      // A single kg service with no own weight uses the order weight or service_breakdown kg.
+      const kg = num(d.weight) || (kgCount === 1
+        ? (orderWeight(order) || num(sbBucket.kg ?? sbBucket.weight))
+        : num(sbBucket.kg ?? sbBucket.weight));
+      const rawQtyNum = num(qty);
+      const rawQtyInt = Number.isInteger(rawQtyNum) && rawQtyNum > 0 ? rawQtyNum : 0;
+      const clothes = num(d.count) || (kgCount === 1
+        ? (num(order.clothesCount) || num(sbBucket.qty ?? sbBucket.pieces) || num(scMap[key]) || num(scMap[name]) || rawQtyInt)
+        : (num(sbBucket.qty ?? sbBucket.pieces) || num(scMap[key]) || num(scMap[name]) || rawQtyInt));
       return { name, group, kg: round1(kg), qty: clothes };
     }
     // Per-piece items (bedsheets, blankets, towels, dry clean, iron):
@@ -558,7 +577,8 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
   const drop = getDropDay(order);
   const delayedDays = getOrderDelay(order, referenceDay);
   const isDelayed = delayedDays > 0;
-  const isDelivered = isOrderDelivered(order.status);
+  const effStatus = effectiveOrderStatus(order);
+  const isDelivered = isOrderDelivered(effStatus);
   const payment = getPaymentInfo(order, verification);
   const rawRider =
     order.pickupRiderName ||
@@ -618,6 +638,26 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
     )
     : buildCompactServiceBreakdown(order.service_breakdown || verification?.service_breakdown || {});
 
+  const weightPending =
+    !isDelivered &&
+    !isCancelledOrder(order) &&
+    kgTotal <= 0 &&
+    (order?.breakdown?.weightPending === true ||
+      (lines.some((l) => l.group === 'wash_fold' || l.group === 'wash_iron') &&
+        num(order?.breakdown?.perKg?.subtotal) <= 0 &&
+        num(order?.breakdown?.perPiece?.subtotal) <= 0));
+  const delFee = num(order?.deliveryFee);
+  const walletAmt = num(order?.walletAmountUsed);
+  const feeOnlyParts = [
+    delFee > 0 ? `₹${delFee} delivery` : '',
+    walletAmt > 0 ? `−₹${walletAmt} wallet` : '',
+  ].filter(Boolean);
+  const feeOnlyExplanation = weightPending
+    ? (feeOnlyParts.length > 0
+      ? `Weight pending (0.0 kg) · Showing fees only (${feeOnlyParts.join(' ')}); laundry cost updates once weighed.`
+      : 'Weight pending (0.0 kg) · Laundry cost updates once weighed.')
+    : '';
+
   return {
     id: order.id,
     order,
@@ -645,7 +685,10 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
     customer: String(order.customerName || order.userName || order.name || 'Customer').trim(),
     phone: String(order.userMobile || order.customerNumber || order.phoneNumber || ''),
     address: rowAddress,
-    orderStatus: String(order.status || ''),
+    orderStatus: String(effStatus || order.status || ''),
+    effectiveOrderStatus: String(effStatus || ''),
+    weightPending,
+    feeOnlyExplanation,
     rider,
     riderSig: sig,
     lines,

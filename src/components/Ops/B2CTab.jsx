@@ -1368,8 +1368,8 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             </span>
           )}
           {row.removedServices.length > 0 && (
-            <span className="badge badge-amber" title="Booked but not handed over; removed by the rider and left out of the bill">
-              Removed: {row.removedServices.join(', ')}
+            <span className="badge badge-amber" title="Booked but not handed over; skipped at pickup and left out of the bill">
+              Skipped at pickup: {row.removedServices.join(', ')}
             </span>
           )}
           {row.rewash?.requestedFor && (
@@ -1408,7 +1408,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             }
             return null;
           })()}
-          {row.order?.conflictFlag && (
+          {row.order?.conflictFlag && !row.isDelivered && !isClosedOrder(row.orderStatus) && (
             <span
               className="badge"
               title={row.order?.conflictReason || 'Bag conflict'}
@@ -1570,18 +1570,39 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       {/* 4. Key Metrics Grid: Total Weight, Total Clothes, Total Amount */}
       <div className="b2c-metrics-grid">
         <div className="b2c-metric-cell">
-          <span className="b2c-metric-val">{row.kg > 0 ? fmtKg(row.kg) : '—'}</span>
+          <span className="b2c-metric-val" style={row.weightPending ? { color: '#b45309' } : undefined}>
+            {row.kg > 0 ? fmtKg(row.kg) : (row.weightPending ? 'Pending' : '—')}
+          </span>
           <span className="b2c-metric-lbl">Total Weight</span>
         </div>
         <div className="b2c-metric-cell">
           <span className="b2c-metric-val">{row.clothes} pcs</span>
           <span className="b2c-metric-lbl">Clothes Count</span>
         </div>
-        <div className="b2c-metric-cell">
+        <div className="b2c-metric-cell" title={row.feeOnlyExplanation || undefined}>
           <span className="b2c-metric-val b2c-price-highlight">₹{row.payment.amount}</span>
-          <span className="b2c-metric-lbl">Order Amount</span>
+          <span className="b2c-metric-lbl">
+            {row.weightPending ? 'Fees only · unweighed' : 'Order Amount'}
+          </span>
         </div>
       </div>
+
+      {row.weightPending && row.feeOnlyExplanation && (
+        <div
+          style={{
+            margin: '6px 0',
+            padding: '7px 10px',
+            borderRadius: 8,
+            border: '1px solid #93c5fd',
+            background: '#eff6ff',
+            color: '#1e3a8a',
+            fontSize: 12,
+            fontWeight: 600,
+          }}
+        >
+          {row.feeOnlyExplanation}
+        </div>
+      )}
 
       {/* 4b. Compulsory 4-Category Segregation Pills */}
       <div
@@ -1670,7 +1691,11 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                   <span className="ops-muted"> · <Highlight text={groupLabel[l.group] || l.group} tokens={searchTokens} /></span>
                 </td>
                 <td className="ops-num">
-                  {isKgLine(l) && <span style={{ fontWeight: 700 }}>{fmtKg(l.kg)} · </span>}
+                  {isKgLine(l) && (
+                    <span style={{ fontWeight: 700, color: num(l.kg) <= 0 ? '#b45309' : undefined }}>
+                      {num(l.kg) > 0 ? fmtKg(l.kg) : 'Weight pending'} ·{' '}
+                    </span>
+                  )}
                   <span>{l.qty} pcs</span>
                   {edited && (
                     <div className="ops-was">

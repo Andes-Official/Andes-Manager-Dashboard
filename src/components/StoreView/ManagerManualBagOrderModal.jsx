@@ -3,7 +3,7 @@ import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromSer
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
 import { auth, db } from '../../firebase';
 import { logManagerActivity } from '../../lib/staffActivityLog';
-import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, isBagReadyForDelivery, isShortCode, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
+import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import BagTimelinePanel from './BagTimelinePanel';
 import {
   buildBagSyncFieldsFromOrder,
@@ -1456,8 +1456,8 @@ export default function ManagerManualBagOrderModal({
         if (form.orderStatus && form.orderStatus !== orderDoc.status) {
           orderChanges.status = form.orderStatus;
         } else if (bagStageChanged && previewStatus !== 'unassigned' && previewMatchesOrder) {
-          const curOrderSt = String(orderDoc.zoneStatus || orderDoc.status || '').toLowerCase().trim();
-          const isTerminal = ['cancelled', 'canceled', 'delivered', 'delivered_at_next_door', 'completed'].includes(curOrderSt);
+          const curOrderSt = effectiveOrderStatus(orderDoc);
+          const isTerminal = isTerminalOrderStatus(curOrderSt);
           if (!isTerminal) {
             if (nextBagIsReady && allActiveBagsReady && curOrderSt !== 'ready for delivery') {
               orderChanges.status = 'ready for delivery';

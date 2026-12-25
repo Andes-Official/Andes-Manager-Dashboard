@@ -99,6 +99,7 @@ import {
   computeQrLabelMetrics,
   DEFAULT_QR_PRINT_DIMS,
   DEFAULT_QUEUE_POLICY,
+  effectiveOrderStatus,
   generateQrDataUrl,
   generateShortCode,
   isShortCode,
@@ -827,11 +828,11 @@ export default function StoreViewHub({
   }, [orders]);
 
   const unprocessedOrders = useMemo(
-    () => inFlightOrders.filter((o) => String(o.zoneStatus || o.status || '').toLowerCase().trim() !== 'ready for delivery'),
+    () => inFlightOrders.filter((o) => effectiveOrderStatus(o) !== 'ready for delivery'),
     [inFlightOrders],
   );
   const readyOrders = useMemo(
-    () => inFlightOrders.filter((o) => String(o.zoneStatus || o.status || '').toLowerCase().trim() === 'ready for delivery'),
+    () => inFlightOrders.filter((o) => effectiveOrderStatus(o) === 'ready for delivery'),
     [inFlightOrders],
   );
 

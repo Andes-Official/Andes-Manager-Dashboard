@@ -490,7 +490,7 @@ export function recommendBagPlacement({
 
   const stage = String(stageOverride ?? bag?.bag_stage ?? '').trim();
   const lane = String(laneOverride || resolveEffectiveBagLane(bag, order)).trim() || 'wash_fold';
-  const orderStatus = String(order?.zoneStatus || order?.status || '').toLowerCase();
+  const orderStatus = effectiveOrderStatus(order);
   const rawDeliveryArea = extractOrderDeliveryArea(order, bag);
   const coords = extractOrderCoordinates(order, bag);
   const resolvedCanonicalArea = resolveActivatedArea({
@@ -943,4 +943,33 @@ export function computeBagPriorityMeta(bag, order = null, siblingBags = [], nowM
     allReady,
     score,
   };
+}
+
+export function isTerminalOrderStatus(status) {
+  const s = String(status || '').trim().toLowerCase();
+  if (!s) return false;
+  if (s.includes('cancel')) return true;
+  return [
+    'delivered',
+    'delivered_at_next_door',
+    'delivered at next door',
+    'completed',
+    'cancelled',
+    'canceled',
+    'archived',
+    'abandoned',
+    'rejected',
+    'refunded',
+  ].includes(s);
+}
+
+export function effectiveOrderStatus(order) {
+  if (!order || typeof order !== 'object') return '';
+  const s = String(order.rawStatus || order.status || '').trim().toLowerCase();
+  const z = String(order.zoneStatus || '').trim().toLowerCase();
+  if (s.includes('cancel') || z.includes('cancel')) return 'cancelled';
+  if (order.isDelivered === true) return s === 'completed' ? 'completed' : 'delivered';
+  if (isTerminalOrderStatus(s)) return s;
+  if (isTerminalOrderStatus(z)) return z;
+  return z || s;
 }

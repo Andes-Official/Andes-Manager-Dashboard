@@ -23,7 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../firebase';
-import { bagDisplayCode, stageMeta } from '../../lib/darkStore';
+import { bagDisplayCode, effectiveOrderStatus, isTerminalOrderStatus, stageMeta } from '../../lib/darkStore';
 import {
   formatBreakPolicySummary,
   formatHhmm12,
@@ -675,35 +675,38 @@ export default function LiveActivityBoard({
         const myOrders = (orders || []).filter(
           (o) => o.riderId === rid || o.pickupRiderId === rid || o.deliveryRiderId === rid,
         );
-        const dayOrders = myOrders.filter((o) => {
-          const d1 = toIstDay(o.deliveredAt || o.pickedUpAt || o.updatedAt || o.createdAt);
-          return d1 === selectedDate || !['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled'].includes(String(o.status || '').toLowerCase());
-        });
+        const isDeliveredDone = (st) =>
+          st === 'delivered' ||
+          st === 'delivered_at_next_door' ||
+          st === 'delivered at next door' ||
+          st === 'completed';
 
         const completedOrders = myOrders.filter((o) => {
-          const st = String(o.status || '').toLowerCase();
+          const st = effectiveOrderStatus(o);
           const doneDay = toIstDay(o.deliveredAt || o.updatedAt);
           const pickedDay = toIstDay(o.pickedUpAt || o.updatedAt);
-          if ((st.includes('deliv') || st === 'completed') && doneDay === selectedDate) return true;
+          if (isDeliveredDone(st) && doneDay === selectedDate) return true;
           if (pickedDay === selectedDate && (o.riderId === rid || o.pickupRiderId === rid) && ['picked up', 'reached laundry facility', 'processing', 'ready for delivery'].some((k) => st.includes(k))) return true;
           return false;
         });
 
-        const pendingPickups = dayOrders.filter((o) => {
-          const st = String(o.status || '').toLowerCase();
+        const pendingPickups = myOrders.filter((o) => {
+          const st = effectiveOrderStatus(o);
+          if (isTerminalOrderStatus(st)) return false;
           return (o.riderId === rid || o.pickupRiderId === rid) && (st.includes('placed') || st.includes('pending') || st.includes('pickup partner') || st === 'assigned');
         });
-        const activeDeliveries = dayOrders.filter((o) => {
-          const st = String(o.status || '').toLowerCase();
-          return (o.deliveryRiderId === rid || o.riderId === rid) && (st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery'));
+        const activeDeliveries = myOrders.filter((o) => {
+          const st = effectiveOrderStatus(o);
+          if (isTerminalOrderStatus(st)) return false;
+          return (o.deliveryRiderId === rid || (!o.deliveryRiderId && o.riderId === rid)) && (st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery') || st.includes('partial'));
         });
         const openAssignedMap = new Map();
-        for (const o of [...pendingPickups, ...activeDeliveries, ...dayOrders]) {
-          const st = String(o.status || '').toLowerCase();
-          if (['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled', 'archived'].includes(st)) continue;
+        for (const o of [...pendingPickups, ...activeDeliveries]) {
+          const st = effectiveOrderStatus(o);
+          if (isTerminalOrderStatus(st)) continue;
           if (!openAssignedMap.has(o.id)) {
             const ordBags = bagByOrder.get(o.id) || [];
-            const isDel = st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery');
+            const isDel = st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery') || st.includes('partial');
             openAssignedMap.set(o.id, {
               order: o,
               leg: isDel ? 'delivery' : 'pickup',
@@ -716,7 +719,7 @@ export default function LiveActivityBoard({
         }
         const assignedOpenOrders = Array.from(openAssignedMap.values());
         const rShift = riderShifts?.[rid] || null;
-        const dailyLoad = Math.max(assignedOpenOrders.length, Number(r.activeOrderCount) || 0);
+        const dailyLoad = assignedOpenOrders.length;
 
         const myBagScans = (bagHistory || []).filter((ev) => {
           const a = String(ev.actor_id || '').toLowerCase();

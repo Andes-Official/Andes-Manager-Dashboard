@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../firebase';
-import { bagDisplayCode, bagIsInCirculation } from '../../lib/darkStore';
+import { bagDisplayCode, bagIsInCirculation, effectiveOrderStatus } from '../../lib/darkStore';
 import {
   classifyOrderDelay,
   compareDelayedOrders,
@@ -702,7 +702,7 @@ export default function DelayedOnHoldTab({ staffUser }) {
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5 }}>
-                  <span className="pill-soft">Stage: {o.zoneStatus || o.status || 'Pending'}</span>
+                  <span className="pill-soft">Stage: {effectiveOrderStatus(o) || 'Pending'}</span>
                   <span className="pill-soft">Rider: {o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned'}</span>
                   <span className="pill-soft">Bags: {bagCodes.length ? bagCodes.join(', ') : 'None'}</span>
                   <span className="pill-soft">Rack: {racks.length ? racks.join(', ') : 'Not Assigned'}</span>
