@@ -54,7 +54,7 @@ import {
   SERVICE_BUCKETS,
   washBucketFromHint,
 } from './lib/orderBagDetails';
-import { isPlaceholderPhone, resolveActiveLegAndRider } from './lib/orders';
+import { calculateB2cPrice, cleanName as cleanOrderServiceName, isPlaceholderPhone, resolveActiveLegAndRider } from './lib/orders';
 import { resolveActivatedArea } from './lib/puneAreas';
 
 const firebaseConfig = {
@@ -765,7 +765,7 @@ export function subscribeSingleB2cOrder(orderId, { onOrder, onVerification, onEr
  * measurements and recalculated price so customer/rider apps reflect it and
  * server triggers recalculate the official breakdown.
  */
-export async function saveB2cVerification(row, action, { lines, reason = '', changes = [], calculatedTotal = null, addServices = [] } = {}) {
+export async function saveB2cVerification(row, action, { lines, reason = '', changes = [], calculatedTotal = null, addServices = [], pricesCatalog = {} } = {}) {
   const ref = doc(verCol, row.id);
   const cartRef = doc(db, 'cartdetails', row.id);
 
@@ -930,6 +930,93 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           }
         }
 
+        const calc = calculateB2cPrice(cartData, activeLines, pricesCatalog);
+        const calcItems = Array.isArray(calc.items) ? calc.items : [];
+        const isInstant = Boolean(cartData.ultraFastDelivery || cartData.isInstant);
+        const suffix = isInstant ? 'instant' : 'regular';
+        const origSvcMap = cartData.services && typeof cartData.services === 'object' && !Array.isArray(cartData.services) ? cartData.services : null;
+        const resolveSvcKey = (l, ci) => {
+          const rk = String(ci?.rawKey || l.rawKey || '').trim();
+          const disp = cleanOrderServiceName(l.name || rk);
+          if (origSvcMap && rk && Object.prototype.hasOwnProperty.call(origSvcMap, rk)) return rk;
+          if (origSvcMap) {
+            const dispLow = disp.toLowerCase();
+            const foundKey = Object.keys(origSvcMap).find((k) => cleanOrderServiceName(k).toLowerCase() === dispLow);
+            if (foundKey) return foundKey;
+          }
+          if (/_(regular|instant|premium|express|deal)$/i.test(rk)) return rk;
+          return `${disp || 'Service'}_${suffix}`;
+        };
+
+        const nextServicesMap = {};
+        const nextServicesList = [];
+        const nextServiceUnits = {};
+        const nextServiceRates = {};
+        const nextServiceItemCosts = {};
+        const nextServiceClothesCount = {};
+        const nextPerKg = {};
+        activeLines.forEach((l, idx) => {
+          const ci = calcItems[idx];
+          const isKgLine = ci ? Boolean(ci.isKg) : (l.group === 'wash_fold' || l.group === 'wash_iron');
+          const disp = cleanOrderServiceName(l.name || l.rawKey || 'Service');
+          const key = resolveSvcKey(l, ci);
+          const qty = Number(l.qty) || 0;
+          const kg = Number(l.kg) || 0;
+          const rate = Number(ci?.rate ?? l.rate) || 0;
+          const amt = Number(ci?.amount ?? Math.round((isKgLine ? kg : qty) * rate)) || 0;
+          nextServicesMap[key] = isKgLine ? 1 : qty;
+          nextServiceUnits[key] = isKgLine ? 'kg' : 'piece';
+          nextServiceRates[key] = rate;
+          nextServiceItemCosts[key] = amt;
+          nextServiceClothesCount[key] = qty;
+          if (isKgLine) {
+            nextPerKg[disp] = { weight: kg, count: qty, rate, subtotal: amt };
+          }
+          nextServicesList.push({
+            service: disp,
+            serviceName: disp,
+            name: disp,
+            quantity: qty,
+            pieces: qty,
+            weight: isKgLine ? kg : 0,
+            price: rate,
+            rate,
+            totalCost: amt,
+            totalPrice: amt,
+            unit: isKgLine ? 'kg' : 'piece',
+          });
+        });
+
+        const hasManualTotal = calculatedTotal !== null && calculatedTotal !== '' && !isNaN(Number(calculatedTotal)) && Number(calculatedTotal) >= 0;
+        const resolvedFinalTotal = hasManualTotal ? Math.round(Number(calculatedTotal)) : calc.total;
+        const existingBreakdown = cartData.breakdown && typeof cartData.breakdown === 'object' ? cartData.breakdown : {};
+        const existingFees = existingBreakdown.fees && typeof existingBreakdown.fees === 'object' ? existingBreakdown.fees : {};
+        const updatedBreakdown = {
+          ...existingBreakdown,
+          perKg: {
+            items: calc.perKgItems || [],
+            weight: totalKg,
+            subtotal: Math.round(calc.perKgSubtotal || 0),
+            ...(calc.perKgRate > 0 ? { highestRate: calc.perKgRate } : {}),
+          },
+          perPiece: {
+            items: calc.perPieceItems || [],
+            subtotal: Math.round(calc.perPieceSubtotal || 0),
+          },
+          fees: {
+            ...existingFees,
+            convenienceFee: Math.round(calc.convenienceFee || 0),
+            chargesSubtotal: Math.round(calc.deliveryFee || 0),
+            walletAmountUsed: Math.round(calc.walletAmountUsed || 0),
+            couponDiscount: Math.round(calc.couponDiscountApplied || 0),
+            promotionDiscount: Math.round(calc.promotionDiscount || 0),
+          },
+          subtotal: Math.round(calc.subtotal || 0),
+          total: resolvedFinalTotal,
+          totalCost: resolvedFinalTotal,
+          calculatedAt: new Date().toISOString(),
+        };
+
         const updatedBagsArr = opposingWashBucket && Array.isArray(cartData.bags)
           ? cartData.bags.map((b) =>
               b && washBucketFromHint(b.service || b.lane || '') === opposingWashBucket
@@ -947,7 +1034,15 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
             )
           : undefined;
 
+        const existingTopSvc = String(cartData.service || '').trim();
         const cartPatch = {
+          services: Array.isArray(cartData.services) ? nextServicesList : nextServicesMap,
+          extraServices: [],
+          serviceUnits: nextServiceUnits,
+          serviceRates: nextServiceRates,
+          serviceItemCosts: nextServiceItemCosts,
+          serviceClothesCount: nextServiceClothesCount,
+          totalItems: totalClothes,
           clothesWeightKg: totalKg,
           internalWeightKg: totalKg,
           riderRecordedWeightKg: totalKg,
@@ -955,26 +1050,28 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           clothesCount: totalClothes,
           clothes: totalClothes,
           totalPieces: totalClothes,
-          perKgDetails: updatedPerKg,
+          perKgDetails: nextPerKg,
           service_breakdown: compactBreakdown,
-          ...(opposingWashBucket || newNames.size ? { extraServices } : {}),
-          ...(updatedServicesField !== undefined ? { services: updatedServicesField } : {}),
+          breakdown: updatedBreakdown,
+          total: resolvedFinalTotal,
+          totalCost: resolvedFinalTotal,
+          totalAmount: resolvedFinalTotal,
+          amount: resolvedFinalTotal,
+          finalAmount: resolvedFinalTotal,
+          calculatedAmount: resolvedFinalTotal,
+          originalTotalCost: Math.max(0, Math.round((calc.subtotal || 0) + (calc.deliveryFee || 0) + (calc.convenienceFee || 0))),
+          servicesConfirmed: true,
           ...(updatedBagsArr ? { bags: updatedBagsArr } : {}),
           ...(updatedAcceptedCats ? { riderAcceptedCategories: updatedAcceptedCats } : {}),
-          ...(activeWashLine && (!cartData.service || washBucketFromHint(cartData.service) === opposingWashBucket)
+          ...(activeWashLine && (!existingTopSvc || washBucketFromHint(existingTopSvc))
             ? { service: activeWashLabel }
-            : {}),
+            : (!activeWashLine && (!existingTopSvc || washBucketFromHint(existingTopSvc)) && activeLines[0]?.name
+                ? { service: cleanOrderServiceName(activeLines[0].name) }
+                : {})),
           weightUpdatedAt: serverTimestamp(),
           weightUpdatedBy: actor(),
           updatedAt: serverTimestamp(),
         };
-
-        if (calculatedTotal !== null && !isNaN(Number(calculatedTotal)) && Number(calculatedTotal) > 0) {
-          cartPatch.totalCost = Number(calculatedTotal);
-          cartPatch.totalAmount = Number(calculatedTotal);
-          cartPatch.amount = Number(calculatedTotal);
-          cartPatch.finalAmount = Number(calculatedTotal);
-        }
 
         tx.update(cartRef, cartPatch);
         syncedCartData = { ...cartData, ...cartPatch, id: row.id };
@@ -1853,6 +1950,8 @@ export async function updateOrderServicesAndItems(orderId, {
   notes = null,
   customerPatch = null,
   newBags = [],
+  pricesCatalog = {},
+  calculatedTotal = null,
 } = {}) {
   const orderRef = doc(db, 'cartdetails', orderId);
   const orderSnap = await getDoc(orderRef);
@@ -1865,16 +1964,35 @@ export async function updateOrderServicesAndItems(orderId, {
     (lines || [])
       .filter((l) => String(l?.name || '').trim())
       .map((l) => ({
-        name: String(l.name).trim(),
+        name: cleanOrderServiceName(l.name),
+        rawKey: String(l.rawKey || l.name).trim(),
         group: l.group || 'other',
-        unit: String(l.unit || '').toLowerCase() === 'kg' || l.group === 'wash_fold' || l.group === 'wash_iron' ? 'kg' : 'piece',
+        unit: String(l.unit || '').toLowerCase() === 'kg' || l.isKg === true || l.group === 'wash_fold' || l.group === 'wash_iron' ? 'kg' : 'piece',
+        isKg: String(l.unit || '').toLowerCase() === 'kg' || l.isKg === true || l.group === 'wash_fold' || l.group === 'wash_iron',
         kg: Math.round((Number(l.kg) || 0) * 100) / 100,
-        qty: Math.max(1, Math.round(Number(l.qty) || 1)),
+        qty: Math.max(0, Math.round(Number(l.qty) || 0)),
         rate: Number(l.rate) || 0,
       })),
   );
 
+  const calc = calculateB2cPrice(orderData, cleanLines, pricesCatalog);
+  const calcItems = Array.isArray(calc.items) ? calc.items : [];
+  const origSvcMap = orderData.services && typeof orderData.services === 'object' && !Array.isArray(orderData.services) ? orderData.services : null;
+  const resolveSvcKey = (l, ci) => {
+    const rk = String(ci?.rawKey || l.rawKey || '').trim();
+    const disp = cleanOrderServiceName(l.name || rk);
+    if (origSvcMap && rk && Object.prototype.hasOwnProperty.call(origSvcMap, rk)) return rk;
+    if (origSvcMap) {
+      const dispLow = disp.toLowerCase();
+      const foundKey = Object.keys(origSvcMap).find((k) => cleanOrderServiceName(k).toLowerCase() === dispLow);
+      if (foundKey) return foundKey;
+    }
+    if (/_(regular|instant|premium|express|deal)$/i.test(rk)) return rk;
+    return `${disp || 'Service'}_${suffix}`;
+  };
+
   const servicesMap = {};
+  const servicesList = [];
   const serviceUnits = {};
   const serviceRates = {};
   const serviceItemCosts = {};
@@ -1882,30 +2000,68 @@ export async function updateOrderServicesAndItems(orderId, {
   const perKgDetails = {};
   let totalKg = 0;
   let totalClothes = 0;
-  let totalCost = 0;
 
-  cleanLines.forEach((l) => {
-    const isKg = l.unit === 'kg';
-    const key = l.name.endsWith('_regular') || l.name.endsWith('_instant') || l.name.endsWith('_deal')
-      ? l.name
-      : `${l.name}_${suffix}`;
-    const lineCost = Math.round((isKg ? l.kg * l.rate : l.qty * l.rate) * 100) / 100;
+  cleanLines.forEach((l, idx) => {
+    const ci = calcItems[idx];
+    const isKg = ci ? Boolean(ci.isKg) : l.unit === 'kg';
+    const disp = cleanOrderServiceName(l.name || l.rawKey || 'Service');
+    const key = resolveSvcKey(l, ci);
+    const rate = Number(ci?.rate ?? l.rate) || 0;
+    const lineCost = Number(ci?.amount ?? Math.round((isKg ? l.kg : l.qty) * rate * 100) / 100) || 0;
     servicesMap[key] = isKg ? 1 : l.qty;
     serviceUnits[key] = isKg ? 'kg' : 'piece';
-    serviceRates[key] = l.rate;
+    serviceRates[key] = rate;
     serviceItemCosts[key] = lineCost;
+    serviceClothesCount[key] = l.qty;
     if (isKg) {
-      serviceClothesCount[key] = l.qty;
-      perKgDetails[l.name] = { weight: l.kg, count: l.qty };
+      perKgDetails[disp] = { weight: l.kg, count: l.qty, rate, subtotal: lineCost };
       totalKg += l.kg;
     }
     totalClothes += l.qty;
-    totalCost += lineCost;
+    servicesList.push({
+      service: disp,
+      serviceName: disp,
+      name: disp,
+      quantity: l.qty,
+      pieces: l.qty,
+      weight: isKg ? l.kg : 0,
+      price: rate,
+      rate,
+      totalCost: lineCost,
+      totalPrice: lineCost,
+      unit: isKg ? 'kg' : 'piece',
+    });
   });
   totalKg = Math.round(totalKg * 100) / 100;
-  const delFee = Number(orderData.deliveryFee || 0);
-  const couponDisc = Number(orderData.couponDiscount || 0);
-  const finalTotal = Math.max(0, Math.round((totalCost + delFee - couponDisc) * 100) / 100);
+  const hasManualTotal = calculatedTotal !== null && calculatedTotal !== '' && !isNaN(Number(calculatedTotal)) && Number(calculatedTotal) >= 0;
+  const finalTotal = hasManualTotal ? Math.round(Number(calculatedTotal)) : calc.total;
+  const existingBreakdown = orderData.breakdown && typeof orderData.breakdown === 'object' ? orderData.breakdown : {};
+  const existingFees = existingBreakdown.fees && typeof existingBreakdown.fees === 'object' ? existingBreakdown.fees : {};
+  const updatedBreakdown = {
+    ...existingBreakdown,
+    perKg: {
+      items: calc.perKgItems || [],
+      weight: totalKg,
+      subtotal: Math.round(calc.perKgSubtotal || 0),
+      ...(calc.perKgRate > 0 ? { highestRate: calc.perKgRate } : {}),
+    },
+    perPiece: {
+      items: calc.perPieceItems || [],
+      subtotal: Math.round(calc.perPieceSubtotal || 0),
+    },
+    fees: {
+      ...existingFees,
+      convenienceFee: Math.round(calc.convenienceFee || 0),
+      chargesSubtotal: Math.round(calc.deliveryFee || 0),
+      walletAmountUsed: Math.round(calc.walletAmountUsed || 0),
+      couponDiscount: Math.round(calc.couponDiscountApplied || 0),
+      promotionDiscount: Math.round(calc.promotionDiscount || 0),
+    },
+    subtotal: Math.round(calc.subtotal || 0),
+    total: finalTotal,
+    totalCost: finalTotal,
+    calculatedAt: new Date().toISOString(),
+  };
 
   const activeWashLine = cleanLines.find((l) => washBucketFromHint(l.group || l.name || ''));
   const activeWashBucket = activeWashLine ? washBucketFromHint(activeWashLine.group || activeWashLine.name || '') : null;
@@ -1933,8 +2089,8 @@ export async function updateOrderServicesAndItems(orderId, {
       bagId: bId,
       bag_id: bId,
       bagCode: String(nb.bagCode || nb.short_code || bId).trim().toUpperCase(),
-      service: String(nb.service || cleanLines[0]?.name || 'Wash & Fold').trim(),
-      lane: String(nb.lane || 'wash_fold').trim(),
+      service: String(nb.service || cleanLines[0]?.name || 'Laundry').trim(),
+      lane: String(nb.lane || (activeWashBucket === 'wash_and_iron' ? 'wash_iron' : (activeWashBucket === 'wash_and_fold' ? 'wash_fold' : 'dry_clean'))).trim(),
       slotId: String(nb.slotId || '').trim() || null,
       clothCount: nb.clothCount ? Number(nb.clothCount) : null,
       linkedAt: new Date().toISOString(),
@@ -1943,26 +2099,35 @@ export async function updateOrderServicesAndItems(orderId, {
     addedBagEntries.push(entry);
   });
 
+  const existingTopSvc = String(orderData.service || '').trim();
   const patch = {
-    services: servicesMap,
+    services: Array.isArray(orderData.services) ? servicesList : servicesMap,
     extraServices: [],
     serviceUnits,
     serviceRates,
     serviceItemCosts,
     serviceClothesCount,
+    totalItems: totalClothes,
     perKgDetails,
     service_breakdown: compactBreakdown,
-    service: cleanLines[0]?.name || orderData.service || 'Laundry',
+    breakdown: updatedBreakdown,
+    service: activeWashLine
+      ? (activeWashBucket === 'wash_and_iron' ? 'Wash & Iron' : 'Wash & Fold')
+      : (cleanLines[0]?.name || (!washBucketFromHint(existingTopSvc) ? existingTopSvc : '') || 'Laundry'),
     clothesCount: totalClothes,
     clothes: totalClothes,
     totalPieces: totalClothes,
     clothesWeightKg: totalKg,
     internalWeightKg: totalKg,
+    riderRecordedWeightKg: totalKg,
     weight: totalKg,
+    total: finalTotal,
     totalCost: finalTotal,
     totalAmount: finalTotal,
     amount: finalTotal,
-    originalTotalCost: Math.max(0, totalCost + delFee),
+    finalAmount: finalTotal,
+    calculatedAmount: finalTotal,
+    originalTotalCost: Math.max(0, Math.round((calc.subtotal || 0) + (calc.deliveryFee || 0) + (calc.convenienceFee || 0))),
     servicesConfirmed: true,
     updatedAt: serverTimestamp(),
     ...(addedBagEntries.length ? {

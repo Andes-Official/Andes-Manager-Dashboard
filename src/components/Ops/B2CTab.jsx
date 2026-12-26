@@ -800,15 +800,26 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
 
   const submit = async (e) => {
     e.preventDefault();
-    const withNums = lines.map((l) => ({ ...l, kg: Math.round((Number(l.kg) || 0) * 100) / 100, qty: num(l.qty) }));
+    const withNums = lines.map((l, idx) => {
+      const pi = priceInfo.items?.[idx];
+      return {
+        ...l,
+        kg: Math.round((Number(l.kg) || 0) * 100) / 100,
+        qty: num(l.qty),
+        rate: Number(pi?.rate ?? l.rate) || 0,
+        isKg: pi ? Boolean(pi.isKg) : Boolean(l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron'),
+      };
+    });
     const addServices = withNums.filter((l) => l.isNew).map((l) => ({ name: l.name, qty: l.qty, kg: l.kg, isKg: !!l.isKg }));
-    const clean = withNums.map(({ isNew, isKg, ...rest }) => rest);
+    const clean = withNums.map(({ isNew, ...rest }) => rest);
     const changes = diffLines(row.lines || [], clean);
     setSaving(true);
     try {
       await updateOrderServicesAndItems(row.id, {
         lines: clean,
         notes: notesInput.trim(),
+        pricesCatalog,
+        calculatedTotal: finalPrice,
       });
       await saveB2cVerification(row, 'edit', {
         lines: clean,
@@ -816,6 +827,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
         reason: reason.trim() || 'Re-weighed and verified at store counter',
         changes,
         calculatedTotal: finalPrice,
+        pricesCatalog,
       });
       if (onSaved) onSaved(row.id);
       onClose();
@@ -846,14 +858,17 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
         </div>
 
         {lines.map((l, i) => {
-          const pieceOnly = l.isNew && !l.isKg; // a new piece service has no weight
+          const calcItem = priceInfo.items?.[i];
           const isBulkWash = l.group === 'wash_fold' || l.group === 'wash_iron';
+          const pieceOnly = calcItem ? !calcItem.isKg : !isBulkWash;
+          const unitRate = Number(calcItem?.rate ?? l.rate) || 0;
+          const lineAmt = Number(calcItem?.amount) || 0;
           return (
             <div className="form-row two-col" key={i}>
               {!pieceOnly && (
                 <div>
                   <label className="form-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                    <span>{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group})</span></span>
+                    <span>{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group}) · ₹{unitRate}/kg = ₹{lineAmt}</span></span>
                     {isBulkWash && (
                       <button
                         type="button"
@@ -879,7 +894,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
               )}
               <div>
                 <label className="form-label">
-                  {pieceOnly ? <>{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group}) · count</span></> : 'Clothes Count (pcs)'}
+                  {pieceOnly ? <>{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group}) · ₹{unitRate}/pc = ₹{lineAmt}</span></> : 'Clothes Count (pcs)'}
                 </label>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input className="form-input" type="number" min="0" inputMode="numeric"

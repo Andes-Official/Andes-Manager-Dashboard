@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
-import { auth, db } from '../../firebase';
+import { auth, db, searchOrdersInDatabase } from '../../firebase';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
 import BagTimelinePanel from './BagTimelinePanel';
@@ -193,9 +193,13 @@ export default function ManagerManualBagOrderModal({
   const [splitWeightKg, setSplitWeightKg] = useState('');
   const [splitNote, setSplitNote] = useState('Split load · Bag 2');
   const [targetOrderInput, setTargetOrderInput] = useState('');
+  const [targetOrderHits, setTargetOrderHits] = useState([]);
+  const [targetOrderOpen, setTargetOrderOpen] = useState(false);
   const [foundTargetOrder, setFoundTargetOrder] = useState(null);
   const [lookupOrderBusy, setLookupOrderBusy] = useState(false);
   const [linkedOrderLookup, setLinkedOrderLookup] = useState(null);
+  const [linkedOrderHits, setLinkedOrderHits] = useState([]);
+  const [linkedOrderOpen, setLinkedOrderOpen] = useState(false);
   const [linkedLookupBusy, setLinkedLookupBusy] = useState(false);
 
   useEffect(() => {
@@ -587,46 +591,136 @@ export default function ManagerManualBagOrderModal({
     return null;
   };
 
-  const handleLookupLinkedOrder = async () => {
-    const clean = form.current_order_id.trim();
-    if (!clean) return;
+  const orderSearchHaystack = (o) => {
+    const parts = [
+      o?.globalOrderNumber,
+      o?.id,
+      o?.userName,
+      o?.customerName,
+      o?.name,
+      o?.userMobile,
+      o?.phoneNumber,
+      o?.customerNumber,
+      o?.address,
+      o?.location?.address,
+      o?.location?.userEnteredAddress,
+      o?.area,
+      o?.areaKey,
+      o?.hostel,
+      o?.status,
+      o?.service,
+      ...(Array.isArray(o?.juteBagIds) ? o.juteBagIds : []),
+    ];
+    if (o?.services && typeof o.services === 'object' && !Array.isArray(o.services)) {
+      parts.push(...Object.keys(o.services));
+    } else if (Array.isArray(o?.services)) {
+      o.services.forEach((s) => parts.push(typeof s === 'string' ? s : (s?.serviceName || s?.name || s?.service || '')));
+    }
+    return parts.filter(Boolean).join(' ').toLowerCase();
+  };
+
+  const searchMultiFieldOrders = async (rawQ) => {
+    const cleaned = String(rawQ || '').trim().replace(/^#/, '');
+    const tokens = cleaned.toLowerCase().split(/\s+/).map((t) => t.replace(/^#/, '')).filter(Boolean);
+    const byId = new Map();
+    const isClosed = (o) => {
+      const st = String(o?.status || '').toLowerCase().trim();
+      return st.includes('cancel') || st === 'delivered' || st === 'completed' || st === 'archived';
+    };
+    const addHit = (o, colFallback = 'cartdetails') => {
+      if (!o?.id) return;
+      if (!byId.has(o.id)) {
+        byId.set(o.id, { ...o, _collection: o._collection || o.collection || colFallback });
+      }
+    };
+    // 1. Local loaded orders (instant)
+    (orders || []).forEach((o) => {
+      if (!tokens.length || tokens.every((t) => orderSearchHaystack(o).includes(t))) {
+        addHit(o, o.collection || o._collection || 'cartdetails');
+      }
+    });
+    if (tokens.length > 0) {
+      // 2. Bag code match from loaded bags prop
+      const compact = cleaned.toUpperCase().replace(/\s+/g, '');
+      const matchingBagOrderIds = (bags || [])
+        .filter((b) => bagMatchesCode(b, compact) && (b.current_order_id || b.currentOrderId))
+        .map((b) => ({ id: String(b.current_order_id || b.currentOrderId).trim(), col: b.current_collection || 'cartdetails' }));
+      for (const hit of matchingBagOrderIds.slice(0, 5)) {
+        const fresh = await fetchFreshOrderDoc(hit.id, hit.col);
+        if (fresh?.data) addHit(fresh.data, fresh.col);
+      }
+      // 3. Full Firestore searchOrdersInDatabase (name, phone, area, order#, docId, bag code)
+      try {
+        const res = await searchOrdersInDatabase(rawQ);
+        (res?.orders || []).forEach((o) => addHit(o, 'cartdetails'));
+      } catch { /* ignore */ }
+      // 4. Direct hostel order lookup for numeric/# or doc id
+      if (/^\d{1,7}$/.test(cleaned) || cleaned.length >= 12) {
+        const fresh = await fetchFreshOrderDoc(cleaned, 'hostels_orders');
+        if (fresh?.data) addHit(fresh.data, fresh.col);
+      }
+    }
+    return [...byId.values()]
+      .filter((o) => o.id !== activeBag?.current_order_id || !tokens.length)
+      .sort((a, b) => {
+        const ac = isClosed(a) ? 1 : 0;
+        const bc = isClosed(b) ? 1 : 0;
+        if (ac !== bc) return ac - bc;
+        return Number(b.orderTimestamp || 0) - Number(a.orderTimestamp || 0);
+      })
+      .slice(0, 20);
+  };
+
+  const applyLinkedOrderSelection = async (ord) => {
+    setLinkedOrderOpen(false);
     setLinkedLookupBusy(true);
     setError('');
     try {
-      const cleanNoHash = clean.replace(/^#/, '');
-      let loaded = await fetchFreshOrderDoc(clean, activeBag?.current_collection);
-      if (!loaded) {
-        const localMatch = (orders || []).find(
-          (o) => String(o.id || '') === cleanNoHash || (o.globalOrderNumber != null && String(o.globalOrderNumber) === cleanNoHash),
-        );
-        if (localMatch) {
-          loaded = {
-            col: localMatch.collection || 'cartdetails',
-            data: { ...localMatch, _collection: localMatch.collection || 'cartdetails' },
-            verDoc: null,
-          };
-        }
-      }
-      if (!loaded) {
-        setLinkedOrderLookup(null);
-        setError(`Order "${clean}" not found in B2C or Hostel orders.`);
-        return;
-      }
-      const d = loaded.data;
-      const vd = loaded.verDoc || null;
-      setOrderCollection(loaded.col);
+      const fresh = await fetchFreshOrderDoc(ord.id, ord._collection || ord.collection || activeBag?.current_collection);
+      const d = fresh?.data || { ...ord, _collection: ord._collection || ord.collection || 'cartdetails' };
+      const vd = fresh?.verDoc || null;
+      const col = fresh?.col || ord._collection || 'cartdetails';
+      setOrderCollection(col);
       setOrderDoc(d);
       setVerDoc(vd);
       setOrderDetailsOpen(true);
       setLinkedOrderLookup(d);
       const { formPatch } = buildOrderLookupFormPatch(d, vd, {
         activeBag,
-        collectionName: loaded.col,
+        collectionName: col,
         currentSlotId: form.slot_id,
       });
       laneTouchedRef.current = false;
       stageTouchedRef.current = false;
       set(formPatch);
+    } catch (e) {
+      setError(e?.message || 'Could not load selected order.');
+    } finally {
+      setLinkedLookupBusy(false);
+    }
+  };
+
+  const handleLookupLinkedOrder = async () => {
+    const clean = form.current_order_id.trim();
+    setLinkedLookupBusy(true);
+    setLinkedOrderOpen(true);
+    setError('');
+    try {
+      const hits = await searchMultiFieldOrders(clean);
+      setLinkedOrderHits(hits);
+      if (hits.length === 1 && clean) {
+        await applyLinkedOrderSelection(hits[0]);
+        return;
+      }
+      if (hits.length === 0 && clean) {
+        const loaded = await fetchFreshOrderDoc(clean, activeBag?.current_collection);
+        if (loaded?.data) {
+          await applyLinkedOrderSelection(loaded.data);
+          return;
+        }
+        setLinkedOrderLookup(null);
+        setError(`No order matched "${clean}". Try name, phone, area, bag code, or #order.`);
+      }
     } catch (e) {
       setError(e?.message || 'Order lookup failed.');
     } finally {
@@ -636,33 +730,51 @@ export default function ManagerManualBagOrderModal({
 
   const handleLookupTargetOrder = async () => {
     const clean = targetOrderInput.trim();
-    if (!clean) return;
     setLookupOrderBusy(true);
+    setTargetOrderOpen(true);
     setError('');
     setFoundTargetOrder(null);
     try {
-      const cleanNoHash = clean.replace(/^#/, '');
-      const localMatch = (orders || []).find(
-        (o) => String(o.id || '') === cleanNoHash || (o.globalOrderNumber != null && String(o.globalOrderNumber) === cleanNoHash),
-      );
-      if (localMatch) {
-        const freshLocal = await fetchFreshOrderDoc(localMatch.id, localMatch.collection || 'cartdetails');
-        setFoundTargetOrder(freshLocal?.data || { ...localMatch, _collection: localMatch.collection || 'cartdetails' });
-        setLookupOrderBusy(false);
+      const hits = await searchMultiFieldOrders(clean);
+      setTargetOrderHits(hits);
+      if (hits.length === 1 && clean) {
+        setFoundTargetOrder(hits[0]);
+        setTargetOrderOpen(false);
         return;
       }
-      const loaded = await fetchFreshOrderDoc(clean, activeBag?.current_collection);
-      if (loaded) {
-        setFoundTargetOrder(loaded.data);
-        return;
+      if (hits.length === 0 && clean) {
+        const loaded = await fetchFreshOrderDoc(clean, activeBag?.current_collection);
+        if (loaded?.data) {
+          setFoundTargetOrder(loaded.data);
+          setTargetOrderOpen(false);
+          return;
+        }
+        setError(`No order matched "${clean}". Try name, phone, area, bag code, or #order.`);
       }
-      setError(`Order "${clean}" not found in B2C or Hostel orders.`);
     } catch (e) {
       setError(e?.message || 'Order lookup failed.');
     } finally {
       setLookupOrderBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!targetOrderOpen) return undefined;
+    const t = window.setTimeout(async () => {
+      const hits = await searchMultiFieldOrders(targetOrderInput);
+      setTargetOrderHits(hits);
+    }, 220);
+    return () => window.clearTimeout(t);
+  }, [targetOrderInput, targetOrderOpen]);
+
+  useEffect(() => {
+    if (!linkedOrderOpen) return undefined;
+    const t = window.setTimeout(async () => {
+      const hits = await searchMultiFieldOrders(form.current_order_id);
+      setLinkedOrderHits(hits);
+    }, 220);
+    return () => window.clearTimeout(t);
+  }, [form.current_order_id, linkedOrderOpen]);
 
   const resolveFreeBagObject = () => {
     if (selectedFreeBagId) {
@@ -2458,31 +2570,29 @@ export default function ManagerManualBagOrderModal({
                           <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>Service Preset:</span>
                           {SPLIT_SERVICE_PRESETS.map((preset) => {
                             const presetWash = washBucketFromHint(preset);
-                            const blockedByOrder = Boolean(presetWash && activeOrderWashBucket && presetWash !== activeOrderWashBucket);
+                            const switchingWash = Boolean(presetWash && activeOrderWashBucket && presetWash !== activeOrderWashBucket);
                             const active = splitService.trim().toLowerCase() === preset.toLowerCase();
                             return (
                               <button
                                 key={preset}
                                 type="button"
-                                disabled={blockedByOrder}
                                 onClick={() => {
-                                  if (blockedByOrder) return;
+                                  if (switchingWash && !window.confirm(`Order currently uses ${activeOrderWashBucket === 'wash_and_iron' ? 'Wash & Iron' : 'Wash & Fold'}. Switch to ${preset}?`)) return;
                                   setSplitService(preset);
                                   setSplitLane(inferLaneFromSvc(preset));
                                 }}
                                 style={{
                                   borderRadius: 7,
-                                  border: `1px solid ${active ? '#4338ca' : '#cbd5e1'}`,
-                                  background: active ? '#3730a3' : '#ffffff',
-                                  color: active ? '#ffffff' : '#334155',
-                                  opacity: blockedByOrder ? 0.4 : 1,
+                                  border: `1px solid ${active ? '#1d4ed8' : (switchingWash ? '#93c5fd' : '#cbd5e1')}`,
+                                  background: active ? '#1e3a8a' : (switchingWash ? '#eff6ff' : '#ffffff'),
+                                  color: active ? '#ffffff' : (switchingWash ? '#1e40af' : '#334155'),
                                   padding: '2px 8px',
                                   fontSize: 10.5,
                                   fontWeight: 700,
-                                  cursor: blockedByOrder ? 'not-allowed' : 'pointer',
+                                  cursor: 'pointer',
                                 }}
                               >
-                                {preset}
+                                {preset}{switchingWash ? ' (Switch)' : ''}
                               </button>
                             );
                           })}
@@ -2493,7 +2603,7 @@ export default function ManagerManualBagOrderModal({
                             <input
                               value={splitService}
                               onChange={(e) => { setSplitService(e.target.value); setSplitLane(inferLaneFromSvc(e.target.value)); }}
-                              placeholder="Service (e.g. Wash & Fold)"
+                              placeholder="Service (e.g. Wash & Iron)"
                               className="form-input"
                               style={{ marginTop: 3, fontWeight: 700 }}
                             />
@@ -2502,16 +2612,23 @@ export default function ManagerManualBagOrderModal({
                             Workflow Lane
                             <select
                               value={splitLane}
-                              onChange={(e) => setSplitLane(e.target.value)}
+                              onChange={(e) => {
+                                const nl = e.target.value;
+                                const lWash = nl === 'wash_iron' ? 'wash_and_iron' : (nl === 'wash_fold' ? 'wash_and_fold' : null);
+                                if (lWash && activeOrderWashBucket && lWash !== activeOrderWashBucket) {
+                                  if (!window.confirm(`Order currently uses ${activeOrderWashBucket === 'wash_and_iron' ? 'Wash & Iron' : 'Wash & Fold'}. Switch lane to ${canonicalServiceDisplay(nl)}?`)) return;
+                                }
+                                setSplitLane(nl);
+                              }}
                               className="form-input"
                               style={{ marginTop: 3, fontWeight: 700 }}
                             >
                               {WORKFLOW_LANES.map((l) => {
                                 const lWash = l.id === 'wash_iron' ? 'wash_and_iron' : (l.id === 'wash_fold' ? 'wash_and_fold' : null);
-                                const blocked = Boolean(lWash && activeOrderWashBucket && lWash !== activeOrderWashBucket);
+                                const isSwitch = Boolean(lWash && activeOrderWashBucket && lWash !== activeOrderWashBucket);
                                 return (
-                                  <option key={l.id} value={l.id} disabled={blocked}>
-                                    {l.label}{blocked ? ' (Order wash mismatch)' : ''}
+                                  <option key={l.id} value={l.id}>
+                                    {l.label}{isSwitch ? ' (Switch wash lane)' : ''}
                                   </option>
                                 );
                               })}
@@ -2611,7 +2728,11 @@ export default function ManagerManualBagOrderModal({
                     <div style={{ display: 'flex', gap: 8 }}>
                       <input
                         value={targetOrderInput}
-                        onChange={(e) => setTargetOrderInput(e.target.value)}
+                        onFocus={() => setTargetOrderOpen(true)}
+                        onChange={(e) => {
+                          setTargetOrderInput(e.target.value);
+                          setTargetOrderOpen(true);
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault();
@@ -2619,14 +2740,40 @@ export default function ManagerManualBagOrderModal({
                             handleLookupTargetOrder();
                           }
                         }}
-                        placeholder="Enter target Order # (e.g. 3395) or doc ID..."
+                        placeholder="Search name, phone, #order, area, or bag..."
                         className="form-input"
-                        style={{ flex: 1, margin: 0, fontFamily: 'monospace', fontWeight: 700 }}
+                        style={{ flex: 1, margin: 0, fontWeight: 700 }}
                       />
-                      <button type="button" disabled={lookupOrderBusy} onClick={handleLookupTargetOrder} className="jb-btn">
+                      <button type="button" disabled={lookupOrderBusy} onClick={handleLookupTargetOrder} className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}>
                         <Search size={12} /> {lookupOrderBusy ? 'Finding…' : 'Find Order'}
                       </button>
                     </div>
+                    {targetOrderOpen && targetOrderHits.length > 0 && (
+                      <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid #bfdbfe', borderRadius: 10, background: '#ffffff' }}>
+                        {targetOrderHits.map((o) => (
+                          <button
+                            key={o.id}
+                            type="button"
+                            onClick={() => {
+                              setFoundTargetOrder(o);
+                              setTargetOrderInput(String(o.globalOrderNumber || o.id));
+                              setTargetOrderOpen(false);
+                            }}
+                            style={{ width: '100%', textAlign: 'left', padding: '8px 12px', border: 'none', borderBottom: '1px solid #e2e8f0', background: 'transparent', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 800, color: '#1e3a8a' }}>
+                                #{o.globalOrderNumber || o.id} · {o.userName || o.customerName || o.name || 'Customer'}
+                              </div>
+                              <div style={{ fontSize: 10.5, color: '#475569', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {[o.status, o.userMobile || o.phoneNumber, o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
+                              </div>
+                            </div>
+                            <span style={{ fontSize: 10.5, fontWeight: 800, color: '#1d4ed8', whiteSpace: 'nowrap' }}>Select</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {foundTargetOrder && (
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 10, padding: '8px 12px', fontSize: 12 }}>
                         <div>
@@ -2910,14 +3057,16 @@ export default function ManagerManualBagOrderModal({
               </label>
 
               <div style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
-                <div>Linked Order ID</div>
+                <div>Linked Order (Search by Name, Phone, #Order, Area, Bag)</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                   <input
                     disabled={!canEdit || saving}
                     value={form.current_order_id}
+                    onFocus={() => { if (canEdit) setLinkedOrderOpen(true); }}
                     onChange={(e) => {
                       const nextVal = e.target.value;
                       setLinkedOrderLookup(null);
+                      setLinkedOrderOpen(true);
                       if (!nextVal.trim() && !savedOrderId && !order) {
                         setOrderDoc(null);
                         setVerDoc(null);
@@ -2939,23 +3088,45 @@ export default function ManagerManualBagOrderModal({
                         handleLookupLinkedOrder();
                       }
                     }}
-                    placeholder="Order # (e.g. 3395) or doc ID..."
+                    placeholder="Search name, phone, #order, area, or bag..."
                     className="form-input"
-                    style={{ margin: 0, flex: 1, fontFamily: 'monospace' }}
+                    style={{ margin: 0, flex: 1 }}
                   />
                   {canEdit && (
                     <button
                       type="button"
-                      disabled={saving || linkedLookupBusy || !form.current_order_id.trim()}
+                      disabled={saving || linkedLookupBusy}
                       onClick={handleLookupLinkedOrder}
                       className="jb-btn"
                       style={{ whiteSpace: 'nowrap', borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
-                      title="Resolve Order # or doc ID from Firestore"
+                      title="Search orders by name, phone, area, bag code, or Order #"
                     >
-                      {linkedLookupBusy ? '…' : 'Find #'}
+                      {linkedLookupBusy ? '…' : 'Find'}
                     </button>
                   )}
                 </div>
+                {canEdit && linkedOrderOpen && linkedOrderHits.length > 0 && (
+                  <div style={{ marginTop: 6, maxHeight: 200, overflowY: 'auto', border: '1px solid #bfdbfe', borderRadius: 10, background: '#ffffff' }}>
+                    {linkedOrderHits.map((o) => (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() => applyLinkedOrderSelection(o)}
+                        style={{ width: '100%', textAlign: 'left', padding: '7px 10px', border: 'none', borderBottom: '1px solid #e2e8f0', background: 'transparent', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1e3a8a' }}>
+                            #{o.globalOrderNumber || o.id} · {o.userName || o.customerName || o.name || 'Customer'}
+                          </div>
+                          <div style={{ fontSize: 10, color: '#475569', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {[o.status, o.userMobile || o.phoneNumber, o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
+                          </div>
+                        </div>
+                        <span style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', whiteSpace: 'nowrap' }}>Link</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {linkedOrderLookup && (
                   <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5, fontWeight: 800, color: '#1d4ed8' }}>
                     <CustomerAvatar

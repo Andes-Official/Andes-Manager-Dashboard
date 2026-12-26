@@ -134,6 +134,7 @@ export function resolvePreferredWashBucket({ orderDoc = null, verDoc = null, lin
   }
 
   const docEntries = [];
+  let hasStructuredLines = false;
   if (Array.isArray(orderDoc?.bags)) {
     for (const b of orderDoc.bags) {
       if (b && typeof b === 'object') docEntries.push({ label: b.service || b.lane || '' });
@@ -142,11 +143,28 @@ export function resolvePreferredWashBucket({ orderDoc = null, verDoc = null, lin
   const perKg = orderDoc?.perKgDetails && typeof orderDoc.perKgDetails === 'object'
     ? orderDoc.perKgDetails
     : (orderDoc?.perKg && typeof orderDoc.perKg === 'object' ? orderDoc.perKg : null);
-  if (perKg) {
+  if (perKg && Object.keys(perKg).length > 0) {
+    hasStructuredLines = true;
     for (const [k, v] of Object.entries(perKg)) {
       if (v && typeof v === 'object') {
         docEntries.push({ label: k, qty: v.count ?? v.qty ?? v.pieces ?? 0, kg: v.weight ?? v.weightKg ?? v.kg ?? 0 });
       }
+    }
+  }
+  if (orderDoc?.services && typeof orderDoc.services === 'object' && !Array.isArray(orderDoc.services) && Object.keys(orderDoc.services).length > 0) {
+    hasStructuredLines = true;
+    for (const [k, v] of Object.entries(orderDoc.services)) {
+      if (v && typeof v === 'object') continue;
+      if (typeof v === 'number' && v <= 0) continue;
+      docEntries.push({ label: k, qty: typeof v === 'number' ? v : 0 });
+    }
+  }
+  for (const arr of [orderDoc?.services, orderDoc?.extraServices]) {
+    if (!Array.isArray(arr) || arr.length === 0) continue;
+    hasStructuredLines = true;
+    for (const it of arr) {
+      const label = typeof it === 'string' ? it : (it?.serviceName || it?.name || it?.service || '');
+      if (label) docEntries.push({ label, qty: it?.quantity ?? it?.pieces ?? 0, kg: it?.weight ?? it?.kg ?? 0 });
     }
   }
   const dWash = pickFromEntries(docEntries);
@@ -167,8 +185,12 @@ export function resolvePreferredWashBucket({ orderDoc = null, verDoc = null, lin
     }
   }
 
-  const topWash = washBucketFromHint(orderDoc?.service);
-  if (topWash) return topWash;
+  // Only fall back to top-level `orderDoc.service` when no structured service lines exist,
+  // so stale `service: 'Wash & Fold'` never locks Dry Clean / Shoes orders out of Wash & Iron.
+  if (!hasStructuredLines) {
+    const topWash = washBucketFromHint(orderDoc?.service);
+    if (topWash) return topWash;
+  }
 
   if (bag && !bag.lane_overridden_by_manager) {
     const bWash = washBucketFromHint(bag.service_lane || bag.current_service);
@@ -754,7 +776,7 @@ export function buildBagSyncFieldsFromOrder(
       const firstKey = classifyServiceBucket(firstLine.label, firstLine.group || '', firstLine.note || '', firstLine.serviceId || '');
       return { label: canonicalServiceDisplay(firstLane), lane: firstLane, key: firstKey };
     }
-    return { label: 'Wash & Fold', lane: 'wash_fold', key: 'wash_and_fold' };
+    return { label: 'Laundry', lane: 'other', key: 'other' };
   })();
 
   const preferredOrEntry = String(preferredService || matchingOrderBagEntry?.service || '').trim();
@@ -768,7 +790,7 @@ export function buildBagSyncFieldsFromOrder(
       (existingMatchesHint ? existingBagSvc : '') ||
       (effectiveLaneHint ? canonicalServiceDisplay(effectiveLaneHint) : '') ||
       bucketFromBreakdown.label ||
-      'Wash & Fold',
+      'Laundry',
   ).trim();
   const activeWashBucket =
     (compactBreakdown.wash_and_iron?.qty || 0) > 0 || (compactBreakdown.wash_and_iron?.kg || 0) > 0

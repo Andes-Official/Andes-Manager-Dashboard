@@ -36,7 +36,7 @@ const qtyOf = (val) => (typeof val === 'number'
 
 // "Iron_Saree Ironing_regular" -> "Saree Ironing"
 // "Wash & Iron (Wash & Steam Iron)_regular" -> "Wash & Steam Iron"
-function cleanName(key) {
+export function cleanName(key) {
   let k = String(key).trim();
   if (k.toLowerCase().endsWith('_piece')) k = k.slice(0, -6);
   if (k.startsWith('Iron_')) {
@@ -932,8 +932,62 @@ export function subscriptionCoverDiscount(order, items, pricesCatalog = {}) {
   return Math.round(discount);
 }
 
+export function isFreeDeliveryCoupon(order) {
+  if (!order || typeof order !== 'object') return false;
+  const deliveryCharge = Math.max(num(order.deliveryFee), num(order.deliveryCharge));
+  if (deliveryCharge > 0) return false;
+  const couponMeta = order.breakdown?.coupon && typeof order.breakdown.coupon === 'object' ? order.breakdown.coupon : {};
+  const couponType = String(order.couponType ?? couponMeta.type ?? '').toLowerCase().trim();
+  const couponCode = String(order.couponCode ?? couponMeta.code ?? '').trim();
+  return (
+    order.freeDeliveryApplied === true ||
+    couponType === 'free_delivery' ||
+    couponType === 'freedelivery' ||
+    /^free[_\s-]*del/i.test(couponCode)
+  );
+}
+
+function lookupOrderMapRateOrCost(rawMap, rawKey, cleanLowerKey) {
+  if (!rawMap || typeof rawMap !== 'object') return 0;
+  if (rawKey && Object.prototype.hasOwnProperty.call(rawMap, rawKey)) {
+    const v = num(rawMap[rawKey]);
+    if (v > 0) return v;
+  }
+  const rawLower = String(rawKey || '').toLowerCase();
+  for (const [k, v] of Object.entries(rawMap)) {
+    if (k.toLowerCase() === rawLower || cleanName(k).toLowerCase() === cleanLowerKey) {
+      const n = num(v);
+      if (n > 0) return n;
+    }
+  }
+  return 0;
+}
+
+function lookupOrderOriginalQty(order, rawKey, cleanLowerKey) {
+  const services = order?.services;
+  if (services && typeof services === 'object' && !Array.isArray(services)) {
+    const rawLower = String(rawKey || '').toLowerCase();
+    for (const [k, v] of Object.entries(services)) {
+      if (k === rawKey || k.toLowerCase() === rawLower || cleanName(k).toLowerCase() === cleanLowerKey) {
+        const q = num(v);
+        if (q > 0) return q;
+      }
+    }
+  } else if (Array.isArray(services)) {
+    for (const s of services) {
+      if (!s || typeof s !== 'object') continue;
+      const nm = String(s.service ?? s.serviceName ?? s.name ?? '');
+      if (nm === rawKey || cleanName(nm).toLowerCase() === cleanLowerKey) {
+        const q = num(s.quantity ?? s.qty ?? s.pieces);
+        if (q > 0) return q;
+      }
+    }
+  }
+  return 0;
+}
+
 export function calculateB2cPrice(order, lines, pricesCatalog = {}) {
-  if (!order) return { subtotal: 0, total: 0, perKgRate: 79, items: [] };
+  if (!order) return { subtotal: 0, total: 0, perKgRate: 79, items: [], perKgItems: [], perPieceItems: [] };
   const campaignFree = campaignFreeUnits(order);
   const takeFree = (name, units) => {
     const key = cleanName(name).toLowerCase();
@@ -961,6 +1015,9 @@ export function calculateB2cPrice(order, lines, pricesCatalog = {}) {
       }
     }
   }
+  if (!perKgRate && order.serviceRates) {
+    perKgRate = lookupOrderMapRateOrCost(order.serviceRates, 'Wash & Fold', 'wash & fold');
+  }
   if (!perKgRate) {
     const wf = pricesCatalog['wash & fold'] || pricesCatalog['wash and fold'] || pricesCatalog['wash_fold'];
     if (wf) perKgRate = num(wf.pricePerKg ?? wf.rate ?? wf.price);
@@ -970,68 +1027,97 @@ export function calculateB2cPrice(order, lines, pricesCatalog = {}) {
   let perKgSubtotal = 0;
   let perPieceSubtotal = 0;
   const items = [];
+  const perKgItems = [];
+  const perPieceItems = [];
 
-  // The rider records a weight for every item, including ones that are sold by
-  // the piece (Kurta ₹49, Blanket ₹80). Those must stay per-piece: the order's
-  // own bill says which items are per-piece, so trust it over the weight.
-  const billedByPiece = new Set(
-    (order.breakdown?.perPiece?.items || []).map((it) => cleanName(it.name).toLowerCase())
-  );
   const billedByKg = new Set(
     (order.breakdown?.perKg?.items || []).map((it) => cleanName(it.name).toLowerCase())
   );
+  const serviceUnitsMap = order.serviceUnits && typeof order.serviceUnits === 'object' ? order.serviceUnits : {};
 
   for (const l of lines) {
-    const lineKey = cleanName(l.name).toLowerCase();
-    // Weight alone never makes an item per-kg: only per-kg services use it.
-    const isKg = l.group === 'wash_fold' || l.group === 'wash_iron' ||
-      billedByKg.has(lineKey);
+    const rawKey = String(l.rawKey || l.name || '');
+    const displayName = cleanName(l.name || rawKey);
+    const lineKey = displayName.toLowerCase();
+    const mappedUnit = String(l.unit || serviceUnitsMap[rawKey] || serviceUnitsMap[l.name] || '').toLowerCase().trim();
+    const isExplicitPiece = mappedUnit === 'piece' || mappedUnit === 'pc' || mappedUnit === 'pair';
+    const isKg = !isExplicitPiece && (
+      mappedUnit === 'kg' ||
+      l.isKg === true ||
+      l.group === 'wash_fold' ||
+      l.group === 'wash_iron' ||
+      billedByKg.has(lineKey)
+    );
     if (isKg) {
       const wt = round1(l.kg);
-      let rate = perKgRate;
-      const bItem = order.breakdown?.perKg?.items?.find((it) => cleanName(it.name).toLowerCase() === cleanName(l.name).toLowerCase());
-      if (bItem && num(bItem.rate) > 0) {
-        rate = num(bItem.rate);
-      } else {
+      let rate = num(l.rate) > 0 ? num(l.rate) : 0;
+      const bItem = order.breakdown?.perKg?.items?.find((it) => cleanName(it.name).toLowerCase() === lineKey);
+      if (!rate && bItem && num(bItem.rate) > 0) rate = num(bItem.rate);
+      if (!rate && order.serviceRates) rate = lookupOrderMapRateOrCost(order.serviceRates, rawKey, lineKey);
+      if (!rate && order.serviceItemCosts) {
+        const existingCost = lookupOrderMapRateOrCost(order.serviceItemCosts, rawKey, lineKey);
+        const origWt = num(order.clothesWeightKg ?? order.weight);
+        if (existingCost > 0 && origWt > 0) rate = Math.round(existingCost / origWt);
+      }
+      if (!rate) {
         const pDoc = pricesCatalog[lineKey] || pricesCatalog[String(l.name).toLowerCase()];
         if (num(pDoc?.pricePerKg) > 0) rate = num(pDoc.pricePerKg);
       }
-      const freeKg = takeFree(l.name, wt);
+      if (!rate) rate = l.group === 'wash_iron' ? 89 : perKgRate;
+      const freeKg = takeFree(displayName, wt);
       const lineAmt = Math.round((wt - freeKg) * rate);
       campaignDiscount += Math.round(freeKg * rate);
       perKgSubtotal += lineAmt;
-      items.push({ name: l.name, group: l.group, isKg: true, rate, weight: wt, qty: num(l.qty), amount: lineAmt, ...(freeKg > 0 ? { campaignQuantity: freeKg } : {}) });
+      items.push({ name: displayName, rawKey, group: l.group, isKg: true, rate, weight: wt, qty: num(l.qty), amount: lineAmt, ...(freeKg > 0 ? { campaignQuantity: freeKg } : {}) });
+      perKgItems.push({ name: displayName, rate, weight: wt, subtotal: lineAmt, amount: lineAmt });
     } else {
       const qty = num(l.qty);
-      let pieceRate = 0;
-      const bItem = order.breakdown?.perPiece?.items?.find((it) => cleanName(it.name).toLowerCase() === cleanName(l.name).toLowerCase());
-      if (bItem && num(bItem.rate) > 0) {
-        pieceRate = num(bItem.rate);
-      } else if (Array.isArray(order.services)) {
-        const s = order.services.find((it) => typeof it === 'object' && it && cleanName(it.service ?? it.serviceName ?? it.name).toLowerCase() === cleanName(l.name).toLowerCase());
+      let pieceRate = num(l.rate) > 0 ? num(l.rate) : 0;
+      const bItem = order.breakdown?.perPiece?.items?.find((it) => cleanName(it.name).toLowerCase() === lineKey);
+      if (!pieceRate && bItem && num(bItem.rate) > 0) pieceRate = num(bItem.rate);
+      if (!pieceRate && order.serviceRates) pieceRate = lookupOrderMapRateOrCost(order.serviceRates, rawKey, lineKey);
+      if (!pieceRate && order.serviceItemCosts) {
+        const existingCost = lookupOrderMapRateOrCost(order.serviceItemCosts, rawKey, lineKey);
+        if (existingCost > 0) {
+          const origQty = lookupOrderOriginalQty(order, rawKey, lineKey);
+          pieceRate = Math.round(existingCost / (origQty > 0 ? origQty : (qty > 0 ? qty : 1)));
+        }
+      }
+      if (!pieceRate && Array.isArray(order.services)) {
+        const s = order.services.find((it) => typeof it === 'object' && it && cleanName(it.service ?? it.serviceName ?? it.name).toLowerCase() === lineKey);
         if (s) pieceRate = num(s.price ?? s.rate);
       }
       if (!pieceRate) {
-        const pDoc = pricesCatalog[cleanName(l.name).toLowerCase()] || pricesCatalog[String(l.name).toLowerCase()];
+        const pDoc = pricesCatalog[lineKey] || pricesCatalog[String(l.name).toLowerCase()];
         if (pDoc) pieceRate = num(pDoc.price ?? pDoc.rate ?? pDoc.pricePerPiece);
       }
-      const freeQty = takeFree(l.name, qty);
+      const freeQty = takeFree(displayName, qty);
       const lineAmt = Math.round((qty - freeQty) * pieceRate);
       campaignDiscount += Math.round(freeQty * pieceRate);
       perPieceSubtotal += lineAmt;
-      items.push({ name: l.name, group: l.group, isKg: false, rate: pieceRate, qty, amount: lineAmt, ...(freeQty > 0 ? { campaignQuantity: freeQty } : {}) });
+      items.push({ name: displayName, rawKey, group: l.group, isKg: false, rate: pieceRate, qty, amount: lineAmt, ...(freeQty > 0 ? { campaignQuantity: freeQty } : {}) });
+      perPieceItems.push({ name: displayName, rate: pieceRate, quantity: qty, subtotal: lineAmt, amount: lineAmt });
     }
   }
 
   const subtotal = perKgSubtotal + perPieceSubtotal;
-  const deliveryCharge = num(order.deliveryCharge);
+  const deliveryCharge = Math.max(num(order.deliveryFee), num(order.deliveryCharge));
   const convenienceFee = num(order.convenienceFee);
+  const riderTip = num(order.riderTip);
+  const passSteamDiscount = num(order.passSteamIroningDiscount);
   const couponDiscount = num(order.couponDiscount ?? order.coupon_discount);
+  const effectiveCouponDiscount = isFreeDeliveryCoupon(order) ? 0 : couponDiscount;
   const promotionDiscount = num(order.promotionDiscount ?? order.promoDiscount);
   const walletAmountUsed = num(order.walletAmountUsed);
   const subscriptionDiscount = subscriptionCoverDiscount(order, items, pricesCatalog);
 
-  const total = Math.max(0, Math.round(subtotal + deliveryCharge + convenienceFee - couponDiscount - promotionDiscount - walletAmountUsed - subscriptionDiscount));
+  const total = Math.max(
+    0,
+    Math.round(
+      subtotal + deliveryCharge + convenienceFee + riderTip -
+      passSteamDiscount - effectiveCouponDiscount - promotionDiscount - walletAmountUsed - subscriptionDiscount
+    ),
+  );
 
   return {
     subtotal,
@@ -1039,15 +1125,21 @@ export function calculateB2cPrice(order, lines, pricesCatalog = {}) {
     perKgRate,
     perKgSubtotal,
     perPieceSubtotal,
+    deliveryFee: deliveryCharge,
     deliveryCharge,
     convenienceFee,
-    discounts: couponDiscount + promotionDiscount + walletAmountUsed,
-    // What the customer's subscription plan pays for (taken off the total).
+    riderTip,
+    passSteamDiscount,
+    couponDiscountApplied: effectiveCouponDiscount,
+    promotionDiscount,
+    walletAmountUsed,
+    discounts: effectiveCouponDiscount + promotionDiscount + walletAmountUsed + passSteamDiscount,
     subscriptionDiscount,
-    // Already ₹0 inside the subtotals; for display.
     campaignDiscount,
     campaignLabel: campaignDiscount > 0 ? (order.campaign?.campaignName || 'Offer') : null,
     items,
+    perKgItems,
+    perPieceItems,
   };
 }
 

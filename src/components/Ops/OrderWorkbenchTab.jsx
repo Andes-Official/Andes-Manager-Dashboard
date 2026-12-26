@@ -1104,8 +1104,19 @@ export default function OrderWorkbenchTab({
       const perKgDetails = {};
       const perKgItems = [];
       const perPieceItems = [];
+      const serviceRates = {};
+      const serviceItemCosts = {};
+      const serviceUnits = {};
+      const serviceClothesCount = {};
+      const isInstant = Boolean(orderDoc.ultraFastDelivery || orderDoc.isInstant);
+      const suffix = isInstant ? 'instant' : 'regular';
       reconciledLines.forEach((l) => {
         const amt = l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate);
+        const key = /_(regular|instant|deal)$/i.test(l.name) ? l.name : `${l.name}_${suffix}`;
+        serviceRates[key] = l.rate;
+        serviceItemCosts[key] = amt;
+        serviceUnits[key] = l.isKg ? 'kg' : 'piece';
+        serviceClothesCount[key] = l.qty;
         if (l.isKg) { perKgDetails[l.name] = { rate: l.rate, weight: l.kg, count: l.qty, subtotal: amt, amount: amt }; perKgItems.push({ name: l.name, rate: l.rate, weight: l.kg, subtotal: amt }); }
         else { perPieceItems.push({ name: l.name, rate: l.rate, quantity: l.qty, subtotal: amt }); }
       });
@@ -1145,8 +1156,13 @@ export default function OrderWorkbenchTab({
         subscriptionCovered: Boolean(orderForm.isSubscriptionOrder),
         ...(String(orderForm.subscriptionKgUsed).trim() !== '' ? { subscriptionKgUsed: Math.max(0, round1(orderForm.subscriptionKgUsed)) } : {}),
         andesPassApplied: Boolean(orderForm.andesPassApplied),
-        service: reconciledLines[0]?.name || orderDoc.service || 'Wash & Fold',
+        service: reconciledLines[0]?.name || orderDoc.service || 'Laundry',
         services: reconciledLines.map((l) => ({ service: l.name, serviceName: l.name, name: l.name, quantity: l.qty, pieces: l.qty, weight: l.kg, rate: l.rate, amount: l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate) })),
+        serviceRates,
+        serviceItemCosts,
+        serviceUnits,
+        serviceClothesCount,
+        totalItems: billSummary.totalServicePcs,
         extraServices: cleanedExtraServices,
         perKgDetails,
         serviceBreakdown: serviceBreakdownArr,
@@ -1159,6 +1175,7 @@ export default function OrderWorkbenchTab({
         clothesCount: billSummary.totalServicePcs,
         clothes: billSummary.totalServicePcs,
         totalPieces: billSummary.totalServicePcs,
+        total: billSummary.totalBill,
         amount: billSummary.totalBill,
         totalCost: billSummary.totalBill,
         totalAmount: billSummary.totalBill,
