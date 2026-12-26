@@ -962,7 +962,10 @@ export default function OrderWorkbenchTab({
 
       addDoc(collection(db, 'bag_assignment_history'), {
         event: 'bag_attached_workbench', action: 'bag_attached_workbench', bag_id: targetBag.id, bag_code: bagCode,
-        order_id: orderDoc.id, service: svcLabel, slot_id: cleanSlot || null, weight_kg: wt, cloth_count: pcs,
+        order_id: orderDoc.id,
+        ...(orderDoc.globalOrderNumber ? { order_number: String(orderDoc.globalOrderNumber) } : {}),
+        ...(orderDoc.userName || orderDoc.customerName ? { customer_name: String(orderDoc.userName || orderDoc.customerName) } : {}),
+        service: svcLabel, slot_id: cleanSlot || null, weight_kg: wt, cloth_count: pcs,
         actor_name: user?.displayName || auth.currentUser?.email || 'Manager', by: auth.currentUser?.email || 'manager', portal: 'manager', timestamp: serverTimestamp(),
       }).catch(() => {});
       logManagerActivity(db, auth, { action: 'order_workbench_bag_attached', details: `Attached bag ${bagCode} to #${orderDoc.globalOrderNumber || orderDoc.id}`, metadata: { orderId: orderDoc.id, bagId: targetBag.id } });

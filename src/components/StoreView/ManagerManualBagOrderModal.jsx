@@ -1008,6 +1008,8 @@ export default function ManagerManualBagOrderModal({
         replaced_bag_id: activeBag.id,
         bag_code: newCode,
         order_id: freshOrder?.id || savedOrderId,
+        ...(freshOrder?.globalOrderNumber || activeBag.order_global_number ? { order_number: String(freshOrder?.globalOrderNumber || activeBag.order_global_number) } : {}),
+        ...(freshOrder?.userName || freshOrder?.customerName || activeBag.current_customer_name ? { customer_name: String(freshOrder?.userName || freshOrder?.customerName || activeBag.current_customer_name) } : {}),
         from_stage: activeBag.bag_stage || null,
         to_stage: newBagPayload.bag_stage || null,
         previous_slot_id: activeBag.slot_id || null,
@@ -1160,6 +1162,8 @@ export default function ManagerManualBagOrderModal({
         sibling_bag_id: activeBag.id,
         bag_code: newCode,
         order_id: freshOrder?.id || savedOrderId,
+        ...(freshOrder?.globalOrderNumber || activeBag.order_global_number ? { order_number: String(freshOrder?.globalOrderNumber || activeBag.order_global_number) } : {}),
+        ...(freshOrder?.userName || freshOrder?.customerName || activeBag.current_customer_name ? { customer_name: String(freshOrder?.userName || freshOrder?.customerName || activeBag.current_customer_name) } : {}),
         service: newBagPayload.current_service,
         from_stage: newBag.bag_stage || null,
         to_stage: newBagPayload.bag_stage || 'at_store_intake',
@@ -1355,6 +1359,8 @@ export default function ManagerManualBagOrderModal({
         bag_code: bagDisplayCode(activeBag),
         previous_order_id: effectivePrevOrderId || null,
         order_id: freshTarget.id,
+        ...(freshTarget?.globalOrderNumber ? { order_number: String(freshTarget.globalOrderNumber) } : {}),
+        ...(freshTarget?.userName || freshTarget?.customerName ? { customer_name: String(freshTarget.userName || freshTarget.customerName) } : {}),
         from_stage: activeBag.bag_stage || null,
         to_stage: moveBase.bag_stage || activeBag.bag_stage || null,
         previous_slot_id: activeBag.slot_id || null,
@@ -1904,6 +1910,8 @@ export default function ManagerManualBagOrderModal({
           bag_id: activeBag?.id || null,
           bag_code: activeBag ? bagDisplayCode(activeBag) : null,
           order_id: nextOrderId || displayOrderId || null,
+          ...(targetOrderLoaded?.data?.globalOrderNumber || orderDoc?.globalOrderNumber || activeBag?.order_global_number ? { order_number: String(targetOrderLoaded?.data?.globalOrderNumber || orderDoc?.globalOrderNumber || activeBag?.order_global_number) } : {}),
+          ...(targetOrderLoaded?.data?.userName || targetOrderLoaded?.data?.customerName || orderDoc?.userName || orderDoc?.customerName || activeBag?.current_customer_name ? { customer_name: String(targetOrderLoaded?.data?.userName || targetOrderLoaded?.data?.customerName || orderDoc?.userName || orderDoc?.customerName || activeBag?.current_customer_name) } : {}),
           from_stage: activeBag?.bag_stage || null,
           to_stage: bagPatch ? bagPatch.bag_stage : null,
           previous_slot_id: activeBag?.slot_id || null,
@@ -3613,6 +3621,7 @@ export default function ManagerManualBagOrderModal({
           <BagTimelinePanel
             bag={activeBag}
             order={orderDoc}
+            orders={orders}
             linkedBags={linkedBags}
             slotCoOccupants={slotCoOccupants}
             onSelectBag={(nb) => {

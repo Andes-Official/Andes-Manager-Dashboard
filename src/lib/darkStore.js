@@ -973,3 +973,92 @@ export function effectiveOrderStatus(order) {
   if (isTerminalOrderStatus(z)) return z;
   return z || s;
 }
+
+const HISTORY_PLACEHOLDER_NAMES = new Set([
+  'unknown',
+  'unknown order',
+  'unnamed',
+  'n/a',
+  'na',
+  'null',
+  'none',
+  'andes customer',
+]);
+
+const HISTORY_FREEING_EVENTS = new Set([
+  'unassigned',
+  'released',
+  'force_unassigned',
+  'delivered',
+  'marked_delivered_from_rack',
+  'moved_out',
+  'manual_unassign',
+]);
+
+const HISTORY_BAG_ONLY_EVENTS = new Set([
+  'created',
+  'qr_pasted',
+  'qr_paste_undone',
+  'bag_code_replaced',
+]);
+
+export function extractHistoryOrderId(ev) {
+  if (!ev || typeof ev !== 'object') return '';
+  const direct = String(ev.order_id || ev.previous_order_id || '').trim();
+  if (direct) return direct;
+  const afterId = String(ev.after?.current_order_id || ev.after?.order_id || '').trim();
+  if (afterId) return afterId;
+  const beforeId = String(ev.before?.current_order_id || ev.before?.order_id || '').trim();
+  if (beforeId) return beforeId;
+  return '';
+}
+
+export function formatHistoryOrderBadge({ orderNumber = '', customerName = '', fallbackOrderId = '' } = {}) {
+  let numStr = String(orderNumber ?? '').trim();
+  if (numStr.startsWith('#')) numStr = numStr.slice(1).trim();
+  if (!numStr || HISTORY_PLACEHOLDER_NAMES.has(numStr.toLowerCase()) || (numStr.length >= 18 && !/^\d+$/.test(numStr))) {
+    numStr = '';
+  }
+  let nameStr = String(customerName ?? '').trim();
+  if (!nameStr || HISTORY_PLACEHOLDER_NAMES.has(nameStr.toLowerCase())) {
+    nameStr = '';
+  }
+  if (numStr && nameStr) return `#${numStr} · ${nameStr}`;
+  if (numStr) return `#${numStr}`;
+  if (nameStr) return nameStr;
+  const fb = String(fallbackOrderId || '').trim();
+  if (fb) return `Order #${fb.length > 8 ? fb.slice(0, 8) : fb}`;
+  return '';
+}
+
+export function resolveBagHistoryOrderLabels(sortedEvents = [], orderMetaMap = new Map()) {
+  const labels = [];
+  let activeOrderId = '';
+  for (const ev of sortedEvents || []) {
+    const key = String(ev?.event || ev?.action || '').trim().toLowerCase();
+    const explicitId = extractHistoryOrderId(ev);
+    const isFreeing = HISTORY_FREEING_EVENTS.has(key) || key.includes('unassign') || key.includes('conflict_resolved');
+    const isBagOnly = HISTORY_BAG_ONLY_EVENTS.has(key);
+
+    let effOrderId = '';
+    if (isBagOnly && !explicitId) {
+      effOrderId = '';
+    } else if (isFreeing) {
+      effOrderId = explicitId || activeOrderId;
+      activeOrderId = '';
+    } else {
+      if (explicitId) activeOrderId = explicitId;
+      effOrderId = explicitId || activeOrderId;
+    }
+
+    const meta = effOrderId && orderMetaMap ? orderMetaMap.get(effOrderId) : null;
+    const inlineNum = ev?.order_number ?? ev?.order_global_number ?? ev?.globalOrderNumber;
+    const inlineName = ev?.customer_name ?? ev?.current_customer_name;
+    labels.push(formatHistoryOrderBadge({
+      orderNumber: inlineNum !== undefined && inlineNum !== null && String(inlineNum).trim() ? inlineNum : meta?.orderNumber,
+      customerName: inlineName !== undefined && inlineName !== null && String(inlineName).trim() ? inlineName : meta?.customerName,
+      fallbackOrderId: effOrderId,
+    }));
+  }
+  return labels;
+}

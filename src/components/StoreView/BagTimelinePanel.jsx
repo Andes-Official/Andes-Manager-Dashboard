@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import {
   Clock,
   Layers,
@@ -12,7 +12,17 @@ import {
   User,
 } from 'lucide-react';
 import { db } from '../../firebase';
-import { bagDisplayCode, laneMeta, stageMeta } from '../../lib/darkStore';
+import { bagDisplayCode, extractHistoryOrderId, formatHistoryOrderBadge, laneMeta, resolveBagHistoryOrderLabels, stageMeta } from '../../lib/darkStore';
+
+const orderMetaCache = new Map();
+
+function pickOrderMeta(data) {
+  if (!data || typeof data !== 'object') return null;
+  const orderNumber = String(data.globalOrderNumber ?? data.orderNumber ?? data.order_number ?? '').trim();
+  const customerName = String(data.userName ?? data.customerName ?? data.name ?? data.hostelName ?? '').trim();
+  if (!orderNumber && !customerName) return null;
+  return { orderNumber, customerName };
+}
 import { SERVICE_BUCKETS } from '../../lib/orderBagDetails';
 
 function toMs(val) {
@@ -101,11 +111,13 @@ const ZONE_LABELS = {
 export default function BagTimelinePanel({
   bag = null,
   order = null,
+  orders = [],
   linkedBags = [],
   slotCoOccupants = [],
   onSelectBag = null,
 }) {
   const [events, setEvents] = useState([]);
+  const [fetchedOrderMeta, setFetchedOrderMeta] = useState(() => new Map());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(true);
@@ -150,6 +162,69 @@ export default function BagTimelinePanel({
       });
     return () => { alive = false; };
   }, [bagId, refreshTick]);
+
+  useEffect(() => {
+    if (!events.length) return undefined;
+    let alive = true;
+    const knownIds = new Set();
+    if (order?.id) knownIds.add(String(order.id).trim());
+    (orders || []).forEach((o) => { if (o?.id) knownIds.add(String(o.id).trim()); });
+    const missing = [];
+    const seen = new Set();
+    events.forEach((ev) => {
+      const oid = extractHistoryOrderId(ev);
+      if (!oid || seen.has(oid) || knownIds.has(oid) || orderMetaCache.has(oid)) return;
+      seen.add(oid);
+      if (missing.length < 40) missing.push(oid);
+    });
+    if (!missing.length) return undefined;
+    Promise.all(
+      missing.map(async (oid) => {
+        let meta = null;
+        for (const col of ['cartdetails', 'hostels_orders']) {
+          try {
+            const snap = await getDoc(doc(db, col, oid));
+            if (snap.exists()) {
+              meta = pickOrderMeta(snap.data());
+              break;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        orderMetaCache.set(oid, meta || {});
+        return [oid, meta || {}];
+      }),
+    ).then((pairs) => {
+      if (!alive) return;
+      setFetchedOrderMeta((prev) => {
+        const next = new Map(prev);
+        pairs.forEach(([k, v]) => next.set(k, v));
+        return next;
+      });
+    });
+    return () => { alive = false; };
+  }, [events, order, orders]);
+
+  const combinedOrderMeta = useMemo(() => {
+    const m = new Map(orderMetaCache);
+    fetchedOrderMeta.forEach((v, k) => m.set(k, v));
+    (orders || []).forEach((o) => {
+      if (!o?.id) return;
+      const meta = pickOrderMeta(o);
+      if (meta) m.set(String(o.id).trim(), meta);
+    });
+    if (order?.id) {
+      const meta = pickOrderMeta(order);
+      if (meta) m.set(String(order.id).trim(), meta);
+    }
+    return m;
+  }, [fetchedOrderMeta, orders, order]);
+
+  const eventOrderLabels = useMemo(
+    () => resolveBagHistoryOrderLabels(events, combinedOrderMeta),
+    [events, combinedOrderMeta],
+  );
 
   const milestones = useMemo(() => {
     if (!bag) return [];
@@ -508,6 +583,11 @@ export default function BagTimelinePanel({
                   const actorName = ev.actor_name || ev.worker_name || ev.by || ev.actor_id || 'System';
                   const appTag = ev.portal || ev.actor_app || '';
                   const isWarn = key.includes('conflict') || key.includes('rack_full') || key.includes('override');
+                  const orderBadge = eventOrderLabels[idx] || formatHistoryOrderBadge({
+                    orderNumber: ev.order_number ?? ev.order_global_number,
+                    customerName: ev.customer_name ?? ev.current_customer_name,
+                    fallbackOrderId: extractHistoryOrderId(ev),
+                  });
                   return (
                     <div
                       key={ev.id || idx}
@@ -562,9 +642,9 @@ export default function BagTimelinePanel({
                               @{nextSlot}
                             </span>
                           )}
-                          {ev.order_id && (
-                            <span style={{ background: '#f1f5f9', color: '#334155', borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 700, fontFamily: 'monospace' }}>
-                              Order {String(ev.order_id).slice(0, 10)}
+                          {orderBadge && (
+                            <span style={{ background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e3a8a', borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 800 }}>
+                              {orderBadge}
                             </span>
                           )}
                         </div>
