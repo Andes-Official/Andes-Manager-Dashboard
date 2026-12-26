@@ -103,6 +103,7 @@ export default function ManagerManualBagOrderModal({
   onSaved,
   onSelectBag,
   onCreateOrderForBag,
+  onOpenOrderEditor = null,
   onRequestDeleteBag = null,
   onMarkOrderDelivered = null,
   onMarkBagConflict = null,
@@ -121,12 +122,14 @@ export default function ManagerManualBagOrderModal({
 
   const buildBagFieldsFromBag = (b) => {
     const rawCount = b?.cloth_count ?? b?.cloth_count_verified ?? b?.verified_cloth_count;
+    const rawWeight = b?.weight_kg ?? b?.weightKg ?? b?.bag_weight_kg;
     return {
       status: b?.status || 'unassigned',
       bag_stage: b?.bag_stage || '',
       service_lane: b?.service_lane || WORKFLOW_LANES[0].id,
       slot_id: b?.slot_id || '',
       cloth_count: rawCount !== undefined && rawCount !== null && rawCount !== '' ? String(rawCount) : '',
+      weight_kg: rawWeight !== undefined && rawWeight !== null && rawWeight !== '' ? String(rawWeight) : '',
       current_order_id: b?.current_order_id || order?.id || '',
       current_customer_name: b?.current_customer_name || order?.userName || order?.customerName || '',
       current_service: b?.current_service || '',
@@ -145,12 +148,14 @@ export default function ManagerManualBagOrderModal({
   const [orderDetailsOpen, setOrderDetailsOpen] = useState(true);
   const [orderLoading, setOrderLoading] = useState(Boolean(!order && savedOrderId));
   const rawInitialCount = activeBag?.cloth_count ?? activeBag?.cloth_count_verified ?? activeBag?.verified_cloth_count;
+  const rawInitialWeight = activeBag?.weight_kg ?? activeBag?.weightKg ?? activeBag?.bag_weight_kg;
   const [form, setForm] = useState(() => ({
     status: activeBag?.status || 'unassigned',
     bag_stage: activeBag?.bag_stage || '',
     service_lane: activeBag?.service_lane || WORKFLOW_LANES[0].id,
     slot_id: activeBag?.slot_id || '',
     cloth_count: rawInitialCount !== undefined && rawInitialCount !== null && rawInitialCount !== '' ? String(rawInitialCount) : '',
+    weight_kg: rawInitialWeight !== undefined && rawInitialWeight !== null && rawInitialWeight !== '' ? String(rawInitialWeight) : '',
     current_order_id: activeBag?.current_order_id || order?.id || '',
     current_customer_name: activeBag?.current_customer_name || order?.userName || order?.customerName || '',
     current_service: activeBag?.current_service || '',
@@ -185,6 +190,7 @@ export default function ManagerManualBagOrderModal({
   const [splitLane, setSplitLane] = useState('wash_fold');
   const [splitSlotId, setSplitSlotId] = useState('');
   const [splitClothCount, setSplitClothCount] = useState('');
+  const [splitWeightKg, setSplitWeightKg] = useState('');
   const [splitNote, setSplitNote] = useState('Split load · Bag 2');
   const [targetOrderInput, setTargetOrderInput] = useState('');
   const [foundTargetOrder, setFoundTargetOrder] = useState(null);
@@ -948,6 +954,11 @@ export default function ManagerManualBagOrderModal({
         rawSplitCnt !== '' && Number.isFinite(Number(rawSplitCnt)) && Number(rawSplitCnt) >= 0
           ? Math.round(Number(rawSplitCnt))
           : null;
+      const rawSplitWt = String(splitWeightKg ?? '').trim();
+      const parsedSplitWt =
+        rawSplitWt !== '' && Number.isFinite(Number(rawSplitWt)) && Number(rawSplitWt) >= 0
+          ? Math.round(Number(rawSplitWt) * 10) / 10
+          : null;
       const syncedSplit = freshOrder
         ? buildBagSyncFieldsFromOrder(freshOrder, freshVer, {
             bag: newBag,
@@ -973,6 +984,7 @@ export default function ManagerManualBagOrderModal({
         ...(parsedSplitCnt !== null
           ? { cloth_count: parsedSplitCnt, cloth_count_verified: parsedSplitCnt, verified_cloth_count: parsedSplitCnt }
           : {}),
+        ...(parsedSplitWt !== null ? { weight_kg: parsedSplitWt } : {}),
       };
       const newBagPayload = {
         ...splitBase,
@@ -1061,6 +1073,7 @@ export default function ManagerManualBagOrderModal({
       setSelectedFreeBagId('');
       setTargetBagSearch('');
       setSplitClothCount('');
+      setSplitWeightKg('');
       setSplitSlotId('');
       const nextIdx = Math.max(2, (nextJuteIds?.length || linkedBags.length + 1) + 1);
       setSplitNote(`Split load · Bag ${nextIdx}`);
@@ -1547,6 +1560,8 @@ export default function ManagerManualBagOrderModal({
 
         const rawCnt = String(form.cloth_count ?? '').trim();
         const parsedCnt = rawCnt !== '' && Number.isFinite(Number(rawCnt)) && Number(rawCnt) >= 0 ? Math.round(Number(rawCnt)) : null;
+        const rawWt = String(form.weight_kg ?? '').trim();
+        const parsedWt = rawWt !== '' && Number.isFinite(Number(rawWt)) && Number(rawWt) >= 0 ? Math.round(Number(rawWt) * 10) / 10 : null;
 
         const targetSynced =
           effectiveStatus !== 'unassigned' && targetOrderLoaded?.data
@@ -1658,6 +1673,7 @@ export default function ManagerManualBagOrderModal({
                 ...(parsedCnt !== null
                   ? { cloth_count: parsedCnt, cloth_count_verified: parsedCnt, verified_cloth_count: parsedCnt }
                   : {}),
+                ...(parsedWt !== null ? { weight_kg: parsedWt } : {}),
                 ...(laneExplicitlyChanged ? { lane_overridden_by_manager: true } : {}),
               }),
           current_order_id: nextOrderId || null,
@@ -2527,6 +2543,19 @@ export default function ManagerManualBagOrderModal({
                               style={{ marginTop: 3, fontFamily: 'monospace', fontWeight: 700 }}
                             />
                           </label>
+                          <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
+                            Weight in New Bag (kg)
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              value={splitWeightKg}
+                              onChange={(e) => setSplitWeightKg(e.target.value)}
+                              placeholder="e.g. 2.5"
+                              className="form-input"
+                              style={{ marginTop: 3, fontFamily: 'monospace', fontWeight: 700 }}
+                            />
+                          </label>
                           <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase', gridColumn: '1 / -1' }}>
                             Split Note
                             <input
@@ -2964,6 +2993,21 @@ export default function ManagerManualBagOrderModal({
                 />
               </label>
 
+              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                Bag Weight (kg)
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  disabled={!canEdit || saving}
+                  value={form.weight_kg}
+                  onChange={(e) => set({ weight_kg: e.target.value })}
+                  placeholder="e.g. 3.5"
+                  className="form-input"
+                  style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}
+                />
+              </label>
+
               <label style={{ fontSize: 11, fontWeight: 700, color: '#1e3a8a' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <span>Assigned Worker</span>
@@ -3162,6 +3206,20 @@ export default function ManagerManualBagOrderModal({
                 </span>
               </div>
             </button>
+            {onOpenOrderEditor && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose?.();
+                    onOpenOrderEditor(displayOrderId);
+                  }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: 'none', background: '#1e3a8a', color: '#eff6ff', borderRadius: 8, padding: '6px 12px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                >
+                  <Edit3 size={12} /> Open Full Order Editor →
+                </button>
+              </div>
+            )}
 
             {orderLoading ? (
               <div style={{ fontSize: 12, color: '#94a3b8' }}>Loading order details…</div>

@@ -1,7 +1,7 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, Search, X, Clock, ShieldAlert, Settings, Download, Store,
-  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList, MapPin,
+  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList, MapPin, FileEdit,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -25,6 +25,7 @@ const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/Crea
 const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
 const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
 const AllOrdersTab = lazyWithRetry(() => import('./components/Ops/AllOrdersTab'));
+const OrderWorkbenchTab = lazyWithRetry(() => import('./components/Ops/OrderWorkbenchTab'));
 const DelayedOnHoldTab = lazyWithRetry(() => import('./components/Ops/DelayedOnHoldTab'));
 const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
 const B2BTab = lazyWithRetry(() => import('./components/Ops/B2BTab'));
@@ -37,6 +38,7 @@ const GlobalSearchModal = lazyWithRetry(() => import('./components/Ops/GlobalSea
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
   { id: 'all_orders', label: 'All Orders', icon: ClipboardList, title: 'All Orders' },
+  { id: 'order_editor', label: 'Order Editor', icon: FileEdit, title: 'Order Editor & Reconciliation' },
   { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Entries' },
   { id: 'b2c', label: 'B2C', icon: Users, title: 'B2C Orders' },
   { id: 'delayed_hold', label: 'Delayed & On Hold', icon: AlertTriangle, title: 'Delayed & On Hold' },
@@ -422,6 +424,9 @@ export default function App() {
   const [workspaceMode, setWorkspaceMode] = useState(initialUrl.mode); // 'manager' | 'store'
   const [range, setRange] = useState(initialUrl.range);
   const [focusId, setFocusId] = useState(null);
+  const [workbenchOrderId, setWorkbenchOrderId] = useState(() => {
+    try { return new URLSearchParams(window.location.search).get('order') || ''; } catch { return ''; }
+  });
   const [b2cFilter, setB2cFilter] = useState(initialUrl.filter);
   const [b2cStage, setB2cStage] = useState(initialUrl.stage);
   const [svSection, setSvSection] = useState(initialUrl.sv);
@@ -849,6 +854,13 @@ export default function App() {
     setWorkspaceMode('store');
     setSvSection('bags');
   };
+  const openOrderEditor = (orderId) => {
+    const id = String(orderId?.id || orderId || '').trim();
+    if (!id) return;
+    setWorkbenchOrderId(id);
+    setWorkspaceMode('manager');
+    setTab('order_editor');
+  };
   const addButton = tab === 'b2b' ? (
     <button className="btn-action-primary" onClick={() => setAdding(true)}>
       <Plus size={16} /><span>Add B2B entry</span>
@@ -1025,6 +1037,7 @@ export default function App() {
             <p>{isDayTab
               ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
               : tab === 'all_orders' ? 'Live incoming orders & complete history · click any order for controls'
+              : tab === 'order_editor' ? 'Enter any order number to edit services, bags, weights, details & payment reconciliation'
               : tab === 'delayed_hold' ? 'Delayed deliveries & customer-denied holds · WhatsApp/call logging & disposition actions'
               : tab === 'live_map' ? 'Live GPS positions & daily trails for all riders and store workers'
               : tab === 'issues' ? 'Report & monitor B2B and B2C operational issues'
@@ -1125,6 +1138,7 @@ export default function App() {
                 onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
                   setCreateOrderModal({ open: true, initialBag, bags, slots })
                 }
+                onOpenOrderEditor={openOrderEditor}
               />
             ) : (
             <>
@@ -1144,7 +1158,14 @@ export default function App() {
             ) : tab === 'overview' ? (
               <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
             ) : tab === 'all_orders' ? (
-              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} onOpenGlobalSearch={openGlobalSearch} />
+              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} onOpenGlobalSearch={openGlobalSearch} onOpenOrderEditor={openOrderEditor} />
+            ) : tab === 'order_editor' ? (
+              <OrderWorkbenchTab
+                initialOrderId={workbenchOrderId}
+                onOrderLoaded={(id) => setWorkbenchOrderId(id)}
+                isViewer={isViewer}
+                user={user}
+              />
             ) : tab === 'delayed_hold' ? (
               <DelayedOnHoldTab staffUser={user} />
             ) : tab === 'b2b' ? (
@@ -1163,6 +1184,7 @@ export default function App() {
                 stage={isSubOrdersView ? b2cStage.slice(4) : b2cStage}
                 onStageChange={(s) => setB2cStage(isSubOrdersView ? `sub-${s}` : s)}
                 onManageBags={openOrderBagsModal}
+                onOpenOrderEditor={openOrderEditor}
               />
             ) : tab === 'riders' ? (
               <RidersTab

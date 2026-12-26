@@ -1268,7 +1268,7 @@ function PriorityToggle({ row }) {
   );
 }
 
-export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags }) {
+export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
@@ -1358,6 +1358,17 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
           {!isClosedOrder(row.orderStatus) && (
             <button type="button" className="chip" onClick={() => onDelay(row)} title="Mark this order as delayed and enter the new delivery date">
               <AlertTriangle size={12} /> Delayed
+            </button>
+          )}
+          {onOpenOrderEditor && (
+            <button
+              type="button"
+              className="chip"
+              onClick={() => onOpenOrderEditor(row)}
+              title="Open full order editor (services, bags, weights, payment balance)"
+              style={{ background: '#1e3a8a', borderColor: '#1e3a8a', color: '#eff6ff', fontWeight: 800 }}
+            >
+              <Pencil size={12} /> Full Editor
             </button>
           )}
           {onManageBags && (
@@ -1818,7 +1829,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   );
 }
 
-export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags }) {
+export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor }) {
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
@@ -2328,6 +2339,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                     onEditDetails={setEditingDetails}
                     onChangeStatus={setChangingStatus}
                     onManageBags={onManageBags}
+                    onOpenOrderEditor={onOpenOrderEditor}
                   />
                 ))}
               </div>
@@ -2355,6 +2367,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               onEditDetails={setEditingDetails}
               onChangeStatus={setChangingStatus}
               onManageBags={onManageBags}
+              onOpenOrderEditor={onOpenOrderEditor}
             />
           ))}
         </div>

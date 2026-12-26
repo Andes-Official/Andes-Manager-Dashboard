@@ -207,6 +207,7 @@ export default function StoreViewHub({
   selectedRack: controlledRack,
   onRackChange,
   onOpenCreateOrder,
+  onOpenOrderEditor,
   pendingOrderTarget = null,
   onPendingOrderHandled = null,
   initialBagSearch = '',
@@ -5116,6 +5117,10 @@ export default function StoreViewHub({
             setOverrideTarget(null);
             onOpenCreateOrder?.({ initialBag: bObj, bags, slots });
           }}
+          onOpenOrderEditor={onOpenOrderEditor ? (orderId) => {
+            setOverrideTarget(null);
+            onOpenOrderEditor(orderId);
+          } : null}
           onRequestDeleteBag={(bObj) => {
             setOverrideTarget(null);
             deleteBag(bObj);

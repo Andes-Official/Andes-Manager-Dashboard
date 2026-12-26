@@ -261,7 +261,7 @@ function channelStyle(leadSource) {
   }
 }
 
-export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGlobalSearch }) {
+export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGlobalSearch, onOpenOrderEditor }) {
   const [recentOrders, setRecentOrders] = useState([]);
   const [olderOrders, setOlderOrders] = useState([]);
   const [dbExtraOrders, setDbExtraOrders] = useState([]);
@@ -1548,6 +1548,10 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                   setSelectedOrderId(null);
                   onManageBags?.(row);
                 }}
+                onOpenOrderEditor={onOpenOrderEditor ? (row) => {
+                  setSelectedOrderId(null);
+                  onOpenOrderEditor(row?.id || row);
+                } : undefined}
               />
             </div>
           </div>

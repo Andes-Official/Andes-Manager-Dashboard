@@ -1,0 +1,1782 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Edit3,
+  IndianRupee,
+  Loader2,
+  MapPin,
+  Package,
+  Plus,
+  RefreshCw,
+  Repeat,
+  Save,
+  Search,
+  Trash2,
+  Truck,
+  User,
+  X,
+} from 'lucide-react';
+import {
+  assignRiderToOrder,
+  auth,
+  cancelOrderAsManager,
+  db,
+  fetchActiveRiders,
+  unassignRiderFromOrder,
+} from '../../firebase';
+import { logManagerActivity } from '../../lib/staffActivityLog';
+import { ALL_AREA_NAMES, extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
+import {
+  BAG_STAGES,
+  bagDisplayCode,
+  bagIsInCirculation,
+  canonicalServiceDisplay,
+  parseBagCode,
+  WORKFLOW_LANES,
+} from '../../lib/darkStore';
+import {
+  buildCompactServiceBreakdown,
+  buildOrderServiceBreakdownFromLines,
+  reconcileExclusiveWashLines,
+  washBucketFromHint,
+} from '../../lib/orderBagDetails';
+import { formatIst24h, formatSlot24h } from '../../lib/timeFormat';
+import OrderLocationPinPicker from './OrderLocationPinPicker';
+
+// Strictly mirror Firestore rules so direct client writes never touch assignment or server-only fields.
+const ASSIGNMENT_KEYS = new Set([
+  'riderId', 'pickupRiderId', 'deliveryRiderId', 'assigned', 'assignedAt', 'assignedBy',
+  'assignmentMethod', 'assignmentQueuedLeg', 'assignmentQueueReason', 'needsManualAssignment',
+  'autoAssignLocked', 'routeDate', 'unassigned', 'unassignedAt', 'unassignedBy',
+]);
+
+const SERVER_ONLY_KEYS = new Set([
+  'paidAmount', 'paymentVerifiedByServer', 'reconciledByWebhook', 'couponMismatch', 'paymentShortfall',
+  'promoMismatch', 'promoMismatchDetails', 'serverPromotionDiscount', 'walletRefundNeedsReview',
+  'legacyUserId', 'globalOrderNumber', 'campaign', 'pickupOtp', 'deliveryOtp', 'pickupOtpVerified',
+  'deliveryOtpVerified', 'pickupOtpVerifiedAt', 'deliveryOtpVerifiedAt', 'pickupOtpVerifiedBy',
+  'deliveryOtpVerifiedBy', 'pickupOtpAttempts', 'deliveryOtpAttempts', 'pickupOtpGeneratedAt',
+  'deliveryOtpGeneratedAt', 'pickupOtpResentAt', 'deliveryOtpResentAt', 'pickupOtpResendCount',
+  'pickupOtpLastFailedAt', 'deliveryOtpLastFailedAt', 'pickupOtpFallbackUsed', 'deliveryOtpFallbackUsed',
+  'pickupOtpWhatsAppSentAt', 'deliveryOtpWhatsAppSentAt', 'otpVerified', 'subscriptionCover',
+]);
+
+const FORBIDDEN_NAMES = new Set([
+  'unknown', 'unknown order', 'unknown customer', 'unnamed', 'unnamed customer', 'andes customer',
+  'website customer', 'regular customer', 'customer', 'walk-in', 'walk in', 'walk-in customer',
+  'walkin', 'user', 'guest', 'n/a', 'na', 'none', 'null', 'undefined',
+]);
+
+function isValidCustomerName(raw) {
+  const s = String(raw || '').trim();
+  if (s.length < 2) return false;
+  if (/^[0-9\s\-_.,/#+()]+$/.test(s)) return false;
+  return !FORBIDDEN_NAMES.has(s.toLowerCase());
+}
+
+const CANONICAL_STATUSES = [
+  'pending',
+  'confirmed',
+  'pickup partner on the way',
+  'order picked up',
+  'reached laundry facility',
+  'processing',
+  'washing',
+  'drying',
+  'ironing',
+  'ready for delivery',
+  'delivery partner on the way',
+  'out for delivery',
+  'delivered',
+  'cancelled',
+];
+
+const PAYMENT_STATUSES = [
+  { id: 'pending', label: 'Pending / Unpaid' },
+  { id: 'partial', label: 'Partial Paid' },
+  { id: 'completed', label: 'Paid (Completed)' },
+  { id: 'failed', label: 'Failed' },
+];
+
+const PAYMENT_METHODS = [
+  { id: 'Doorstep Payment', label: 'Doorstep Payment' },
+  { id: 'Cash', label: 'Cash' },
+  { id: 'Online', label: 'Online' },
+  { id: 'UPI', label: 'UPI' },
+  { id: 'PhonePe', label: 'PhonePe' },
+  { id: 'Wallet', label: 'Wallet' },
+];
+
+const SLOT_OPTIONS = [
+  '08:00 - 10:00',
+  '10:00 - 12:00',
+  '12:00 - 14:00',
+  '14:00 - 16:00',
+  '16:00 - 18:00',
+  '18:00 - 20:00',
+  '18:00 - 22:00',
+  '20:00 - 22:00',
+];
+
+const CORE_QUICK_SERVICES = [
+  { name: 'Wash & Fold', group: 'wash_fold', isKg: true, fallbackRate: 59 },
+  { name: 'Wash & Iron', group: 'wash_iron', isKg: true, fallbackRate: 89 },
+  { name: 'Dry Cleaning', group: 'dry_clean', isKg: false, fallbackRate: 49 },
+  { name: 'Only Iron', group: 'iron', isKg: false, fallbackRate: 10 },
+  { name: 'Shoes & Bags', group: 'shoes', isKg: false, fallbackRate: 199 },
+];
+
+const toNum = (v) => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : 0;
+};
+const round1 = (v) => Math.round(toNum(v) * 10) / 10;
+const round0 = (v) => Math.round(toNum(v));
+
+function cleanObj(obj) {
+  if (obj === null || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) return obj.filter((v) => v !== undefined).map(cleanObj);
+  if (typeof obj.toDate === 'function' || obj._methodName) return obj;
+  const out = {};
+  Object.entries(obj).forEach(([k, v]) => {
+    if (v === undefined) return;
+    out[k] = cleanObj(v);
+  });
+  return out;
+}
+
+function sanitizeCartPatch(obj) {
+  const clean = {};
+  Object.entries(obj).forEach(([k, v]) => {
+    if (ASSIGNMENT_KEYS.has(k) || SERVER_ONLY_KEYS.has(k)) return;
+    if (v !== undefined) clean[k] = v;
+  });
+  return clean;
+}
+
+function groupFromName(raw) {
+  const s = String(raw || '').toLowerCase().replace(/_/g, ' ');
+  if (s.includes('wash') && s.includes('iron')) return 'wash_iron';
+  if (s.includes('wash') && (s.includes('fold') || s.includes('dry'))) return 'wash_fold';
+  if (s.includes('shoe') || s.includes('sneaker') || s.includes('bag') || s.includes('loafer') || s.includes('sandal')) return 'shoes';
+  if (s.includes('dry')) return 'dry_clean';
+  if (s.includes('iron') || s.includes('steam') || s.includes('press')) return 'iron';
+  return 'other';
+}
+
+function laneFromGroup(group) {
+  if (group === 'wash_iron') return 'wash_iron';
+  if (group === 'wash_fold') return 'wash_fold';
+  if (group === 'dry_clean') return 'dry_clean';
+  if (group === 'shoes') return 'shoes';
+  if (group === 'iron') return 'iron_only';
+  return 'wash_fold';
+}
+
+function dateInputStr(raw) {
+  if (!raw) return '';
+  if (typeof raw === 'string') {
+    const s = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const p = Date.parse(s);
+    if (!Number.isNaN(p)) return new Date(p + 5.5 * 3600e3).toISOString().slice(0, 10);
+    return '';
+  }
+  if (typeof raw?.toDate === 'function') {
+    try { return new Date(raw.toDate().getTime() + 5.5 * 3600e3).toISOString().slice(0, 10); } catch { return ''; }
+  }
+  if (typeof raw?.seconds === 'number') {
+    return new Date(raw.seconds * 1000 + 5.5 * 3600e3).toISOString().slice(0, 10);
+  }
+  return '';
+}
+
+function fullAddressOf(order) {
+  if (!order) return '';
+  if (typeof order.address === 'string' && order.address.trim()) return order.address.trim();
+  if (typeof order.deliveryAddress === 'string' && order.deliveryAddress.trim()) return order.deliveryAddress.trim();
+  if (order.deliveryAddress && typeof order.deliveryAddress === 'object') {
+    const { scAddress, addressLine, address, userEnteredAddress, scCity, scZip, pincode } = order.deliveryAddress;
+    return [addressLine || scAddress || address || userEnteredAddress, scCity, scZip || pincode].filter(Boolean).join(', ');
+  }
+  if (order.location && typeof order.location === 'object') {
+    return [order.userEnteredAddress, order.location.address || order.location.userEnteredAddress]
+      .filter(Boolean)
+      .filter((v, i, arr) => arr.indexOf(v) === i)
+      .join(', ');
+  }
+  return order.userEnteredAddress || order.customerAddress || '';
+}
+
+function normalizePriceKey(s) {
+  return String(s || '').toLowerCase().replace(/_(regular|instant|premium|express|deal)$/i, '').replace(/\s+/g, ' ').trim();
+}
+
+function buildCatalogList(docs) {
+  const list = [];
+  const byKey = {};
+  docs.forEach((d) => {
+    const data = d.data() || {};
+    const status = String(data.status || '').toLowerCase();
+    if (data.isActive === false || status === 'hidden' || status === 'archived') return;
+    const name = String(data.serviceName || data.name || '').trim();
+    if (!name) return;
+    const rateKg = toNum(data.rateByKg ?? data.pricePerKg ?? 0);
+    const ratePc = toNum(data.rateByPiece ?? data.rateByPair ?? data.pricePerPiece ?? data.price ?? 0);
+    const isKg = rateKg > 0 && (groupFromName(name) === 'wash_fold' || groupFromName(name) === 'wash_iron' || ratePc === 0);
+    const entry = {
+      id: d.id,
+      name,
+      category: data.category || '',
+      group: groupFromName(`${data.category || ''} ${name}`),
+      isKg,
+      rateKg,
+      ratePc,
+      rate: isKg ? rateKg : ratePc,
+    };
+    list.push(entry);
+    byKey[normalizePriceKey(name)] = entry;
+    if (Array.isArray(data.subServices)) {
+      data.subServices.forEach((sub, idx) => {
+        if (!sub || typeof sub !== 'object') return;
+        const subStatus = String(sub.status || '').toLowerCase();
+        if (sub.isActive === false || subStatus === 'hidden' || subStatus === 'archived') return;
+        const subName = String(sub.serviceName || sub.name || '').trim();
+        if (!subName) return;
+        const sKg = toNum(sub.rateByKg ?? sub.pricePerKg ?? 0);
+        const sPc = toNum(sub.rateByPiece ?? sub.rateByPair ?? sub.price ?? 0);
+        const sIsKg = sKg > 0 && (groupFromName(subName) === 'wash_fold' || groupFromName(subName) === 'wash_iron' || sPc === 0);
+        const sEntry = {
+          id: `${d.id}_sub_${idx}`,
+          name: `${name} (${subName})`,
+          category: data.category || '',
+          group: groupFromName(`${data.category || ''} ${name} ${subName}`),
+          isKg: sIsKg,
+          rateKg: sKg,
+          ratePc: sPc,
+          rate: sIsKg ? sKg : sPc,
+        };
+        list.push(sEntry);
+        byKey[normalizePriceKey(subName)] = sEntry;
+        byKey[normalizePriceKey(sEntry.name)] = sEntry;
+      });
+    }
+  });
+  return { list: list.sort((a, b) => a.name.localeCompare(b.name)), byKey };
+}
+
+function lookupCatalogRate(name, isKg, byKey) {
+  const k = normalizePriceKey(name);
+  const direct = byKey[k];
+  if (direct) return isKg ? (direct.rateKg || direct.rate || 0) : (direct.ratePc || direct.rate || 0);
+  if (k.includes('wash') && k.includes('iron')) {
+    const m = byKey['wash & iron'] || byKey['wash and iron'];
+    return m ? (m.rateKg || m.rate || 89) : 89;
+  }
+  if (k.includes('wash') && k.includes('fold')) {
+    const m = byKey['wash & fold'] || byKey['wash and fold'];
+    return m ? (m.rateKg || m.rate || 59) : 59;
+  }
+  if (k.includes('dry')) {
+    const m = byKey['dry cleaning'] || byKey['dry clean'];
+    return m ? (m.ratePc || m.rate || 49) : 49;
+  }
+  if (k.includes('shoe')) return 199;
+  if (k.includes('iron')) return 10;
+  return 0;
+}
+
+function extractLinesFromOrder(order, ver, catalogByKey) {
+  const out = [];
+  if (Array.isArray(ver?.lines) && ver.lines.length > 0) {
+    ver.lines.forEach((l, i) => {
+      const name = String(l.name || l.label || l.service || '').trim();
+      if (!name) return;
+      const g = l.group || groupFromName(name);
+      const isKg = g === 'wash_fold' || g === 'wash_iron';
+      const rate = toNum(l.rate || l.unitRate) || lookupCatalogRate(name, isKg, catalogByKey);
+      out.push({ uid: `ver_${i}_${Date.now()}`, name, group: g, isKg, kg: toNum(l.kg ?? l.weight), qty: Math.round(toNum(l.qty ?? l.quantity ?? l.pieces ?? (isKg ? 0 : 1))), rate });
+    });
+    return out;
+  }
+  if (Array.isArray(order?.serviceBreakdown) && order.serviceBreakdown.length > 0) {
+    order.serviceBreakdown.forEach((l, i) => {
+      const name = String(l.name || l.serviceType || '').trim();
+      if (!name) return;
+      const g = groupFromName(name);
+      const isKg = g === 'wash_fold' || g === 'wash_iron';
+      const kg = toNum(l.weight ?? l.kg);
+      const qty = Math.round(toNum(l.quantity ?? l.pieces ?? l.qty ?? (isKg ? 0 : 1)));
+      const inferred = isKg && kg > 0 && toNum(l.amount) > 0 ? round0(toNum(l.amount) / kg) : (!isKg && qty > 0 && toNum(l.amount) > 0 ? round0(toNum(l.amount) / qty) : 0);
+      const rate = toNum(l.rate || l.unitRate) || inferred || lookupCatalogRate(name, isKg, catalogByKey);
+      out.push({ uid: `sb_${i}_${Date.now()}`, name, group: g, isKg, kg, qty, rate });
+    });
+    return out;
+  }
+  const seen = new Set();
+  const push = (nameRaw, qtyVal, kgVal, rateVal) => {
+    const clean = String(nameRaw || '').replace(/_(regular|instant|premium|deal)$/i, '').replace(/_/g, ' ').trim();
+    if (!clean) return;
+    const lk = clean.toLowerCase();
+    if (seen.has(lk)) return;
+    seen.add(lk);
+    const g = groupFromName(clean);
+    const isKg = g === 'wash_fold' || g === 'wash_iron';
+    out.push({
+      uid: `raw_${out.length}_${Date.now()}`,
+      name: clean,
+      group: g,
+      isKg,
+      kg: toNum(kgVal),
+      qty: Math.round(toNum(qtyVal || (isKg ? 0 : 1))),
+      rate: toNum(rateVal) || lookupCatalogRate(clean, isKg, catalogByKey),
+    });
+  };
+  if (order?.perKgDetails && typeof order.perKgDetails === 'object') {
+    Object.entries(order.perKgDetails).forEach(([k, v]) => push(k, v?.count ?? v?.qty ?? v?.quantity ?? 0, v?.weight ?? v?.kg ?? order.clothesWeightKg ?? order.weight ?? 0, v?.rate));
+  }
+  if (Array.isArray(order?.services)) {
+    order.services.forEach((s) => {
+      if (typeof s === 'string') push(s, 1, 0, 0);
+      else if (s && typeof s === 'object') push(s.serviceName || s.service || s.name, s.quantity ?? s.pieces ?? s.qty ?? 1, s.weight ?? s.kg ?? 0, s.rate ?? s.unitRate ?? 0);
+    });
+  } else if (order?.services && typeof order.services === 'object') {
+    Object.entries(order.services).forEach(([k, v]) => push(k, typeof v === 'number' ? v : toNum(v?.quantity ?? v?.qty ?? 1), 0, typeof v === 'object' ? v?.rate : 0));
+  }
+  if (Array.isArray(order?.extraServices)) {
+    order.extraServices.forEach((s) => {
+      if (s && typeof s === 'object') push(s.name || s.service || s.serviceName, s.quantity ?? s.qty ?? 1, s.weightKg ?? s.weight ?? 0, s.rate ?? s.unitRate ?? 0);
+    });
+  }
+  if (out.length === 0 && (order?.service || toNum(order?.clothesWeightKg ?? order?.weight) > 0)) {
+    push(order?.service || 'Wash & Fold', toNum(order?.clothesCount ?? order?.items ?? 0), toNum(order?.clothesWeightKg ?? order?.weight ?? 0), order?.ratePerKg);
+  }
+  return out;
+}
+
+const cardStyle = {
+  background: '#ffffff',
+  border: '1px solid #cbd5e1',
+  borderRadius: 16,
+  padding: 18,
+  boxShadow: '0 2px 10px rgba(11, 19, 41, 0.04)',
+};
+const lblStyle = {
+  display: 'block',
+  fontSize: 10,
+  fontWeight: 800,
+  textTransform: 'uppercase',
+  letterSpacing: '0.05em',
+  color: '#475569',
+  marginBottom: 4,
+};
+const inputStyle = {
+  width: '100%',
+  border: '1px solid #cbd5e1',
+  borderRadius: 10,
+  padding: '8px 10px',
+  fontSize: 12.5,
+  fontWeight: 600,
+  color: '#0b1329',
+  background: '#ffffff',
+  boxSizing: 'border-box',
+};
+const navyBtn = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 6,
+  background: '#1e3a8a',
+  color: '#eff6ff',
+  border: 'none',
+  borderRadius: 10,
+  padding: '8px 14px',
+  fontSize: 12,
+  fontWeight: 800,
+  cursor: 'pointer',
+};
+const blueBtn = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 6,
+  background: '#2563eb',
+  color: '#ffffff',
+  border: 'none',
+  borderRadius: 10,
+  padding: '8px 14px',
+  fontSize: 12,
+  fontWeight: 800,
+  cursor: 'pointer',
+};
+const outlineBtn = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 6,
+  background: '#eff6ff',
+  color: '#1d4ed8',
+  border: '1px solid #bfdbfe',
+  borderRadius: 10,
+  padding: '7px 12px',
+  fontSize: 11.5,
+  fontWeight: 800,
+  cursor: 'pointer',
+};
+
+export default function OrderWorkbenchTab({
+  initialOrderId = '',
+  onOrderLoaded = null,
+  isViewer = false,
+  user = null,
+}) {
+  const [lookupText, setLookupText] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+  const [lookupResults, setLookupResults] = useState([]);
+  const [recentOrders, setRecentOrders] = useState([]);
+  const [showRecent, setShowRecent] = useState(true);
+
+  const [activeOrderRef, setActiveOrderRef] = useState(() =>
+    initialOrderId ? { id: String(initialOrderId), col: 'cartdetails' } : null
+  );
+  const [orderDoc, setOrderDoc] = useState(null);
+  const [verDoc, setVerDoc] = useState(null);
+  const [linkedBagDocs, setLinkedBagDocs] = useState([]);
+  const [freeBags, setFreeBags] = useState([]);
+  const [slots, setSlots] = useState([]);
+  const [riders, setRiders] = useState([]);
+  const [catalog, setCatalog] = useState({ list: [], byKey: {} });
+  const [loadingOrder, setLoadingOrder] = useState(false);
+
+  const initializedKeyRef = useRef('');
+  const [dirty, setDirty] = useState(false);
+  const [orderForm, setOrderForm] = useState(null);
+  const [serviceLines, setServiceLines] = useState([]);
+  const [bagEdits, setBagEdits] = useState([]);
+  const [paymentForm, setPaymentForm] = useState(null);
+  const [showPinPicker, setShowPinPicker] = useState(false);
+
+  const [catalogQuery, setCatalogQuery] = useState('');
+  const [customSvcName, setCustomSvcName] = useState('');
+  const [customSvcIsKg, setCustomSvcIsKg] = useState(false);
+  const [customSvcRate, setCustomSvcRate] = useState('');
+
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [attachCodeInput, setAttachCodeInput] = useState('');
+  const [attachSelectedBagId, setAttachSelectedBagId] = useState('');
+  const [attachLane, setAttachLane] = useState('wash_fold');
+  const [attachWeightKg, setAttachWeightKg] = useState('');
+  const [attachPieces, setAttachPieces] = useState('');
+  const [attachSlotId, setAttachSlotId] = useState('');
+  const [attachNote, setAttachNote] = useState('');
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [attachErr, setAttachErr] = useState('');
+
+  const [riderPickerOpen, setRiderPickerOpen] = useState(false);
+  const [riderBusy, setRiderBusy] = useState(false);
+  const [selectedRiderId, setSelectedRiderId] = useState('');
+
+  const [saving, setSaving] = useState(false);
+  const [saveErr, setSaveErr] = useState('');
+  const [toast, setToast] = useState('');
+  const [copiedId, setCopiedId] = useState(false);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((c) => (c === msg ? '' : c)), 4500);
+  };
+
+  useEffect(() => {
+    getDocs(collection(db, 'prices')).then((snap) => setCatalog(buildCatalogList(snap.docs))).catch(() => {});
+    fetchActiveRiders().then(setRiders).catch(() => {});
+    const u1 = onSnapshot(query(collection(db, 'dark_store_slots'), limit(500)), (snap) => setSlots(snap.docs.map((d) => ({ slotId: d.id, ...d.data() }))), () => {});
+    const u2 = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
+      const free = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => !b.retired_legacy_bag && !bagIsInCirculation(b));
+      setFreeBags(free.sort((a, b) => bagDisplayCode(a).localeCompare(bagDisplayCode(b))));
+    }, () => {});
+    const u3 = onSnapshot(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(15)), (snap) => {
+      setRecentOrders(snap.docs.map((d) => ({ id: d.id, _collection: 'cartdetails', ...d.data() })));
+    }, () => {});
+    return () => { u1(); u2(); u3(); };
+  }, []);
+
+  useEffect(() => {
+    if (initialOrderId && String(initialOrderId) !== activeOrderRef?.id) {
+      initializedKeyRef.current = '';
+      setActiveOrderRef({ id: String(initialOrderId), col: 'cartdetails' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialOrderId]);
+
+  const hydrateFormsFromDocs = useCallback((ord, ver, bags, colName) => {
+    if (!ord) return;
+    const coords = extractOrderCoordinates(ord, null);
+    const fullAddr = fullAddressOf(ord);
+    const area = resolveActivatedArea({ areaKey: ord.areaKey || '', text: `${ord.area || ''} ${fullAddr}`, lat: coords?.lat ?? null, lng: coords?.lng ?? null, allowStoreHqFallback: false }) || ord.area || '';
+    const rawStatus = String(ord.status || 'pending').trim().toLowerCase();
+    const isCancelled = rawStatus.includes('cancel');
+
+    setOrderForm({
+      collection: colName,
+      customerName: String(ord.userName || ord.customerName || ord.name || '').trim(),
+      customerPhone: String(ord.userMobile || ord.phone || ord.customerPhone || '').trim(),
+      status: CANONICAL_STATUSES.includes(rawStatus) ? rawStatus : (isCancelled ? 'cancelled' : rawStatus || 'pending'),
+      cancelReason: String(ord.cancellationReason || '').trim(),
+      area,
+      address: fullAddr,
+      lat: coords?.lat ?? null,
+      lng: coords?.lng ?? null,
+      pickupDate: dateInputStr(ord.pickupDate || ord.scheduledPickupDate || ord.date),
+      pickupSlot: formatSlot24h(ord.pickupSlot || ord.pickupTimeSlot || (typeof ord.pickupTime === 'string' && ord.pickupTime.includes(':') ? ord.pickupTime : '')),
+      dropDate: dateInputStr(ord.dropDate || ord.deliveryDate || ord.scheduledDropDate),
+      dropSlot: formatSlot24h(ord.dropSlot || ord.dropTimeSlot || (typeof ord.dropTime === 'string' && ord.dropTime.includes(':') ? ord.dropTime : '')),
+      darkStoreNote: String(ord.dark_store_note || '').trim(),
+      customerNote: String(ord.customerNote || ord.instructions || ord.note || ord.notes || '').trim(),
+      isSubscriptionOrder: Boolean(ord.isSubscriptionOrder || ord.subscriptionCovered || ord.usedSubscription),
+      subscriptionKgUsed: String(ord.subscriptionKgUsed ?? ''),
+      andesPassApplied: Boolean(ord.andesPassApplied),
+    });
+
+    setServiceLines(extractLinesFromOrder(ord, ver, catalog.byKey));
+
+    setBagEdits((bags || []).map((b) => ({
+      id: b.id,
+      code: bagDisplayCode(b) || b.id,
+      status: b.status || 'at_store',
+      service_lane: b.service_lane || 'wash_fold',
+      current_service: b.current_service || canonicalServiceDisplay(b.service_lane || 'wash_fold'),
+      split_note: b.split_note || b.bag_contents_note || '',
+      weight_kg: b.weight_kg !== undefined && b.weight_kg !== null && b.weight_kg !== '' ? String(b.weight_kg) : (b.weightKg != null ? String(b.weightKg) : ''),
+      cloth_count: b.cloth_count !== undefined && b.cloth_count !== null && b.cloth_count !== '' ? String(b.cloth_count) : (b.verified_cloth_count != null ? String(b.verified_cloth_count) : ''),
+      slot_id: String(b.slot_id || '').trim(),
+      orig_slot_id: String(b.slot_id || '').trim(),
+      bag_stage: String(b.bag_stage || 'at_store_intake'),
+      conflict_flag: Boolean(b.conflict_flag),
+    })));
+
+    const totalRaw = toNum(ord.totalCost ?? ord.totalAmount ?? ord.finalAmount ?? ord.amount ?? ver?.payment?.amount ?? 0);
+    const walletRaw = toNum(ord.walletAmountUsed ?? ord.breakdown?.fees?.walletAmountUsed ?? ver?.payment?.walletUsed ?? 0);
+    const rawPayStatus = String(ord.paymentStatus || ver?.payment?.status || '').toLowerCase().trim();
+    const isPaidBool = rawPayStatus === 'paid' || rawPayStatus === 'completed' || ord.paymentDoneOnDelivery === true || ord.isPaid === true;
+    const explicitPaid = ord.paidAmount ?? ord.amountPaid ?? ord.manualPaidAmount ?? ver?.payment?.paidAmount;
+    const alreadyPaid = explicitPaid !== undefined && explicitPaid !== null && explicitPaid !== '' ? toNum(explicitPaid) : (isPaidBool ? Math.max(0, round0(totalRaw - walletRaw)) : 0);
+
+    setPaymentForm({
+      status: rawPayStatus === 'paid' || rawPayStatus === 'completed' ? 'completed' : (rawPayStatus === 'partial' ? 'partial' : (rawPayStatus === 'failed' ? 'failed' : 'pending')),
+      method: String(ord.paymentMethodOnDelivery || ord.paymentMethod || ver?.payment?.method || 'Doorstep Payment').trim() || 'Doorstep Payment',
+      deliveryFee: String(ord.deliveryFee ?? ord.deliveryCharge ?? ord.breakdown?.fees?.chargesSubtotal ?? 0),
+      convenienceFee: String(ord.convenienceFee ?? ord.breakdown?.fees?.convenienceFee ?? 0),
+      discount: String(toNum(ord.couponDiscount ?? ord.breakdown?.couponDiscount ?? 0) + toNum(ord.promotionDiscount ?? ord.promoDiscount ?? ord.breakdown?.promotionDiscount ?? 0)),
+      walletUsed: String(walletRaw),
+      alreadyPaid: String(alreadyPaid),
+      manualTotalOverride: false,
+      manualTotal: String(round0(totalRaw)),
+      paymentId: String(ord.paymentId || ord.transactionId || ver?.payment?.paymentId || '').trim(),
+      notes: String(ord.paymentNotes || ver?.payment?.notes || '').trim(),
+    });
+    setSelectedRiderId(ord.deliveryRiderId || ord.riderId || '');
+    setDirty(false);
+    setSaveErr('');
+  }, [catalog.byKey]);
+
+  useEffect(() => {
+    const targetId = String(activeOrderRef?.id || '').trim();
+    if (!targetId) {
+      setOrderDoc(null);
+      setVerDoc(null);
+      setLinkedBagDocs([]);
+      return undefined;
+    }
+    setLoadingOrder(true);
+    let currentOrder = null;
+    let currentVer = null;
+    let currentBags = [];
+    let resolvedCol = activeOrderRef.col || 'cartdetails';
+    let unsubOrder = () => {};
+    let unsubVer = () => {};
+    let unsubBags = () => {};
+    let alive = true;
+
+    const maybeHydrate = () => {
+      if (!alive || !currentOrder) return;
+      const key = `${resolvedCol}:${targetId}`;
+      if (initializedKeyRef.current !== key) {
+        initializedKeyRef.current = key;
+        hydrateFormsFromDocs(currentOrder, currentVer, currentBags, resolvedCol);
+      }
+    };
+
+    const startListeners = (colName) => {
+      resolvedCol = colName;
+      unsubOrder = onSnapshot(doc(db, colName, targetId), (snap) => {
+        if (!alive) return;
+        currentOrder = snap.exists() ? { id: snap.id, _collection: colName, ...snap.data() } : null;
+        setOrderDoc(currentOrder);
+        setLoadingOrder(false);
+        maybeHydrate();
+      }, () => setLoadingOrder(false));
+      unsubVer = onSnapshot(doc(db, 'managerVerifications', targetId), (snap) => {
+        if (!alive) return;
+        currentVer = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+        setVerDoc(currentVer);
+        if (currentOrder && initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty) {
+          setServiceLines(extractLinesFromOrder(currentOrder, currentVer, catalog.byKey));
+        }
+      }, () => {});
+      unsubBags = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
+        if (!alive) return;
+        const matches = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => String(b.current_order_id || '').trim() === targetId);
+        currentBags = matches;
+        setLinkedBagDocs(matches);
+        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty) {
+          setBagEdits(matches.map((b) => ({
+            id: b.id,
+            code: bagDisplayCode(b) || b.id,
+            status: b.status || 'at_store',
+            service_lane: b.service_lane || 'wash_fold',
+            current_service: b.current_service || canonicalServiceDisplay(b.service_lane || 'wash_fold'),
+            split_note: b.split_note || b.bag_contents_note || '',
+            weight_kg: b.weight_kg !== undefined && b.weight_kg !== null && b.weight_kg !== '' ? String(b.weight_kg) : (b.weightKg != null ? String(b.weightKg) : ''),
+            cloth_count: b.cloth_count !== undefined && b.cloth_count !== null && b.cloth_count !== '' ? String(b.cloth_count) : (b.verified_cloth_count != null ? String(b.verified_cloth_count) : ''),
+            slot_id: String(b.slot_id || '').trim(),
+            orig_slot_id: String(b.slot_id || '').trim(),
+            bag_stage: String(b.bag_stage || 'at_store_intake'),
+            conflict_flag: Boolean(b.conflict_flag),
+          })));
+        }
+      }, () => {});
+    };
+
+    (async () => {
+      const candidates = [activeOrderRef.col || 'cartdetails', 'cartdetails', 'hostels_orders'];
+      const seen = new Set();
+      for (const c of candidates) {
+        if (!c || seen.has(c)) continue;
+        seen.add(c);
+        const snap = await getDoc(doc(db, c, targetId)).catch(() => null);
+        if (snap?.exists()) {
+          if (!alive) return;
+          startListeners(c);
+          return;
+        }
+      }
+      if (alive) {
+        setOrderDoc(null);
+        setLoadingOrder(false);
+        setLookupError(`Order "${targetId}" was not found.`);
+      }
+    })();
+
+    return () => { alive = false; unsubOrder(); unsubVer(); unsubBags(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeOrderRef?.id, activeOrderRef?.col]);
+
+  const openOrder = (ord) => {
+    const id = String(ord?.id || '').trim();
+    const col = ord?._collection || 'cartdetails';
+    if (!id) return;
+    initializedKeyRef.current = '';
+    setLookupResults([]);
+    setLookupError('');
+    setShowRecent(false);
+    setActiveOrderRef({ id, col });
+    onOrderLoaded?.(id);
+  };
+
+  const handleLookup = async (e) => {
+    e?.preventDefault?.();
+    const raw = String(lookupText || '').trim();
+    if (!raw) return;
+    setLookupBusy(true);
+    setLookupError('');
+    setLookupResults([]);
+    try {
+      const stripped = raw.replace(/^#+/, '').trim();
+      const digits = stripped.replace(/\D/g, '');
+      const upperCode = parseBagCode(stripped).toUpperCase();
+      const foundMap = new Map();
+      const addDocMatch = (snap, col) => {
+        if (!snap?.exists?.()) return;
+        foundMap.set(`${col}:${snap.id}`, { id: snap.id, _collection: col, ...snap.data() });
+      };
+      const addSnapMatches = (snap, col) => {
+        snap?.docs?.forEach((d) => foundMap.set(`${col}:${d.id}`, { id: d.id, _collection: col, ...d.data() }));
+      };
+      const tasks = [
+        getDoc(doc(db, 'cartdetails', stripped)).then((s) => addDocMatch(s, 'cartdetails')).catch(() => {}),
+        getDoc(doc(db, 'hostels_orders', stripped)).then((s) => addDocMatch(s, 'hostels_orders')).catch(() => {}),
+      ];
+      if (digits && digits.length <= 8) {
+        const n = Number(digits);
+        tasks.push(
+          getDocs(query(collection(db, 'cartdetails'), where('globalOrderNumber', '==', n), limit(10))).then((s) => addSnapMatches(s, 'cartdetails')).catch(() => {}),
+          getDocs(query(collection(db, 'cartdetails'), where('globalOrderNumber', '==', digits), limit(10))).then((s) => addSnapMatches(s, 'cartdetails')).catch(() => {}),
+          getDocs(query(collection(db, 'hostels_orders'), where('globalOrderNumber', '==', n), limit(10))).then((s) => addSnapMatches(s, 'hostels_orders')).catch(() => {})
+        );
+      }
+      if (digits.length >= 10) {
+        const last10 = digits.slice(-10);
+        for (const v of [last10, `+91${last10}`, `91${last10}`]) {
+          tasks.push(
+            getDocs(query(collection(db, 'cartdetails'), where('userMobile', '==', v), limit(10))).then((s) => addSnapMatches(s, 'cartdetails')).catch(() => {}),
+            getDocs(query(collection(db, 'cartdetails'), where('phone', '==', v), limit(10))).then((s) => addSnapMatches(s, 'cartdetails')).catch(() => {})
+          );
+        }
+      }
+      if (upperCode && upperCode.length >= 3 && upperCode.length <= 8) {
+        tasks.push(
+          getDocs(query(collection(db, 'cartdetails'), where('juteBagIds', 'array-contains', upperCode), limit(10))).then((s) => addSnapMatches(s, 'cartdetails')).catch(() => {}),
+          (async () => {
+            const byShort = await getDocs(query(collection(db, 'jute_bags'), where('short_code', '==', upperCode), limit(5))).catch(() => null);
+            const byId = await getDoc(doc(db, 'jute_bags', upperCode)).catch(() => null);
+            const bagRows = [...(byShort?.docs?.map((d) => ({ id: d.id, ...d.data() })) || [])];
+            if (byId?.exists?.()) bagRows.push({ id: byId.id, ...byId.data() });
+            for (const b of bagRows) {
+              const oid = String(b.current_order_id || '').trim();
+              if (!oid) continue;
+              const col = b.current_collection || 'cartdetails';
+              const os = await getDoc(doc(db, col, oid)).catch(() => null);
+              if (os?.exists?.()) addDocMatch(os, col);
+              else {
+                const os2 = await getDoc(doc(db, 'cartdetails', oid)).catch(() => null);
+                addDocMatch(os2, 'cartdetails');
+              }
+            }
+          })()
+        );
+      }
+      await Promise.all(tasks);
+      const list = Array.from(foundMap.values());
+      if (list.length === 0) setLookupError(`No order found for "${raw}". Try order #, doc ID, phone, or 4-char bag code.`);
+      else if (list.length === 1) openOrder(list[0]);
+      else setLookupResults(list);
+    } catch (err) {
+      setLookupError(err?.message || 'Lookup failed.');
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  const billSummary = useMemo(() => {
+    let kgSubtotal = 0;
+    let pieceSubtotal = 0;
+    let totalServiceKg = 0;
+    let totalServicePcs = 0;
+    serviceLines.forEach((l) => {
+      const kg = Math.max(0, toNum(l.kg));
+      const qty = Math.max(0, Math.round(toNum(l.qty)));
+      const rate = Math.max(0, toNum(l.rate));
+      totalServicePcs += qty;
+      if (l.isKg) { totalServiceKg += kg; kgSubtotal += Math.round(kg * rate); }
+      else { pieceSubtotal += Math.round(qty * rate); }
+    });
+    const deliveryFee = Math.max(0, round0(paymentForm?.deliveryFee || 0));
+    const convenienceFee = Math.max(0, round0(paymentForm?.convenienceFee || 0));
+    const discount = Math.max(0, round0(paymentForm?.discount || 0));
+    const computedTotal = Math.max(0, kgSubtotal + pieceSubtotal + deliveryFee + convenienceFee - discount);
+    const totalBill = paymentForm?.manualTotalOverride ? Math.max(0, round0(paymentForm?.manualTotal || 0)) : computedTotal;
+    const walletUsed = Math.max(0, round0(paymentForm?.walletUsed || 0));
+    const alreadyPaid = Math.max(0, round0(paymentForm?.alreadyPaid || 0));
+    const remainingDue = round0(totalBill - walletUsed - alreadyPaid);
+    return { kgSubtotal, pieceSubtotal, totalServiceKg: round1(totalServiceKg), totalServicePcs, deliveryFee, convenienceFee, discount, computedTotal, totalBill, walletUsed, alreadyPaid, remainingDue };
+  }, [serviceLines, paymentForm]);
+
+  const bagTotals = useMemo(() => {
+    let kg = 0;
+    let pcs = 0;
+    bagEdits.forEach((b) => { kg += Math.max(0, toNum(b.weight_kg)); pcs += Math.max(0, Math.round(toNum(b.cloth_count))); });
+    return { kg: round1(kg), pcs, count: bagEdits.length };
+  }, [bagEdits]);
+
+  const slotOccupancyMap = useMemo(() => {
+    const m = new Map();
+    slots.forEach((s) => m.set(s.slotId, Array.isArray(s.bagIds) ? s.bagIds.filter(Boolean).length : 0));
+    return m;
+  }, [slots]);
+
+  const sortedSlotIds = useMemo(() => {
+    const ids = slots.map((s) => s.slotId).filter(Boolean);
+    if (!ids.includes('CR1')) ids.push('CR1');
+    if (!ids.includes('CR2')) ids.push('CR2');
+    return Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b));
+  }, [slots]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = catalogQuery.trim().toLowerCase();
+    if (!q) return catalog.list.slice(0, 25);
+    return catalog.list.filter((c) => `${c.name} ${c.category}`.toLowerCase().includes(q)).slice(0, 30);
+  }, [catalog.list, catalogQuery]);
+
+  const markDirty = () => setDirty(true);
+
+  const addServiceLine = (item) => {
+    const g = item.group || groupFromName(item.name);
+    const isKg = Boolean(item.isKg);
+    const rate = toNum(item.rate ?? item.fallbackRate) || lookupCatalogRate(item.name, isKg, catalog.byKey);
+    const opposing = g === 'wash_fold' ? 'wash_iron' : g === 'wash_iron' ? 'wash_fold' : '';
+    if (opposing && serviceLines.some((l) => l.group === opposing)) {
+      if (!window.confirm(`Order already has ${opposing === 'wash_fold' ? 'Wash & Fold' : 'Wash & Iron'}. Switch it to ${item.name}?`)) return;
+      setServiceLines((prev) => prev.map((l) => (l.group === opposing ? { ...l, name: item.name, group: g, isKg: true, rate } : l)));
+      markDirty();
+      return;
+    }
+    setServiceLines((prev) => [...prev, { uid: `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: item.name, group: g, isKg, kg: isKg ? 1 : 0, qty: isKg ? 0 : 1, rate }]);
+    markDirty();
+  };
+
+  const switchWashLine = (idx) => {
+    setServiceLines((prev) => prev.map((l, i) => {
+      if (i !== idx) return l;
+      const toIron = l.group === 'wash_fold';
+      const nextName = toIron ? 'Wash & Iron' : 'Wash & Fold';
+      return { ...l, name: nextName, group: toIron ? 'wash_iron' : 'wash_fold', isKg: true, rate: lookupCatalogRate(nextName, true, catalog.byKey) || (toIron ? 89 : 59) };
+    }));
+    markDirty();
+  };
+
+  const syncBagsToServices = () => {
+    if (bagEdits.length === 0) return;
+    const byLane = {};
+    bagEdits.forEach((b) => {
+      const lane = b.service_lane || 'wash_fold';
+      if (!byLane[lane]) byLane[lane] = { kg: 0, pcs: 0 };
+      byLane[lane].kg += Math.max(0, toNum(b.weight_kg));
+      byLane[lane].pcs += Math.max(0, Math.round(toNum(b.cloth_count)));
+    });
+    setServiceLines((prev) => {
+      const next = [...prev];
+      Object.entries(byLane).forEach(([lane, totals]) => {
+        const idx = next.findIndex((l) => laneFromGroup(l.group) === lane);
+        if (idx >= 0) {
+          next[idx] = { ...next[idx], ...(totals.kg > 0 ? { kg: round1(totals.kg) } : {}), ...(totals.pcs > 0 ? { qty: totals.pcs } : {}) };
+        } else {
+          const nm = canonicalServiceDisplay(lane);
+          const isKg = lane === 'wash_fold' || lane === 'wash_iron';
+          next.push({ uid: `sync_${lane}_${Date.now()}`, name: nm, group: groupFromName(nm), isKg, kg: round1(totals.kg), qty: totals.pcs, rate: lookupCatalogRate(nm, isKg, catalog.byKey) });
+        }
+      });
+      return next;
+    });
+    markDirty();
+    showToast('Synced bag weights and pieces to services.');
+  };
+
+  const syncServicesToSingleBag = () => {
+    if (bagEdits.length !== 1) return;
+    setBagEdits((prev) => prev.map((b, i) => (i === 0 ? {
+      ...b,
+      weight_kg: billSummary.totalServiceKg > 0 ? String(billSummary.totalServiceKg) : b.weight_kg,
+      cloth_count: billSummary.totalServicePcs > 0 ? String(billSummary.totalServicePcs) : b.cloth_count,
+    } : b)));
+    markDirty();
+    showToast('Copied service totals to bag.');
+  };
+
+  const handleAttachFreeBag = async () => {
+    if (!orderDoc || isViewer || attachBusy) return;
+    setAttachErr('');
+    const code = parseBagCode(attachCodeInput).toUpperCase();
+    let targetBag = null;
+    if (attachSelectedBagId) targetBag = freeBags.find((b) => b.id === attachSelectedBagId) || null;
+    else if (code) {
+      targetBag = freeBags.find((b) => bagDisplayCode(b).toUpperCase() === code || b.id.toUpperCase() === code) || null;
+      if (!targetBag) {
+        const direct = await getDoc(doc(db, 'jute_bags', code)).catch(() => null);
+        if (direct?.exists()) {
+          const d = { id: direct.id, ...direct.data() };
+          if (bagIsInCirculation(d) && d.current_order_id !== orderDoc.id) {
+            setAttachErr(`Bag ${code} is already active on Order #${d.order_global_number || d.current_order_id}.`);
+            return;
+          }
+          targetBag = d;
+        }
+      }
+    }
+    if (!targetBag) { setAttachErr('Select a free bag or enter a valid 4-character free bag code.'); return; }
+    if (bagEdits.some((b) => b.id === targetBag.id)) { setAttachErr(`Bag ${bagDisplayCode(targetBag)} is already attached.`); return; }
+    const cleanSlot = attachSlotId.trim().toUpperCase();
+    if (cleanSlot && cleanSlot !== 'CR1' && cleanSlot !== 'CR2') {
+      const occ = slotOccupancyMap.get(cleanSlot) || 0;
+      if (occ >= 3) { setAttachErr(`Slot ${cleanSlot} is full (3/3 bags).`); return; }
+      if (occ > 0 && !window.confirm(`Slot ${cleanSlot} already holds ${occ}/3 bag(s). Share this slot?`)) return;
+    }
+
+    setAttachBusy(true);
+    try {
+      const col = orderForm?.collection || 'cartdetails';
+      const wt = String(attachWeightKg).trim() !== '' ? Math.max(0, round1(attachWeightKg)) : null;
+      const pcs = String(attachPieces).trim() !== '' ? Math.max(0, Math.round(toNum(attachPieces))) : null;
+      const svcLabel = canonicalServiceDisplay(attachLane);
+      const bagCode = bagDisplayCode(targetBag) || targetBag.id;
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'jute_bags', targetBag.id), cleanObj({
+        status: 'at_store',
+        bag_stage: 'at_store_intake',
+        service_lane: attachLane,
+        current_service: svcLabel,
+        current_order_id: orderDoc.id,
+        current_collection: col,
+        current_customer_name: orderForm?.customerName || orderDoc.userName || '',
+        order_global_number: orderDoc.globalOrderNumber || null,
+        slot_id: cleanSlot || null,
+        split_note: attachNote.trim(),
+        area_zone: orderForm?.area || orderDoc.area || '',
+        ...(wt !== null ? { weight_kg: wt } : {}),
+        ...(pcs !== null ? { cloth_count: pcs, cloth_count_verified: pcs, verified_cloth_count: pcs } : {}),
+        awaiting_crate_return: false,
+        assigned_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      }), { merge: true });
+      if (cleanSlot) {
+        const sl = slots.find((s) => s.slotId === cleanSlot);
+        const nextIds = Array.from(new Set([...(sl?.bagIds || []), targetBag.id]));
+        batch.set(doc(db, 'dark_store_slots', cleanSlot), { slotId: cleanSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      }
+      const nextBags = Array.isArray(orderDoc.bags) ? [...orderDoc.bags] : [];
+      if (!nextBags.some((x) => (x?.bagId || x?.bag_id) === targetBag.id)) {
+        nextBags.push({ bagId: targetBag.id, bagCode, service: svcLabel, lane: attachLane, ...(wt !== null ? { weightKg: wt } : {}), ...(pcs !== null ? { clothCount: pcs } : {}), ...(attachNote.trim() ? { splitNote: attachNote.trim() } : {}) });
+      }
+      const nextJuteIds = Array.from(new Set([...(Array.isArray(orderDoc.juteBagIds) ? orderDoc.juteBagIds : []), targetBag.id]));
+      batch.set(doc(db, col, orderDoc.id), { bags: nextBags, juteBagIds: nextJuteIds, bagFlow: 'per-order-v2', updatedAt: serverTimestamp() }, { merge: true });
+      await batch.commit();
+
+      addDoc(collection(db, 'bag_assignment_history'), {
+        event: 'bag_attached_workbench', action: 'bag_attached_workbench', bag_id: targetBag.id, bag_code: bagCode,
+        order_id: orderDoc.id, service: svcLabel, slot_id: cleanSlot || null, weight_kg: wt, cloth_count: pcs,
+        actor_name: user?.displayName || auth.currentUser?.email || 'Manager', by: auth.currentUser?.email || 'manager', portal: 'manager', timestamp: serverTimestamp(),
+      }).catch(() => {});
+      logManagerActivity(db, auth, { action: 'order_workbench_bag_attached', details: `Attached bag ${bagCode} to #${orderDoc.globalOrderNumber || orderDoc.id}`, metadata: { orderId: orderDoc.id, bagId: targetBag.id } });
+
+      setBagEdits((prev) => [...prev, { id: targetBag.id, code: bagCode, status: 'at_store', service_lane: attachLane, current_service: svcLabel, split_note: attachNote.trim(), weight_kg: wt !== null ? String(wt) : '', cloth_count: pcs !== null ? String(pcs) : '', slot_id: cleanSlot, orig_slot_id: cleanSlot, bag_stage: 'at_store_intake', conflict_flag: false }]);
+      setAttachOpen(false);
+      setAttachCodeInput('');
+      setAttachSelectedBagId('');
+      setAttachWeightKg('');
+      setAttachPieces('');
+      setAttachSlotId('');
+      setAttachNote('');
+      showToast(`Attached bag ${bagCode}.`);
+    } catch (err) {
+      setAttachErr(err?.message || 'Failed to attach bag.');
+    } finally {
+      setAttachBusy(false);
+    }
+  };
+
+  const handleReleaseBag = async (bagRow) => {
+    if (!orderDoc || isViewer) return;
+    if (!window.confirm(`Release bag ${bagRow.code} from Order #${orderDoc.globalOrderNumber || orderDoc.id}?`)) return;
+    try {
+      const col = orderForm?.collection || 'cartdetails';
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'jute_bags', bagRow.id), {
+        status: 'unassigned', bag_stage: '', service_lane: null, slot_id: null, current_order_id: null, current_collection: null,
+        current_customer_name: null, current_service: null, order_global_number: null, cloth_count: null, cloth_count_verified: null,
+        verified_cloth_count: null, weight_kg: null, order_total_kg: null, order_total_pieces: null, service_breakdown: null,
+        split_note: '', awaiting_crate_return: true, updated_at: serverTimestamp(),
+      }, { merge: true });
+      if (bagRow.orig_slot_id) {
+        const sl = slots.find((s) => s.slotId === bagRow.orig_slot_id);
+        if (sl) {
+          const nextIds = (sl.bagIds || []).filter((x) => x !== bagRow.id);
+          batch.set(doc(db, 'dark_store_slots', bagRow.orig_slot_id), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      const nextBags = (Array.isArray(orderDoc.bags) ? orderDoc.bags : []).filter((b) => (b?.bagId || b?.bag_id) !== bagRow.id);
+      const nextJuteIds = (Array.isArray(orderDoc.juteBagIds) ? orderDoc.juteBagIds : []).filter((id) => id !== bagRow.id);
+      batch.set(doc(db, col, orderDoc.id), { bags: nextBags, juteBagIds: nextJuteIds, updatedAt: serverTimestamp() }, { merge: true });
+      await batch.commit();
+      logManagerActivity(db, auth, { action: 'order_workbench_bag_released', details: `Released bag ${bagRow.code} from #${orderDoc.globalOrderNumber || orderDoc.id}`, metadata: { orderId: orderDoc.id, bagId: bagRow.id } });
+      setBagEdits((prev) => prev.filter((b) => b.id !== bagRow.id));
+      showToast(`Released bag ${bagRow.code}.`);
+    } catch (err) {
+      setSaveErr(err?.message || 'Could not release bag.');
+    }
+  };
+
+  const handleAssignRider = async () => {
+    if (!orderDoc || !selectedRiderId || riderBusy) return;
+    setRiderBusy(true);
+    setSaveErr('');
+    try {
+      const r = riders.find((x) => x.id === selectedRiderId);
+      await assignRiderToOrder(orderDoc.id, selectedRiderId, r?.name || '', orderForm?.collection || 'cartdetails');
+      setRiderPickerOpen(false);
+      showToast(`Assigned to ${r?.name || 'rider'}.`);
+    } catch (err) {
+      setSaveErr(err?.message || 'Could not assign rider.');
+    } finally {
+      setRiderBusy(false);
+    }
+  };
+
+  const handleUnassignRider = async () => {
+    if (!orderDoc || riderBusy) return;
+    const reason = window.prompt('Reason for unassigning rider (optional):', 'Unassigned from Order Editor');
+    if (reason === null) return;
+    setRiderBusy(true);
+    setSaveErr('');
+    try {
+      await unassignRiderFromOrder(orderDoc.id, reason, orderForm?.collection || 'cartdetails');
+      showToast('Rider unassigned.');
+    } catch (err) {
+      setSaveErr(err?.message || 'Could not unassign rider.');
+    } finally {
+      setRiderBusy(false);
+    }
+  };
+
+  const handleSaveAll = async () => {
+    if (!orderDoc || !orderForm || !paymentForm || isViewer || saving) return;
+    setSaveErr('');
+    if (!isValidCustomerName(orderForm.customerName)) {
+      setSaveErr('Enter a valid customer name (at least 2 letters, not a placeholder like Unknown/Unnamed).');
+      return;
+    }
+    const prevCancelled = String(orderDoc.status || '').toLowerCase().includes('cancel');
+    const nextCancelled = orderForm.status === 'cancelled';
+    if (nextCancelled && !prevCancelled && String(orderForm.cancelReason || '').trim().length < 3) {
+      setSaveErr('Enter a cancellation reason (at least 3 characters).');
+      return;
+    }
+    for (const b of bagEdits) {
+      const nextSlot = String(b.slot_id || '').trim().toUpperCase();
+      if (nextSlot && nextSlot !== b.orig_slot_id && nextSlot !== 'CR1' && nextSlot !== 'CR2') {
+        if ((slotOccupancyMap.get(nextSlot) || 0) >= 3) {
+          setSaveErr(`Rack slot ${nextSlot} is full (3/3 bags). Move bag ${b.code} to another slot.`);
+          return;
+        }
+      }
+    }
+
+    setSaving(true);
+    try {
+      const col = orderForm.collection || 'cartdetails';
+      const actorEmail = auth.currentUser?.email || 'manager';
+
+      // Cancel cleanly via manager callable first when transitioning into cancelled
+      if (nextCancelled && !prevCancelled) {
+        await cancelOrderAsManager(orderDoc.id, orderForm.cancelReason.trim(), col);
+      }
+
+      const reconciledLines = reconcileExclusiveWashLines(
+        serviceLines.map((l) => ({
+          name: String(l.name || '').trim() || canonicalServiceDisplay(laneFromGroup(l.group)),
+          label: String(l.name || '').trim(),
+          group: l.group || groupFromName(l.name),
+          isKg: Boolean(l.isKg),
+          kg: Math.max(0, round1(l.kg)),
+          qty: Math.max(0, Math.round(toNum(l.qty))),
+          rate: Math.max(0, toNum(l.rate)),
+        }))
+      );
+      const activeWashLine = reconciledLines.find((l) => washBucketFromHint(l.group || l.name));
+      const activeWashBucket = activeWashLine ? washBucketFromHint(activeWashLine.group || activeWashLine.name) : '';
+      const opposingWashBucket = activeWashBucket === 'wash_and_iron' ? 'wash_and_fold' : activeWashBucket === 'wash_and_fold' ? 'wash_and_iron' : '';
+      const compactBreakdown = buildCompactServiceBreakdown(
+        buildOrderServiceBreakdownFromLines(reconciledLines, { totalPieces: billSummary.totalServicePcs, weightKg: billSummary.totalServiceKg, preferredWashBucket: activeWashBucket }),
+        activeWashBucket
+      );
+      const serviceBreakdownArr = reconciledLines.map((l) => ({
+        name: l.name, quantity: l.qty, weight: l.kg, ...(l.isKg ? { rate: l.rate } : { unitRate: l.rate }),
+        amount: l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate),
+      }));
+      const perKgDetails = {};
+      const perKgItems = [];
+      const perPieceItems = [];
+      reconciledLines.forEach((l) => {
+        const amt = l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate);
+        if (l.isKg) { perKgDetails[l.name] = { rate: l.rate, weight: l.kg, count: l.qty, subtotal: amt, amount: amt }; perKgItems.push({ name: l.name, rate: l.rate, weight: l.kg, subtotal: amt }); }
+        else { perPieceItems.push({ name: l.name, rate: l.rate, quantity: l.qty, subtotal: amt }); }
+      });
+      const cleanedExtraServices = (Array.isArray(orderDoc.extraServices) ? orderDoc.extraServices : []).filter(
+        (e) => !opposingWashBucket || washBucketFromHint(e?.name || e?.service || e?.serviceName || '') !== opposingWashBucket
+      );
+      const orderBagsArr = bagEdits.map((b) => {
+        const wt = String(b.weight_kg).trim() !== '' ? Math.max(0, round1(b.weight_kg)) : null;
+        const pcs = String(b.cloth_count).trim() !== '' ? Math.max(0, Math.round(toNum(b.cloth_count))) : null;
+        return { bagId: b.id, bagCode: b.code, service: canonicalServiceDisplay(b.service_lane), lane: b.service_lane, ...(wt !== null ? { weightKg: wt } : {}), ...(pcs !== null ? { clothCount: pcs } : {}), ...(b.split_note.trim() ? { splitNote: b.split_note.trim() } : {}) };
+      });
+
+      const isPaidNow = paymentForm.status === 'completed';
+      const rawOrderPatch = {
+        userName: orderForm.customerName.trim(),
+        customerName: orderForm.customerName.trim(),
+        userMobile: orderForm.customerPhone.trim(),
+        phone: orderForm.customerPhone.trim(),
+        status: orderForm.status,
+        area: orderForm.area,
+        areaKey: orderForm.area,
+        address: orderForm.address.trim(),
+        location: {
+          ...(orderDoc.location && typeof orderDoc.location === 'object' ? orderDoc.location : {}),
+          address: orderForm.address.trim(),
+          userEnteredAddress: orderForm.address.trim(),
+          area: orderForm.area,
+          ...(orderForm.lat != null && orderForm.lng != null ? { latitude: orderForm.lat, longitude: orderForm.lng } : {}),
+        },
+        ...(orderForm.pickupDate ? { pickupDate: orderForm.pickupDate } : {}),
+        ...(orderForm.pickupSlot ? { pickupSlot: formatSlot24h(orderForm.pickupSlot), pickupTime: formatSlot24h(orderForm.pickupSlot) } : {}),
+        ...(orderForm.dropDate ? { dropDate: orderForm.dropDate } : {}),
+        ...(orderForm.dropSlot ? { dropSlot: formatSlot24h(orderForm.dropSlot), dropTime: formatSlot24h(orderForm.dropSlot) } : {}),
+        dark_store_note: orderForm.darkStoreNote.trim(),
+        customerNote: orderForm.customerNote.trim(),
+        isSubscriptionOrder: Boolean(orderForm.isSubscriptionOrder),
+        subscriptionCovered: Boolean(orderForm.isSubscriptionOrder),
+        ...(String(orderForm.subscriptionKgUsed).trim() !== '' ? { subscriptionKgUsed: Math.max(0, round1(orderForm.subscriptionKgUsed)) } : {}),
+        andesPassApplied: Boolean(orderForm.andesPassApplied),
+        service: reconciledLines[0]?.name || orderDoc.service || 'Wash & Fold',
+        services: reconciledLines.map((l) => ({ service: l.name, serviceName: l.name, name: l.name, quantity: l.qty, pieces: l.qty, weight: l.kg, rate: l.rate, amount: l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate) })),
+        extraServices: cleanedExtraServices,
+        perKgDetails,
+        serviceBreakdown: serviceBreakdownArr,
+        service_breakdown: compactBreakdown,
+        weight: billSummary.totalServiceKg,
+        clothesWeightKg: billSummary.totalServiceKg,
+        internalWeightKg: billSummary.totalServiceKg,
+        riderRecordedWeightKg: billSummary.totalServiceKg,
+        items: billSummary.totalServicePcs,
+        clothesCount: billSummary.totalServicePcs,
+        clothes: billSummary.totalServicePcs,
+        totalPieces: billSummary.totalServicePcs,
+        amount: billSummary.totalBill,
+        totalCost: billSummary.totalBill,
+        totalAmount: billSummary.totalBill,
+        finalAmount: billSummary.totalBill,
+        calculatedAmount: billSummary.totalBill,
+        originalTotalCost: billSummary.totalBill,
+        deliveryFee: billSummary.deliveryFee,
+        convenienceFee: billSummary.convenienceFee,
+        couponDiscount: billSummary.discount,
+        walletAmountUsed: billSummary.walletUsed,
+        amountPaid: billSummary.alreadyPaid,
+        manualPaidAmount: billSummary.alreadyPaid,
+        remainingDueAmount: billSummary.remainingDue,
+        paymentStatus: paymentForm.status,
+        paymentMethod: paymentForm.method,
+        paymentMethodOnDelivery: paymentForm.method,
+        paymentDoneOnDelivery: isPaidNow,
+        isPaid: isPaidNow,
+        paymentId: paymentForm.paymentId.trim(),
+        paymentNotes: paymentForm.notes.trim(),
+        paymentUpdatedAt: serverTimestamp(),
+        paymentUpdatedBy: actorEmail,
+        breakdown: {
+          ...(orderDoc.breakdown && typeof orderDoc.breakdown === 'object' ? orderDoc.breakdown : {}),
+          perKg: { items: perKgItems, weight: billSummary.totalServiceKg, subtotal: billSummary.kgSubtotal },
+          perPiece: { items: perPieceItems, subtotal: billSummary.pieceSubtotal },
+          fees: { convenienceFee: billSummary.convenienceFee, chargesSubtotal: billSummary.deliveryFee, walletAmountUsed: billSummary.walletUsed, couponDiscount: billSummary.discount },
+          couponDiscount: billSummary.discount,
+          total: billSummary.totalBill,
+          totalCost: billSummary.totalBill,
+        },
+        bags: orderBagsArr,
+        juteBagIds: bagEdits.map((b) => b.id),
+        updatedAt: serverTimestamp(),
+        updatedBy: actorEmail,
+      };
+
+      const safeOrderPatch = col === 'cartdetails' ? sanitizeCartPatch(rawOrderPatch) : rawOrderPatch;
+      const batch = writeBatch(db);
+      batch.set(doc(db, col, orderDoc.id), cleanObj(safeOrderPatch), { merge: true });
+
+      const slotChanges = new Map();
+      bagEdits.forEach((b) => {
+        const wt = String(b.weight_kg).trim() !== '' ? Math.max(0, round1(b.weight_kg)) : null;
+        const pcs = String(b.cloth_count).trim() !== '' ? Math.max(0, Math.round(toNum(b.cloth_count))) : null;
+        const nextSlot = String(b.slot_id || '').trim().toUpperCase();
+        const prevSlot = String(b.orig_slot_id || '').trim().toUpperCase();
+        batch.set(doc(db, 'jute_bags', b.id), cleanObj({
+          service_lane: b.service_lane,
+          current_service: canonicalServiceDisplay(b.service_lane),
+          split_note: b.split_note.trim(),
+          bag_stage: b.bag_stage,
+          slot_id: nextSlot || null,
+          weight_kg: wt,
+          cloth_count: pcs,
+          cloth_count_verified: pcs,
+          verified_cloth_count: pcs,
+          order_total_kg: billSummary.totalServiceKg,
+          order_total_pieces: billSummary.totalServicePcs,
+          service_breakdown: compactBreakdown,
+          current_customer_name: orderForm.customerName.trim(),
+          area_zone: orderForm.area,
+          updated_at: serverTimestamp(),
+          updated_by: actorEmail,
+        }), { merge: true });
+        if (nextSlot !== prevSlot) {
+          if (prevSlot) {
+            if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(slots.find((s) => s.slotId === prevSlot)?.bagIds || []));
+            slotChanges.get(prevSlot).delete(b.id);
+          }
+          if (nextSlot) {
+            if (!slotChanges.has(nextSlot)) slotChanges.set(nextSlot, new Set(slots.find((s) => s.slotId === nextSlot)?.bagIds || []));
+            slotChanges.get(nextSlot).add(b.id);
+          }
+        }
+      });
+      slotChanges.forEach((idSet, slotId) => {
+        const arr = Array.from(idSet);
+        batch.set(doc(db, 'dark_store_slots', slotId), { slotId, bagIds: arr, usedUnits: arr.length, updatedAt: serverTimestamp() }, { merge: true });
+      });
+
+      const prevHist = Array.isArray(verDoc?.history) ? verDoc.history : [];
+      batch.set(doc(db, 'managerVerifications', orderDoc.id), cleanObj({
+        source: col === 'hostels_orders' ? 'b2b' : 'b2c',
+        orderId: orderDoc.id,
+        pickupDate: orderForm.pickupDate || verDoc?.pickupDate || '',
+        customer: orderForm.customerName.trim(),
+        lines: reconciledLines,
+        kg: billSummary.totalServiceKg,
+        clothes: billSummary.totalServicePcs,
+        service_breakdown: compactBreakdown,
+        payment: {
+          status: paymentForm.status, method: paymentForm.method, amount: billSummary.totalBill,
+          paidAmount: billSummary.alreadyPaid, walletUsed: billSummary.walletUsed, remainingDue: billSummary.remainingDue,
+          paymentId: paymentForm.paymentId.trim(), notes: paymentForm.notes.trim(),
+          updatedAt: new Date().toISOString(), updatedBy: actorEmail,
+        },
+        history: [...prevHist, { at: new Date().toISOString(), by: actorEmail, action: 'workbench_edit', reason: `Edited via Manager Order Editor (₹${billSummary.totalBill}, Paid ₹${billSummary.alreadyPaid}, Due ₹${billSummary.remainingDue})`, changes: [] }],
+        updatedAt: serverTimestamp(),
+        updatedBy: actorEmail,
+      }), { merge: true });
+
+      await batch.commit();
+      logManagerActivity(db, auth, {
+        action: 'order_workbench_saved',
+        details: `Saved full order #${orderDoc.globalOrderNumber || orderDoc.id}: ₹${billSummary.totalBill}, Paid ₹${billSummary.alreadyPaid}, Due ₹${billSummary.remainingDue}, ${bagEdits.length} bag(s)`,
+        metadata: { orderId: orderDoc.id, totalBill: billSummary.totalBill, alreadyPaid: billSummary.alreadyPaid, remainingDue: billSummary.remainingDue },
+      });
+
+      setBagEdits((prev) => prev.map((b) => ({ ...b, orig_slot_id: String(b.slot_id || '').trim().toUpperCase() })));
+      setDirty(false);
+      showToast(`Saved all changes for Order #${orderDoc.globalOrderNumber || orderDoc.id}.`);
+    } catch (err) {
+      setSaveErr(err?.message || 'Failed to save changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const isOrderCancelled = String(orderDoc?.status || orderForm?.status || '').toLowerCase().includes('cancel');
+  const pickupRiderName = orderDoc?.pickupRiderName || orderDoc?.riderName || '';
+  const deliveryRiderName = orderDoc?.deliveryRiderName || (orderDoc?.deliveryRiderId ? orderDoc?.riderName : '') || '';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingBottom: 92 }}>
+      {/* Lookup Bar */}
+      <div style={cardStyle}>
+        <form onSubmit={handleLookup} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ position: 'relative', flex: '1 1 260px' }}>
+            <Search size={15} style={{ position: 'absolute', left: 12, top: 11, color: '#64748b' }} />
+            <input
+              value={lookupText}
+              onChange={(e) => setLookupText(e.target.value)}
+              placeholder="Enter order # (e.g. 3574), doc ID, 10-digit phone, or 4-char bag code…"
+              style={{ ...inputStyle, paddingLeft: 36, paddingTop: 10, paddingBottom: 10, background: '#f8fafc', fontSize: 13 }}
+            />
+          </div>
+          <button type="submit" disabled={lookupBusy} style={{ ...navyBtn, padding: '10px 18px' }}>
+            {lookupBusy ? <Loader2 size={14} className="spin" /> : <Search size={14} />} Open Order
+          </button>
+          <button type="button" onClick={() => setShowRecent((v) => !v)} style={outlineBtn}>
+            {showRecent ? 'Hide Recent' : 'Recent Orders'}
+          </button>
+        </form>
+        {lookupError && <div style={{ marginTop: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', padding: '8px 12px', borderRadius: 10, fontSize: 12, fontWeight: 700 }}>{lookupError}</div>}
+
+        {lookupResults.length > 1 && (
+          <div style={{ marginTop: 10, border: '1px solid #cbd5e1', borderRadius: 12, overflow: 'hidden', background: '#f8fafc' }}>
+            {lookupResults.map((ord) => (
+              <button key={`${ord._collection}:${ord.id}`} type="button" onClick={() => openOrder(ord)} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', border: 'none', borderBottom: '1px solid #e2e8f0', background: 'transparent', cursor: 'pointer', textAlign: 'left', fontSize: 12 }}>
+                <span>
+                  <strong style={{ color: '#0b1329' }}>#{ord.globalOrderNumber || ord.id.slice(-6)}</strong>
+                  <span style={{ marginLeft: 8, fontWeight: 700, color: '#334155' }}>{ord.userName || ord.customerName || 'Customer'}</span>
+                  <span style={{ marginLeft: 8, color: '#64748b' }}>{ord.userMobile || ord.phone || ''}</span>
+                </span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 8px', fontSize: 10, fontWeight: 800, textTransform: 'uppercase' }}>{ord.status || 'pending'}</span>
+                  <strong style={{ color: '#1d4ed8' }}>₹{round0(ord.totalCost ?? ord.amount ?? 0).toLocaleString('en-IN')}</strong>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {showRecent && recentOrders.length > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#64748b', marginBottom: 6 }}>Recent Orders</div>
+            <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
+              {recentOrders.map((ord) => {
+                const active = orderDoc?.id === ord.id;
+                return (
+                  <button key={ord.id} type="button" onClick={() => openOrder(ord)} style={{ flexShrink: 0, borderRadius: 10, border: `1px solid ${active ? '#1e3a8a' : '#cbd5e1'}`, background: active ? '#1e3a8a' : '#f8fafc', color: active ? '#eff6ff' : '#0b1329', padding: '7px 11px', textAlign: 'left', cursor: 'pointer' }}>
+                    <div style={{ fontSize: 12, fontWeight: 900 }}>#{ord.globalOrderNumber || ord.id.slice(-5)}</div>
+                    <div style={{ fontSize: 10.5, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? '#bfdbfe' : '#64748b' }}>{ord.userName || ord.customerName || 'Customer'}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {toast && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e3a8a', borderRadius: 12, padding: '10px 14px', fontSize: 12.5, fontWeight: 700 }}>
+          <CheckCircle2 size={15} /> {toast}
+        </div>
+      )}
+
+      {loadingOrder && (
+        <div style={{ ...cardStyle, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8, padding: 48, color: '#475569', fontSize: 13, fontWeight: 700 }}>
+          <Loader2 size={18} className="spin" /> Loading order details…
+        </div>
+      )}
+
+      {!loadingOrder && !orderDoc && (
+        <div style={{ ...cardStyle, textAlign: 'center', padding: 48, borderStyle: 'dashed' }}>
+          <Edit3 size={28} style={{ color: '#2563eb', margin: '0 auto 8px' }} />
+          <div style={{ fontSize: 14, fontWeight: 800, color: '#0b1329' }}>Enter an order number above to open the full editor</div>
+          <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>Edit services, bags (contents, weight in kg, pieces, slot), details, rider, and live billing &amp; payment balance together.</div>
+        </div>
+      )}
+
+      {!loadingOrder && orderDoc && orderForm && paymentForm && (
+        <>
+          {isOrderCancelled && (
+            <div style={{ background: '#dc2626', border: '2px solid #991b1b', color: '#ffffff', borderRadius: 14, padding: '14px 18px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 900, textTransform: 'uppercase' }}>
+                <AlertTriangle size={18} /> STOP: This order is CANCELLED
+              </div>
+              <div style={{ fontSize: 12, marginTop: 4, color: '#fee2e2', fontWeight: 600 }}>
+                {bagEdits.length > 0 ? `${bagEdits.length} jute bag(s) are still attached. Release them below before processing.` : 'Do not process or dispatch this order.'}
+              </div>
+            </div>
+          )}
+
+          {/* Header Summary */}
+          <div style={{ ...cardStyle, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <span style={{ background: '#0b1329', color: '#dbeafe', borderRadius: 10, padding: '4px 12px', fontSize: 14, fontWeight: 900 }}>#{orderDoc.globalOrderNumber || orderDoc.id.slice(-6)}</span>
+              <button type="button" onClick={() => { navigator.clipboard?.writeText(orderDoc.id); setCopiedId(true); setTimeout(() => setCopiedId(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 8, padding: '4px 9px', fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: '#334155', cursor: 'pointer' }}>
+                {copiedId ? <Check size={12} color="#1d4ed8" /> : <Copy size={12} />} {orderDoc.id}
+              </button>
+              <span style={{ background: '#eff6ff', color: '#1d4ed8', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase' }}>{orderForm.collection}</span>
+              <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Placed: {formatIst24h(orderDoc.createdAt || orderDoc.orderTimestamp)}</span>
+              {dirty && <span style={{ background: '#fef3c7', color: '#92400e', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
+            </div>
+            <button type="button" onClick={() => hydrateFormsFromDocs(orderDoc, verDoc, linkedBagDocs, orderForm.collection)} style={outlineBtn}>
+              <RefreshCw size={12} /> Reload Live DB
+            </button>
+          </div>
+
+          {/* Section 1: Customer, Address, Schedule & Rider */}
+          <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
+              <User size={16} color="#1d4ed8" />
+              <strong style={{ fontSize: 13.5, color: '#0b1329' }}>1. Order &amp; Customer Details</strong>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+              <div><label style={lblStyle}>Customer Name *</label><input disabled={isViewer} value={orderForm.customerName} onChange={(e) => { setOrderForm({ ...orderForm, customerName: e.target.value }); markDirty(); }} style={inputStyle} /></div>
+              <div><label style={lblStyle}>Phone</label><input disabled={isViewer} value={orderForm.customerPhone} onChange={(e) => { setOrderForm({ ...orderForm, customerPhone: e.target.value }); markDirty(); }} style={inputStyle} /></div>
+              <div>
+                <label style={lblStyle}>Order Status</label>
+                <select disabled={isViewer} value={orderForm.status} onChange={(e) => { setOrderForm({ ...orderForm, status: e.target.value }); markDirty(); }} style={inputStyle}>
+                  {CANONICAL_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
+                </select>
+              </div>
+              {orderForm.status === 'cancelled' && !String(orderDoc.status || '').toLowerCase().includes('cancel') && (
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <label style={{ ...lblStyle, color: '#dc2626' }}>Cancellation Reason (required) *</label>
+                  <input value={orderForm.cancelReason} onChange={(e) => { setOrderForm({ ...orderForm, cancelReason: e.target.value }); markDirty(); }} placeholder="At least 3 characters…" style={{ ...inputStyle, borderColor: '#f87171' }} />
+                </div>
+              )}
+              <div>
+                <label style={lblStyle}>Area (19 Canonical Zones)</label>
+                <select disabled={isViewer} value={orderForm.area} onChange={(e) => { setOrderForm({ ...orderForm, area: e.target.value }); markDirty(); }} style={inputStyle}>
+                  <option value="">Select area…</option>
+                  {ALL_AREA_NAMES.map((a) => <option key={a} value={a}>{a}</option>)}
+                </select>
+              </div>
+              <div style={{ gridColumn: 'span 2' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <label style={{ ...lblStyle, marginBottom: 0 }}>Full Address</label>
+                  {!isViewer && (
+                    <button type="button" onClick={() => setShowPinPicker((v) => !v)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: 'none', background: 'none', color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}>
+                      <MapPin size={11} /> {showPinPicker ? 'Hide Map Pin' : 'Edit Map Pin'}
+                    </button>
+                  )}
+                </div>
+                <textarea rows={2} disabled={isViewer} value={orderForm.address} onChange={(e) => { setOrderForm({ ...orderForm, address: e.target.value }); markDirty(); }} style={inputStyle} />
+              </div>
+              {showPinPicker && (
+                <div style={{ gridColumn: '1 / -1', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 12, padding: 10 }}>
+                  <OrderLocationPinPicker
+                    latitude={orderForm.lat}
+                    longitude={orderForm.lng}
+                    addressText={orderForm.address}
+                    onChange={({ latitude, longitude, area }) => { setOrderForm((prev) => ({ ...prev, lat: latitude, lng: longitude, ...(area ? { area } : {}) })); markDirty(); }}
+                  />
+                </div>
+              )}
+              <div><label style={lblStyle}>Pickup Date</label><input type="date" disabled={isViewer} value={orderForm.pickupDate} onChange={(e) => { setOrderForm({ ...orderForm, pickupDate: e.target.value }); markDirty(); }} style={inputStyle} /></div>
+              <div><label style={lblStyle}>Pickup Slot (24h)</label><input list="mgr-wb-slots" disabled={isViewer} value={orderForm.pickupSlot} onChange={(e) => { setOrderForm({ ...orderForm, pickupSlot: e.target.value }); markDirty(); }} placeholder="18:00 - 22:00" style={inputStyle} /></div>
+              <div><label style={lblStyle}>Drop Date</label><input type="date" disabled={isViewer} value={orderForm.dropDate} onChange={(e) => { setOrderForm({ ...orderForm, dropDate: e.target.value }); markDirty(); }} style={inputStyle} /></div>
+              <div><label style={lblStyle}>Drop Slot (24h)</label><input list="mgr-wb-slots" disabled={isViewer} value={orderForm.dropSlot} onChange={(e) => { setOrderForm({ ...orderForm, dropSlot: e.target.value }); markDirty(); }} placeholder="18:00 - 22:00" style={inputStyle} /></div>
+              <datalist id="mgr-wb-slots">{SLOT_OPTIONS.map((s) => <option key={s} value={s} />)}</datalist>
+              <div><label style={lblStyle}>Store / Ops Note</label><input disabled={isViewer} value={orderForm.darkStoreNote} onChange={(e) => { setOrderForm({ ...orderForm, darkStoreNote: e.target.value }); markDirty(); }} style={inputStyle} /></div>
+              <div><label style={lblStyle}>Customer Note</label><input disabled={isViewer} value={orderForm.customerNote} onChange={(e) => { setOrderForm({ ...orderForm, customerNote: e.target.value }); markDirty(); }} style={inputStyle} /></div>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: '10px 14px', fontSize: 12 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                  <input type="checkbox" disabled={isViewer} checked={orderForm.isSubscriptionOrder} onChange={(e) => { setOrderForm({ ...orderForm, isSubscriptionOrder: e.target.checked }); markDirty(); }} /> Subscription Order
+                </label>
+                {orderForm.isSubscriptionOrder && (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
+                    Sub kg: <input type="number" step="0.1" min="0" disabled={isViewer} value={orderForm.subscriptionKgUsed} onChange={(e) => { setOrderForm({ ...orderForm, subscriptionKgUsed: e.target.value }); markDirty(); }} style={{ ...inputStyle, width: 68, padding: '4px 6px' }} />
+                  </label>
+                )}
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                  <input type="checkbox" disabled={isViewer} checked={orderForm.andesPassApplied} onChange={(e) => { setOrderForm({ ...orderForm, andesPassApplied: e.target.checked }); markDirty(); }} /> Andes Pass Applied
+                </label>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
+                  <Truck size={14} color="#2563eb" /> Pickup: <strong>{pickupRiderName || 'Unassigned'}</strong> · Delivery: <strong>{deliveryRiderName || 'Unassigned'}</strong>
+                </span>
+                {!isViewer && (
+                  <>
+                    <button type="button" onClick={() => setRiderPickerOpen((v) => !v)} style={navyBtn}>{orderDoc.riderId || orderDoc.deliveryRiderId ? 'Reassign' : 'Assign Rider'}</button>
+                    {(orderDoc.riderId || orderDoc.pickupRiderId || orderDoc.deliveryRiderId) && (
+                      <button type="button" disabled={riderBusy} onClick={handleUnassignRider} style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', borderRadius: 10, padding: '7px 11px', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}>Unassign</button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {riderPickerOpen && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 12, padding: 10 }}>
+                <select value={selectedRiderId} onChange={(e) => setSelectedRiderId(e.target.value)} style={{ ...inputStyle, flex: '1 1 220px' }}>
+                  <option value="">Select rider…</option>
+                  {riders.map((r) => <option key={r.id} value={r.id}>{r.name} {r.onDuty ? '(On duty)' : '(Off duty)'}</option>)}
+                </select>
+                <button type="button" disabled={riderBusy || !selectedRiderId} onClick={handleAssignRider} style={blueBtn}>{riderBusy ? 'Assigning…' : 'Confirm Assign'}</button>
+                <button type="button" onClick={() => setRiderPickerOpen(false)} style={outlineBtn}>Cancel</button>
+              </div>
+            )}
+          </section>
+
+          {/* Section 2: Services Editor */}
+          <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
+              <Repeat size={16} color="#1d4ed8" />
+              <strong style={{ fontSize: 13.5, color: '#0b1329' }}>2. Services Editor</strong>
+              <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{serviceLines.length} line(s) · {billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</span>
+            </div>
+
+            {!isViewer && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Quick add:</span>
+                {CORE_QUICK_SERVICES.map((svc) => {
+                  const liveRate = lookupCatalogRate(svc.name, svc.isKg, catalog.byKey) || svc.fallbackRate;
+                  return (
+                    <button key={svc.name} type="button" onClick={() => addServiceLine({ ...svc, rate: liveRate })} style={{ ...outlineBtn, padding: '5px 10px', fontSize: 11 }}>
+                      <Plus size={11} /> {svc.name} ₹{liveRate}{svc.isKg ? '/kg' : '/pc'}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', minWidth: 620, borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid #cbd5e1', textAlign: 'left', fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>
+                    <th style={{ padding: '6px 8px 6px 0' }}>Service</th>
+                    <th style={{ padding: '6px 8px' }}>Type</th>
+                    <th style={{ padding: '6px 8px' }}>Weight (kg)</th>
+                    <th style={{ padding: '6px 8px' }}>Pieces (pcs)</th>
+                    <th style={{ padding: '6px 8px' }}>Rate (₹)</th>
+                    <th style={{ padding: '6px 8px', textAlign: 'right' }}>Subtotal</th>
+                    {!isViewer && <th style={{ padding: '6px 0 6px 8px', textAlign: 'right' }}>Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {serviceLines.length === 0 ? (
+                    <tr><td colSpan={7} style={{ padding: 20, textAlign: 'center', color: '#64748b' }}>No services yet. Add one above or search the live catalog below.</td></tr>
+                  ) : serviceLines.map((line, idx) => {
+                    const sub = line.isKg ? Math.round(Math.max(0, toNum(line.kg)) * Math.max(0, toNum(line.rate))) : Math.round(Math.max(0, Math.round(toNum(line.qty))) * Math.max(0, toNum(line.rate)));
+                    const isWash = line.group === 'wash_fold' || line.group === 'wash_iron';
+                    return (
+                      <tr key={line.uid} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '8px 8px 8px 0' }}><input disabled={isViewer} value={line.name} onChange={(e) => { const nm = e.target.value; setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, name: nm, group: groupFromName(nm) } : x))); markDirty(); }} style={{ ...inputStyle, minWidth: 150 }} /></td>
+                        <td style={{ padding: '8px' }}><select disabled={isViewer} value={line.isKg ? 'kg' : 'pc'} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, isKg: e.target.value === 'kg' } : x))); markDirty(); }} style={{ ...inputStyle, width: 78 }}><option value="kg">Per kg</option><option value="pc">Per pc</option></select></td>
+                        <td style={{ padding: '8px' }}><input type="number" step="0.1" min="0" disabled={isViewer} value={line.kg} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, kg: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
+                        <td style={{ padding: '8px' }}><input type="number" min="0" disabled={isViewer} value={line.qty} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
+                        <td style={{ padding: '8px' }}><input type="number" min="0" disabled={isViewer} value={line.rate} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, rate: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
+                        <td style={{ padding: '8px', textAlign: 'right', fontWeight: 900, color: '#0b1329' }}>₹{sub.toLocaleString('en-IN')}</td>
+                        {!isViewer && (
+                          <td style={{ padding: '8px 0 8px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            {isWash && <button type="button" onClick={() => switchWashLine(idx)} style={{ ...outlineBtn, padding: '4px 8px', fontSize: 10.5, marginRight: 4 }}>{line.group === 'wash_fold' ? '→ Iron' : '→ Fold'}</button>}
+                            <button type="button" onClick={() => { setServiceLines((prev) => prev.filter((_, i) => i !== idx)); markDirty(); }} style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', padding: 4 }}><Trash2 size={14} /></button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {!isViewer && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 12 }}>
+                <div>
+                  <label style={lblStyle}>Add from Live Price Catalog</label>
+                  <input value={catalogQuery} onChange={(e) => setCatalogQuery(e.target.value)} placeholder="Search blazer, saree, blanket, sneaker…" style={inputStyle} />
+                  {catalogQuery.trim().length > 0 && (
+                    <div style={{ marginTop: 6, maxHeight: 150, overflowY: 'auto', border: '1px solid #cbd5e1', borderRadius: 10, background: '#fff' }}>
+                      {filteredCatalog.length === 0 ? <div style={{ padding: 8, fontSize: 11, color: '#64748b' }}>No match.</div> : filteredCatalog.map((item) => (
+                        <button key={item.id} type="button" onClick={() => { addServiceLine(item); setCatalogQuery(''); }} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', padding: '7px 10px', border: 'none', borderBottom: '1px solid #f1f5f9', background: 'transparent', cursor: 'pointer', fontSize: 12 }}>
+                          <strong style={{ color: '#0b1329' }}>{item.name}</strong>
+                          <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1d4ed8' }}>₹{item.rate}{item.isKg ? '/kg' : '/pc'}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label style={lblStyle}>Add Custom Service</label>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <input value={customSvcName} onChange={(e) => setCustomSvcName(e.target.value)} placeholder="Service name" style={{ ...inputStyle, flex: '1 1 120px' }} />
+                    <select value={customSvcIsKg ? 'kg' : 'pc'} onChange={(e) => setCustomSvcIsKg(e.target.value === 'kg')} style={{ ...inputStyle, width: 78 }}><option value="pc">Per pc</option><option value="kg">Per kg</option></select>
+                    <input type="number" min="0" value={customSvcRate} onChange={(e) => setCustomSvcRate(e.target.value)} placeholder="₹" style={{ ...inputStyle, width: 68 }} />
+                    <button type="button" onClick={() => { if (!customSvcName.trim()) return; addServiceLine({ name: customSvcName.trim(), isKg: customSvcIsKg, rate: toNum(customSvcRate) }); setCustomSvcName(''); setCustomSvcRate(''); }} style={navyBtn}>Add</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Section 3: Jute Bags & Per-Bag Weight (kg) */}
+          <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Package size={16} color="#1d4ed8" />
+                <strong style={{ fontSize: 13.5, color: '#0b1329' }}>3. Jute Bags, Contents &amp; Weight (kg)</strong>
+                <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{bagTotals.count} bag(s) · {bagTotals.kg} kg · {bagTotals.pcs} pcs</span>
+              </div>
+              {!isViewer && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {bagEdits.length > 0 && <button type="button" onClick={syncBagsToServices} style={outlineBtn}>Sync Bags → Services</button>}
+                  {bagEdits.length === 1 && <button type="button" onClick={syncServicesToSingleBag} style={outlineBtn}>Copy Services → Bag</button>}
+                  <button type="button" onClick={() => { setAttachOpen((v) => !v); setAttachErr(''); }} style={navyBtn}><Plus size={12} /> Attach Free Bag</button>
+                </div>
+              )}
+            </div>
+
+            {bagEdits.length > 0 && (bagTotals.kg !== billSummary.totalServiceKg || bagTotals.pcs !== billSummary.totalServicePcs) && (
+              <div style={{ background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 600 }}>
+                Bag totals (<strong>{bagTotals.kg} kg · {bagTotals.pcs} pcs</strong>) differ from services (<strong>{billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</strong>).
+              </div>
+            )}
+
+            {attachOpen && (
+              <div style={{ background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: 12, color: '#0b1329' }}>Attach Free Bag</strong>
+                  <button type="button" onClick={() => setAttachOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#334155' }}><X size={15} /></button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
+                  <input value={attachCodeInput} onChange={(e) => { setAttachCodeInput(e.target.value); setAttachSelectedBagId(''); }} placeholder="4-char code" style={{ ...inputStyle, fontFamily: 'monospace', textTransform: 'uppercase' }} />
+                  <select value={attachSelectedBagId} onChange={(e) => { setAttachSelectedBagId(e.target.value); setAttachCodeInput(''); }} style={inputStyle}>
+                    <option value="">Free bags ({freeBags.length})</option>
+                    {freeBags.slice(0, 150).map((b) => <option key={b.id} value={b.id}>{bagDisplayCode(b)}{b.slot_id ? ` · ${b.slot_id}` : ''}</option>)}
+                  </select>
+                  <select value={attachLane} onChange={(e) => setAttachLane(e.target.value)} style={inputStyle}>
+                    {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                  </select>
+                  <input type="number" step="0.1" min="0" value={attachWeightKg} onChange={(e) => setAttachWeightKg(e.target.value)} placeholder="Weight (kg)" style={inputStyle} />
+                  <input type="number" min="0" value={attachPieces} onChange={(e) => setAttachPieces(e.target.value)} placeholder="Pieces" style={inputStyle} />
+                  <select value={attachSlotId} onChange={(e) => setAttachSlotId(e.target.value)} style={inputStyle}>
+                    <option value="">No slot</option>
+                    {sortedSlotIds.map((sid) => <option key={sid} value={sid}>{sid} ({slotOccupancyMap.get(sid) || 0}{sid === 'CR1' || sid === 'CR2' ? '/25' : '/3'})</option>)}
+                  </select>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input value={attachNote} onChange={(e) => setAttachNote(e.target.value)} placeholder="What's inside this bag?" style={{ ...inputStyle, flex: '1 1 200px' }} />
+                  <button type="button" disabled={attachBusy} onClick={handleAttachFreeBag} style={blueBtn}>{attachBusy ? 'Attaching…' : 'Attach Bag'}</button>
+                </div>
+                {attachErr && <div style={{ color: '#dc2626', fontSize: 12, fontWeight: 700 }}>{attachErr}</div>}
+              </div>
+            )}
+
+            {bagEdits.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: 18, color: '#64748b', fontSize: 12 }}>No jute bags attached to this order yet.</div>
+            ) : bagEdits.map((b, idx) => (
+              <div key={b.id} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 12, padding: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ background: '#0b1329', color: '#bfdbfe', borderRadius: 8, padding: '3px 9px', fontFamily: 'monospace', fontSize: 12, fontWeight: 900 }}>{b.code}</span>
+                    {b.conflict_flag && <span style={{ background: '#dc2626', color: '#fff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>CONFLICT</span>}
+                  </div>
+                  {!isViewer && (
+                    <button type="button" onClick={() => handleReleaseBag(b)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #fecaca', background: '#fff', color: '#dc2626', borderRadius: 8, padding: '4px 9px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>
+                      <Trash2 size={11} /> Release
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: 8 }}>
+                  <div>
+                    <label style={lblStyle}>Service / Lane</label>
+                    <select disabled={isViewer} value={b.service_lane} onChange={(e) => { const lane = e.target.value; setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, service_lane: lane, current_service: canonicalServiceDisplay(lane) } : x))); markDirty(); }} style={inputStyle}>
+                      {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={lblStyle}>Weight (kg)</label>
+                    <input type="number" step="0.1" min="0" disabled={isViewer} value={b.weight_kg} onChange={(e) => { setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, weight_kg: e.target.value } : x))); markDirty(); }} placeholder="0.0" style={{ ...inputStyle, fontFamily: 'monospace' }} />
+                  </div>
+                  <div>
+                    <label style={lblStyle}>Pieces (pcs)</label>
+                    <input type="number" min="0" disabled={isViewer} value={b.cloth_count} onChange={(e) => { setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, cloth_count: e.target.value } : x))); markDirty(); }} placeholder="0" style={{ ...inputStyle, fontFamily: 'monospace' }} />
+                  </div>
+                  <div>
+                    <label style={lblStyle}>Rack Slot</label>
+                    <select disabled={isViewer} value={b.slot_id} onChange={(e) => {
+                      const sid = e.target.value;
+                      if (sid && sid !== b.orig_slot_id && sid !== 'CR1' && sid !== 'CR2') {
+                        const occ = slotOccupancyMap.get(sid) || 0;
+                        if (occ > 0 && !window.confirm(`Slot ${sid} already has ${occ}/3 bag(s). Share this slot?`)) return;
+                      }
+                      setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, slot_id: sid } : x)));
+                      markDirty();
+                    }} style={inputStyle}>
+                      <option value="">No slot</option>
+                      {sortedSlotIds.map((sid) => <option key={sid} value={sid}>{sid} ({slotOccupancyMap.get(sid) || 0}{sid === 'CR1' || sid === 'CR2' ? '/25' : '/3'})</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={lblStyle}>Bag Stage</label>
+                    <select disabled={isViewer} value={b.bag_stage} onChange={(e) => { setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, bag_stage: e.target.value } : x))); markDirty(); }} style={inputStyle}>
+                      {BAG_STAGES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={lblStyle}>Contents / Label</label>
+                    <input disabled={isViewer} value={b.split_note} onChange={(e) => { setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, split_note: e.target.value } : x))); markDirty(); }} placeholder="e.g. 2 blazers" style={inputStyle} />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </section>
+
+          {/* Section 4: Billing & Payment Reconciliation */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 14 }}>
+            <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 900, color: '#0b1329' }}><IndianRupee size={16} color="#1d4ed8" /> 4. Payment Editor</span>
+                {!isViewer && billSummary.remainingDue > 0 && (
+                  <button type="button" onClick={() => { setPaymentForm((prev) => ({ ...prev, alreadyPaid: String(Math.max(0, billSummary.totalBill - billSummary.walletUsed)), status: 'completed' })); markDirty(); }} style={{ ...blueBtn, padding: '5px 10px', fontSize: 11 }}>
+                    Mark Full Balance Paid
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div><label style={lblStyle}>Payment Status</label><select disabled={isViewer} value={paymentForm.status} onChange={(e) => { setPaymentForm({ ...paymentForm, status: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></div>
+                <div><label style={lblStyle}>Method</label><select disabled={isViewer} value={paymentForm.method} onChange={(e) => { setPaymentForm({ ...paymentForm, method: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></div>
+                <div><label style={lblStyle}>Delivery Fee (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.deliveryFee} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div><label style={lblStyle}>Convenience Fee (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.convenienceFee} onChange={(e) => { setPaymentForm({ ...paymentForm, convenienceFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div><label style={lblStyle}>Discount / Cover (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.discount} onChange={(e) => { setPaymentForm({ ...paymentForm, discount: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div><label style={lblStyle}>Wallet Used (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.walletUsed} onChange={(e) => { setPaymentForm({ ...paymentForm, walletUsed: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div><label style={lblStyle}>Already Paid (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.alreadyPaid} onChange={(e) => { setPaymentForm({ ...paymentForm, alreadyPaid: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div>
+                  <label style={{ ...lblStyle, display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Total Override</span>
+                    <input type="checkbox" disabled={isViewer} checked={paymentForm.manualTotalOverride} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotalOverride: e.target.checked, manualTotal: String(billSummary.computedTotal) }); markDirty(); }} />
+                  </label>
+                  <input type="number" min="0" disabled={isViewer || !paymentForm.manualTotalOverride} value={paymentForm.manualTotalOverride ? paymentForm.manualTotal : billSummary.computedTotal} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotal: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? '#fff' : '#f1f5f9' }} />
+                </div>
+                <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Ref / Transaction ID</label><input disabled={isViewer} value={paymentForm.paymentId} onChange={(e) => { setPaymentForm({ ...paymentForm, paymentId: e.target.value }); markDirty(); }} placeholder="UPI / PhonePe / Cash receipt" style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Notes</label><input disabled={isViewer} value={paymentForm.notes} onChange={(e) => { setPaymentForm({ ...paymentForm, notes: e.target.value }); markDirty(); }} style={inputStyle} /></div>
+              </div>
+            </section>
+
+            <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 14 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 13 }}>
+                <strong style={{ fontSize: 13.5, color: '#0b1329', borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>Live Bill &amp; Balance Summary</strong>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Per-Kg Services ({billSummary.totalServiceKg} kg)</span><strong style={{ fontFamily: 'monospace' }}>₹{billSummary.kgSubtotal.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Per-Piece Services ({billSummary.totalServicePcs} pcs)</span><strong style={{ fontFamily: 'monospace' }}>₹{billSummary.pieceSubtotal.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Delivery + Convenience Fees</span><strong style={{ fontFamily: 'monospace' }}>+ ₹{(billSummary.deliveryFee + billSummary.convenienceFee).toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Discounts / Coupon / Cover</span><strong style={{ fontFamily: 'monospace', color: '#1d4ed8' }}>- ₹{billSummary.discount.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #cbd5e1', paddingTop: 10, fontSize: 15.5, fontWeight: 900, color: '#0b1329' }}><span>Total Order Bill</span><span style={{ fontFamily: 'monospace' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</span></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Less Wallet Used</span><strong style={{ fontFamily: 'monospace' }}>- ₹{billSummary.walletUsed.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Less Already Paid</span><strong style={{ fontFamily: 'monospace' }}>- ₹{billSummary.alreadyPaid.toLocaleString('en-IN')}</strong></div>
+              </div>
+              <div style={{
+                borderRadius: 12,
+                padding: '14px 16px',
+                border: `2px solid ${billSummary.remainingDue > 0 ? '#dc2626' : billSummary.remainingDue < 0 ? '#f59e0b' : '#2563eb'}`,
+                background: billSummary.remainingDue > 0 ? '#fef2f2' : billSummary.remainingDue < 0 ? '#fffbeb' : '#eff6ff',
+                color: billSummary.remainingDue > 0 ? '#991b1b' : billSummary.remainingDue < 0 ? '#92400e' : '#1e3a8a',
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase' }}>
+                    {billSummary.remainingDue > 0 ? 'Remaining Amount to Pay' : billSummary.remainingDue < 0 ? 'Overpaid / Refund Due' : 'Fully Paid'}
+                  </span>
+                  <span style={{ fontFamily: 'monospace', fontSize: 24, fontWeight: 900 }}>₹{Math.abs(billSummary.remainingDue).toLocaleString('en-IN')}</span>
+                </div>
+                <div style={{ fontSize: 11, fontWeight: 600, marginTop: 4 }}>
+                  {billSummary.remainingDue === 0 ? 'Settled (₹0 due).' : billSummary.remainingDue > 0 ? `Collect via ${paymentForm.method}.` : 'Verify refund or wallet credit.'}
+                </div>
+              </div>
+            </section>
+          </div>
+        </>
+      )}
+
+      {/* Sticky Save Bar */}
+      {orderDoc && orderForm && !isViewer && (
+        <div style={{ position: 'sticky', bottom: 10, zIndex: 30, background: 'rgba(255,255,255,0.96)', border: '1px solid #93c5fd', borderRadius: 14, padding: '12px 16px', boxShadow: '0 10px 28px rgba(11,19,41,0.14)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ fontSize: 12.5 }}>
+            {saveErr ? (
+              <span style={{ color: '#dc2626', fontWeight: 800 }}>{saveErr}</span>
+            ) : (
+              <span style={{ fontWeight: 700, color: '#334155' }}>
+                Bill: <strong style={{ color: '#0b1329' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</strong> · Paid: <strong style={{ color: '#1d4ed8' }}>₹{(billSummary.walletUsed + billSummary.alreadyPaid).toLocaleString('en-IN')}</strong> · {billSummary.remainingDue >= 0 ? 'Remaining' : 'Refund'}: <strong style={{ color: billSummary.remainingDue > 0 ? '#dc2626' : '#1d4ed8' }}>₹{Math.abs(billSummary.remainingDue).toLocaleString('en-IN')}</strong>
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {dirty && <button type="button" disabled={saving} onClick={() => hydrateFormsFromDocs(orderDoc, verDoc, linkedBagDocs, orderForm.collection)} style={outlineBtn}>Discard</button>}
+            <button type="button" disabled={saving} onClick={handleSaveAll} style={{ ...navyBtn, padding: '10px 18px' }}>
+              {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />} {saving ? 'Saving…' : 'Save All Changes'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
