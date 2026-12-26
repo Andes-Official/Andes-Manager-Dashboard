@@ -532,38 +532,9 @@ export default function CreateWalkInOrderSheet({
   }, [catalog]);
 
   const updateLinkedBag = (idx, field, val) => {
-    const nextWashLane =
-      field === 'lane' && (val === 'wash_fold' || val === 'wash_iron')
-        ? val
-        : field === 'service'
-          ? (() => {
-              const l = laneForServiceName(val);
-              return l === 'wash_fold' || l === 'wash_iron' ? l : null;
-            })()
-          : null;
-    if (nextWashLane) {
-      const targetGroup = nextWashLane === 'wash_iron' ? 'wash_iron' : 'wash_fold';
-      const targetOpt = serviceOptions.find((o) => o.group === targetGroup);
-      const targetSvcName = targetOpt?.name || (nextWashLane === 'wash_iron' ? 'Wash & Iron' : 'Wash & Fold');
-      setLines((prev) => {
-        const hasWash = prev.some((l) => isWashGroup(l.group));
-        if (!hasWash) return prev;
-        return prev.map((l) =>
-          isWashGroup(l.group)
-            ? { ...l, name: targetSvcName, group: targetGroup, rate: targetOpt?.rate ?? l.rate }
-            : l,
-        );
-      });
-    }
     setSelectedBags((prev) =>
       prev.map((item, i) => {
-        if (i !== idx) {
-          if (nextWashLane && (item.lane === 'wash_fold' || item.lane === 'wash_iron') && item.lane !== nextWashLane) {
-            const targetSvcName = nextWashLane === 'wash_iron' ? 'Wash & Iron' : 'Wash & Fold';
-            return { ...item, lane: nextWashLane, service: targetSvcName };
-          }
-          return item;
-        }
+        if (i !== idx) return item;
         const next = { ...item, [field]: val };
         if (field === 'service') {
           next.lane = laneForServiceName(val);
@@ -587,18 +558,8 @@ export default function CreateWalkInOrderSheet({
     const primary = nextLines[0];
     const primarySvc = primary?.name || 'Wash & Fold';
     const primaryLane = laneForServiceName(primarySvc, primary?.group);
-    const activeWashLine = nextLines.find((l) => isWashGroup(l.group));
-    const activeWashLane = activeWashLine ? laneForServiceName(activeWashLine.name, activeWashLine.group) : null;
     setSelectedBags((prev) =>
       prev.map((sb) => {
-        const oppWash = activeWashLane && (sb.lane === 'wash_fold' || sb.lane === 'wash_iron') && sb.lane !== activeWashLane;
-        if (oppWash) {
-          return {
-            ...sb,
-            service: activeWashLine.name,
-            lane: activeWashLane,
-          };
-        }
         if (!sb.serviceCustom) {
           return {
             ...sb,
@@ -614,7 +575,7 @@ export default function CreateWalkInOrderSheet({
   const updateLine = (index, field, value) => {
     let computedLines = null;
     setLines((prev) => {
-      let next = prev.map((l, i) => {
+      const next = prev.map((l, i) => {
         if (i !== index) return l;
         const updated = { ...l, [field]: value };
         if (field === 'name') {
@@ -626,23 +587,6 @@ export default function CreateWalkInOrderSheet({
         }
         return updated;
       });
-      if (field === 'name') {
-        const changedGroup = next[index]?.group;
-        if (isWashGroup(changedGroup)) {
-          const opposite = changedGroup === 'wash_iron' ? 'wash_fold' : 'wash_iron';
-          const oppIdx = next.findIndex((l, idx) => idx !== index && l.group === opposite);
-          if (oppIdx !== -1) {
-            const cur = next[index];
-            const opp = next[oppIdx];
-            next[index] = {
-              ...cur,
-              kg: Number(cur.kg) > 0 ? cur.kg : opp.kg,
-              qty: Number(cur.qty) > 0 ? cur.qty : opp.qty,
-            };
-            next = next.filter((_, idx) => idx !== oppIdx);
-          }
-        }
-      }
       computedLines = next;
       return next;
     });
@@ -684,16 +628,7 @@ export default function CreateWalkInOrderSheet({
     const liveMatch = serviceOptions.find((o) => o.name.toLowerCase() === name.toLowerCase());
     const effRate = liveMatch?.rate > 0 ? liveMatch.rate : fallbackRate;
     setLines((prev) => {
-      if (isWashGroup(group)) {
-        const opp = group === 'wash_iron' ? 'wash_fold' : 'wash_iron';
-        const oppIdx = prev.findIndex((l) => l.group === opp);
-        if (oppIdx !== -1) {
-          const next = [...prev];
-          next[oppIdx] = { ...next[oppIdx], name, group, rate: effRate };
-          return next;
-        }
-        if (prev.some((l) => l.group === group)) return prev;
-      }
+      if (isWashGroup(group) && prev.some((l) => l.group === group)) return prev;
       return [...prev, { name, group, kg: '', qty: isKg ? '' : 1, rate: effRate }];
     });
   };
@@ -1399,16 +1334,11 @@ export default function CreateWalkInOrderSheet({
                     value={sb.lane}
                     onChange={(e) => updateLinkedBag(idx, 'lane', e.target.value)}
                   >
-                    {WORKFLOW_LANES.map((ln) => {
-                      const conflictsWash =
-                        (activeWashGroup === 'wash_fold' && ln.id === 'wash_iron') ||
-                        (activeWashGroup === 'wash_iron' && ln.id === 'wash_fold');
-                      return (
-                        <option key={ln.id} value={ln.id} disabled={conflictsWash && selectedBags.length > 1}>
-                          {ln.label}{conflictsWash && selectedBags.length > 1 ? ' (Blocked: order wash mismatch)' : ''}
-                        </option>
-                      );
-                    })}
+                    {WORKFLOW_LANES.map((ln) => (
+                      <option key={ln.id} value={ln.id}>
+                        {ln.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

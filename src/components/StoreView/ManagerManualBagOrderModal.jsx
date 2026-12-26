@@ -1727,30 +1727,7 @@ export default function ManagerManualBagOrderModal({
         ) {
           resolvedCurrentService = canonicalServiceDisplay(resolvedServiceLane);
         }
-        let bagBreakdown = targetSynced.service_breakdown;
-        if (laneExplicitlyChanged && (resolvedServiceLane === 'wash_fold' || resolvedServiceLane === 'wash_iron')) {
-          const oldWashLane = activeBag.service_lane === 'wash_iron' ? 'wash_iron' : (activeBag.service_lane === 'wash_fold' ? 'wash_fold' : null);
-          const baseBd = bagBreakdown || activeBag.service_breakdown;
-          if (baseBd && typeof baseBd === 'object') {
-            const targetBucket = resolvedServiceLane === 'wash_iron' ? 'wash_and_iron' : 'wash_and_fold';
-            const oppBucket = targetBucket === 'wash_and_iron' ? 'wash_and_fold' : 'wash_and_iron';
-            const prevOpp = baseBd[oppBucket] || { qty: 0, kg: 0 };
-            const curTarget = baseBd[targetBucket] || { qty: 0, kg: 0 };
-            bagBreakdown = buildCompactServiceBreakdown(
-              {
-                ...baseBd,
-                [targetBucket]: {
-                  qty: (curTarget.qty || 0) > 0 ? curTarget.qty : (prevOpp.qty || 0),
-                  kg: (curTarget.kg || 0) > 0 ? curTarget.kg : (prevOpp.kg || 0),
-                },
-                [oppBucket]: { qty: 0, kg: 0 },
-              },
-              targetBucket,
-            );
-          } else if (oldWashLane && oldWashLane !== resolvedServiceLane) {
-            bagBreakdown = buildCompactServiceBreakdown({}, resolvedServiceLane === 'wash_iron' ? 'wash_and_iron' : 'wash_and_fold');
-          }
-        }
+        const bagBreakdown = targetSynced.service_breakdown || activeBag.service_breakdown || null;
         const bagBase = {
           ...targetSynced,
           ...(bagBreakdown ? { service_breakdown: bagBreakdown } : {}),
@@ -1869,22 +1846,26 @@ export default function ManagerManualBagOrderModal({
           const washOverride =
             laneExplicitlyChanged && (resolvedServiceLane === 'wash_fold' || resolvedServiceLane === 'wash_iron');
           const nextWashLabel = canonicalServiceDisplay(resolvedServiceLane);
-          const oppWashBucket = resolvedServiceLane === 'wash_iron' ? 'wash_and_fold' : 'wash_and_iron';
-          const nextAccepted = washOverride && Array.isArray(td.riderAcceptedCategories)
-            ? Array.from(
-                new Set(
-                  td.riderAcceptedCategories.map((c) =>
-                    washBucketFromHint(c) === oppWashBucket ? nextWashLabel : c,
-                  ),
-                ),
-              )
-            : undefined;
+          let nextAccepted;
+          if (washOverride && Array.isArray(td.riderAcceptedCategories) && td.riderAcceptedCategories.length > 0) {
+            const seenCats = new Set();
+            nextAccepted = [];
+            td.riderAcceptedCategories.forEach((c) => {
+              const rawC = String(c || '').trim();
+              if (rawC && !seenCats.has(rawC.toLowerCase())) {
+                seenCats.add(rawC.toLowerCase());
+                nextAccepted.push(rawC);
+              }
+            });
+            if (nextWashLabel && !seenCats.has(nextWashLabel.toLowerCase())) {
+              nextAccepted.push(nextWashLabel);
+            }
+          }
           const targetPatch = {
             bags: existingBags,
             juteBagIds: nextJuteIds,
             bagFlow: 'per-order-v2',
             ...(nextAccepted ? { riderAcceptedCategories: nextAccepted } : {}),
-            ...(washOverride && bagPatch.service_breakdown ? { service_breakdown: bagPatch.service_breakdown } : {}),
             updatedAt: serverTimestamp(),
             ...(td.id === orderDoc?.id ? orderChanges : {}),
           };
@@ -2569,30 +2550,27 @@ export default function ManagerManualBagOrderModal({
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
                           <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>Service Preset:</span>
                           {SPLIT_SERVICE_PRESETS.map((preset) => {
-                            const presetWash = washBucketFromHint(preset);
-                            const switchingWash = Boolean(presetWash && activeOrderWashBucket && presetWash !== activeOrderWashBucket);
                             const active = splitService.trim().toLowerCase() === preset.toLowerCase();
                             return (
                               <button
                                 key={preset}
                                 type="button"
                                 onClick={() => {
-                                  if (switchingWash && !window.confirm(`Order currently uses ${activeOrderWashBucket === 'wash_and_iron' ? 'Wash & Iron' : 'Wash & Fold'}. Switch to ${preset}?`)) return;
                                   setSplitService(preset);
                                   setSplitLane(inferLaneFromSvc(preset));
                                 }}
                                 style={{
                                   borderRadius: 7,
-                                  border: `1px solid ${active ? '#1d4ed8' : (switchingWash ? '#93c5fd' : '#cbd5e1')}`,
-                                  background: active ? '#1e3a8a' : (switchingWash ? '#eff6ff' : '#ffffff'),
-                                  color: active ? '#ffffff' : (switchingWash ? '#1e40af' : '#334155'),
+                                  border: `1px solid ${active ? '#1d4ed8' : '#cbd5e1'}`,
+                                  background: active ? '#1e3a8a' : '#ffffff',
+                                  color: active ? '#ffffff' : '#334155',
                                   padding: '2px 8px',
                                   fontSize: 10.5,
                                   fontWeight: 700,
                                   cursor: 'pointer',
                                 }}
                               >
-                                {preset}{switchingWash ? ' (Switch)' : ''}
+                                {preset}
                               </button>
                             );
                           })}
@@ -2612,26 +2590,15 @@ export default function ManagerManualBagOrderModal({
                             Workflow Lane
                             <select
                               value={splitLane}
-                              onChange={(e) => {
-                                const nl = e.target.value;
-                                const lWash = nl === 'wash_iron' ? 'wash_and_iron' : (nl === 'wash_fold' ? 'wash_and_fold' : null);
-                                if (lWash && activeOrderWashBucket && lWash !== activeOrderWashBucket) {
-                                  if (!window.confirm(`Order currently uses ${activeOrderWashBucket === 'wash_and_iron' ? 'Wash & Iron' : 'Wash & Fold'}. Switch lane to ${canonicalServiceDisplay(nl)}?`)) return;
-                                }
-                                setSplitLane(nl);
-                              }}
+                              onChange={(e) => setSplitLane(e.target.value)}
                               className="form-input"
                               style={{ marginTop: 3, fontWeight: 700 }}
                             >
-                              {WORKFLOW_LANES.map((l) => {
-                                const lWash = l.id === 'wash_iron' ? 'wash_and_iron' : (l.id === 'wash_fold' ? 'wash_and_fold' : null);
-                                const isSwitch = Boolean(lWash && activeOrderWashBucket && lWash !== activeOrderWashBucket);
-                                return (
-                                  <option key={l.id} value={l.id}>
-                                    {l.label}{isSwitch ? ' (Switch wash lane)' : ''}
-                                  </option>
-                                );
-                              })}
+                              {WORKFLOW_LANES.map((l) => (
+                                <option key={l.id} value={l.id}>
+                                  {l.label}
+                                </option>
+                              ))}
                             </select>
                           </label>
                           <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>

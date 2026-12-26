@@ -201,75 +201,26 @@ export function resolvePreferredWashBucket({ orderDoc = null, verDoc = null, lin
 }
 
 export function reconcileExclusiveWashBreakdown(breakdown = {}, preferredWashBucket = null) {
-  const fold = breakdown.wash_and_fold || { qty: 0, kg: 0 };
-  const iron = breakdown.wash_and_iron || { qty: 0, kg: 0 };
-  const fQty = Math.round(toNum(fold.qty));
-  const fKg = roundKg(fold.kg);
-  const iQty = Math.round(toNum(iron.qty));
-  const iKg = roundKg(iron.kg);
-  const fActive = fQty > 0 || fKg > 0;
-  const iActive = iQty > 0 || iKg > 0;
-  if (!fActive || !iActive) return breakdown;
-
-  let winner = washBucketFromHint(preferredWashBucket);
-  if (!winner) {
-    if (iKg !== fKg) winner = iKg > fKg ? 'wash_and_iron' : 'wash_and_fold';
-    else if (iQty !== fQty) winner = iQty > fQty ? 'wash_and_iron' : 'wash_and_fold';
-    else winner = 'wash_and_iron';
+  // Both wash_and_fold and wash_and_iron may coexist on the same order.
+  if (!breakdown || typeof breakdown !== 'object') return breakdown;
+  const out = { ...breakdown };
+  for (const key of ['wash_and_iron', 'wash_and_fold', 'only_iron', 'dry_clean', 'other']) {
+    const cell = breakdown[key];
+    if (cell && typeof cell === 'object') {
+      out[key] = {
+        ...cell,
+        qty: Math.max(0, Math.round(toNum(cell.qty))),
+        kg: Math.max(0, roundKg(cell.kg)),
+      };
+    }
   }
-  const loser = winner === 'wash_and_iron' ? 'wash_and_fold' : 'wash_and_iron';
-  const winObj = winner === 'wash_and_iron' ? iron : fold;
-  const loseObj = loser === 'wash_and_iron' ? iron : fold;
-  const winQty = Math.round(toNum(winObj.qty));
-  const winKg = roundKg(winObj.kg);
-  const loseQty = Math.round(toNum(loseObj.qty));
-  const loseKg = roundKg(loseObj.kg);
-
-  const mergedWin = {
-    qty: winQty > 0 ? winQty : loseQty,
-    kg: winKg > 0 ? winKg : loseKg,
-    ...(Array.isArray(winObj.items) || Array.isArray(loseObj.items)
-      ? { items: Array.from(new Set([...(winObj.items || []), ...(loseObj.items || [])])) }
-      : {}),
-  };
-  return {
-    ...breakdown,
-    [winner]: mergedWin,
-    [loser]: Array.isArray(loseObj.items) ? { qty: 0, kg: 0, items: [] } : { qty: 0, kg: 0 },
-  };
+  return out;
 }
 
 export function reconcileExclusiveWashLines(lines = [], preferredWash = null) {
+  // Both Wash & Fold and Wash & Iron may coexist on the same order.
   if (!Array.isArray(lines) || lines.length === 0) return lines || [];
-  let hasFold = false;
-  let hasIron = false;
-  for (const l of lines) {
-    const w = washBucketFromHint(l?.group || l?.label || l?.name || '');
-    if (w === 'wash_and_fold') hasFold = true;
-    else if (w === 'wash_and_iron') hasIron = true;
-  }
-  if (!hasFold || !hasIron) return lines;
-
-  const winner = washBucketFromHint(preferredWash) || resolvePreferredWashBucket({ lines });
-  const loser = winner === 'wash_and_iron' ? 'wash_and_fold' : 'wash_and_iron';
-  let loserQty = 0;
-  let loserKg = 0;
-  const kept = [];
-  for (const l of lines) {
-    const w = washBucketFromHint(l?.group || l?.label || l?.name || '');
-    if (w === loser) {
-      loserQty = Math.max(loserQty, toNum(l?.qty));
-      loserKg = Math.max(loserKg, roundKg(l?.kg));
-    } else {
-      kept.push({ ...l });
-    }
-  }
-  const winIdx = kept.findIndex((l) => washBucketFromHint(l?.group || l?.label || l?.name || '') === winner);
-  if (winIdx >= 0) {
-    if (toNum(kept[winIdx].qty) <= 0 && loserQty > 0) kept[winIdx].qty = loserQty;
-    if (toNum(kept[winIdx].kg) <= 0 && loserKg > 0) kept[winIdx].kg = loserKg;
-  }
-  return kept;
+  return lines.map((l) => (l && typeof l === 'object' ? { ...l } : l));
 }
 
 export function getAcceptedPickupBuckets(orderDoc) {
@@ -294,10 +245,6 @@ export function getAcceptedPickupBuckets(orderDoc) {
         }
       }
     }
-  }
-  if (accepted.has('wash_and_fold') && accepted.has('wash_and_iron')) {
-    const winner = resolvePreferredWashBucket({ orderDoc });
-    accepted.delete(winner === 'wash_and_iron' ? 'wash_and_fold' : 'wash_and_iron');
   }
   return accepted;
 }
@@ -792,18 +739,17 @@ export function buildBagSyncFieldsFromOrder(
       bucketFromBreakdown.label ||
       'Laundry',
   ).trim();
-  const activeWashBucket =
-    (compactBreakdown.wash_and_iron?.qty || 0) > 0 || (compactBreakdown.wash_and_iron?.kg || 0) > 0
-      ? 'wash_and_iron'
-      : ((compactBreakdown.wash_and_fold?.qty || 0) > 0 || (compactBreakdown.wash_and_fold?.kg || 0) > 0
-          ? 'wash_and_fold'
-          : null);
+  const hasIronBucket = (compactBreakdown.wash_and_iron?.qty || 0) > 0 || (compactBreakdown.wash_and_iron?.kg || 0) > 0;
+  const hasFoldBucket = (compactBreakdown.wash_and_fold?.qty || 0) > 0 || (compactBreakdown.wash_and_fold?.kg || 0) > 0;
+  const singleWashBucket = hasIronBucket !== hasFoldBucket
+    ? (hasIronBucket ? 'wash_and_iron' : 'wash_and_fold')
+    : null;
   let bucketKey = classifyServiceBucket(
     serviceName,
     '',
     '',
     lookupServiceIdFromMap(orderDoc?.serviceIds, serviceName),
-    activeWashBucket || 'wash_and_fold',
+    singleWashBucket || 'wash_and_fold',
   );
   let laneFromSvc = resolveLaneForItem(
     serviceName,
@@ -816,14 +762,19 @@ export function buildBagSyncFieldsFromOrder(
       ? bag.service_lane
       : (preferredLane || matchingOrderBagEntry?.lane || laneFromSvc || 'wash_fold'),
   ).trim();
-  if (bag?.lane_overridden_by_manager !== true && activeWashBucket) {
-    const activeWashLane = activeWashBucket === 'wash_and_iron' ? 'wash_iron' : 'wash_fold';
+  if (
+    bag?.lane_overridden_by_manager !== true &&
+    !preferredLane &&
+    !matchingOrderBagEntry?.lane &&
+    singleWashBucket
+  ) {
+    const activeWashLane = singleWashBucket === 'wash_and_iron' ? 'wash_iron' : 'wash_fold';
     const isConflictingWash =
       (serviceLane === 'wash_fold' || serviceLane === 'wash_iron') && serviceLane !== activeWashLane;
     if (isConflictingWash) {
       serviceLane = activeWashLane;
       serviceName = canonicalServiceDisplay(activeWashLane);
-      bucketKey = activeWashBucket;
+      bucketKey = singleWashBucket;
     }
   }
   if (['wash_fold', 'wash_iron', 'iron_only', 'dry_clean', 'shoes'].includes(serviceName.toLowerCase())) {

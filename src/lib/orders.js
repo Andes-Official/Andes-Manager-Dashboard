@@ -1057,13 +1057,19 @@ export function calculateB2cPrice(order, lines, pricesCatalog = {}) {
       if (!rate && order.serviceItemCosts) {
         const existingCost = lookupOrderMapRateOrCost(order.serviceItemCosts, rawKey, lineKey);
         const origWt = num(order.clothesWeightKg ?? order.weight);
-        if (existingCost > 0 && origWt > 0) rate = Math.round(existingCost / origWt);
+        if (existingCost > 0 && origWt > 0 && lines.filter((x) => x?.isKg || x?.group === 'wash_fold' || x?.group === 'wash_iron').length <= 1) {
+          rate = Math.round(existingCost / origWt);
+        }
       }
       if (!rate) {
         const pDoc = pricesCatalog[lineKey] || pricesCatalog[String(l.name).toLowerCase()];
-        if (num(pDoc?.pricePerKg) > 0) rate = num(pDoc.pricePerKg);
+        if (num(pDoc?.pricePerKg ?? pDoc?.rate ?? pDoc?.price) > 0) rate = num(pDoc.pricePerKg ?? pDoc.rate ?? pDoc.price);
       }
-      if (!rate) rate = l.group === 'wash_iron' ? 89 : perKgRate;
+      if (!rate) {
+        const topSvcLower = String(order.service || '').toLowerCase();
+        const topIsIron = topSvcLower.includes('wash') && topSvcLower.includes('iron');
+        rate = l.group === 'wash_iron' ? 89 : (l.group === 'wash_fold' && topIsIron ? 59 : perKgRate);
+      }
       const freeKg = takeFree(displayName, wt);
       const lineAmt = Math.round((wt - freeKg) * rate);
       campaignDiscount += Math.round(freeKg * rate);

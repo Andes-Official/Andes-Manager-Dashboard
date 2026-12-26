@@ -675,7 +675,7 @@ const CATEGORY_ORDER = Object.keys(CATEGORY_LABELS);
 const catKey = (c) => String(c || '').trim().toLowerCase();
 const isKgService = (p) => (p?.pricePerKg > 0 && !(p?.price > 0)) || String(p?.unit || '').toLowerCase().includes('kg');
 
-/** Pick a category, then a service from the price list, and add it to the order. */
+/** Pick a quick preset, catalog service, or custom service and add it to the order. */
 function AddServicePicker({ pricesCatalog, existing, onAdd }) {
   const services = useMemo(() => Object.values(pricesCatalog).filter((p) => p.name && p.active !== false && CATEGORY_LABELS[catKey(p.category)]), [pricesCatalog]);
   const categories = useMemo(() => {
@@ -685,58 +685,100 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState('');
   const [name, setName] = useState('');
-  const options = useMemo(
-    () => services.filter((p) => catKey(p.category) === category).sort((a, b) => a.name.localeCompare(b.name)),
-    [services, category]
-  );
+  const [customName, setCustomName] = useState('');
+  const [customUnit, setCustomUnit] = useState('pc');
+  const [customRate, setCustomRate] = useState('');
+
+  const quickPresets = useMemo(() => {
+    const defs = [
+      { name: 'Wash & Fold', group: 'wash_fold', isKg: true, fb: 59 },
+      { name: 'Wash & Iron', group: 'wash_iron', isKg: true, fb: 89 },
+      { name: 'Iron Only', group: 'iron', isKg: false, fb: 15 },
+      { name: 'Dry Clean', group: 'dry_clean', isKg: false, fb: 150 },
+      { name: 'Shoes & Bags', group: 'shoes', isKg: false, fb: 199 },
+    ];
+    return defs.map((d) => {
+      const catDoc = pricesCatalog[d.name.toLowerCase()];
+      const r = d.isKg
+        ? (Number(catDoc?.pricePerKg ?? catDoc?.rate ?? 0) || d.fb)
+        : (Number(catDoc?.price ?? catDoc?.rate ?? 0) || d.fb);
+      return { ...d, rate: r };
+    });
+  }, [pricesCatalog]);
 
   if (!open) {
     return (
-      <button type="button" className="chip" style={{ marginBottom: 14 }} onClick={() => { setOpen(true); setCategory(categories[0] || ''); }}>
+      <button type="button" className="chip" style={{ marginBottom: 14, background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700 }} onClick={() => { setOpen(true); setCategory(categories[0] || ''); }}>
         + Add service
       </button>
     );
   }
+  const options = services.filter((p) => catKey(p.category) === category).sort((a, b) => a.name.localeCompare(b.name));
   const picked = options.find((p) => p.name === name);
   const pickedGroup = picked ? groupOf(picked.name, { [picked.name.toLowerCase()]: picked.category }) : null;
-  const existingWashGroup = existing.find((l) => l.group === 'wash_fold' || l.group === 'wash_iron')?.group || null;
-  const washConflict = Boolean(
-    pickedGroup &&
-      (pickedGroup === 'wash_fold' || pickedGroup === 'wash_iron') &&
-      existingWashGroup &&
-      existingWashGroup !== pickedGroup,
-  );
   const duplicate = picked && existing.some((l) => l.name.toLowerCase() === picked.name.toLowerCase());
   return (
-    <div className="form-row two-col" style={{ marginBottom: 14, alignItems: 'end' }}>
-      <div>
-        <label className="form-label">Category</label>
-        <select className="form-input" value={category} onChange={(e) => { setCategory(e.target.value); setName(''); }}>
-          {categories.map((c) => <option key={c} value={c}>{CATEGORY_LABELS[c]}</option>)}
-        </select>
+    <div style={{ marginBottom: 14, padding: 12, borderRadius: 10, border: '1px solid #bfdbfe', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+        <span style={{ fontSize: 10.5, fontWeight: 800, color: '#1e3a8a', textTransform: 'uppercase' }}>Quick add:</span>
+        {quickPresets.map((preset) => {
+          const already = existing.some((l) => String(l.name || '').toLowerCase() === preset.name.toLowerCase());
+          if (already) return null;
+          return (
+            <button
+              key={preset.name}
+              type="button"
+              onClick={() => {
+                onAdd({ name: preset.name, group: preset.group, kg: preset.isKg ? 1 : '', qty: 1, rate: preset.rate, isNew: true, isKg: preset.isKg });
+                setOpen(false);
+              }}
+              style={{
+                padding: '4px 9px',
+                borderRadius: 999,
+                border: '1px solid #bfdbfe',
+                background: '#eff6ff',
+                color: '#1e3a8a',
+                fontSize: 11,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              + {preset.name} · ₹{preset.rate}/{preset.isKg ? 'kg' : 'pc'}
+            </button>
+          );
+        })}
       </div>
-      <div>
-        <label className="form-label">Service</label>
-        <select className="form-input" value={name} onChange={(e) => setName(e.target.value)}>
-          <option value="">Select a service</option>
-          {options.map((p) => (
-            <option key={p.name} value={p.name}>
-              {p.name} · ₹{isKgService(p) ? `${p.pricePerKg}/kg` : p.price}
-            </option>
-          ))}
-        </select>
+      <div className="form-row two-col" style={{ margin: 0, alignItems: 'end' }}>
+        <div>
+          <label className="form-label">Category</label>
+          <select className="form-input" value={category} onChange={(e) => { setCategory(e.target.value); setName(''); }}>
+            {categories.map((c) => <option key={c} value={c}>{CATEGORY_LABELS[c]}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="form-label">Service</label>
+          <select className="form-input" value={name} onChange={(e) => setName(e.target.value)}>
+            <option value="">Select a service</option>
+            {options.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name} · ₹{isKgService(p) ? `${p.pricePerKg}/kg` : p.price}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
-      <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           type="button"
           className="btn-action-primary"
-          disabled={!picked || duplicate || washConflict}
+          disabled={!picked || duplicate}
           onClick={() => {
             onAdd({
               name: picked.name,
               group: pickedGroup,
-              kg: '',
+              kg: isKgService(picked) ? 1 : '',
               qty: 1,
+              rate: isKgService(picked) ? (Number(picked.pricePerKg) || 0) : (Number(picked.price) || 0),
               isNew: true,
               isKg: isKgService(picked),
             });
@@ -748,11 +790,39 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
         </button>
         <button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Cancel</button>
         {duplicate && <span className="ops-muted">Already on this order. Change its count above.</span>}
-        {washConflict && (
-          <span style={{ fontSize: 12, fontWeight: 700, color: '#b45309' }}>
-            Order already has {existingWashGroup === 'wash_iron' ? 'Wash & Iron' : 'Wash & Fold'}. Switch the existing wash service above instead of adding both.
-          </span>
-        )}
+      </div>
+      <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 8, display: 'grid', gridTemplateColumns: '1fr auto auto auto', gap: 6, alignItems: 'end' }}>
+        <input className="form-input" value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="Custom service name" />
+        <select className="form-input" value={customUnit} onChange={(e) => setCustomUnit(e.target.value)} style={{ width: 88 }}>
+          <option value="pc">Per pc</option>
+          <option value="kg">Per kg</option>
+        </select>
+        <input className="form-input" type="number" min="0" value={customRate} onChange={(e) => setCustomRate(e.target.value)} placeholder="₹ rate" style={{ width: 84 }} />
+        <button
+          type="button"
+          disabled={!customName.trim()}
+          onClick={() => {
+            const nm = customName.trim();
+            if (!nm) return;
+            const isKg = customUnit === 'kg';
+            const grp = groupOf(nm);
+            onAdd({
+              name: nm,
+              group: isKg && grp !== 'wash_iron' && grp !== 'wash_fold' ? (nm.toLowerCase().includes('iron') ? 'wash_iron' : 'wash_fold') : grp,
+              kg: isKg ? 1 : '',
+              qty: 1,
+              rate: Number(customRate) || 0,
+              isNew: true,
+              isKg,
+            });
+            setCustomName('');
+            setCustomRate('');
+            setOpen(false);
+          }}
+          style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #1d4ed8', background: '#1e3a8a', color: '#ffffff', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+        >
+          Add custom
+        </button>
       </div>
     </div>
   );
@@ -761,7 +831,7 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
 export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
   const [lines, setLines] = useState(() => {
     if (Array.isArray(row.lines) && row.lines.length > 0) {
-      return reconcileExclusiveWashLines(row.lines.map((l) => ({ ...l })));
+      return row.lines.map((l) => ({ ...l }));
     }
     const initialKg = Number(row.kg) || Number(row.order?.clothesWeightKg) || Number(row.order?.riderRecordedWeightKg) || 0;
     const initialQty = Number(row.clothes) || Number(row.order?.clothesCount) || 1;
@@ -769,6 +839,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
     const fallbackGroup = groupOf(fallbackName);
     return [{ name: fallbackName, group: fallbackGroup === 'other' ? 'wash_fold' : fallbackGroup, kg: initialKg, qty: initialQty }];
   });
+  const [changingIdx, setChangingIdx] = useState(null);
   const [customTotal, setCustomTotal] = useState('');
   const [notesInput, setNotesInput] = useState(() => String(row.order?.notes || row.order?.specialInstructions || row.order?.managerNote || ''));
   const [reason, setReason] = useState('Re-weighed at store counter');
@@ -776,16 +847,57 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [unassigningRider, setUnassigningRider] = useState(false);
   const set = (i, field, value) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [field]: value } : l)));
+  const changeServiceOptions = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    const push = (nm, group, isKg, rate) => {
+      const clean = String(nm || '').trim();
+      if (!clean || seen.has(clean.toLowerCase())) return;
+      seen.add(clean.toLowerCase());
+      out.push({ name: clean, group, isKg: Boolean(isKg), rate: Number(rate) || 0 });
+    };
+    [
+      ['Wash & Fold', 'wash_fold', true, 59],
+      ['Wash & Iron', 'wash_iron', true, 89],
+      ['Iron Only', 'iron', false, 15],
+      ['Dry Clean', 'dry_clean', false, 150],
+      ['Shoes & Bags', 'shoes', false, 199],
+    ].forEach(([nm, grp, kg, fb]) => {
+      const docObj = pricesCatalog[nm.toLowerCase()];
+      const r = kg ? (Number(docObj?.pricePerKg ?? docObj?.rate ?? 0) || fb) : (Number(docObj?.price ?? docObj?.rate ?? 0) || fb);
+      push(nm, grp, kg, r);
+    });
+    Object.values(pricesCatalog).forEach((p) => {
+      if (!p?.name || p.active === false) return;
+      const kg = isKgService(p);
+      const grp = groupOf(p.name, { [p.name.toLowerCase()]: p.category });
+      push(p.name, grp, kg, kg ? (p.pricePerKg ?? p.rate ?? 0) : (p.price ?? p.rate ?? 0));
+    });
+    return out;
+  }, [pricesCatalog]);
+  const changeLineService = (idx, chosenName) => {
+    const opt = changeServiceOptions.find((o) => o.name === chosenName);
+    if (!opt) return;
+    setLines((ls) => ls.map((l, j) => {
+      if (j !== idx) return l;
+      return {
+        ...l,
+        name: opt.name,
+        rawKey: opt.name,
+        group: opt.group,
+        isKg: opt.isKg,
+        rate: opt.rate,
+        kg: opt.isKg ? (Number(l.kg) > 0 ? l.kg : 1) : 0,
+        qty: Math.max(1, Number(l.qty) || 1),
+      };
+    }));
+    setChangingIdx(null);
+  };
   const swapWashLine = (idx, targetGroup) => {
     const targetName = targetGroup === 'wash_iron' ? 'Wash & Iron' : 'Wash & Fold';
     const catDoc = pricesCatalog[targetName.toLowerCase()];
-    const targetRate = Number(catDoc?.pricePerKg ?? catDoc?.rate ?? 0) || (targetGroup === 'wash_iron' ? 99 : 79);
-    setLines((ls) =>
-      reconcileExclusiveWashLines(
-        ls.map((l, j) => (j === idx ? { ...l, name: targetName, group: targetGroup, rate: targetRate } : l)),
-        targetGroup === 'wash_iron' ? 'wash_and_iron' : 'wash_and_fold',
-      ),
-    );
+    const targetRate = Number(catDoc?.pricePerKg ?? catDoc?.rate ?? 0) || (targetGroup === 'wash_iron' ? 89 : 59);
+    setLines((ls) => ls.map((l, j) => (j === idx ? { ...l, name: targetName, rawKey: targetName, group: targetGroup, isKg: true, rate: targetRate } : l)));
   };
 
   // Live recalculate price based on edited lines
@@ -864,46 +976,85 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
           const unitRate = Number(calcItem?.rate ?? l.rate) || 0;
           const lineAmt = Number(calcItem?.amount) || 0;
           return (
-            <div className="form-row two-col" key={i}>
-              {!pieceOnly && (
-                <div>
-                  <label className="form-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                    <span>{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group}) · ₹{unitRate}/kg = ₹{lineAmt}</span></span>
-                    {isBulkWash && (
-                      <button
-                        type="button"
-                        onClick={() => swapWashLine(i, l.group === 'wash_iron' ? 'wash_fold' : 'wash_iron')}
-                        style={{
-                          padding: '2px 7px',
-                          borderRadius: 6,
-                          border: '1px solid #bfdbfe',
-                          background: '#eff6ff',
-                          color: '#1d4ed8',
-                          fontSize: 10.5,
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Switch to {l.group === 'wash_iron' ? 'Wash & Fold' : 'Wash & Iron'}
-                      </button>
-                    )}
-                  </label>
-                  <input className="form-input" type="number" step="any" min="0" inputMode="decimal"
-                    value={l.kg} onChange={(e) => set(i, 'kg', e.target.value)} placeholder="Weight in KG" />
-                </div>
-              )}
-              <div>
-                <label className="form-label">
-                  {pieceOnly ? <>{l.name} <span className="ops-muted">({groupLabel[l.group] || l.group}) · ₹{unitRate}/pc = ₹{lineAmt}</span></> : 'Clothes Count (pcs)'}
-                </label>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input className="form-input" type="number" min="0" inputMode="numeric"
-                    value={l.qty} onChange={(e) => set(i, 'qty', e.target.value)} placeholder="Clothes qty" />
+            <div key={i} style={{ marginBottom: 10, padding: 10, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, fontWeight: 800, color: '#0b1329' }}>
+                  {l.name} <span className="ops-muted" style={{ fontWeight: 600 }}>({groupLabel[l.group] || l.group}) · ₹{unitRate}/{pieceOnly ? 'pc' : 'kg'} = ₹{lineAmt}</span>
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {isBulkWash && (
+                    <button
+                      type="button"
+                      onClick={() => swapWashLine(i, l.group === 'wash_iron' ? 'wash_fold' : 'wash_iron')}
+                      style={{
+                        padding: '2px 7px',
+                        borderRadius: 6,
+                        border: '1px solid #bfdbfe',
+                        background: '#eff6ff',
+                        color: '#1d4ed8',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Switch to {l.group === 'wash_iron' ? 'Wash & Fold' : 'Wash & Iron'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setChangingIdx(changingIdx === i ? null : i)}
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      border: '1px solid #93c5fd',
+                      background: '#eff6ff',
+                      color: '#1e3a8a',
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {changingIdx === i ? 'Done' : 'Change'}
+                  </button>
                   {lines.length > 1 && (
                     <button type="button" className="icon-btn" title="Remove this service" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>
                       <X size={14} />
                     </button>
                   )}
+                </div>
+              </div>
+              {changingIdx === i && (
+                <select
+                  className="form-input"
+                  value=""
+                  onChange={(e) => { if (e.target.value) changeLineService(i, e.target.value); }}
+                >
+                  <option value="">Pick replacement service…</option>
+                  {changeServiceOptions.map((opt) => (
+                    <option key={opt.name} value={opt.name}>
+                      {opt.name} · ₹{opt.rate}/{opt.isKg ? 'kg' : 'pc'}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="form-row two-col" style={{ margin: 0, gridTemplateColumns: pieceOnly ? '1fr 1fr' : '1fr 1fr 1fr' }}>
+                {!pieceOnly && (
+                  <div>
+                    <label className="form-label">Weight (kg)</label>
+                    <input className="form-input" type="number" step="any" min="0" inputMode="decimal"
+                      value={l.kg} onChange={(e) => set(i, 'kg', e.target.value)} placeholder="Weight in KG" />
+                  </div>
+                )}
+                <div>
+                  <label className="form-label">Pieces (pcs)</label>
+                  <input className="form-input" type="number" min="0" inputMode="numeric"
+                    value={l.qty} onChange={(e) => set(i, 'qty', e.target.value)} placeholder="Clothes qty" />
+                </div>
+                <div>
+                  <label className="form-label">Rate (₹/{pieceOnly ? 'pc' : 'kg'})</label>
+                  <input className="form-input" type="number" step="any" min="0" inputMode="decimal"
+                    value={l.rate !== undefined && l.rate !== '' ? l.rate : unitRate}
+                    onChange={(e) => set(i, 'rate', e.target.value)} placeholder="Rate" />
                 </div>
               </div>
             </div>
@@ -916,7 +1067,11 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
         <div className="b2c-price-calc-box">
           <div className="b2c-price-calc-row">
             <span>Rate Applied:</span>
-            <strong>₹{priceInfo.perKgRate}/kg (Wash)</strong>
+            <strong>
+              {priceInfo.perKgItems?.length > 1
+                ? priceInfo.perKgItems.map((it) => `${it.name} ₹${it.rate}/kg`).join(', ')
+                : `₹${priceInfo.perKgRate}/kg (Wash)`}
+            </strong>
           </div>
           <div className="b2c-price-calc-row">
             <span>Items Subtotal:</span>
