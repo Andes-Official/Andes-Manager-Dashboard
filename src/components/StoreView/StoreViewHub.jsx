@@ -1802,61 +1802,6 @@ export default function StoreViewHub({
     }
   };
 
-  const executeBulkFreeStale = async () => {
-    if (!canEditOrdersBags || !stalePriorityBags.length) return;
-    const count = stalePriorityBags.length;
-    const removedBySlot = new Map();
-    for (const b of stalePriorityBags) {
-      if (b.slot_id) {
-        if (!removedBySlot.has(b.slot_id)) removedBySlot.set(b.slot_id, new Set());
-        removedBySlot.get(b.slot_id).add(b.id);
-      }
-    }
-    const baseClearPatch = {
-      status: 'unassigned',
-      current_order_id: null,
-      current_collection: null,
-      current_customer_name: null,
-      current_service: null,
-      bag_stage: null,
-      slot_id: null,
-      slot_placed_at: null,
-      cloth_count: null,
-      cloth_count_verified: null,
-      verified_cloth_count: null,
-      assigned_worker_id: null,
-      assigned_worker_name: null,
-      assigned_worker_role: null,
-      assigned_worker_at: null,
-      priority_pinned: false,
-      priority_pin_note: '',
-    };
-    for (let i = 0; i < stalePriorityBags.length; i += 200) {
-      const batch = writeBatch(db);
-      for (const b of stalePriorityBags.slice(i, i + 200)) {
-        batch.set(doc(db, 'jute_bags', b.id), { ...baseClearPatch, updated_at: serverTimestamp() }, { merge: true });
-      }
-      await batch.commit();
-    }
-    const slotEntries = Array.from(removedBySlot.entries());
-    for (let i = 0; i < slotEntries.length; i += 200) {
-      const batch = writeBatch(db);
-      for (const [sid, removedIds] of slotEntries.slice(i, i + 200)) {
-        const sl = slots.find((s) => s.slotId === sid);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => !removedIds.has(x));
-          batch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-        }
-      }
-      await batch.commit();
-    }
-    await detachBagsFromLinkedOrders(stalePriorityBags);
-    patchLocalBags(stalePriorityBags.map((b) => ({ id: b.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } })));
-    logBagStaffActivity('dark_store_bulk_free_stale', `Bulk-freed ${count} stale bags (> ${maxStaleHours}h)`);
-    setShowStaleOnly(false);
-    notify(`Freed ${count} stale bag${count === 1 ? '' : 's'} back to Free`);
-  };
-
   const executeCreateBags = async (countRaw, printDirect = false, customCodeRaw = '') => {
     if (!canManageBagQrs) return;
     const customTrim = String(customCodeRaw || '').trim();
@@ -2421,6 +2366,61 @@ export default function StoreViewHub({
     return { visiblePriorityQueue: filtered, stalePriorityBags: stale };
   }, [bags, orders, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
 
+  const executeBulkFreeStale = async () => {
+    if (!canEditOrdersBags || !stalePriorityBags.length) return;
+    const count = stalePriorityBags.length;
+    const removedBySlot = new Map();
+    for (const b of stalePriorityBags) {
+      if (b.slot_id) {
+        if (!removedBySlot.has(b.slot_id)) removedBySlot.set(b.slot_id, new Set());
+        removedBySlot.get(b.slot_id).add(b.id);
+      }
+    }
+    const baseClearPatch = {
+      status: 'unassigned',
+      current_order_id: null,
+      current_collection: null,
+      current_customer_name: null,
+      current_service: null,
+      bag_stage: null,
+      slot_id: null,
+      slot_placed_at: null,
+      cloth_count: null,
+      cloth_count_verified: null,
+      verified_cloth_count: null,
+      assigned_worker_id: null,
+      assigned_worker_name: null,
+      assigned_worker_role: null,
+      assigned_worker_at: null,
+      priority_pinned: false,
+      priority_pin_note: '',
+    };
+    for (let i = 0; i < stalePriorityBags.length; i += 200) {
+      const batch = writeBatch(db);
+      for (const b of stalePriorityBags.slice(i, i + 200)) {
+        batch.set(doc(db, 'jute_bags', b.id), { ...baseClearPatch, updated_at: serverTimestamp() }, { merge: true });
+      }
+      await batch.commit();
+    }
+    const slotEntries = Array.from(removedBySlot.entries());
+    for (let i = 0; i < slotEntries.length; i += 200) {
+      const batch = writeBatch(db);
+      for (const [sid, removedIds] of slotEntries.slice(i, i + 200)) {
+        const sl = slots.find((s) => s.slotId === sid);
+        if (sl) {
+          const nextIds = (sl.bagIds || []).filter((x) => !removedIds.has(x));
+          batch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      await batch.commit();
+    }
+    await detachBagsFromLinkedOrders(stalePriorityBags);
+    patchLocalBags(stalePriorityBags.map((b) => ({ id: b.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } })));
+    logBagStaffActivity('dark_store_bulk_free_stale', `Bulk-freed ${count} stale bags (> ${maxStaleHours}h)`);
+    setShowStaleOnly(false);
+    notify(`Freed ${count} stale bag${count === 1 ? '' : 's'} back to Free`);
+  };
+
   const { displayedOrders, staleOrdersCount } = useMemo(() => {
     const list = orderView === 'unprocessed' ? unprocessedOrders : readyOrders;
     const q = orderSearch.trim().toLowerCase();
@@ -2828,7 +2828,7 @@ export default function StoreViewHub({
                                 <button
                                   key={b.id}
                                   type="button"
-                                  onClick={() => openManualModal(b)}
+                                  onClick={() => setOverrideTarget({ bag: b })}
                                   {...bindBagHover(b)}
                                   className="jb-btn"
                                   style={{ fontFamily: 'monospace', fontWeight: 800 }}

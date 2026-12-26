@@ -506,6 +506,31 @@ export default function CreateWalkInOrderSheet({
     tryDirectBagAttach(rawVal, true);
   };
 
+  // Distinct service choices from catalog
+  const serviceOptions = useMemo(() => {
+    const list = Object.values(catalog || {}).map((p) => ({
+      name: p.name,
+      group: groupOf(p.name),
+      rate: p.pricePerKg > 0 ? p.pricePerKg : p.price || 0,
+      isKg: p.pricePerKg > 0 || String(p.unit || '').toLowerCase().includes('kg'),
+    }));
+
+    const core = [
+      { name: 'Wash & Fold', group: 'wash_fold', rate: 59, isKg: true },
+      { name: 'Wash & Iron', group: 'wash_iron', rate: 89, isKg: true },
+      { name: 'Dry Cleaning', group: 'dry_clean', rate: 49, isKg: false },
+      { name: 'Only Iron', group: 'iron', rate: 10, isKg: false },
+      { name: 'Shoes & Bags', group: 'shoes', rate: 199, isKg: false },
+    ];
+
+    const names = new Set(list.map((s) => s.name.toLowerCase()));
+    core.forEach((c) => {
+      if (!names.has(c.name.toLowerCase())) list.unshift(c);
+    });
+
+    return list;
+  }, [catalog]);
+
   const updateLinkedBag = (idx, field, val) => {
     const nextWashLane =
       field === 'lane' && (val === 'wash_fold' || val === 'wash_iron')
@@ -556,31 +581,6 @@ export default function CreateWalkInOrderSheet({
   const removeLinkedBag = (bagId) => {
     setSelectedBags((prev) => prev.filter((b) => b.bagId !== bagId));
   };
-
-  // Distinct service choices from catalog
-  const serviceOptions = useMemo(() => {
-    const list = Object.values(catalog || {}).map((p) => ({
-      name: p.name,
-      group: groupOf(p.name),
-      rate: p.pricePerKg > 0 ? p.pricePerKg : p.price || 0,
-      isKg: p.pricePerKg > 0 || String(p.unit || '').toLowerCase().includes('kg'),
-    }));
-
-    const core = [
-      { name: 'Wash & Fold', group: 'wash_fold', rate: 59, isKg: true },
-      { name: 'Wash & Iron', group: 'wash_iron', rate: 89, isKg: true },
-      { name: 'Dry Cleaning', group: 'dry_clean', rate: 49, isKg: false },
-      { name: 'Only Iron', group: 'iron', rate: 10, isKg: false },
-      { name: 'Shoes & Bags', group: 'shoes', rate: 199, isKg: false },
-    ];
-
-    const names = new Set(list.map((s) => s.name.toLowerCase()));
-    core.forEach((c) => {
-      if (!names.has(c.name.toLowerCase())) list.unshift(c);
-    });
-
-    return list;
-  }, [catalog]);
 
   const syncBagsWithLines = (nextLines) => {
     if (!Array.isArray(nextLines) || nextLines.length === 0) return;

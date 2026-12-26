@@ -42,10 +42,11 @@ export function loadGoogleMapsApi(apiKey, { timeoutMs = 10000 } = {}) {
 
   loaderState.promise = new Promise((resolve, reject) => {
     let settled = false;
+    let timer = null;
     const prevAuthFailure = window.gm_authFailure;
 
     const cleanup = () => {
-      window.clearTimeout(timer);
+      if (timer !== null) window.clearTimeout(timer);
       if (window[CALLBACK_NAME]) {
         try { delete window[CALLBACK_NAME]; } catch { window[CALLBACK_NAME] = undefined; }
       }
@@ -60,7 +61,7 @@ export function loadGoogleMapsApi(apiKey, { timeoutMs = 10000 } = {}) {
       reject(err instanceof Error ? err : new Error(String(err || 'Google Maps failed to load.')));
     };
 
-    const timer = window.setTimeout(() => {
+    timer = window.setTimeout(() => {
       fail(new Error('Google Maps API load timed out.'));
     }, timeoutMs);
 
