@@ -482,9 +482,9 @@ export function formatShortIstDateTime(ms) {
     timeZone: 'Asia/Kolkata',
     day: 'numeric',
     month: 'short',
-    hour: 'numeric',
+    hour: '2-digit',
     minute: '2-digit',
-    hour12: true,
+    hour12: false,
   });
 }
 

@@ -144,7 +144,7 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
     const base = legacy ? [{ qty: legacy, note: 'Earlier entry', at: '' }] : adds;
     setAdds([...base, {
       qty: num(qty), note: note.trim(),
-      at: new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }),
+      at: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }),
     }]);
     setQty(''); setNote(''); setOpen(false);
   };
@@ -452,7 +452,7 @@ export default function InventoryTab() {
           {dirty
             ? <span className="badge badge-amber">Unsaved changes</span>
             : savedAt
-              ? <span className="badge badge-sky">Saved {savedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span>
+              ? <span className="badge badge-sky">Saved {savedAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
               : <span className="badge badge-gray">Not logged yet</span>}
           <button className="btn-action-primary" onClick={handleSave} disabled={saving || !dirty}>
             {saving ? <Loader2 size={16} className="spin" /> : <Save size={16} />}

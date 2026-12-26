@@ -24,6 +24,10 @@ export default function BagHoverPopover({ data }) {
   const lane = laneMeta(bag.service_lane);
   const stale = evaluateStaleRackBag(bag, order);
   const delay = order ? classifyOrderDelay(order, { bags: [bag, ...siblingBags] }) : null;
+  const isCancelledBag =
+    bag?.order_cancelled === true ||
+    order?.deleted === true ||
+    /cancel/i.test(String(order?.status || order?.zoneStatus || ''));
 
   const orderNum =
     bag.order_global_number ||
@@ -66,7 +70,7 @@ export default function BagHoverPopover({ data }) {
         pointerEvents: 'none',
         background: '#0b1329',
         color: '#f8fafc',
-        border: stale.isStale ? '1.5px solid #f59e0b' : bag.conflict_flag ? '1.5px solid #e879f9' : '1px solid #3b82f6',
+        border: isCancelledBag ? '2px solid #dc2626' : stale.isStale ? '1.5px solid #f59e0b' : bag.conflict_flag ? '1.5px solid #e879f9' : '1px solid #3b82f6',
         borderRadius: 12,
         padding: '11px 13px',
         boxShadow: '0 18px 40px rgba(11, 19, 41, 0.45)',
@@ -107,6 +111,13 @@ export default function BagHoverPopover({ data }) {
           </span>
         )}
       </div>
+
+      {/* Cancelled order STOP warning */}
+      {isCancelledBag && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, background: '#dc2626', border: '1px solid #fecaca', color: '#ffffff', borderRadius: 7, padding: '6px 8px', fontSize: 11, fontWeight: 900, marginBottom: 6 }}>
+          <AlertTriangle size={14} /> CANCELLED · DO NOT PROCESS
+        </div>
+      )}
 
       {/* Stale warning */}
       {stale.isStale && (

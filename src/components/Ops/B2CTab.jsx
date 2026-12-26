@@ -3,7 +3,9 @@ import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
   Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Package, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
-import { saveB2cVerification, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
+import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
+import { resolveOrderRiderDisplay } from '../../lib/orders';
+import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { classifyOrderDelay } from '../../lib/delayClassification';
 import { formatActionableError } from '../../lib/errorGuidance';
@@ -72,8 +74,14 @@ import CustomerDrawer from './CustomerDrawer';
 const SHOW_DELAYED_BANNER = false;
 
 // The B2C page offers these status chips (B2B keeps the full list).
-const B2C_FILTER_IDS = ['all', 'todo', 'verified', 'completed', 'cancelled', 'delayed'];
-const B2C_STATUS_FILTERS = STATUS_FILTERS.filter((f) => B2C_FILTER_IDS.includes(f.id));
+const B2C_FILTER_IDS = ['all', 'todo', 'overdue', 'ready', 'in_progress', 'verified', 'completed', 'cancelled'];
+const B2C_STATUS_FILTERS = [
+  ...STATUS_FILTERS.filter((f) => ['all', 'todo'].includes(f.id)),
+  { id: 'overdue', label: 'Overdue' },
+  { id: 'ready', label: 'Order Ready' },
+  { id: 'in_progress', label: 'In Progress' },
+  ...STATUS_FILTERS.filter((f) => ['verified', 'completed', 'cancelled'].includes(f.id)),
+];
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 const leadLabels = Object.fromEntries(LEAD_SOURCE_TYPES.map((l) => [l.id, l.label]));
@@ -461,7 +469,7 @@ export function StatusSheet({ row, onClose }) {
 
 /** Change the pickup / delivery dates and time windows of an open order, with no limits. */
 export function EditDetailsSheet({ row, onClose }) {
-  const FIXED_SLOT = '6:00 PM - 10:00 PM';
+  const FIXED_SLOT = CANONICAL_SLOT_24H;
   const [pickupDate, setPickupDate] = useState(row.pickupDay || '');
   const [dropDate, setDropDate] = useState(row.dropDay || '');
   const [saving, setSaving] = useState(false);
@@ -762,9 +770,11 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
     return [{ name: fallbackName, group: fallbackGroup === 'other' ? 'wash_fold' : fallbackGroup, kg: initialKg, qty: initialQty }];
   });
   const [customTotal, setCustomTotal] = useState('');
+  const [notesInput, setNotesInput] = useState(() => String(row.order?.notes || row.order?.specialInstructions || row.order?.managerNote || ''));
   const [reason, setReason] = useState('Re-weighed at store counter');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [unassigningRider, setUnassigningRider] = useState(false);
   const set = (i, field, value) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [field]: value } : l)));
   const swapWashLine = (idx, targetGroup) => {
     const targetName = targetGroup === 'wash_iron' ? 'Wash & Iron' : 'Wash & Fold';
@@ -796,6 +806,10 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
     const changes = diffLines(row.lines || [], clean);
     setSaving(true);
     try {
+      await updateOrderServicesAndItems(row.id, {
+        lines: clean,
+        notes: notesInput.trim(),
+      });
       await saveB2cVerification(row, 'edit', {
         lines: clean,
         addServices,
@@ -870,7 +884,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input className="form-input" type="number" min="0" inputMode="numeric"
                     value={l.qty} onChange={(e) => set(i, 'qty', e.target.value)} placeholder="Clothes qty" />
-                  {l.isNew && (
+                  {lines.length > 1 && (
                     <button type="button" className="icon-btn" title="Remove this service" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>
                       <X size={14} />
                     </button>
@@ -937,6 +951,36 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
             placeholder={`Auto: ₹${priceInfo.total}`}
           />
         </div>
+
+        <div className="form-row">
+          <label className="form-label">Order Notes</label>
+          <input className="form-input" value={notesInput} onChange={(e) => setNotesInput(e.target.value)} placeholder="Customer / store instructions" />
+        </div>
+
+        {(row.order?.riderId || row.order?.pickupRiderId || row.order?.deliveryRiderId) && (
+          <div className="form-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#1e3a8a' }}>
+              {resolveOrderRiderDisplay(row.order).label}
+            </span>
+            <button
+              type="button"
+              className="btn-ghost"
+              disabled={unassigningRider}
+              onClick={async () => {
+                setUnassigningRider(true);
+                try {
+                  await unassignRiderFromOrder(row.id, 'Unassigned from Edit Order', 'cartdetails');
+                } catch (err) {
+                  setError(err?.message || 'Could not unassign rider.');
+                } finally {
+                  setUnassigningRider(false);
+                }
+              }}
+            >
+              {unassigningRider ? 'Unassigning…' : 'Unassign Rider'}
+            </button>
+          </div>
+        )}
 
         <div className="form-row">
           <label className="form-label">Reason for correction</label>
@@ -1542,16 +1586,16 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         <span className="b2c-schedule-item">
           <Calendar size={12} style={{ color: '#2563eb' }} />
           <span>Pickup: <strong>{fmtDay(row.pickupDay)}</strong></span>
-          {typeof row.pickupSlot === 'string' && row.pickupSlot && <span className="ops-muted">({row.pickupSlot})</span>}
+          {typeof row.pickupSlot === 'string' && row.pickupSlot && <span className="ops-muted">({formatSlot24h(row.pickupSlot)})</span>}
         </span>
         <span className="b2c-schedule-item">
           <Clock size={12} style={{ color: '#0284c7' }} />
           <span>Drop: <strong>{row.dropDay ? fmtDay(row.dropDay) : 'Standard'}</strong></span>
-          {typeof row.dropSlot === 'string' && row.dropSlot && <span className="ops-muted">({row.dropSlot})</span>}
+          {typeof row.dropSlot === 'string' && row.dropSlot && <span className="ops-muted">({formatSlot24h(row.dropSlot)})</span>}
         </span>
-        <span className="b2c-schedule-item" title="Rider who picked up this order">
-          <Bike size={13} style={{ color: '#7c3aed' }} />
-          <span>Rider: <strong style={{ color: '#1e293b' }}><Highlight text={typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'} tokens={searchTokens} /></strong></span>
+        <span className="b2c-schedule-item" title="Assigned rider for current leg">
+          <Bike size={13} style={{ color: '#2563eb' }} />
+          <span><strong style={{ color: '#1e293b' }}><Highlight text={resolveOrderRiderDisplay(row.order).label} tokens={searchTokens} /></strong></span>
           {!isClosedOrder(row.orderStatus) && (
             <button type="button" className="chip" style={{ marginLeft: 6 }} onClick={() => onAssign(row)} title="Assign or reassign the rider">
               {row.order?.riderId ? 'Reassign' : 'Assign rider'}
@@ -1779,6 +1823,8 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   const [leadFilter, setLeadFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
   const [areaFilter, setAreaFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [passOnly, setPassOnly] = useState(false);
   const [hideCancelled, setHideCancelled] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -1895,12 +1941,12 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
         f.id,
         rows.filter((r) => {
           if (!inStage(r) && r.id !== lastEditedId) return false;
-          if (f.id !== 'delayed' && !inRange(r) && r.id !== lastEditedId) return false;
-          return matchesFilter(r, f.id, lastEditedId);
+          if (f.id !== 'delayed' && f.id !== 'overdue' && !inRange(r) && r.id !== lastEditedId) return false;
+          return matchesFilter(r, f.id, lastEditedId, { showCancelled: !hideCancelled });
         }).length,
       ]),
     );
-  }, [rows, lastEditedId, stage, range?.from, range?.to]);
+  }, [rows, lastEditedId, stage, range?.from, range?.to, hideCancelled]);
 
   const delayedCount = useMemo(() => rows.filter((r) => r.isDelayed && !matchesFilter(r, 'cancelled')).length, [rows]);
 
@@ -1937,7 +1983,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       : rows.filter((r) => {
           if (!inStage(r) && r.id !== lastEditedId) return false;
           if (!matchesFilter(r, filter, lastEditedId)) return false;
-          if (filter !== 'delayed' && !inRange(r) && r.id !== lastEditedId) return false;
+          if (filter !== 'delayed' && filter !== 'overdue' && !inRange(r) && r.id !== lastEditedId) return false;
           return true;
         });
     const c = { all: relevantRows.length };
@@ -2009,12 +2055,14 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
         if (!matchesFilter(r, 'cancelled', lastEditedId)) return false;
       } else {
         if (hideCancelled && isCancelledRow(r) && r.id !== lastEditedId) return false;
-        if (!matchesFilter(r, filter, lastEditedId)) return false;
+        if (!matchesFilter(r, filter, lastEditedId, { showCancelled: !hideCancelled })) return false;
       }
+      if (categoryFilter !== 'all' && !(r.lines || []).some((l) => l.group === categoryFilter)) return false;
+      if (passOnly && !r.order?.passApplied && !r.order?.andesPassApplied && !isSubscriptionRow(r)) return false;
       if (leadFilter !== 'all' && (r.leadSource || 'other') !== leadFilter) return false;
       if (!matchesAreaAndRider(r, filter)) return false;
 
-      if (filter !== 'delayed' && range?.from && range?.to) {
+      if (filter !== 'delayed' && filter !== 'overdue' && range?.from && range?.to) {
         const inRange = (r.pickupDay >= range.from && r.pickupDay <= range.to) ||
                         (r.dropDay && r.dropDay >= range.from && r.dropDay <= range.to);
         if (!inRange && r.id !== lastEditedId) return false;
@@ -2023,7 +2071,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       return true;
     });
     return { list: out, matchMap: matches, hiddenCancelledMatches: 0 };
-  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, riderFilter, areaFilter, hideCancelled, range, lastEditedId, stage]);
+  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, riderFilter, areaFilter, categoryFilter, passOnly, hideCancelled, range, lastEditedId, stage]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -2159,6 +2207,27 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 <option key={a} value={a}>{a}</option>
               ))}
             </select>
+            <select
+              className="form-input"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              aria-label="Filter B2C orders by service category"
+              style={{ width: 'auto', minWidth: 145, margin: 0, padding: '6px 10px', fontSize: 12, fontWeight: 700 }}
+            >
+              <option value="all">All Categories</option>
+              <option value="wash_fold">Wash &amp; Fold</option>
+              <option value="wash_iron">Wash &amp; Iron</option>
+              <option value="dry_clean">Dry Clean</option>
+              <option value="iron">Iron Only</option>
+              <option value="shoes">Shoes &amp; Bags</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setPassOnly((v) => !v)}
+              className={`chip ${passOnly ? 'chip-active' : ''}`}
+            >
+              Sub / Pass
+            </button>
             <button
               type="button"
               onClick={() => setGroupByRider((v) => !v)}
@@ -2325,10 +2394,10 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       )}
       {cancelling && (
         <ReasonSheet
-          title={`Cancel ${cancelling.customer}'s order record`}
-          confirmLabel="Cancel record"
+          title={`Cancel ${cancelling.customer}'s order`}
+          confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
-          onConfirm={(reason) => saveB2cVerification(cancelling, 'cancel', { lines: cancelling.lines, reason })}
+          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails')}
         />
       )}
       {selectedCustomer && (

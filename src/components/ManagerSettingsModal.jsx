@@ -80,7 +80,7 @@ export default function ManagerSettingsModal({
     let unsubMap = () => {};
     if (canEditMaps) {
       unsubMap = onSnapshot(
-        doc(db, 'feature_flags', 'rider_tracking'),
+        doc(db, 'store_settings', 'live_tracking'),
         (snap) => {
           if (!alive) return;
           const k = String(snap.data()?.googleMapsApiKey || '').trim();
@@ -181,7 +181,7 @@ export default function ManagerSettingsModal({
     try {
       const trimmed = gmapsKey.trim();
       await setDoc(
-        doc(db, 'feature_flags', 'rider_tracking'),
+        doc(db, 'store_settings', 'live_tracking'),
         {
           googleMapsApiKey: trimmed,
           updatedAt: serverTimestamp(),

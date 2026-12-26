@@ -37,30 +37,16 @@ import {
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
 
-const IN_FLIGHT_STATUSES = [
-  'pending',
-  'order placed',
-  'placed',
-  'order confirmed',
-  'assigned',
-  'pickup assigned',
-  'rider assigned',
-  'on the way',
-  'pickup partner on the way',
-  'order picked up',
-  'picked up',
-  'reached store',
-  'reached laundry facility',
-  'processing',
-  'in progress',
-  'washing',
-  'drying',
-  'ironing',
-  'folding',
-  'ready for delivery',
-  'delivery partner on the way',
-  'out for delivery',
-  'rescheduled_return',
+const CLOSED_QUERY_STATUSES = [
+  'delivered',
+  'Delivered',
+  'completed',
+  'Completed',
+  'cancelled',
+  'Cancelled',
+  'canceled',
+  'delivered_at_next_door',
+  'archived',
 ];
 
 const DELAY_CATEGORY_FILTERS = [
@@ -114,7 +100,7 @@ const toDate = (v) => {
 };
 
 const fmtDateTime = (d) =>
-  d ? d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true }) : '';
+  d ? d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
 const fmtDay = (d) => (d ? d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' }) : '');
 
@@ -176,7 +162,7 @@ export default function DelayedOnHoldTab({ staffUser }) {
     setError(null);
     const qOrders = query(
       collection(db, 'cartdetails'),
-      where('status', 'in', IN_FLIGHT_STATUSES),
+      where('status', 'not-in', CLOSED_QUERY_STATUSES),
     );
     const unsubOrders = onSnapshot(
       qOrders,

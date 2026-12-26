@@ -1176,10 +1176,9 @@ export function formatHhmm12(hhmm) {
   const h24 = Number(m[1]);
   const min = m[2];
   if (!Number.isFinite(h24) || h24 < 0 || h24 > 23) return String(hhmm || '').trim();
-  const suffix = h24 >= 12 ? 'PM' : 'AM';
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-  return min === '00' ? `${h12}:00 ${suffix}` : `${h12}:${min} ${suffix}`;
+  return `${String(h24).padStart(2, '0')}:${min}`;
 }
+export const formatHhmm24 = formatHhmm12;
 
 export function normalizeBreakPolicyPayload(form = {}) {
   const hasExplicitTotal = form.break_duration_mins !== '' && form.break_duration_mins !== undefined && form.break_duration_mins !== null;

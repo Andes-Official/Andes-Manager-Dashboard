@@ -54,7 +54,8 @@ import {
   SERVICE_BUCKETS,
   washBucketFromHint,
 } from './lib/orderBagDetails';
-import { isPlaceholderPhone } from './lib/orders';
+import { isPlaceholderPhone, resolveActiveLegAndRider } from './lib/orders';
+import { resolveActivatedArea } from './lib/puneAreas';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -1382,20 +1383,15 @@ export async function fetchOpenRiderOrderCounts(max = 500) {
   const snap = await getDocs(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(max))).catch(() => null);
   const counts = {};
   if (!snap) return counts;
-  const closed = new Set(['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'canceled', 'archived']);
   snap.docs.forEach((d) => {
     const o = d.data() || {};
-    const st = String(o.status || '').toLowerCase().trim();
-    if (closed.has(st)) return;
-    const isDelivery = st.includes('ready') || st.includes('out for delivery') || st.includes('delivery partner');
-    const rid = String(
-      (isDelivery ? (o.deliveryRiderId || o.riderId) : (o.pickupRiderId || o.riderId)) || o.riderId || '',
-    ).trim();
-    if (!rid) return;
-    counts[rid] = (counts[rid] || 0) + 1;
+    const { riderId } = resolveActiveLegAndRider(o);
+    if (!ridOrEmpty(riderId)) return;
+    counts[riderId] = (counts[riderId] || 0) + 1;
   });
   return counts;
 }
+function ridOrEmpty(v) { return String(v || '').trim(); }
 
 /**
  * Edits the pickup / delivery dates and time windows with no limits and no customer
@@ -1553,13 +1549,13 @@ const ORDER_CHANNEL_META = {
   online_missed: {
     source: 'user_app',
     leadSource: 'user_app',
-    orderSource: 'online_missed',
-    orderChannel: 'App',
+    orderSource: 'app_website',
+    orderChannel: 'App / Website',
     selectionSource: 'app',
     isWalkIn: false,
     missedOnlineRecovery: true,
     defaultHasPickup: true,
-    reasonLabel: 'Missed online order recovered manually',
+    reasonLabel: 'App / Website order created manually',
   },
   phone_call: {
     source: 'call',
@@ -1783,10 +1779,303 @@ export function validateCustomerName(raw) {
   return null;
 }
 
+/** Direct indexed lookup by 10-digit phone for Subscription & Andes Pass auto-detection (bypasses 400-doc cache). */
+export async function lookupCustomerByPhone(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length < 10) return null;
+  const last10 = digits.slice(-10);
+  const variants = [last10, `+91${last10}`, `91${last10}`, `0${last10}`];
+
+  const [uMobile, uPhone, passSnap, cartSnap] = await Promise.all([
+    getDocs(query(collection(db, 'users'), where('mobile', 'in', variants), limit(5))).catch(() => null),
+    getDocs(query(collection(db, 'users'), where('phone', 'in', variants), limit(5))).catch(() => null),
+    getDocs(query(collection(db, 'andes_pass_memberships'), where('phone', 'in', variants), limit(5))).catch(() => null),
+    getDocs(query(collection(db, 'cartdetails'), where('userMobile', 'in', variants), limit(5))).catch(() => null),
+  ]);
+
+  const userDoc = uMobile?.docs?.[0] || uPhone?.docs?.[0] || null;
+  const u = userDoc ? (userDoc.data() || {}) : null;
+  const uid = userDoc ? userDoc.id : '';
+
+  let passDoc = passSnap?.docs?.[0]?.data?.() || null;
+  if (!passDoc && uid) {
+    const byUid = await getDoc(doc(db, 'andes_pass_memberships', uid)).catch(() => null);
+    if (byUid?.exists()) passDoc = byUid.data() || null;
+  }
+  const latestOrder = cartSnap?.docs?.map((d) => ({ id: d.id, ...(d.data() || {}) }))
+    .sort((a, b) => (b.orderTimestamp || 0) - (a.orderTimestamp || 0))[0] || null;
+
+  if (!u && !passDoc && !latestOrder) return null;
+
+  const nowMs = Date.now();
+  const toMsVal = (v) => {
+    if (!v) return 0;
+    if (typeof v?.toMillis === 'function') return v.toMillis();
+    if (typeof v?.seconds === 'number') return v.seconds * 1000;
+    const p = Date.parse(String(v));
+    return Number.isNaN(p) ? 0 : p;
+  };
+  const subExpiryMs = toMsVal(u?.subscriptionExpiryDate || u?.subscriptionExpiry);
+  const hasActiveSub = Boolean(u?.subscriptionActive === true && (!subExpiryMs || subExpiryMs > nowMs));
+  const passExpiryMs = toMsVal(passDoc?.expiresAt || passDoc?.expiryDate || u?.passExpiryDate);
+  const hasActivePass = Boolean(
+    (passDoc?.active === true && (!passExpiryMs || passExpiryMs > nowMs)) ||
+    (u?.passActive === true && (!passExpiryMs || passExpiryMs > nowMs))
+  );
+  const plan = u?.subscriptionPlan && typeof u.subscriptionPlan === 'object' ? u.subscriptionPlan : null;
+
+  return {
+    uid: uid || String(latestOrder?.userId || ''),
+    isRealUserId: Boolean(uid),
+    name: String(u?.name || u?.fullName || u?.displayName || latestOrder?.userName || latestOrder?.customerName || '').trim(),
+    phone: `+91${last10}`,
+    address: String(u?.defaultAddress || u?.address || latestOrder?.address || '').trim(),
+    area: String(latestOrder?.areaKey || latestOrder?.area || '').trim(),
+    latitude: latestOrder?.location?.latitude ?? null,
+    longitude: latestOrder?.location?.longitude ?? null,
+    hasActiveSub,
+    subscriptionId: String(u?.subscriptionId || u?.subscriptionPlanId || plan?.planId || '').trim(),
+    subscriptionPlanId: String(u?.subscriptionPlanId || plan?.planId || '').trim(),
+    subscriptionPlanLabel: String(plan?.label || plan?.name || u?.subscriptionPlanLabel || u?.subscriptionPlanId || '').trim(),
+    subscriptionPlan: plan,
+    hasActivePass,
+    passPlanId: String(passDoc?.planId || u?.passPlanId || 'andes_pass').trim(),
+    passPlanLabel: String(passDoc?.planLabel || passDoc?.name || u?.passPlanLabel || 'Andes Pass').trim(),
+  };
+}
+
+/**
+ * Updates services/items/weights/bags/notes on an active order without touching
+ * assignmentFields() or serverOnlyOrderFields().
+ */
+export async function updateOrderServicesAndItems(orderId, {
+  lines = [],
+  notes = null,
+  customerPatch = null,
+  newBags = [],
+} = {}) {
+  const orderRef = doc(db, 'cartdetails', orderId);
+  const orderSnap = await getDoc(orderRef);
+  if (!orderSnap.exists()) throw new Error('Order not found.');
+  const orderData = orderSnap.data() || {};
+  const isInstant = Boolean(orderData.ultraFastDelivery || orderData.isInstant);
+  const suffix = isInstant ? 'instant' : 'regular';
+
+  const cleanLines = reconcileExclusiveWashLines(
+    (lines || [])
+      .filter((l) => String(l?.name || '').trim())
+      .map((l) => ({
+        name: String(l.name).trim(),
+        group: l.group || 'other',
+        unit: String(l.unit || '').toLowerCase() === 'kg' || l.group === 'wash_fold' || l.group === 'wash_iron' ? 'kg' : 'piece',
+        kg: Math.round((Number(l.kg) || 0) * 100) / 100,
+        qty: Math.max(1, Math.round(Number(l.qty) || 1)),
+        rate: Number(l.rate) || 0,
+      })),
+  );
+
+  const servicesMap = {};
+  const serviceUnits = {};
+  const serviceRates = {};
+  const serviceItemCosts = {};
+  const serviceClothesCount = {};
+  const perKgDetails = {};
+  let totalKg = 0;
+  let totalClothes = 0;
+  let totalCost = 0;
+
+  cleanLines.forEach((l) => {
+    const isKg = l.unit === 'kg';
+    const key = l.name.endsWith('_regular') || l.name.endsWith('_instant') || l.name.endsWith('_deal')
+      ? l.name
+      : `${l.name}_${suffix}`;
+    const lineCost = Math.round((isKg ? l.kg * l.rate : l.qty * l.rate) * 100) / 100;
+    servicesMap[key] = isKg ? 1 : l.qty;
+    serviceUnits[key] = isKg ? 'kg' : 'piece';
+    serviceRates[key] = l.rate;
+    serviceItemCosts[key] = lineCost;
+    if (isKg) {
+      serviceClothesCount[key] = l.qty;
+      perKgDetails[l.name] = { weight: l.kg, count: l.qty };
+      totalKg += l.kg;
+    }
+    totalClothes += l.qty;
+    totalCost += lineCost;
+  });
+  totalKg = Math.round(totalKg * 100) / 100;
+  const delFee = Number(orderData.deliveryFee || 0);
+  const couponDisc = Number(orderData.couponDiscount || 0);
+  const finalTotal = Math.max(0, Math.round((totalCost + delFee - couponDisc) * 100) / 100);
+
+  const activeWashLine = cleanLines.find((l) => washBucketFromHint(l.group || l.name || ''));
+  const activeWashBucket = activeWashLine ? washBucketFromHint(activeWashLine.group || activeWashLine.name || '') : null;
+  const compactBreakdown = buildCompactServiceBreakdown(
+    buildOrderServiceBreakdownFromLines(
+      cleanLines.map((l) => ({ ...l, label: l.name })),
+      { totalPieces: totalClothes, weightKg: totalKg, preferredWashBucket: activeWashBucket },
+    ),
+    activeWashBucket,
+  );
+
+  const existingBags = Array.isArray(orderData.bags) ? [...orderData.bags] : [];
+  const existingBagIds = new Set(
+    [
+      ...(Array.isArray(orderData.juteBagIds) ? orderData.juteBagIds : []),
+      ...existingBags.map((b) => b?.bagId || b?.bag_id || ''),
+    ].map((x) => String(x || '').trim()).filter(Boolean),
+  );
+  const addedBagEntries = [];
+  (newBags || []).forEach((nb) => {
+    const bId = String(nb.bagId || nb.id || '').trim();
+    if (!bId || existingBagIds.has(bId)) return;
+    existingBagIds.add(bId);
+    const entry = {
+      bagId: bId,
+      bag_id: bId,
+      bagCode: String(nb.bagCode || nb.short_code || bId).trim().toUpperCase(),
+      service: String(nb.service || cleanLines[0]?.name || 'Wash & Fold').trim(),
+      lane: String(nb.lane || 'wash_fold').trim(),
+      slotId: String(nb.slotId || '').trim() || null,
+      clothCount: nb.clothCount ? Number(nb.clothCount) : null,
+      linkedAt: new Date().toISOString(),
+    };
+    existingBags.push(entry);
+    addedBagEntries.push(entry);
+  });
+
+  const patch = {
+    services: servicesMap,
+    extraServices: [],
+    serviceUnits,
+    serviceRates,
+    serviceItemCosts,
+    serviceClothesCount,
+    perKgDetails,
+    service_breakdown: compactBreakdown,
+    service: cleanLines[0]?.name || orderData.service || 'Laundry',
+    clothesCount: totalClothes,
+    clothes: totalClothes,
+    totalPieces: totalClothes,
+    clothesWeightKg: totalKg,
+    internalWeightKg: totalKg,
+    weight: totalKg,
+    totalCost: finalTotal,
+    totalAmount: finalTotal,
+    amount: finalTotal,
+    originalTotalCost: Math.max(0, totalCost + delFee),
+    servicesConfirmed: true,
+    updatedAt: serverTimestamp(),
+    ...(addedBagEntries.length ? {
+      juteBagIds: [...existingBagIds],
+      bags: existingBags,
+      bagFlow: 'per-order-v2',
+    } : {}),
+  };
+
+  if (notes !== null && notes !== undefined) {
+    const cleanNotes = String(notes).trim();
+    patch.notes = cleanNotes;
+    patch.specialInstructions = cleanNotes;
+    patch.managerNote = cleanNotes;
+  }
+  if (customerPatch && typeof customerPatch === 'object') {
+    if (customerPatch.customerName) {
+      const nameErr = validateCustomerName(customerPatch.customerName);
+      if (nameErr) throw new Error(nameErr);
+      patch.userName = customerPatch.customerName.trim();
+      patch.customerName = customerPatch.customerName.trim();
+      patch.name = customerPatch.customerName.trim();
+    }
+    if (typeof customerPatch.customerPhone === 'string') {
+      const p = customerPatch.customerPhone.replace(/\D/g, '');
+      patch.userMobile = p;
+      patch.customerNumber = p;
+      patch.phoneNumber = p;
+    }
+    if (typeof customerPatch.address === 'string' && customerPatch.address.trim()) {
+      patch.address = customerPatch.address.trim();
+      patch.location = {
+        ...(orderData.location && typeof orderData.location === 'object' ? orderData.location : {}),
+        address: customerPatch.address.trim(),
+        userEnteredAddress: customerPatch.address.trim(),
+        ...(customerPatch.area ? { area: customerPatch.area } : {}),
+      };
+    }
+    if (typeof customerPatch.area === 'string' && customerPatch.area.trim()) {
+      patch.area = customerPatch.area.trim();
+      patch.areaKey = customerPatch.area.trim();
+    }
+    if (customerPatch.dropDate) patch.dropDate = customerPatch.dropDate;
+    if (customerPatch.dropSlot) {
+      patch.dropSlot = customerPatch.dropSlot;
+      patch.deliveryTime = customerPatch.dropSlot;
+    }
+  }
+
+  const batch = writeBatch(db);
+  batch.update(orderRef, patch);
+  batch.set(doc(verCol, orderId), {
+    lines: cleanLines,
+    kg: totalKg,
+    clothes: totalClothes,
+    service_breakdown: compactBreakdown,
+    status: 'verified',
+    history: arrayUnion(historyEntry('edit_services', `Updated ${cleanLines.length} service(s)${addedBagEntries.length ? ` · +${addedBagEntries.length} bag(s)` : ''}`)),
+    updatedAt: serverTimestamp(),
+    updatedBy: actor(),
+  }, { merge: true });
+
+  const orderStatus = String(orderData.status || '').toLowerCase();
+  const bagStage = orderStatus.includes('ready') ? 'ready_for_dispatch' : 'at_store_intake';
+  addedBagEntries.forEach((lb) => {
+    batch.set(doc(db, 'jute_bags', lb.bagId), {
+      status: 'at_store',
+      bag_stage: bagStage,
+      current_order_id: orderId,
+      current_collection: 'cartdetails',
+      order_global_number: orderData.globalOrderNumber || null,
+      current_customer_name: patch.userName || orderData.userName || 'Customer',
+      current_customer_phone: patch.userMobile || orderData.userMobile || null,
+      area_zone: patch.area || orderData.area || orderData.address || '',
+      current_service: lb.service,
+      service_lane: lb.lane,
+      slot_id: lb.slotId || '',
+      cloth_count: lb.clothCount,
+      service_breakdown: compactBreakdown,
+      order_total_pieces: totalClothes,
+      order_total_kg: totalKg,
+      updated_at: serverTimestamp(),
+      updated_by: actor(),
+    }, { merge: true });
+  });
+
+  await batch.commit();
+
+  // Also sync existing linked bags with updated breakdown/counts
+  const existingSnap = await getDocs(query(collection(db, 'jute_bags'), where('current_order_id', '==', orderId))).catch(() => null);
+  if (existingSnap?.docs?.length) {
+    const syncBatch = writeBatch(db);
+    existingSnap.docs.forEach((d) => {
+      syncBatch.set(d.ref, {
+        service_breakdown: compactBreakdown,
+        order_total_pieces: totalClothes,
+        order_total_kg: totalKg,
+        updated_at: serverTimestamp(),
+      }, { merge: true });
+    });
+    await syncBatch.commit().catch(() => {});
+  }
+
+  logMgrStaffActivity('order_services_updated', `Updated services on ${orderId}: ${cleanLines.map((l) => l.name).join(', ')}`, '', { orderId, count: cleanLines.length, addedBags: addedBagEntries.length });
+  return { orderId, totalCost: finalTotal, clothesCount: totalClothes, totalKg, addedBags: addedBagEntries.length };
+}
+
 export async function createWalkInOrder({
   customerName,
   customerPhone = '',
   address = '',
+  areaZone = '',
+  locationCoords = null,
   userId = '',
   orderChannelType = 'walk_in',
   initialOrderStatus = '',
@@ -1796,13 +2085,16 @@ export async function createWalkInOrder({
   subscriptionPlanLabel = '',
   subscriptionPlan = null,
   passCovered = false,
+  passApplied = false,
+  passPlanId = '',
+  passPlanLabel = 'Andes Pass',
   lines = [],
   deliverySelected = false,
   dropDate = null,
   dropSlot = null,
   assignedRider = null,
   linkedBags = [],
-  payment = { status: 'paid', method: 'cod', amount: 0, notes: '' },
+  payment = { status: 'pending', method: 'cod', amount: 0, notes: '' },
 }) {
   const ch = ORDER_CHANNEL_META[orderChannelType] || ORDER_CHANNEL_META.walk_in;
   const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
@@ -1825,8 +2117,9 @@ export async function createWalkInOrder({
   const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
   const orderNum = Math.floor(100000 + Math.random() * 900000);
 
-  const resolvedOrderStatus = initialOrderStatus
-    || (cleanBags.length > 0 || ch.isWalkIn ? 'reached store' : 'pending');
+  const resolvedOrderStatus = initialOrderStatus === 'reached store'
+    ? 'reached laundry facility'
+    : (initialOrderStatus || (cleanBags.length > 0 || ch.isWalkIn ? 'reached laundry facility' : 'pending'));
 
   const cleanLines = reconcileExclusiveWashLines(
     (lines || []).map((l) => ({
@@ -1925,6 +2218,16 @@ export async function createWalkInOrder({
   });
 
   const defaultAddrLabel = trimmedAddress || (ch.isWalkIn ? 'Store Walk-in' : '');
+  const pinLat = Number(locationCoords?.latitude);
+  const pinLng = Number(locationCoords?.longitude);
+  const hasCoords = Number.isFinite(pinLat) && Number.isFinite(pinLng) && !(pinLat === 0 && pinLng === 0);
+  const resolvedArea = String(areaZone || '').trim() || resolveActivatedArea({
+    text: defaultAddrLabel,
+    lat: hasCoords ? pinLat : null,
+    lng: hasCoords ? pinLng : null,
+    allowStoreHqFallback: false,
+  }) || '';
+  const cleanNotes = String(payment.notes || '').trim();
   const nowIso = new Date().toISOString();
   const actorEmail = actor();
 
@@ -1942,9 +2245,13 @@ export async function createWalkInOrder({
     location: {
       address: defaultAddrLabel,
       userEnteredAddress: defaultAddrLabel,
-      selectionSource: ch.selectionSource,
+      selectionSource: hasCoords ? (locationCoords?.selectionSource || 'map_pin') : ch.selectionSource,
+      ...(resolvedArea ? { area: resolvedArea } : {}),
+      ...(hasCoords ? { latitude: pinLat, longitude: pinLng, isManual: false } : {}),
     },
     address: defaultAddrLabel,
+    ...(resolvedArea ? { area: resolvedArea, areaKey: resolvedArea, areaZone: resolvedArea } : {}),
+    ...(cleanNotes ? { notes: cleanNotes, specialInstructions: cleanNotes, managerNote: cleanNotes } : {}),
     leadSource: ch.leadSource,
     orderSource: ch.orderSource,
     orderChannel: ch.orderChannel,
@@ -1996,6 +2303,11 @@ export async function createWalkInOrder({
       ...(subscriptionPlan ? { subscriptionPlan } : {}),
       passCovered: Boolean(passCovered),
     } : {}),
+    ...(passApplied ? {
+      passApplied: true,
+      passPlanId: String(passPlanId || 'andes_pass').trim(),
+      activePassLabel: String(passPlanLabel || 'Andes Pass').trim(),
+    } : {}),
     ...(linkedBagEntries.length > 0 ? {
       juteBagIds: linkedBagEntries.map((b) => b.bagId),
       bags: linkedBagEntries,
@@ -2004,25 +2316,11 @@ export async function createWalkInOrder({
     ...(deliverySelected ? {
       dropDate: dropDate || today,
       dropDay: dropDate || today,
-      dropSlot: dropSlot || 'Standard Delivery',
-      deliveryTime: dropSlot || 'Standard Delivery',
+      dropSlot: dropSlot || '18:00 - 22:00',
+      deliveryTime: dropSlot || '18:00 - 22:00',
     } : {}),
-    ...(deliverySelected && assignedRider ? {
-      riderId: assignedRider.id,
-      riderName: assignedRider.name,
-      deliveryRiderId: assignedRider.id,
-      deliveryRiderName: assignedRider.name,
-      deliveryRiderPhone: assignedRider.phone || null,
-      riderPhone: assignedRider.phone || null,
-      assignmentMethod: 'manual',
-      autoAssignLocked: true,
-      needsManualAssignment: false,
-      assignedBy: actorEmail,
-      assignedAt: serverTimestamp(),
-    } : {
-      riderId: null,
-      riderName: null,
-    }),
+    riderId: null,
+    riderName: null,
   };
 
   const verPayload = {
@@ -2093,7 +2391,8 @@ export async function createWalkInOrder({
       order_global_number: orderNum,
       current_customer_name: trimmedName,
       current_customer_phone: cleanPhone || null,
-      area_zone: defaultAddrLabel || '',
+      area_zone: resolvedArea || defaultAddrLabel || '',
+      ...(hasCoords ? { area_lat: pinLat, area_lng: pinLng } : {}),
       current_service: lb.service,
       service_lane: lb.lane,
       slot_id: lb.slotId || '',
@@ -2131,6 +2430,15 @@ export async function createWalkInOrder({
   });
 
   await batch.commit();
+
+  // Assign rider via canonical Cloud Function so pickupRiderId vs deliveryRiderId, cap & push match
+  if (assignedRider?.id) {
+    try {
+      await assignRiderToOrder(orderId, assignedRider.id, assignedRider.name || '', 'cartdetails');
+    } catch (err) {
+      console.warn('Order created, rider assign warning:', err?.message || err);
+    }
+  }
 
   // Fire-and-forget audit logs
   if (linkedBagEntries.length > 0) {

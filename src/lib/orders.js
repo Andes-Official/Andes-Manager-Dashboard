@@ -4,6 +4,7 @@
 
 import { buildCompactServiceBreakdown, buildOrderServiceBreakdownFromLines } from './orderBagDetails';
 import { effectiveOrderStatus } from './darkStore';
+import { formatSlot24h } from './timeFormat';
 
 export const SERVICE_GROUPS = [
   { id: 'wash_iron', label: 'Wash & Iron', byKg: true },
@@ -437,9 +438,139 @@ export function getOrderDelay(order, referenceDay = istDay(new Date())) {
   return diffDays > 0 ? diffDays : 0;
 }
 
+/** Canonical in-store statuses across Manager Dashboard, Store App & Admin Portal. */
+export const IN_STORE_STATUSES = new Set([
+  'order picked up',
+  'picked up',
+  'picked_up',
+  'reached store',
+  'reached_store',
+  'reached laundry facility',
+  'reached_laundry',
+  'at_store',
+  'in_store',
+  'store_intake',
+  'tagging intake',
+  'sorting pre-wash',
+  'washing',
+  'drying',
+  'ironing',
+  'folding',
+  'packing',
+  'processing',
+]);
+
+/** Canonical active-leg and rider resolver used across B2C, All Orders, and Riders tabs. */
+export function resolveActiveLegAndRider(order) {
+  if (!order || order.deleted === true || order.isDeleted === true || order.archived === true) {
+    return { leg: null, riderId: '', riderName: '' };
+  }
+  const st = String(effectiveOrderStatus(order) || order.rawStatus || order.status || order.zoneStatus || '')
+    .toLowerCase()
+    .trim();
+  if (!st || CLOSED_STATUSES.has(st) || st.includes('cancel') || IN_STORE_STATUSES.has(st)) {
+    return { leg: null, riderId: '', riderName: '' };
+  }
+  const isDelivery =
+    st.includes('ready for delivery') ||
+    st.includes('out for delivery') ||
+    st.includes('delivery partner') ||
+    st === 'out_for_delivery' ||
+    st.includes('partial');
+  if (isDelivery) {
+    const rid = String(order.deliveryRiderId || order.riderId || '').trim();
+    const rname = String(order.deliveryRiderName || order.riderName || '').trim();
+    return { leg: 'delivery', riderId: rid, riderName: rname };
+  }
+  const rid = String(order.riderId || order.pickupRiderId || '').trim();
+  const rname = String(order.riderName || order.pickupRiderName || '').trim();
+  return { leg: 'pickup', riderId: rid, riderName: rname };
+}
+
+export function resolveOrderRiderDisplay(order, ridersByKey = null) {
+  const st = String(effectiveOrderStatus(order) || order?.status || order?.zoneStatus || '')
+    .toLowerCase()
+    .trim();
+  const lookup = (id) => {
+    const k = String(id || '').trim();
+    if (!k || !ridersByKey) return '';
+    const r = ridersByKey instanceof Map ? ridersByKey.get(k) : ridersByKey[k];
+    return String(r?.name || r?.fullName || '').trim();
+  };
+  const pickupName = String(
+    order?.pickupRiderName || lookup(order?.pickupRiderId) || ''
+  ).trim();
+  const deliveryName = String(
+    order?.deliveryRiderName || lookup(order?.deliveryRiderId) || ''
+  ).trim();
+  const genericName = String(
+    order?.riderName || lookup(order?.riderId) || (typeof order?.rider === 'string' ? order.rider : order?.rider?.name) || ''
+  ).trim();
+
+  if (CLOSED_STATUSES.has(st) || st.includes('cancel')) {
+    const p = pickupName || genericName;
+    const d = deliveryName;
+    return {
+      leg: null,
+      phase: 'closed',
+      riderId: '',
+      name: d || p || '',
+      label: [p ? `Picked: ${p}` : '', d ? `Delivered: ${d}` : ''].filter(Boolean).join(' · ') || '—',
+      pickupName: p,
+      deliveryName: d,
+    };
+  }
+  if (IN_STORE_STATUSES.has(st)) {
+    const p = pickupName || genericName;
+    return {
+      leg: null,
+      phase: 'in_store',
+      riderId: '',
+      name: p || deliveryName || '',
+      label: [
+        'In Store',
+        p ? `Picked: ${p}` : '',
+        deliveryName ? `Delivery: ${deliveryName}` : '',
+      ].filter(Boolean).join(' · '),
+      pickupName: p,
+      deliveryName,
+    };
+  }
+  const isDelivery =
+    st.includes('ready for delivery') ||
+    st.includes('out for delivery') ||
+    st.includes('delivery partner') ||
+    st === 'out_for_delivery' ||
+    st.includes('partial');
+  if (isDelivery) {
+    const rid = String(order?.deliveryRiderId || order?.riderId || '').trim();
+    const nm = deliveryName || (rid === String(order?.riderId || '').trim() ? genericName : '') || lookup(rid);
+    return {
+      leg: 'delivery',
+      phase: 'delivery',
+      riderId: rid,
+      name: nm,
+      label: nm ? `Delivery: ${nm}` : 'Delivery: Unassigned',
+      pickupName: pickupName || (rid !== String(order?.pickupRiderId || '').trim() ? lookup(order?.pickupRiderId) : ''),
+      deliveryName: nm,
+    };
+  }
+  const rid = String(order?.riderId || order?.pickupRiderId || '').trim();
+  const nm = pickupName || genericName || lookup(rid);
+  return {
+    leg: 'pickup',
+    phase: 'pickup',
+    riderId: rid,
+    name: nm,
+    label: nm ? `Pickup: ${nm}` : 'Pickup: Unassigned',
+    pickupName: nm,
+    deliveryName,
+  };
+}
+
 /** Statuses that mean the rider has collected the bags (or the order is further along). */
 const PICKED_STATUSES = new Set([
-  'order picked up', 'picked up', 'picked_up', 'reached laundry facility', 'reached_laundry', 'processing',
+  ...IN_STORE_STATUSES,
   'ready for delivery', 'delivery partner on the way', 'out for delivery',
   'delivered', 'delivered_at_next_door', 'completed',
 ]);
@@ -580,42 +711,28 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
   const effStatus = effectiveOrderStatus(order);
   const isDelivered = isOrderDelivered(effStatus);
   const payment = getPaymentInfo(order, verification);
-  const rawRider =
-    order.pickupRiderName ||
-    order.riderName ||
-    (typeof order.rider === 'string' ? order.rider : order.rider?.name || order.rider?.riderName) ||
-    (typeof order.assignedTo === 'string' ? order.assignedTo : order.assignedTo?.name || order.assignedTo?.riderName) ||
-    (typeof order.deliveryRider === 'string' ? order.deliveryRider : order.deliveryRider?.name) ||
-    (typeof order.assignedRider === 'string' ? order.assignedRider : order.assignedRider?.name) ||
-    order.assignedRiderName ||
-    (order.riderId ? 'Assigned Rider' : null);
-  const pickupRider = safeString(rawRider);
-
-  const rawRiderName =
-    order.riderName ||
-    order.pickupRiderName ||
-    (typeof order.rider === 'string' ? order.rider : order.rider?.name || order.rider?.riderName) ||
-    order.assignedRiderName ||
-    null;
-  const riderName = safeString(rawRiderName) || pickupRider;
-
-  const rawRiderPhone =
+  const riderInfo = resolveOrderRiderDisplay(order);
+  const pickupRider = safeString(riderInfo.pickupName || riderInfo.name || null);
+  const deliveryRider = safeString(riderInfo.deliveryName || null);
+  const riderName = safeString(riderInfo.name || riderInfo.pickupName || riderInfo.deliveryName || null);
+  const riderPhone = safeString(
     order.riderPhone ||
     order.pickupRiderPhone ||
+    order.deliveryRiderPhone ||
     order.riderMobile ||
     (typeof order.rider === 'object' ? order.rider?.phone || order.rider?.mobile : null) ||
-    null;
-  const riderPhone = safeString(rawRiderPhone);
+    null
+  );
 
   // Pickup -> store receipt: what the rider collected against what the store counted.
-  const pickedUp = hasBeenPickedUp(order.status) && !isCancelledOrder(order);
+  const pickedUp = hasBeenPickedUp(effStatus || order.status) && !isCancelledOrder(order);
   const pickedBags = pickedUp ? pickedBagCount(order) : 0;
   const receipt = v.storeReceipt && Number.isFinite(Number(v.storeReceipt.bags)) ? v.storeReceipt : null;
   const bagDiff = receipt && pickedBags > 0 ? Number(receipt.bags) - pickedBags : 0;
   const receiptState = !pickedUp ? 'none' : !receipt ? 'pending' : bagDiff < 0 ? 'short' : bagDiff > 0 ? 'extra' : 'ok';
 
-  const pickupSlot = safeString(order.pickupSlot) || (typeof order.pickupTime === 'string' ? order.pickupTime.trim() : null);
-  const dropSlot = safeString(order.dropSlot) || (typeof order.dropTime === 'string' ? order.dropTime.trim() : (typeof order.deliveryTime === 'string' ? order.deliveryTime.trim() : null));
+  const pickupSlot = formatSlot24h(safeString(order.pickupSlot) || (typeof order.pickupTime === 'string' ? order.pickupTime.trim() : '')) || null;
+  const dropSlot = formatSlot24h(safeString(order.dropSlot) || (typeof order.dropTime === 'string' ? order.dropTime.trim() : (typeof order.deliveryTime === 'string' ? order.deliveryTime.trim() : ''))) || null;
 
   const kgTotal = sumKg(lines);
   const clothesTotal = sumQty(lines);
@@ -668,6 +785,8 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
     pickupSlot,
     dropSlot,
     pickupRider,
+    deliveryRider,
+    riderDisplay: riderInfo,
     riderName,
     riderPhone,
     createdAt: order.createdAt || null,

@@ -204,13 +204,31 @@ export function buildB2cSearchIndex(rows, { fmtDay, groupLabel, leadLabels, stag
     add('Customer', r.customer);
     add('Phone', r.phone, String(r.phone || '').replace(/\D/g, ''));
 
-    const riderName = typeof r.pickupRider === 'string' && r.pickupRider
-      ? r.pickupRider
-      : typeof r.riderName === 'string' ? r.riderName : '';
-    add('Rider', riderName);
+    const riderNames = [
+      r.pickupRider,
+      r.deliveryRider,
+      r.riderName,
+      r.order?.riderName,
+      r.order?.pickupRiderName,
+      r.order?.deliveryRiderName,
+    ].filter((x) => typeof x === 'string' && x.trim()).join(' · ');
+    if (riderNames) add('Rider', riderNames);
     if (typeof r.riderPhone === 'string' && r.riderPhone) {
       add('Rider Phone', r.riderPhone, String(r.riderPhone).replace(/\D/g, ''));
     }
+    const bagCodes = new Set();
+    if (Array.isArray(r.order?.juteBagIds)) r.order.juteBagIds.forEach((b) => bagCodes.add(String(b || '').trim().toUpperCase()));
+    if (Array.isArray(r.order?.receivedJuteBagIds)) r.order.receivedJuteBagIds.forEach((b) => bagCodes.add(String(b || '').trim().toUpperCase()));
+    if (Array.isArray(r.order?.bags)) {
+      r.order.bags.forEach((b) => bagCodes.add(String(b?.bagCode || b?.short_code || b?.bagId || b?.bag_id || (typeof b === 'string' ? b : '')).trim().toUpperCase()));
+    }
+    const bagList = [...bagCodes].filter(Boolean);
+    if (bagList.length) add('Bags', bagList.join(', '));
+    if (r.order?.areaKey || r.order?.area) add('Area', [r.order.areaKey, r.order.area].filter(Boolean).join(' · '));
+    if (r.order?.orderSource || r.order?.orderChannel) add('Source', [r.order.orderSource, r.order.orderChannel].filter(Boolean).join(' · '));
+    if (r.isDelayed || r.delayedDays > 0) add('Overdue', 'overdue delayed late');
+    if (r.order?.passApplied || r.order?.andesPass) add('Andes Pass', 'andes pass vip');
+    if (r.order?.subscriptionOrder || r.order?.usesSubscription) add('Subscription', 'subscription sub monthly');
 
     add('Order Status', r.orderStatus);
     add('Verification', VERIFY_LABELS[r.status] || r.status);

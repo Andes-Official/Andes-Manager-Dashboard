@@ -25,16 +25,16 @@ const BAG_STATUSES = [
 ];
 
 const ORDER_STATUSES = [
-  'Order Placed',
-  'Picked Up',
-  'Reached Store',
-  'Washing',
-  'Drying',
-  'Ironing',
-  'Ready for Delivery',
-  'Out for Delivery',
-  'Delivered',
-  'Cancelled',
+  'order placed',
+  'picked up',
+  'reached laundry facility',
+  'washing',
+  'drying',
+  'ironing',
+  'ready for delivery',
+  'out for delivery',
+  'delivered',
+  'cancelled',
 ];
 
 const ZONE_STATUSES = [
@@ -1915,6 +1915,20 @@ export default function ManagerManualBagOrderModal({
           </button>
         </div>
 
+        {/cancel/i.test(String(form.orderStatus || orderDoc?.status || orderDoc?.zoneStatus || '')) || orderDoc?.deleted === true ? (
+          <div style={{ background: '#dc2626', color: '#ffffff', borderRadius: 12, padding: '14px 16px', border: '2px solid #991b1b', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <AlertTriangle size={24} color="#ffffff" />
+            <div style={{ flex: '1 1 240px' }}>
+              <div style={{ fontSize: 15, fontWeight: 900, letterSpacing: '0.02em' }}>
+                STOP · CANCELLED ORDER — DO NOT PROCESS
+              </div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#fee2e2', marginTop: 2 }}>
+                Do not wash, dry, iron, or pack this bag. Release or segregate it immediately.
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {activeBag?.conflict_flag && (
           <div style={{ border: '2px solid #e879f9', background: '#fdf4ff', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
@@ -3064,7 +3078,7 @@ export default function ManagerManualBagOrderModal({
                       const badgeColor = isRider ? '#0369a1' : isMgr ? '#1e3a8a' : '#334155';
                       const badgeBorder = isRider ? '#bae6fd' : isMgr ? '#bfdbfe' : '#cbd5e1';
                       const timeStr = n?.createdAtMs
-                        ? new Date(Number(n.createdAtMs)).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+                        ? new Date(Number(n.createdAtMs)).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
                         : '';
                       return (
                         <div key={n?.id || idx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '6px 9px', fontSize: 11.5 }}>
@@ -3319,8 +3333,8 @@ export default function ManagerManualBagOrderModal({
                 {canEdit && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>Quick Status:</span>
-                    {['Reached Store', 'Washing', 'Drying', 'Ironing', 'Ready for Delivery', 'Out for Delivery'].map((stLabel) => {
-                      const active = form.orderStatus === stLabel;
+                    {['reached laundry facility', 'washing', 'drying', 'ironing', 'ready for delivery', 'out for delivery'].map((stLabel) => {
+                      const active = String(form.orderStatus || '').toLowerCase() === stLabel;
                       return (
                         <button
                           key={stLabel}
@@ -3335,6 +3349,7 @@ export default function ManagerManualBagOrderModal({
                             fontSize: 10.5,
                             fontWeight: 700,
                             cursor: 'pointer',
+                            textTransform: 'capitalize',
                           }}
                         >
                           {stLabel}

@@ -14,6 +14,7 @@ import {
   fetchPricesCatalog,
   fetchActiveRiders,
   saveB2cVerification,
+  cancelOrderAsManager,
 } from '../../firebase';
 import {
   buildB2cRow,
@@ -23,7 +24,10 @@ import {
   isCancelledOrder,
   LEAD_SOURCE_TYPES,
   SERVICE_GROUPS,
+  resolveOrderRiderDisplay,
 } from '../../lib/orders';
+import { classifyOrderDelay } from '../../lib/delayClassification';
+import { formatSlot24h } from '../../lib/timeFormat';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery } from '../../lib/b2cSearch';
 import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { fmtDay, fmtKg, EmptyState, ReasonSheet, StatusBadge } from './shared';
@@ -49,11 +53,13 @@ const leadLabels = Object.fromEntries(LEAD_SOURCE_TYPES.map((l) => [l.id, l.labe
 const STATUS_TABS = [
   { id: 'all', label: 'All Active & Done' },
   { id: 'active', label: 'Live Active' },
+  { id: 'overdue', label: 'Overdue' },
   { id: 'placed', label: 'New / Placed' },
   { id: 'unassigned', label: 'Unassigned' },
   { id: 'pickup', label: 'Pickup' },
-  { id: 'store', label: 'At Store' },
-  { id: 'delivery', label: 'Out / Ready' },
+  { id: 'store', label: 'In Progress' },
+  { id: 'ready', label: 'Order Ready' },
+  { id: 'delivery', label: 'Out for Delivery' },
   { id: 'completed', label: 'Completed' },
   { id: 'cancelled', label: 'Cancelled' },
   { id: 'conflicts', label: 'Conflicts' },
@@ -97,9 +103,9 @@ function fmtCreatedIst(order) {
       timeZone: 'Asia/Kolkata',
       day: '2-digit',
       month: 'short',
-      hour: 'numeric',
+      hour: '2-digit',
       minute: '2-digit',
-      hour12: true,
+      hour12: false,
     }).format(new Date(ms));
   } catch {
     return '';
@@ -132,26 +138,18 @@ function extractOrderBagTags(order) {
 
 function resolveRiderInfo(row, ridersById) {
   const order = row.order || {};
-  const riderId = String(
-    order.deliveryRiderId
-      || order.pickupRiderId
-      || order.riderId
-      || (typeof order.rider === 'object' ? order.rider?.id || order.rider?.riderId : '')
-      || '',
-  ).trim();
-  const directoryRider = riderId ? ridersById.get(riderId) : null;
-  const candidateName = [
-    order.deliveryRiderName,
-    row.pickupRider,
-    row.riderName,
-    directoryRider?.name,
-  ].find((v) => v && v !== 'Assigned Rider' && v !== 'Unassigned');
+  const info = resolveOrderRiderDisplay(order, ridersById);
+  const directoryRider = info.riderId ? ridersById.get(info.riderId) : null;
   const phone = row.riderPhone || directoryRider?.phone || '';
   return {
-    riderId,
-    name: candidateName ? String(candidateName).trim() : '',
+    riderId: info.riderId,
+    name: info.name,
+    label: info.label,
+    pickupName: info.pickupName,
+    deliveryName: info.deliveryName,
+    phase: info.phase,
     phone: phone ? String(phone).trim() : '',
-    isAssigned: Boolean(candidateName || riderId),
+    isAssigned: Boolean(info.name || info.riderId),
   };
 }
 
@@ -287,6 +285,9 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
   const [channelFilter, setChannelFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
   const [areaFilter, setAreaFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [dateFilter, setDateFilter] = useState('');
+  const [passOnly, setPassOnly] = useState(false);
   const [hideCancelled, setHideCancelled] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
@@ -495,6 +496,9 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         _lineSummaries: lineSummaries,
         _bagTags: bagTags,
         _area: area,
+        _delayInfo: classifyOrderDelay(order),
+        _isReady: String(row.orderStatus || '').toLowerCase().includes('ready for delivery'),
+        _hasPass: Boolean(order.passApplied || order.andesPassApplied || order.passPlanId),
         _createdLabel: fmtCreatedIst(order),
         _isNew: newArrivalIds.has(order.id),
       };
@@ -588,10 +592,12 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
     const c = {
       all: 0,
       active: 0,
+      overdue: 0,
       placed: 0,
       unassigned: 0,
       pickup: 0,
       store: 0,
+      ready: 0,
       delivery: 0,
       completed: 0,
       cancelled: 0,
@@ -610,6 +616,8 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         c.completed += 1;
       } else {
         c.active += 1;
+        if (r._delayInfo?.isOperationalDelay || r.isDelayed) c.overdue += 1;
+        if (r._isReady) c.ready += 1;
         if (!r._riderInfo?.isAssigned) c.unassigned += 1;
         if (c[r._bucket] !== undefined) c[r._bucket] += 1;
       }
@@ -646,6 +654,10 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         if (hideCancelled && isCanc) return false;
       } else if (statusTab === 'active') {
         if (isCanc || r._bucket === 'closed') return false;
+      } else if (statusTab === 'overdue') {
+        if (isCanc || r._bucket === 'closed' || !(r._delayInfo?.isOperationalDelay || r.isDelayed)) return false;
+      } else if (statusTab === 'ready') {
+        if (isCanc || r._bucket === 'closed' || !r._isReady) return false;
       } else if (statusTab === 'unassigned') {
         if (isCanc || r._bucket === 'closed' || r._riderInfo?.isAssigned) return false;
       } else if (statusTab !== 'all') {
@@ -653,6 +665,16 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
       } else if (hideCancelled && isCanc) {
         return false;
       }
+
+      if (categoryFilter !== 'all') {
+        const hitCat = (r.lines || []).some((l) => l.group === categoryFilter);
+        if (!hitCat) return false;
+      }
+      if (dateFilter) {
+        const matchesDay = r.pickupDay === dateFilter || r.dropDay === dateFilter;
+        if (!matchesDay) return false;
+      }
+      if (passOnly && !r._hasPass && !isSubscriptionRow(r)) return false;
 
       if (channelFilter === 'subscription') {
         if (!isSubscriptionRow(r)) return false;
@@ -676,7 +698,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
 
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, hideCancelled]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, dateFilter, passOnly, hideCancelled]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -869,7 +891,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             style={{ width: 'auto', minWidth: 180, margin: 0, height: '100%', minHeight: 44 }}
           >
             <option value="all">All Riders ({enrichedRows.length})</option>
-            <option value="unassigned">Unassigned Rider ({enrichedRows.filter((r) => !r._riderInfo?.isAssigned).length})</option>
+            <option value="unassigned">Unassigned Rider ({statusCounts.unassigned})</option>
             {riderFilterOptions.map((name) => (
               <option key={name} value={name}>Rider: {name}</option>
             ))}
@@ -898,6 +920,36 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             }}
           >
             <Bike size={14} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+          </button>
+          <select
+            className="form-input"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            aria-label="Filter by category"
+            style={{ width: 'auto', minWidth: 145, margin: 0, height: '100%', minHeight: 44 }}
+          >
+            <option value="all">All Categories</option>
+            <option value="wash_fold">Wash &amp; Fold</option>
+            <option value="wash_iron">Wash &amp; Iron</option>
+            <option value="dry_clean">Dry Clean</option>
+            <option value="iron">Iron Only</option>
+            <option value="shoes">Shoes &amp; Bags</option>
+          </select>
+          <input
+            type="date"
+            className="form-input"
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            aria-label="Filter by date"
+            style={{ width: 'auto', margin: 0, height: '100%', minHeight: 44 }}
+          />
+          <button
+            type="button"
+            onClick={() => setPassOnly((v) => !v)}
+            className={`chip ${passOnly ? 'chip-active' : ''}`}
+            style={{ minHeight: 44, padding: '0 12px' }}
+          >
+            Sub / Pass
           </button>
           <button
             type="button"
@@ -1269,7 +1321,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                     )}
                     <div style={{ fontSize: 11.5, color: '#64748b' }}>
                       Pickup: <strong>{fmtDay(row.pickupDay) || '—'}</strong>
-                      {row.pickupSlot ? ` (${row.pickupSlot})` : ''}
+                      {row.pickupSlot ? ` (${formatSlot24h(row.pickupSlot)})` : ''}
                       {' · '}
                       Drop: <strong>{row.dropDay ? fmtDay(row.dropDay) : 'Standard'}</strong>
                     </div>
@@ -1332,7 +1384,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <Bike size={14} style={{ color: '#2563eb', flexShrink: 0 }} />
                         <span style={{ fontWeight: 700, fontSize: 13.5, color: '#0f172a' }}>
-                          {row._riderInfo.name || 'Assigned Rider'}
+                          {row._riderInfo.label || row._riderInfo.name || 'Assigned Rider'}
                         </span>
                         {row._riderInfo.phone && (
                           <span style={{ fontSize: 12, color: '#64748b' }}>({row._riderInfo.phone})</span>
@@ -1463,7 +1515,6 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                     Order {selectedRow.globalOrderNumber ? `#${selectedRow.globalOrderNumber}` : `#${selectedRow.id.slice(-6).toUpperCase()}`} · {selectedRow.customer}
                   </div>
                   <div style={{ fontSize: 12, color: '#64748b' }}>
-                    All order controls: assign rider, verify items, edit status, payment, dates, priority &amp; bags
                   </div>
                 </div>
               </div>
@@ -1558,10 +1609,10 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
       )}
       {cancelling && (
         <ReasonSheet
-          title={`Cancel ${cancelling.customer}'s order record`}
-          confirmLabel="Cancel record"
+          title={`Cancel ${cancelling.customer}'s order`}
+          confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
-          onConfirm={(reason) => saveB2cVerification(cancelling, 'cancel', { lines: cancelling.lines, reason })}
+          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails')}
         />
       )}
       {selectedCustomer && (

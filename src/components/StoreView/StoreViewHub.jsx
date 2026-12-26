@@ -152,7 +152,7 @@ function fmtTime(val) {
   if (!val) return '—';
   const d = typeof val?.toDate === 'function' ? val.toDate() : new Date(val);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true });
+  return d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 function fmtDate(val) {
@@ -209,6 +209,8 @@ export default function StoreViewHub({
   onOpenCreateOrder,
   pendingOrderTarget = null,
   onPendingOrderHandled = null,
+  initialBagSearch = '',
+  onBagSearchHandled = null,
 }) {
   const [localSection, setLocalSection] = useState('floor');
   const section = controlledSection || localSection;
@@ -237,6 +239,8 @@ export default function StoreViewHub({
   const [slots, setSlots] = useState(() => storeViewCache.slots);
   const [bags, setBags] = useState(() => storeViewCache.bags);
   const [orders, setOrders] = useState([]);
+  const [extraLinkedOrders, setExtraLinkedOrders] = useState({});
+  const fetchedLinkedIdsRef = useRef(new Set());
   const [coreLoaded, setCoreLoaded] = useState(() => ({
     bags: storeViewCache.bags.length > 0,
     orders: false,
@@ -338,6 +342,14 @@ export default function StoreViewHub({
   // Bag Migration / Sticker Studio state
   const [bagFilter, setBagFilter] = useState('all');
   const [bagSearch, setBagSearch] = useState('');
+  useEffect(() => {
+    const seed = String(initialBagSearch || '').trim();
+    if (!seed) return;
+    setSection('bags');
+    setBagFilter('all');
+    setBagSearch(seed);
+    onBagSearchHandled?.();
+  }, [initialBagSearch, onBagSearchHandled]);
   const [bagSortBy, setBagSortBy] = useState('code'); // code | slot | age | customer
   const [bagSortDir, setBagSortDir] = useState('asc');
   const [selectedBagIds, setSelectedBagIds] = useState(() => new Set());
@@ -898,11 +910,59 @@ export default function StoreViewHub({
   }, [bags]);
   const ordersByIdMap = useMemo(() => {
     const m = new Map();
+    for (const [id, o] of Object.entries(extraLinkedOrders || {})) {
+      if (o) m.set(String(id).trim(), o);
+    }
     for (const o of orders || []) {
       if (o?.id) m.set(String(o.id).trim(), o);
     }
     return m;
-  }, [orders]);
+  }, [orders, extraLinkedOrders]);
+
+  // Fetch any active bag's current_order_id missing from the latest 300 orders so cancelled orders are never missed
+  useEffect(() => {
+    const missing = [];
+    for (const b of bags || []) {
+      if (!bagIsInCirculation(b)) continue;
+      const oid = String(b?.current_order_id || '').trim();
+      if (!oid || ordersByIdMap.has(oid) || fetchedLinkedIdsRef.current.has(oid)) continue;
+      fetchedLinkedIdsRef.current.add(oid);
+      missing.push(oid);
+    }
+    if (missing.length === 0) return;
+    let alive = true;
+    Promise.all(
+      missing.slice(0, 40).map(async (oid) => {
+        const snap = await getDoc(doc(db, 'cartdetails', oid)).catch(() => null);
+        if (snap?.exists()) return [oid, { id: snap.id, _collection: 'cartdetails', ...(snap.data() || {}) }];
+        const hSnap = await getDoc(doc(db, 'hostels_orders', oid)).catch(() => null);
+        if (hSnap?.exists()) return [oid, { id: hSnap.id, _collection: 'hostels_orders', ...(hSnap.data() || {}) }];
+        return null;
+      }),
+    ).then((pairs) => {
+      if (!alive) return;
+      const additions = {};
+      for (const p of pairs) {
+        if (p) additions[p[0]] = p[1];
+      }
+      if (Object.keys(additions).length > 0) {
+        setExtraLinkedOrders((prev) => ({ ...prev, ...additions }));
+      }
+    });
+    return () => { alive = false; };
+  }, [bags, ordersByIdMap]);
+
+  const cancelledBagsInStore = useMemo(() => {
+    return (bags || []).filter((b) => {
+      if (!bagIsInCirculation(b)) return false;
+      if (b?.order_cancelled === true) return true;
+      const oid = String(b?.current_order_id || '').trim();
+      if (!oid) return false;
+      const ord = ordersByIdMap.get(oid);
+      if (!ord) return false;
+      return ord.deleted === true || /cancel/i.test(String(ord.status || ord.zoneStatus || ''));
+    });
+  }, [bags, ordersByIdMap]);
   const bagsByOrderIdMap = useMemo(() => {
     const m = new Map();
     for (const b of bags || []) {
@@ -2316,11 +2376,15 @@ export default function StoreViewHub({
       .filter(bagIsInCirculation)
       .map((b) => {
         const oid = String(b.current_order_id || '').trim();
-        const linkedOrder = oid ? ordersById.get(oid) || null : null;
+        const linkedOrder = oid ? ordersByIdMap.get(oid) || ordersById.get(oid) || null : null;
         const siblings = oid ? bagsByOrderId.get(oid) || [b] : [b];
         const meta = computeBagPriorityMeta(b, linkedOrder, siblings, now);
         const isStale = maxStaleHours > 0 && meta.ageHours > maxStaleHours;
-        return { ...b, ...meta, isStale, _order: linkedOrder };
+        const isCancelledBag =
+          b?.order_cancelled === true ||
+          linkedOrder?.deleted === true ||
+          /cancel/i.test(String(linkedOrder?.status || linkedOrder?.zoneStatus || ''));
+        return { ...b, ...meta, isStale, isCancelledBag, _order: linkedOrder };
       });
 
     const stale = all.filter((b) => b.isStale);
@@ -2399,6 +2463,52 @@ export default function StoreViewHub({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {cancelledBagsInStore.length > 0 && (
+        <div
+          role="alert"
+          style={{
+            background: '#dc2626',
+            color: '#ffffff',
+            border: '2px solid #991b1b',
+            borderRadius: 14,
+            padding: '14px 16px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            boxShadow: '0 10px 24px rgba(220, 38, 38, 0.25)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <AlertTriangle size={22} color="#ffffff" />
+            <div style={{ fontSize: 15, fontWeight: 900, letterSpacing: '0.02em' }}>
+              STOP · {cancelledBagsInStore.length} Cancelled Order Bag{cancelledBagsInStore.length === 1 ? '' : 's'} Still in Store
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {cancelledBagsInStore.map((cb) => (
+              <button
+                key={cb.id}
+                type="button"
+                onClick={() => setOverrideTarget({ bag: cb })}
+                style={{
+                  background: '#ffffff',
+                  color: '#991b1b',
+                  border: '1px solid #fecaca',
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                  fontSize: 12,
+                  fontWeight: 900,
+                  fontFamily: 'monospace',
+                  cursor: 'pointer',
+                }}
+              >
+                {bagDisplayCode(cb)}{cb.slot_id ? ` · ${cb.slot_id}` : ''} · RELEASE
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* KPI summary banner (mirrors andes_now_store Dashboard cards, blue/indigo/slate) */}
       <div className="sv-kpi-grid">
         {[
@@ -2829,6 +2939,10 @@ export default function StoreViewHub({
                                     const oid = String(b?.current_order_id || '').trim();
                                     const linkedOrd = oid ? ordersByIdMap.get(oid) || null : null;
                                     const staleInfo = evaluateStaleRackBag(b, linkedOrd);
+                                    const isCancelledBag =
+                                      b?.order_cancelled === true ||
+                                      linkedOrd?.deleted === true ||
+                                      /cancel/i.test(String(linkedOrd?.status || linkedOrd?.zoneStatus || ''));
                                     return (
                                       <span
                                         key={b.id}
@@ -2836,8 +2950,8 @@ export default function StoreViewHub({
                                         style={{
                                           fontSize: 10,
                                           fontFamily: 'monospace',
-                                          fontWeight: 800,
-                                          background: b.conflict_flag ? '#a21caf' : staleInfo.isStale ? '#d97706' : b.priority_pinned ? '#e11d48' : sel ? 'rgba(255,255,255,0.2)' : '#0f172a',
+                                          fontWeight: 900,
+                                          background: isCancelledBag ? '#dc2626' : b.conflict_flag ? '#a21caf' : staleInfo.isStale ? '#d97706' : b.priority_pinned ? '#e11d48' : sel ? 'rgba(255,255,255,0.2)' : '#0f172a',
                                           color: '#fff',
                                           padding: '1px 5px',
                                           borderRadius: 4,
@@ -2846,8 +2960,9 @@ export default function StoreViewHub({
                                           gap: 3,
                                         }}
                                       >
-                                        {b.conflict_flag ? '! ' : ''}{bagDisplayCode(b)}
-                                        {staleInfo.isStale && <span style={{ fontSize: 8.5, background: '#78350f', color: '#fef3c7', padding: '0 3px', borderRadius: 3 }}>24h+</span>}
+                                        {isCancelledBag ? 'STOP · ' : b.conflict_flag ? '! ' : ''}{bagDisplayCode(b)}
+                                        {isCancelledBag && <span style={{ fontSize: 8.5, background: '#7f1d1d', color: '#fee2e2', padding: '0 3px', borderRadius: 3 }}>CANCELLED</span>}
+                                        {!isCancelledBag && staleInfo.isStale && <span style={{ fontSize: 8.5, background: '#78350f', color: '#fef3c7', padding: '0 3px', borderRadius: 3 }}>24h+</span>}
                                       </span>
                                     );
                                   })}
@@ -3178,11 +3293,16 @@ export default function StoreViewHub({
                     key={b.id}
                     onClick={() => setOverrideTarget({ bag: b })}
                     style={{
-                      border: b.priority_pinned ? '1.5px solid #fda4af' : b.isDelayed ? '1.5px solid #fcd34d' : '1px solid #e2e8f0',
-                      background: b.priority_pinned ? '#fff1f2' : b.isDelayed ? '#fffbeb' : '#fff',
+                      border: b.isCancelledBag ? '2px solid #dc2626' : b.priority_pinned ? '1.5px solid #fda4af' : b.isDelayed ? '1.5px solid #fcd34d' : '1px solid #e2e8f0',
+                      background: b.isCancelledBag ? '#fef2f2' : b.priority_pinned ? '#fff1f2' : b.isDelayed ? '#fffbeb' : '#fff',
                       borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, cursor: 'pointer',
                     }}
                   >
+                    {b.isCancelledBag && (
+                      <div style={{ width: '100%', background: '#dc2626', color: '#ffffff', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 900, letterSpacing: '0.02em', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <AlertTriangle size={14} /> CANCELLED · DO NOT PROCESS
+                      </div>
+                    )}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 260px' }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: 8, background: '#0f172a', color: '#fff', fontSize: 12, fontWeight: 900, flexShrink: 0 }}>
                         #{idx + 1}

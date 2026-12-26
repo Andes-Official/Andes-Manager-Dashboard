@@ -40,7 +40,7 @@ function fmtDateTime(val) {
       month: 'short',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: true,
+      hour12: false,
     });
   } catch {
     return '—';

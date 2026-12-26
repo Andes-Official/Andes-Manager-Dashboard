@@ -431,6 +431,8 @@ export default function App() {
   const [adding, setAdding] = useState(false);
   const [createOrderModal, setCreateOrderModal] = useState({ open: false, initialBag: null, bags: null, slots: null });
   const [pendingBagOrder, setPendingBagOrder] = useState(null);
+  const [pendingRiderId, setPendingRiderId] = useState('');
+  const [pendingBagSearch, setPendingBagSearch] = useState('');
   const [orderCreatedBanner, setOrderCreatedBanner] = useState(null);
   const [hostels, setHostels] = useState([]);
   const [properties, setProperties] = useState([]);
@@ -1118,6 +1120,8 @@ export default function App() {
                 onRackChange={setSvRack}
                 pendingOrderTarget={pendingBagOrder}
                 onPendingOrderHandled={() => setPendingBagOrder(null)}
+                initialBagSearch={pendingBagSearch}
+                onBagSearchHandled={() => setPendingBagSearch('')}
                 onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
                   setCreateOrderModal({ open: true, initialBag, bags, slots })
                 }
@@ -1166,6 +1170,8 @@ export default function App() {
                 isAdmin={isAdmin}
                 isDeveloper={accessState.isDeveloper}
                 isViewer={isViewer}
+                initialRiderId={pendingRiderId}
+                onInitialRiderHandled={() => setPendingRiderId('')}
               />
             ) : tab === 'live_map' ? (
               <LiveTeamMapTab />
@@ -1507,13 +1513,15 @@ export default function App() {
               setB2cStage('placed');
               setB2cSearch(c.phone || c.name || '');
             }}
-            onSelectRider={() => {
+            onSelectRider={(r) => {
               setWorkspaceMode('manager');
               setTab('riders');
+              setPendingRiderId(String(r?.id || r?.riderId || r?.uid || '').trim());
             }}
-            onSelectBag={() => {
+            onSelectBag={(b) => {
               setWorkspaceMode('store');
               setSvSection('bags');
+              setPendingBagSearch(String(b?.short_code || b?.bagCode || b?.id || '').trim());
             }}
           />
         </Suspense>

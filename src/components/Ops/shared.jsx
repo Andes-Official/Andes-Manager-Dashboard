@@ -166,7 +166,7 @@ export const STATUS_FILTERS = [
   { id: 'verified', label: 'Verified' },
   { id: 'cancelled', label: 'Cancelled' },
 ];
-export const matchesFilter = (rowOrStatus, filter, keepRowId = null) => {
+export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCancelled = false } = {}) => {
   const isObject = rowOrStatus && typeof rowOrStatus === 'object';
   const status = isObject ? rowOrStatus.status : rowOrStatus;
   const isCancelled =
@@ -183,9 +183,8 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null) => {
     return isCancelled;
   }
 
-  // For any other filter (including 'all', 'todo', 'delayed', 'verified', 'completed'):
-  // NEVER show cancelled orders unless explicitly on the 'cancelled' filter!
-  if (isCancelled) {
+  // Hide cancelled orders unless explicitly toggled ON or viewing 'cancelled'
+  if (isCancelled && !showCancelled) {
     return false;
   }
 
@@ -193,8 +192,23 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null) => {
     return true;
   }
 
-  if (filter === 'delayed') {
-    return !!(isObject && rowOrStatus.isDelayed);
+  if (filter === 'delayed' || filter === 'overdue') {
+    return !isCancelled && !!(isObject && rowOrStatus.isDelayed);
+  }
+
+  if (filter === 'ready') {
+    const st = String(isObject ? (rowOrStatus.effectiveOrderStatus || rowOrStatus.orderStatus || '') : '').toLowerCase();
+    return !isCancelled && st.includes('ready for delivery');
+  }
+
+  if (filter === 'in_progress') {
+    const st = String(isObject ? (rowOrStatus.effectiveOrderStatus || rowOrStatus.orderStatus || '') : '').toLowerCase();
+    return !isCancelled && (
+      st.includes('reached laundry') || st.includes('reached store') || st.includes('at_store') ||
+      st.includes('washing') || st.includes('drying') || st.includes('ironing') ||
+      st.includes('folding') || st.includes('processing') || st.includes('tagging') || st.includes('sorting') ||
+      st.includes('picked up')
+    );
   }
 
   if (filter === 'todo') {
@@ -437,7 +451,7 @@ export function HistoryList({ history }) {
           {[...history].reverse().map((h, i) => (
             <li key={i}>
               <strong>{ACTION_LABEL[h.action] || h.action}</strong>
-              {' · '}{new Date(h.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+              {' · '}{new Date(h.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })}
               {h.by && ` · ${h.by.split('@')[0]}`}
               {h.reason && <div className="history-reason">“{h.reason}”</div>}
               {h.changes?.map((c, j) => <div key={j} className="history-change">{c.field}: {c.from} → {c.to}</div>)}

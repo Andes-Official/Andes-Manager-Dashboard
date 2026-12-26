@@ -126,11 +126,9 @@ function fmtAge(ms, nowMs) {
 function fmtIstTime(ms) {
   if (!ms) return '--';
   const d = new Date(ms + 5.5 * 3600 * 1000);
-  const hh = d.getUTCHours();
+  const hh = String(d.getUTCHours()).padStart(2, '0');
   const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  const suf = hh >= 12 ? 'PM' : 'AM';
-  const h12 = hh % 12 === 0 ? 12 : hh % 12;
-  return `${h12}:${mm} ${suf}`;
+  return `${hh}:${mm}`;
 }
 
 function fmtMins(mins) {

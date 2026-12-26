@@ -39,7 +39,9 @@ import {
   subscribeRiderShifts,
   subscribeStoreConfig,
   unassignRiderFromOrder,
+  searchOrdersInDatabase,
 } from '../../firebase';
+import { IN_STORE_STATUSES, resolveActiveLegAndRider } from '../../lib/orders';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatShortIstDateTime } from '../../lib/delayClassification';
@@ -56,20 +58,6 @@ const CLOSED_ORDER_STATUSES = new Set([
   'abandoned',
   'rejected',
   'refunded',
-]);
-
-const IN_STORE_STATUSES = new Set([
-  'order picked up',
-  'picked up',
-  'picked_up',
-  'reached laundry facility',
-  'reached_laundry',
-  'at_store',
-  'in_store',
-  'washing',
-  'ironing',
-  'folding',
-  'processing',
 ]);
 
 const CLOSED_QUERY_STATUSES = [
@@ -185,22 +173,23 @@ function isOrderOverdue(o, refDay) {
 }
 
 function getOrderLeg(o) {
-  if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) return null;
-  const st = String(o?.rawStatus || o?.status || o?.zoneStatus || '').toLowerCase().trim();
-  if (CLOSED_ORDER_STATUSES.has(st) || IN_STORE_STATUSES.has(st)) return null;
-  if (st.includes('ready for delivery') || st.includes('out for delivery') || st.includes('delivery partner')) {
-    return 'delivery';
-  }
-  return 'pickup';
+  return resolveActiveLegAndRider(o).leg;
 }
 
 function getOrderAssignedRiderId(o) {
-  const leg = getOrderLeg(o);
-  if (!leg) return '';
-  if (leg === 'delivery') {
-    return String(o?.deliveryRiderId || o?.riderId || '').trim();
-  }
-  return String(o?.riderId || o?.pickupRiderId || '').trim();
+  return resolveActiveLegAndRider(o).riderId;
+}
+
+function isOrderInStore(o) {
+  const st = String(o?.rawStatus || o?.status || o?.zoneStatus || '').toLowerCase().trim();
+  return Boolean(st && IN_STORE_STATUSES.has(st));
+}
+
+function orderMatchesRiderKeys(o, keySet) {
+  if (!o || !keySet || keySet.size === 0) return false;
+  return [o.riderId, o.pickupRiderId, o.deliveryRiderId, o?.rider?.id, o?.rider?.riderId]
+    .map((v) => String(v || '').trim())
+    .some((v) => v && keySet.has(v));
 }
 
 const SYSTEM_AREA_SET = new Set(ALL_AREA_NAMES);
@@ -247,7 +236,7 @@ function formatIstTime(ms) {
       timeZone: 'Asia/Kolkata',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: true,
+      hour12: false,
     });
   } catch {
     return '—';
@@ -332,10 +321,22 @@ function canonicalizeRiderAreas(list) {
 const errMsg = (e) =>
   e && e.message ? String(e.message).replace(/^.*?:\s(?=[A-Z])/, '') : 'Request failed.';
 
-export default function RidersTab({ permissions, isAdmin = false, isDeveloper = false, isViewer = false }) {
+export default function RidersTab({
+  permissions,
+  isAdmin = false,
+  isDeveloper = false,
+  isViewer = false,
+  initialRiderId = '',
+  onInitialRiderHandled = null,
+}) {
   const [riders, setRiders] = useState(null);
   const [liveLocationsMap, setLiveLocationsMap] = useState({});
   const [openOrders, setOpenOrders] = useState([]);
+  const [allNonClosedOrders, setAllNonClosedOrders] = useState([]);
+  const [drawerTab, setDrawerTab] = useState('active'); // active | in_store | upcoming | history
+  const [drawerOrderSearch, setDrawerOrderSearch] = useState('');
+  const [drawerDbOrders, setDrawerDbOrders] = useState([]);
+  const [drawerDbLoading, setDrawerDbLoading] = useState(false);
   const [riderShifts, setRiderShifts] = useState({});
   const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
   const [pastDaysAlert, setPastDaysAlert] = useState(null);
@@ -349,6 +350,15 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
   const [filterMode, setFilterMode] = useState('all'); // all | on_duty | auto_on | no_region
   const [areaFilter, setAreaFilter] = useState('all'); // all | no_area | <canonical area>
   const [drawerRiderId, setDrawerRiderId] = useState('');
+  useEffect(() => {
+    const target = String(initialRiderId || '').trim();
+    if (!target || !riders) return;
+    const hit = riders.find(
+      (r) => String(r.id) === target || String(r.uid || '') === target || String(r.riderId || '') === target
+    );
+    if (hit) setDrawerRiderId(hit.id);
+    onInitialRiderHandled?.();
+  }, [initialRiderId, riders, onInitialRiderHandled]);
   const [reAutoModalOpen, setReAutoModalOpen] = useState(false);
   const [reAutoResetLocks, setReAutoResetLocks] = useState(false);
   const [reAutoResult, setReAutoResult] = useState(null);
@@ -434,8 +444,13 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     let cartList = [];
     let hostelList = [];
     const mergeAndSet = () => {
-      const merged = [...cartList, ...hostelList].filter((o) => getOrderLeg(o) !== null);
-      setOpenOrders(merged);
+      const nonClosed = [...cartList, ...hostelList].filter((o) => {
+        if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) return false;
+        const st = String(o.rawStatus || o.status || o.zoneStatus || '').toLowerCase().trim();
+        return !CLOSED_ORDER_STATUSES.has(st);
+      });
+      setAllNonClosedOrders(nonClosed);
+      setOpenOrders(nonClosed.filter((o) => getOrderLeg(o) !== null));
     };
     const unsubCart = onSnapshot(
       query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
@@ -522,12 +537,33 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     };
   }, [dispatchRiders]);
 
+  const riderCanonicalIdByKey = useMemo(() => {
+    const m = new Map();
+    for (const r of dispatchRiders) {
+      if (r.id) m.set(String(r.id).trim(), r.id);
+      if (r.uid) m.set(String(r.uid).trim(), r.id);
+      if (r.riderId) m.set(String(r.riderId).trim(), r.id);
+    }
+    return m;
+  }, [dispatchRiders]);
+
+  const unassignedOpenOrders = useMemo(
+    () => openOrders.filter((o) => !getOrderAssignedRiderId(o)),
+    [openOrders]
+  );
+
+  const overdueOpenOrdersCount = useMemo(() => {
+    const today = todayIst();
+    return openOrders.filter((o) => classifyOrderDelay(o, { referenceDay: today }).isOperationalDelay).length;
+  }, [openOrders]);
+
   const ordersByRiderId = useMemo(() => {
     const today = todayIst();
     const map = new Map();
     for (const o of openOrders) {
-      const rid = getOrderAssignedRiderId(o);
-      if (!rid) continue;
+      const rawRid = getOrderAssignedRiderId(o);
+      if (!rawRid) continue;
+      const rid = riderCanonicalIdByKey.get(rawRid) || rawRid;
       if (!map.has(rid)) map.set(rid, []);
       const delayInfo = classifyOrderDelay(o, { referenceDay: today });
       const leg = getOrderLeg(o);
@@ -549,7 +585,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       list.sort((a, b) => compareDelayedOrders(a, b) || String(a.leg).localeCompare(String(b.leg)));
     }
     return map;
-  }, [openOrders]);
+  }, [openOrders, riderCanonicalIdByKey]);
 
   const dailyLoadByRiderId = useMemo(() => {
     const map = new Map();
@@ -569,6 +605,10 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
         return false;
       }
       if (filterMode === 'no_region' && areas.length > 0) return false;
+      if (filterMode === 'overdue') {
+        const hasOverdue = (ordersByRiderId.get(r.id) || []).some((x) => x.overdue);
+        if (!hasOverdue) return false;
+      }
       if (areaFilter === 'no_area' && areas.length > 0) return false;
       if (areaFilter !== 'all' && areaFilter !== 'no_area') {
         const hit = areas.some((a) => normalizeAreaKey(a) === normalizeAreaKey(areaFilter));
@@ -585,6 +625,37 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
     () => (drawerRiderId ? dispatchRiders.find((r) => r.id === drawerRiderId) || null : null),
     [drawerRiderId, dispatchRiders]
   );
+
+  // Direct Firestore search fallback inside Rider Profile Drawer (catches exact #3574 / historical orders)
+  useEffect(() => {
+    if (!drawerRider) {
+      setDrawerDbOrders([]);
+      setDrawerDbLoading(false);
+      return undefined;
+    }
+    const q = drawerOrderSearch.trim().replace(/^#/, '');
+    if (q.length < 2) {
+      setDrawerDbOrders([]);
+      setDrawerDbLoading(false);
+      return undefined;
+    }
+    let alive = true;
+    const timer = window.setTimeout(async () => {
+      setDrawerDbLoading(true);
+      try {
+        const { orders } = await searchOrdersInDatabase(q);
+        if (alive) setDrawerDbOrders(Array.isArray(orders) ? orders : []);
+      } catch {
+        if (alive) setDrawerDbOrders([]);
+      } finally {
+        if (alive) setDrawerDbLoading(false);
+      }
+    }, 300);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [drawerRider, drawerOrderSearch]);
 
   const handleOpenMassReassign = (fromRiderId = '') => {
     const defaultFrom = fromRiderId || dispatchRiders[0]?.id || '';
@@ -1493,6 +1564,7 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
             ['all', 'All'],
             ['on_duty', 'On Duty'],
             ['auto_on', 'Auto-Assign Ready'],
+            ['overdue', `Overdue (${overdueOpenOrdersCount})`],
             ['no_region', 'No Region'],
           ].map(([key, label]) => (
             <button
@@ -1517,6 +1589,31 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       </div>
 
       {/* Riders Table */}
+      {unassignedOpenOrders.length > 0 && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: '10px 14px',
+            borderRadius: 12,
+            border: '1px solid #93c5fd',
+            background: '#eff6ff',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+          }}
+        >
+          <span style={{ fontSize: 12.5, fontWeight: 800, color: '#1e3a8a' }}>
+            Unassigned Open Orders: {unassignedOpenOrders.length} ({overdueOpenOrdersCount} overdue across fleet)
+          </span>
+          <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1d4ed8' }}>
+            {unassignedOpenOrders.slice(0, 6).map((o) => `#${o.globalOrderNumber || o.id.slice(-6).toUpperCase()}`).join(' · ')}
+            {unassignedOpenOrders.length > 6 ? ` +${unassignedOpenOrders.length - 6} more` : ''}
+          </span>
+        </div>
+      )}
+
       <div className="panel" style={{ overflowX: 'auto' }}>
         {riders === null ? (
           <div className="loading-state" style={{ padding: 32 }}>
@@ -2115,16 +2212,66 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
       {/* Rider Assigned Orders Slide-Over Drawer (Strictly Bluish) */}
       {drawerRider && (() => {
         const dAreas = canonicalizeRiderAreas(drawerRider.assignedAreas);
+        const dKeySet = new Set(
+          [drawerRider.id, drawerRider.uid, drawerRider.riderId].map((v) => String(v || '').trim()).filter(Boolean)
+        );
+        const today = todayIst();
+        const wrapOrderForDrawer = (o) => {
+          const delayInfo = classifyOrderDelay(o, { referenceDay: today });
+          const leg = getOrderLeg(o);
+          const isFuture =
+            (leg === 'pickup' && Boolean(delayInfo.pickupDay && delayInfo.pickupDay > today)) ||
+            (leg === 'delivery' && Boolean(delayInfo.dropDay && delayInfo.dropDay > today) && !delayInfo.isOperationalDelay);
+          return {
+            order: o,
+            leg,
+            address: getOrderAddress(o),
+            area: getOrderArea(o),
+            bags: getOrderBagCodes(o),
+            overdue: delayInfo.isOperationalDelay,
+            isFuture,
+            delayInfo,
+          };
+        };
         const dOrders = ordersByRiderId.get(drawerRider.id) || [];
-        const dPickups = dOrders.filter((x) => x.leg === 'pickup' && !x.isFuture).sort(compareDelayedOrders);
-        const dDeliveries = dOrders.filter((x) => x.leg === 'delivery' && !x.isFuture).sort(compareDelayedOrders);
+        const dInStore = allNonClosedOrders
+          .filter((o) => isOrderInStore(o) && orderMatchesRiderKeys(o, dKeySet))
+          .map(wrapOrderForDrawer);
+        const dHistoryMap = new Map();
+        [...dOrders, ...dInStore].forEach((x) => dHistoryMap.set(x.order.id, x));
+        drawerDbOrders.forEach((o) => {
+          if (orderMatchesRiderKeys(o, dKeySet) && !dHistoryMap.has(o.id)) {
+            dHistoryMap.set(o.id, wrapOrderForDrawer(o));
+          }
+        });
+        const dHistory = [...dHistoryMap.values()];
+        const dQ = drawerOrderSearch.trim().toLowerCase().replace(/^#/, '');
+        const matchDrawerQ = (x) => {
+          if (!dQ) return true;
+          const o = x.order || {};
+          return [
+            o.globalOrderNumber,
+            o.id,
+            o.userName,
+            o.customerName,
+            o.userMobile,
+            o.customerNumber,
+            x.area,
+            x.address,
+            ...(x.bags || []),
+          ].some((v) => String(v || '').toLowerCase().includes(dQ));
+        };
+        const dPickups = dOrders.filter((x) => x.leg === 'pickup' && !x.isFuture && matchDrawerQ(x)).sort(compareDelayedOrders);
+        const dDeliveries = dOrders.filter((x) => x.leg === 'delivery' && !x.isFuture && matchDrawerQ(x)).sort(compareDelayedOrders);
+        const dInStoreFiltered = dInStore.filter(matchDrawerQ);
         const dUpcoming = dOrders
-          .filter((x) => x.isFuture)
+          .filter((x) => x.isFuture && matchDrawerQ(x))
           .sort((a, b) =>
             String(a.delayInfo?.pickupDay || a.delayInfo?.dropDay || '').localeCompare(
               String(b.delayInfo?.pickupDay || b.delayInfo?.dropDay || '')
             )
           );
+        const dHistoryFiltered = dHistory.filter(matchDrawerQ);
         const dLoad = dailyLoadByRiderId.get(drawerRider.id) || 0;
         const dLoadPct = Math.min(100, Math.round((dLoad / Math.max(1, riderDailyOrderCap)) * 100));
         const dShift = riderShifts[drawerRider.id] || null;
@@ -2496,8 +2643,82 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                   )}
                 </div>
 
+                {/* Order Search & Tabs inside Rider Profile */}
+                <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ position: 'relative' }}>
+                    <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
+                    <input
+                      type="text"
+                      className="form-input"
+                      style={{ margin: 0, paddingLeft: 32, fontSize: 12.5 }}
+                      placeholder="Search #order (e.g. #3574), customer, phone, area, bag…"
+                      value={drawerOrderSearch}
+                      onChange={(e) => setDrawerOrderSearch(e.target.value)}
+                    />
+                    {drawerDbLoading && (
+                      <Loader2 size={13} className="spin" style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', color: '#2563eb' }} />
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {[
+                      ['active', `Active (${dPickups.length + dDeliveries.length})`],
+                      ['in_store', `In Store (${dInStoreFiltered.length})`],
+                      ['upcoming', `Upcoming (${dUpcoming.length})`],
+                      ['history', `History / All (${dHistoryFiltered.length})`],
+                    ].map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setDrawerTab(id)}
+                        style={{
+                          borderRadius: 8,
+                          border: `1px solid ${drawerTab === id ? '#1d4ed8' : '#cbd5e1'}`,
+                          background: drawerTab === id ? '#1e3a8a' : '#f8fafc',
+                          color: drawerTab === id ? '#ffffff' : '#334155',
+                          padding: '5px 10px',
+                          fontSize: 11.5,
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(drawerTab === 'in_store' || dQ) && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase', color: '#0369a1' }}>
+                      In Store · Picked Up ({dInStoreFiltered.length})
+                    </div>
+                    {dInStoreFiltered.length === 0 ? (
+                      <div style={{ background: '#ffffff', border: '1px dashed #cbd5e1', borderRadius: 10, padding: 14, fontSize: 12, color: '#64748b', textAlign: 'center' }}>
+                        No in-store orders linked to this rider.
+                      </div>
+                    ) : (
+                      dInStoreFiltered.map(renderDrawerCard)
+                    )}
+                  </div>
+                )}
+
+                {drawerTab === 'history' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                      History / All Linked Orders ({dHistoryFiltered.length})
+                    </div>
+                    {dHistoryFiltered.length === 0 ? (
+                      <div style={{ background: '#ffffff', border: '1px dashed #cbd5e1', borderRadius: 10, padding: 14, fontSize: 12, color: '#64748b', textAlign: 'center' }}>
+                        No matching orders found for this rider.
+                      </div>
+                    ) : (
+                      dHistoryFiltered.map(renderDrawerCard)
+                    )}
+                  </div>
+                )}
+
                 {/* Active Pickups & Deliveries (due today & overdue only) */}
-                {[
+                {(drawerTab === 'active' || dQ) && [
                   { key: 'pickups', title: `Assigned Pickups · Due Today & Overdue (${dPickups.length})`, items: dPickups, accent: '#0284c7' },
                   { key: 'deliveries', title: `Assigned Deliveries · Due Today & Overdue (${dDeliveries.length})`, items: dDeliveries, accent: '#4338ca' },
                 ].map((grp) => (
@@ -2515,8 +2736,8 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                   </div>
                 ))}
 
-                {/* Upcoming / Future Scheduled Orders (collapsed by default) */}
-                {dUpcoming.length > 0 && (
+                {/* Upcoming / Future Scheduled Orders */}
+                {(drawerTab === 'upcoming' || (drawerTab === 'active' && dUpcoming.length > 0)) && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid #dbeafe', paddingTop: 10 }}>
                     <button
                       type="button"
@@ -2538,9 +2759,9 @@ export default function RidersTab({ permissions, isAdmin = false, isDeveloper = 
                       }}
                     >
                       <span>Upcoming / Scheduled (Future) ({dUpcoming.length})</span>
-                      {upcomingOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      {upcomingOpen || drawerTab === 'upcoming' ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                     </button>
-                    {upcomingOpen && dUpcoming.map(renderDrawerCard)}
+                    {(upcomingOpen || drawerTab === 'upcoming') && dUpcoming.map(renderDrawerCard)}
                   </div>
                 )}
               </div>
