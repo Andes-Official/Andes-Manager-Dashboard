@@ -1,8 +1,10 @@
 import React, { useMemo } from 'react';
-import { Building2, Users, Package, Shirt, IndianRupee, AlertTriangle, ArrowRight, Sigma } from 'lucide-react';
+import { Building2, Users, Package, Shirt, IndianRupee, AlertTriangle, ArrowRight, Sigma, Truck } from 'lucide-react';
 import { fmtKg, Tile } from './shared';
 import { receiptTotals } from '../../lib/orders';
-import { classifyOrderDelay } from '../../lib/delayClassification';
+import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
+import useDispatchData from '../../hooks/useDispatchData';
+import { buildCanonicalRiderIndex, classifyOrderForDispatch, summarizeDispatch } from '../../lib/dispatchTracker';
 
 const rupees = (n) => `₹${(n || 0).toLocaleString('en-IN')}`;
 
@@ -38,7 +40,26 @@ function BigTile({ tone, label, value, sub, subTone, onClick }) {
 // The red "N Active B2C Orders Delayed" banner is hidden for now. Set to true to show it again.
 const SHOW_DELAYED_BANNER = false;
 
-export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, subscriptions = { amount: 0, count: 0, loaded: true } }) {
+export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, onOpenDispatch, subscriptions = { amount: 0, count: 0, loaded: true } }) {
+  const istToday = todayIstDay();
+  const dispatchFeed = useDispatchData({ referenceDay: istToday, enabled: true });
+  const dispatchSummary = useMemo(() => {
+    const idx = buildCanonicalRiderIndex(dispatchFeed.riders);
+    const classified = [];
+    for (const o of dispatchFeed.orders) {
+      const c = classifyOrderForDispatch(o, { referenceDay: istToday, riderIndex: idx });
+      if (c) classified.push(c);
+    }
+    return summarizeDispatch(classified, {
+      riders: dispatchFeed.riders,
+      riderFilter: 'all',
+      areaFilter: 'all',
+      search: '',
+      includeDoneToday: true,
+    });
+  }, [dispatchFeed.orders, dispatchFeed.riders, istToday]);
+  const dc = dispatchSummary.counts;
+
   const t = receiptTotals(rows, range || { from: '', to: '' });
   const bagText = t.missingBags > 0 ? ` · ${t.missingBags} bag${t.missingBags === 1 ? '' : 's'} missing` : '';
   const overallKg = Math.round(((b2bSum.kg || 0) + (b2c.kg || 0)) * 100) / 100;
@@ -61,6 +82,82 @@ export default function OverviewTab({ b2c, b2bSum, rows = [], range, onGo, subsc
 
   return (
     <div className="ops-overview">
+      <section>
+        <div className="ops-section-head" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+          <h2 className="ops-h2"><Truck size={18} /> Today&apos;s Pickups &amp; Deliveries</h2>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{ fontSize: 12, padding: '6px 12px', minHeight: 32, borderColor: '#93c5fd', color: '#1d4ed8', background: '#eff6ff', fontWeight: 800 }}
+            onClick={() => (onOpenDispatch ? onOpenDispatch('pickup_today') : onGo('dispatch'))}
+          >
+            Open Dispatch &amp; Rider Filter <ArrowRight size={13} />
+          </button>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10 }}>
+          <button
+            type="button"
+            className="widget-card widget-blue ops-tile ops-tile-btn"
+            style={{ textAlign: 'left', padding: 14 }}
+            onClick={() => (onOpenDispatch ? onOpenDispatch('pickup_today') : onGo('dispatch'))}
+          >
+            <div className="widget-header"><span className="widget-label">Pickups Today</span></div>
+            <div className="widget-value" style={{ fontSize: 26, color: '#1d4ed8' }}>{dispatchFeed.loading ? '…' : dc.pickupTodayTotal}</div>
+            <div className="ops-tile-sub">{dc.pickupTodayPending} pending · {dc.pickupTodayDone} done</div>
+          </button>
+          <button
+            type="button"
+            className="widget-card widget-sky ops-tile ops-tile-btn"
+            style={{ textAlign: 'left', padding: 14 }}
+            onClick={() => (onOpenDispatch ? onOpenDispatch('delivery_today') : onGo('dispatch'))}
+          >
+            <div className="widget-header"><span className="widget-label">Deliveries Today</span></div>
+            <div className="widget-value" style={{ fontSize: 26, color: '#0284c7' }}>{dispatchFeed.loading ? '…' : dc.deliveryTodayRiderTotal}</div>
+            <div className="ops-tile-sub">{dc.deliveryTodayPending} active · {dc.deliveryTodayDone} done{dc.deliveryTodayInStore > 0 ? ` · +${dc.deliveryTodayInStore} in store` : ''}</div>
+          </button>
+          <button
+            type="button"
+            className="widget-card widget-red ops-tile ops-tile-btn"
+            style={{ textAlign: 'left', padding: 14 }}
+            onClick={() => (onOpenDispatch ? onOpenDispatch('pickup_delayed') : onGo('dispatch'))}
+          >
+            <div className="widget-header"><span className="widget-label">Pickups Delayed</span></div>
+            <div className="widget-value" style={{ fontSize: 26, color: '#be123c' }}>{dispatchFeed.loading ? '…' : dc.pickupDelayed}</div>
+            <div className={`ops-tile-sub ${dc.pickupDelayed > 0 ? 'ops-sub-bad' : ''}`}>P0 overdue pickups</div>
+          </button>
+          <button
+            type="button"
+            className="widget-card widget-amber ops-tile ops-tile-btn"
+            style={{ textAlign: 'left', padding: 14 }}
+            onClick={() => (onOpenDispatch ? onOpenDispatch('delivery_delayed') : onGo('dispatch'))}
+          >
+            <div className="widget-header"><span className="widget-label">Deliveries Delayed</span></div>
+            <div className="widget-value" style={{ fontSize: 26, color: '#c2410c' }}>{dispatchFeed.loading ? '…' : dc.deliveryDelayed}</div>
+            <div className={`ops-tile-sub ${dc.deliveryDelayed > 0 ? 'ops-sub-warn' : ''}`}>{dc.processingDelayed > 0 ? `${dc.processingDelayed} processing in store` : 'Overdue delivery leg'}</div>
+          </button>
+          <button
+            type="button"
+            className="widget-card widget-purple ops-tile ops-tile-btn"
+            style={{ textAlign: 'left', padding: 14 }}
+            onClick={() => (onOpenDispatch ? onOpenDispatch('pickup_future') : onGo('dispatch'))}
+          >
+            <div className="widget-header"><span className="widget-label">Upcoming Pickups</span></div>
+            <div className="widget-value" style={{ fontSize: 26, color: '#4338ca' }}>{dispatchFeed.loading ? '…' : dc.pickupFuture}</div>
+            <div className="ops-tile-sub">Scheduled after today</div>
+          </button>
+          <button
+            type="button"
+            className="widget-card widget-blue ops-tile ops-tile-btn"
+            style={{ textAlign: 'left', padding: 14 }}
+            onClick={() => (onOpenDispatch ? onOpenDispatch('delivery_future') : onGo('dispatch'))}
+          >
+            <div className="widget-header"><span className="widget-label">Upcoming Deliveries</span></div>
+            <div className="widget-value" style={{ fontSize: 26, color: '#1e3a8a' }}>{dispatchFeed.loading ? '…' : dc.deliveryFutureTotal}</div>
+            <div className="ops-tile-sub">{dc.deliveryFuture} ready · {dc.deliveryFutureInStore} in store</div>
+          </button>
+        </div>
+      </section>
+
       <section>
         <div className="overview-widgets-grid ops-grid-4">
           <BigTile tone="blue" label="Pickups completed" value={t.pickedUp}

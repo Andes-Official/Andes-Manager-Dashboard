@@ -26,7 +26,8 @@ import {
   SERVICE_GROUPS,
   resolveOrderRiderDisplay,
 } from '../../lib/orders';
-import { classifyOrderDelay } from '../../lib/delayClassification';
+import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
+import { buildCanonicalRiderIndex, classifyOrderForDispatch } from '../../lib/dispatchTracker';
 import { formatSlot24h } from '../../lib/timeFormat';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery } from '../../lib/b2cSearch';
 import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
@@ -286,6 +287,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
   const [riderFilter, setRiderFilter] = useState('all');
   const [areaFilter, setAreaFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [scheduleFilter, setScheduleFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('');
   const [passOnly, setPassOnly] = useState(false);
   const [hideCancelled, setHideCancelled] = useState(true);
@@ -430,6 +432,8 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
     return m;
   }, [riders]);
 
+  const dispatchRiderIndex = useMemo(() => buildCanonicalRiderIndex(riders), [riders]);
+
   const activeLiveOrder = selectedOrderId && selectedLiveOrder.orderId === selectedOrderId
     ? selectedLiveOrder.data
     : null;
@@ -497,13 +501,17 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         _bagTags: bagTags,
         _area: area,
         _delayInfo: classifyOrderDelay(order),
+        _dispatch: classifyOrderForDispatch(order, {
+          referenceDay: todayIstDay(),
+          riderIndex: dispatchRiderIndex,
+        }),
         _isReady: String(row.orderStatus || '').toLowerCase().includes('ready for delivery'),
         _hasPass: Boolean(order.passApplied || order.andesPassApplied || order.passPlanId),
         _createdLabel: fmtCreatedIst(order),
         _isNew: newArrivalIds.has(order.id),
       };
     }),
-    [mergedOrders, mergedVerifications, categoriesMap, ridersById, newArrivalIds],
+    [mergedOrders, mergedVerifications, categoriesMap, ridersById, dispatchRiderIndex, newArrivalIds],
   );
 
   // Rider options for dropdown filter
@@ -674,6 +682,16 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         const matchesDay = r.pickupDay === dateFilter || r.dropDay === dateFilter;
         if (!matchesDay) return false;
       }
+      if (scheduleFilter !== 'all') {
+        const d = r._dispatch;
+        if (!d) return false;
+        if (scheduleFilter === 'pickup_today' && d.pickupBucket !== 'pickup_today_pending' && d.pickupBucket !== 'pickup_today_done') return false;
+        if (scheduleFilter === 'delivery_today' && d.deliveryBucket !== 'delivery_today_pending' && d.deliveryBucket !== 'delivery_today_done' && d.deliveryBucket !== 'delivery_today_in_store') return false;
+        if (scheduleFilter === 'pickup_delayed' && d.pickupBucket !== 'pickup_delayed') return false;
+        if (scheduleFilter === 'delivery_delayed' && d.deliveryBucket !== 'delivery_delayed' && d.deliveryBucket !== 'delivery_in_store_delayed') return false;
+        if (scheduleFilter === 'pickup_future' && d.pickupBucket !== 'pickup_future') return false;
+        if (scheduleFilter === 'delivery_future' && d.deliveryBucket !== 'delivery_future' && d.deliveryBucket !== 'delivery_future_in_store') return false;
+      }
       if (passOnly && !r._hasPass && !isSubscriptionRow(r)) return false;
 
       if (channelFilter === 'subscription') {
@@ -683,11 +701,25 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
       }
 
       if (riderFilter === 'unassigned') {
-        if (r._riderInfo?.isAssigned) return false;
+        if (scheduleFilter === 'pickup_today' || scheduleFilter === 'pickup_delayed' || scheduleFilter === 'pickup_future') {
+          if (r._dispatch?.pickupRiderAssigned) return false;
+        } else if (scheduleFilter === 'delivery_today' || scheduleFilter === 'delivery_delayed' || scheduleFilter === 'delivery_future') {
+          if (r._dispatch?.deliveryRiderAssigned || r._dispatch?.isInStoreUnassignedDelivery) return false;
+        } else if (r._riderInfo?.isAssigned) {
+          return false;
+        }
         if (statusTab !== 'cancelled' && isCanc) return false;
         if (statusTab !== 'completed' && r._bucket === 'closed') return false;
       } else if (riderFilter !== 'all') {
-        if ((r._riderInfo?.name || '') !== riderFilter) return false;
+        const isPickupSched = scheduleFilter === 'pickup_today' || scheduleFilter === 'pickup_delayed' || scheduleFilter === 'pickup_future';
+        const isDeliverySched = scheduleFilter === 'delivery_today' || scheduleFilter === 'delivery_delayed' || scheduleFilter === 'delivery_future';
+        if (isPickupSched) {
+          if ((r._dispatch?.pickupRiderName || '') !== riderFilter) return false;
+        } else if (isDeliverySched) {
+          if ((r._dispatch?.deliveryRiderName || '') !== riderFilter) return false;
+        } else if ((r._riderInfo?.name || '') !== riderFilter && (r._dispatch?.pickupRiderName || '') !== riderFilter && (r._dispatch?.deliveryRiderName || '') !== riderFilter) {
+          return false;
+        }
       }
 
       if (areaFilter === 'no_area') {
@@ -698,7 +730,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
 
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, dateFilter, passOnly, hideCancelled]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, passOnly, hideCancelled]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -934,6 +966,21 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             <option value="dry_clean">Dry Clean</option>
             <option value="iron">Iron Only</option>
             <option value="shoes">Shoes &amp; Bags</option>
+          </select>
+          <select
+            className="form-input"
+            value={scheduleFilter}
+            onChange={(e) => setScheduleFilter(e.target.value)}
+            aria-label="Filter by pickup or delivery schedule"
+            style={{ width: 'auto', minWidth: 170, margin: 0, height: '100%', minHeight: 44 }}
+          >
+            <option value="all">All Schedule</option>
+            <option value="pickup_today">Pickups Today</option>
+            <option value="delivery_today">Deliveries Today</option>
+            <option value="pickup_delayed">Pickups Delayed</option>
+            <option value="delivery_delayed">Deliveries Delayed</option>
+            <option value="pickup_future">Upcoming Pickups</option>
+            <option value="delivery_future">Upcoming Deliveries</option>
           </select>
           <input
             type="date"

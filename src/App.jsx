@@ -1,7 +1,7 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, Search, X, Clock, ShieldAlert, Settings, Download, Store,
-  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList, MapPin, FileEdit,
+  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList, MapPin, FileEdit, Truck,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -25,6 +25,7 @@ const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/Crea
 const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
 const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
 const AllOrdersTab = lazyWithRetry(() => import('./components/Ops/AllOrdersTab'));
+const DispatchBoardTab = lazyWithRetry(() => import('./components/Ops/DispatchBoardTab'));
 const OrderWorkbenchTab = lazyWithRetry(() => import('./components/Ops/OrderWorkbenchTab'));
 const DelayedOnHoldTab = lazyWithRetry(() => import('./components/Ops/DelayedOnHoldTab'));
 const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
@@ -37,6 +38,7 @@ const GlobalSearchModal = lazyWithRetry(() => import('./components/Ops/GlobalSea
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
+  { id: 'dispatch', label: 'Pickup & Delivery', icon: Truck, title: 'Pickups & Deliveries' },
   { id: 'all_orders', label: 'All Orders', icon: ClipboardList, title: 'All Orders' },
   { id: 'order_editor', label: 'Order Editor', icon: FileEdit, title: 'Order Editor & Reconciliation' },
   { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Entries' },
@@ -437,6 +439,7 @@ export default function App() {
   const [createOrderModal, setCreateOrderModal] = useState({ open: false, initialBag: null, bags: null, slots: null });
   const [pendingBagOrder, setPendingBagOrder] = useState(null);
   const [pendingRiderId, setPendingRiderId] = useState('');
+  const [dispatchIntent, setDispatchIntent] = useState({ bucket: '', riderId: '' });
   const [pendingBagSearch, setPendingBagSearch] = useState('');
   const [orderCreatedBanner, setOrderCreatedBanner] = useState(null);
   const [hostels, setHostels] = useState([]);
@@ -861,6 +864,11 @@ export default function App() {
     setWorkspaceMode('manager');
     setTab('order_editor');
   };
+  const openDispatch = (bucket = 'pickup_today', riderId = 'all') => {
+    setDispatchIntent({ bucket: bucket || 'pickup_today', riderId: riderId || 'all' });
+    setWorkspaceMode('manager');
+    setTab('dispatch');
+  };
   const addButton = tab === 'b2b' ? (
     <button className="btn-action-primary" onClick={() => setAdding(true)}>
       <Plus size={16} /><span>Add B2B entry</span>
@@ -1036,6 +1044,7 @@ export default function App() {
             <h1>{current.title}</h1>
             <p>{isDayTab
               ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
+              : tab === 'dispatch' ? 'Today, delayed & upcoming pickups and deliveries · live counts & per-rider breakdown'
               : tab === 'all_orders' ? 'Live incoming orders & complete history · click any order for controls'
               : tab === 'order_editor' ? 'Enter any order number to edit services, bags, weights, details & payment reconciliation'
               : tab === 'delayed_hold' ? 'Delayed deliveries & customer-denied holds · WhatsApp/call logging & disposition actions'
@@ -1156,7 +1165,20 @@ export default function App() {
             {isDayTab && data.loading ? (
               <div className="loading-state"><Loader2 size={22} className="spin" /><span>Loading {rangeLabel(range)}…</span></div>
             ) : tab === 'overview' ? (
-              <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
+              <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} onOpenDispatch={(bucket) => openDispatch(bucket, 'all')} subscriptions={subscriptionRevenue} />
+            ) : tab === 'dispatch' ? (
+              <DispatchBoardTab
+                initialBucket={dispatchIntent.bucket}
+                initialRiderId={dispatchIntent.riderId}
+                onInitialHandled={() => setDispatchIntent({ bucket: '', riderId: '' })}
+                onOpenOrder={(orderId) => {
+                  setWorkspaceMode('manager');
+                  setTab('all_orders');
+                  setFocusId(orderId);
+                }}
+                onOpenOrderEditor={openOrderEditor}
+                onManageBags={openOrderBagsModal}
+              />
             ) : tab === 'all_orders' ? (
               <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} onOpenGlobalSearch={openGlobalSearch} onOpenOrderEditor={openOrderEditor} />
             ) : tab === 'order_editor' ? (
@@ -1194,6 +1216,7 @@ export default function App() {
                 isViewer={isViewer}
                 initialRiderId={pendingRiderId}
                 onInitialRiderHandled={() => setPendingRiderId('')}
+                onOpenRiderDispatch={(riderId) => openDispatch('pickup_today', riderId)}
               />
             ) : tab === 'live_map' ? (
               <LiveTeamMapTab />
@@ -1357,13 +1380,13 @@ export default function App() {
               <LayoutDashboard size={17} />
               <span>Overview</span>
             </button>
+            <button type="button" className={`mobile-bnav-btn ${tab === 'dispatch' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); openDispatch('pickup_today', 'all'); }}>
+              <Truck size={17} />
+              <span>Dispatch</span>
+            </button>
             <button type="button" className={`mobile-bnav-btn ${tab === 'all_orders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('all_orders'); }}>
               <ClipboardList size={17} />
               <span>Orders</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${tab === 'b2c' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('b2c'); }}>
-              <Users size={17} />
-              <span>B2C</span>
             </button>
             <button type="button" className={`mobile-bnav-btn ${tab === 'riders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('riders'); }}>
               <Navigation size={17} />

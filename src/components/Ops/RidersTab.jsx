@@ -328,6 +328,7 @@ export default function RidersTab({
   isViewer = false,
   initialRiderId = '',
   onInitialRiderHandled = null,
+  onOpenRiderDispatch = null,
 }) {
   const [riders, setRiders] = useState(null);
   const [liveLocationsMap, setLiveLocationsMap] = useState({});
@@ -1645,6 +1646,8 @@ export default function RidersTab({
                 const activeAssigned = assignedList.filter((x) => !x.isFuture);
                 const pickupCount = assignedList.filter((x) => x.leg === 'pickup').length;
                 const deliveryCount = assignedList.filter((x) => x.leg === 'delivery').length;
+                const todayPickupCount = activeAssigned.filter((x) => x.leg === 'pickup' && !x.delayInfo?.isOperationalDelay).length;
+                const todayDeliveryCount = activeAssigned.filter((x) => x.leg === 'delivery' && !x.delayInfo?.isOperationalDelay).length;
                 const upcomingCount = assignedList.length - activeAssigned.length;
                 const delayedCount = activeAssigned.filter((x) => x.delayInfo?.isOperationalDelay).length;
                 const dailyLoad = dailyLoadByRiderId.get(r.id) || 0;
@@ -1702,10 +1705,10 @@ export default function RidersTab({
                           {dailyLoad} / {riderDailyOrderCap} cap
                         </span>
                         <span style={{ borderRadius: 999, border: '1px solid #7dd3fc', background: '#e0f2fe', color: '#0369a1', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
-                          P: {pickupCount}
+                          Today P:{todayPickupCount} / All:{pickupCount}
                         </span>
                         <span style={{ borderRadius: 999, border: '1px solid #c7d2fe', background: '#eef2ff', color: '#3730a3', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
-                          D: {deliveryCount}
+                          Today D:{todayDeliveryCount} / All:{deliveryCount}
                         </span>
                         {rShift?.status && (
                           <span style={{ borderRadius: 999, background: rShift.status === 'checked_in' ? '#dbeafe' : '#f1f5f9', color: rShift.status === 'checked_in' ? '#1e40af' : '#475569', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
@@ -1869,6 +1872,27 @@ export default function RidersTab({
                     </td>
                     <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        {onOpenRiderDispatch && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRiderDispatch(r.id)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              borderRadius: 9,
+                              border: '1px solid #93c5fd',
+                              background: '#eff6ff',
+                              color: '#1e3a8a',
+                              padding: '6px 10px',
+                              fontSize: 11.5,
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Dispatch
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setDrawerRiderId(r.id)}
@@ -2577,7 +2601,16 @@ export default function RidersTab({
                     />
                   </div>
                   {canEditRiders && dOrders.length > 0 && (
-                    <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+                    <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+                      {onOpenRiderDispatch && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenRiderDispatch(drawerRider.id)}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, borderRadius: 9, border: '1px solid #93c5fd', background: '#eff6ff', color: '#1d4ed8', padding: '6px 12px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
+                        >
+                          Open in Dispatch Board
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleOpenMassReassign(drawerRider.id)}
