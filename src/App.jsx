@@ -8,6 +8,7 @@ import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
 import ManagerSettingsModal from './components/ManagerSettingsModal';
 import DeployUpdateBanner from './components/DeployUpdateBanner';
+import PreviewEnvBadge from './components/PreviewEnvBadge';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
@@ -783,6 +784,7 @@ export default function App() {
     return (
       <div className="layout-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 16 }}>
         <DeployUpdateBanner />
+        <PreviewEnvBadge />
         <div style={{ width: '100%', maxWidth: 380, background: '#fff', borderRadius: 16, padding: 24, boxShadow: '0 10px 30px rgba(15,23,42,0.08)' }}>
           <div className="sidebar-title" style={{ color: '#0f172a', marginBottom: 4 }}>Andes Manager Portal</div>
           <p style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>Sign in with the manager or admin account.</p>
@@ -885,6 +887,7 @@ export default function App() {
   return (
     <div className="layout-container">
       <DeployUpdateBanner />
+      <PreviewEnvBadge />
 
       {/* 1. WIDESCREEN SIDEBAR */}
       <aside className="sidebar">
