@@ -2311,6 +2311,19 @@ export async function updateOrderServicesAndItems(orderId, {
   return { orderId, totalCost: finalTotal, clothesCount: totalClothes, totalKg, addedBags: addedBagEntries.length };
 }
 
+export async function ensureCustomerAccount({ name, phone, address = '', area = '', latitude = null, longitude = null }) {
+  const fn = httpsCallable(functions, 'staffEnsureCustomerAccount');
+  const res = await fn({
+    name,
+    phone,
+    address,
+    area,
+    latitude,
+    longitude,
+  });
+  return res.data;
+}
+
 export async function createWalkInOrder({
   customerName,
   customerPhone = '',
@@ -2318,6 +2331,7 @@ export async function createWalkInOrder({
   areaZone = '',
   locationCoords = null,
   userId = '',
+  autoCreateAccount = false,
   orderChannelType = 'walk_in',
   initialOrderStatus = '',
   subscriptionLinked = false,
@@ -2333,6 +2347,7 @@ export async function createWalkInOrder({
   deliverySelected = false,
   dropDate = null,
   dropSlot = null,
+  walkInRequestedTime = null,
   assignedRider = null,
   linkedBags = [],
   payment = { status: 'pending', method: 'cod', amount: 0, notes: '' },
@@ -2437,7 +2452,26 @@ export async function createWalkInOrder({
   const resolvedSubId = String(subscriptionId || subscriptionPlanId || '').trim();
   const resolvedSubPlanId = String(subscriptionPlanId || subscriptionId || '').trim();
   const resolvedSubLabel = String(subscriptionPlanLabel || resolvedSubPlanId || '').trim();
-  const cleanUid = String(userId || '').trim();
+  let cleanUid = String(userId || '').trim();
+
+  // Auto-create / link customer account when walk-in includes a 10-digit phone
+  if (ch.isWalkIn && autoCreateAccount && !cleanUid && cleanPhone.length >= 10) {
+    try {
+      const pinLatCheck = Number(locationCoords?.latitude);
+      const pinLngCheck = Number(locationCoords?.longitude);
+      const acc = await ensureCustomerAccount({
+        name: trimmedName,
+        phone: cleanPhone,
+        address: trimmedAddress,
+        area: String(areaZone || '').trim(),
+        latitude: Number.isFinite(pinLatCheck) ? pinLatCheck : null,
+        longitude: Number.isFinite(pinLngCheck) ? pinLngCheck : null,
+      });
+      if (acc?.uid) cleanUid = acc.uid;
+    } catch (err) {
+      console.warn('Auto-create customer account skipped:', err?.message || err);
+    }
+  }
 
   const linkedBagEntries = cleanBags.map((b) => {
     const bId = String(b.bagId || b.id).trim();
@@ -2564,9 +2598,13 @@ export async function createWalkInOrder({
       dropDay: dropDate || today,
       dropSlot: dropSlot || '18:00 - 22:00',
       deliveryTime: dropSlot || '18:00 - 22:00',
+      ...(walkInRequestedTime ? { walkInRequestedTime } : {}),
     } : {}),
     riderId: null,
     riderName: null,
+    pickupRiderId: null,
+    deliveryRiderId: null,
+    needsManualAssignment: false,
   };
 
   const verPayload = {
@@ -2677,8 +2715,9 @@ export async function createWalkInOrder({
 
   await batch.commit();
 
-  // Assign rider via canonical Cloud Function so pickupRiderId vs deliveryRiderId, cap & push match
-  if (assignedRider?.id) {
+  // Assign rider via canonical Cloud Function so pickupRiderId vs deliveryRiderId, cap & push match.
+  // Walk-in orders NEVER get assigned to a rider.
+  if (!ch.isWalkIn && assignedRider?.id) {
     try {
       await assignRiderToOrder(orderId, assignedRider.id, assignedRider.name || '', 'cartdetails');
     } catch (err) {

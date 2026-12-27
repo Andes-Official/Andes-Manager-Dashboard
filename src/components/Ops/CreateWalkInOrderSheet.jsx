@@ -37,7 +37,14 @@ const INITIAL_STAGE_OPTIONS = [
   { id: 'ready for delivery', label: 'Ready for Delivery' },
 ];
 
-const DELIVERY_SLOTS = [CANONICAL_SLOT_24H];
+const DELIVERY_SLOTS = [
+  '10:00 - 12:00',
+  '12:00 - 14:00',
+  '14:00 - 16:00',
+  '16:00 - 18:00',
+  CANONICAL_SLOT_24H,
+  'custom',
+];
 
 const PAYMENT_METHODS = [
   { id: 'cod', label: 'Doorstep Payment' },
@@ -165,8 +172,11 @@ export default function CreateWalkInOrderSheet({
   const [deliverySelected, setDeliverySelected] = useState(true);
   const [dropDate, setDropDate] = useState(() => initialDraft?.dropDate || TOMORROW_STR());
   const [dropSlot, setDropSlot] = useState(() =>
-    DELIVERY_SLOTS.includes(initialDraft?.dropSlot) ? initialDraft.dropSlot : DELIVERY_SLOTS[0],
+    DELIVERY_SLOTS.includes(initialDraft?.dropSlot) ? initialDraft.dropSlot : CANONICAL_SLOT_24H,
   );
+  const [customExactTime, setCustomExactTime] = useState(() => initialDraft?.customExactTime || '16:30');
+  const [autoCreateAccount, setAutoCreateAccount] = useState(true);
+  const [walkInPhoneWarn, setWalkInPhoneWarn] = useState(false);
   const [assignedRiderId, setAssignedRiderId] = useState(() => initialDraft?.assignedRiderId || '');
   const [riders, setRiders] = useState([]);
 
@@ -656,8 +666,10 @@ export default function CreateWalkInOrderSheet({
 
   const handleChannelChange = (chId) => {
     setOrderChannelType(chId);
+    setWalkInPhoneWarn(false);
     if (chId === 'walk_in') {
       setInitialOrderStatus('reached laundry facility');
+      setAssignedRiderId('');
     } else if (selectedBags.length === 0) {
       setInitialOrderStatus('pending');
     }
@@ -680,7 +692,14 @@ export default function CreateWalkInOrderSheet({
       return;
     }
 
-    if (assignedRiderId && !address.trim()) {
+    if (orderChannelType === 'walk_in' && !cleanPhone && !walkInPhoneWarn) {
+      setWalkInPhoneWarn(true);
+      setError('Ask the walk-in customer for their 10-digit phone number so we can create/link their account — or click Submit again to save without phone.');
+      return;
+    }
+
+    const isWalkIn = orderChannelType === 'walk_in';
+    if (!isWalkIn && assignedRiderId && !address.trim()) {
       setError('Address / location is required when assigning a Delivery Rider.');
       return;
     }
@@ -704,6 +723,11 @@ export default function CreateWalkInOrderSheet({
       return;
     }
 
+    const resolvedDropSlot =
+      dropSlot === 'custom'
+        ? (customExactTime || '16:30')
+        : (dropSlot || CANONICAL_SLOT_24H);
+
     setSaving(true);
     try {
       const created = await createWalkInOrder({
@@ -713,6 +737,7 @@ export default function CreateWalkInOrderSheet({
         areaZone: areaZone.trim(),
         locationCoords: pinCoords,
         userId,
+        autoCreateAccount: isWalkIn && autoCreateAccount && cleanPhone.length >= 10 && !userId,
         orderChannelType,
         initialOrderStatus,
         subscriptionLinked,
@@ -726,8 +751,9 @@ export default function CreateWalkInOrderSheet({
         lines,
         deliverySelected,
         dropDate: deliverySelected ? dropDate : null,
-        dropSlot: deliverySelected ? dropSlot : null,
-        assignedRider: deliverySelected ? selectedRiderObj : null,
+        dropSlot: deliverySelected ? resolvedDropSlot : null,
+        walkInRequestedTime: isWalkIn && deliverySelected ? resolvedDropSlot : null,
+        assignedRider: !isWalkIn && deliverySelected ? selectedRiderObj : null,
         linkedBags: selectedBags,
         payment: {
           status: paymentStatus,
@@ -967,6 +993,33 @@ export default function CreateWalkInOrderSheet({
             )}
           </div>
 
+          {orderChannelType === 'walk_in' && (
+            <div style={{
+              marginBottom: 12,
+              padding: '9px 11px',
+              borderRadius: 10,
+              background: '#eff6ff',
+              border: '1px solid #93c5fd',
+              fontSize: 12,
+              color: '#1e3a8a',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}>
+              <div style={{ fontWeight: 700 }}>
+                Ask the walk-in customer for their full name and 10-digit mobile number. We will link or create their Andes account automatically.
+              </div>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={autoCreateAccount}
+                  onChange={(e) => setAutoCreateAccount(e.target.checked)}
+                />
+                Auto-create Andes customer account (if phone not registered)
+              </label>
+            </div>
+          )}
+
           <div className="form-row two-col">
             <div>
               <label className="form-label">Customer Name *</label>
@@ -987,7 +1040,10 @@ export default function CreateWalkInOrderSheet({
                 type="tel"
                 placeholder="10-digit mobile"
                 value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
+                onChange={(e) => {
+                  setCustomerPhone(e.target.value);
+                  setWalkInPhoneWarn(false);
+                }}
               />
             </div>
           </div>
@@ -1550,40 +1606,64 @@ export default function CreateWalkInOrderSheet({
                 />
               </div>
               <div>
-                <label className="form-label">Delivery Time</label>
+                <label className="form-label">{orderChannelType === 'walk_in' ? 'Collection / Delivery Time' : 'Delivery Time'}</label>
                 <select
                   className="form-input"
                   value={dropSlot}
                   onChange={(e) => setDropSlot(e.target.value)}
                 >
                   {DELIVERY_SLOTS.map((s) => (
-                    <option key={s} value={s}>{s}</option>
+                    <option key={s} value={s}>{s === 'custom' ? 'Custom exact time' : s}</option>
                   ))}
                 </select>
+                {dropSlot === 'custom' && (
+                  <input
+                    className="form-input"
+                    type="time"
+                    value={customExactTime}
+                    onChange={(e) => setCustomExactTime(e.target.value)}
+                    style={{ marginTop: 6 }}
+                  />
+                )}
               </div>
             </div>
 
-            <div className="form-row" style={{ marginBottom: 0 }}>
-              <label className="form-label">Directly Assign to Rider</label>
-              <select
-                className="form-input"
-                value={assignedRiderId}
-                onChange={(e) => setAssignedRiderId(e.target.value)}
-              >
-                <option value="">-- No rider assigned (Assign later) --</option>
-                {riders.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} {r.onDuty ? 'On Duty' : 'Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
-                  </option>
-                ))}
-              </select>
-              {selectedRiderObj && (
-                <div style={{ marginTop: 6, fontSize: 12, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <CheckCircle2 size={13} />
-                  <span>Assigned to <strong>{selectedRiderObj.name}</strong> as a Delivery Stop.</span>
-                </div>
-              )}
-            </div>
+            {orderChannelType === 'walk_in' ? (
+              <div style={{
+                marginTop: 6,
+                padding: '9px 11px',
+                borderRadius: 8,
+                background: '#dbeafe',
+                border: '1px solid #93c5fd',
+                color: '#1e3a8a',
+                fontSize: 12,
+                fontWeight: 700,
+              }}>
+                Walk-in orders cannot be assigned to a rider. Only managers are notified when ready or when collection/delivery time approaches.
+              </div>
+            ) : (
+              <div className="form-row" style={{ marginBottom: 0 }}>
+                <label className="form-label">Directly Assign to Rider</label>
+                <select
+                  className="form-input"
+                  value={assignedRiderId}
+                  onChange={(e) => setAssignedRiderId(e.target.value)}
+                >
+                  <option value="">-- No rider assigned (Assign later) --</option>
+                  {riders.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} {r.onDuty ? 'On Duty' : 'Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
+                    </option>
+                  ))}
+                </select>
+                {selectedRiderObj && (
+                  <div style={{ marginTop: 6, fontSize: 12, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <CheckCircle2 size={13} />
+                    <span>Assigned to <strong>{selectedRiderObj.name}</strong> as a Delivery Stop.</span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

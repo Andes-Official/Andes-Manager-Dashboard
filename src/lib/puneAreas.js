@@ -225,7 +225,22 @@ export const EXTRA_OPERATIONAL_AREAS = Object.freeze([
     lat: 18.4582,
     lng: 73.7885,
     pincode: '411041',
-    aliases: ['nanded', 'nanded city', 'nanded phata', 'kirkatwadi'],
+    aliases: [
+      'nanded',
+      'nanded city',
+      'nanded phata',
+      'kirkatwadi',
+      'mangal bhairav',
+      'sargam nanded',
+      'sargam',
+      'destination centre nanded',
+      'lalit nanded',
+      'pancham nanded',
+      'asavari nanded',
+      'bageshree nanded',
+      'kalashree nanded',
+      'subhadra nanded',
+    ],
     isWebsiteArea: false,
   },
   {
@@ -375,6 +390,8 @@ const EXTENDED_PINCODE_TO_ACTIVATED = Object.freeze({
   '411005': 'Shivajinagar',
   '411016': 'SB Road',
   '411041': 'Nanded',
+  '411068': 'Nanded',
+  '411051': 'Sinhagad Road',
   '411023': 'Shivane',
   '411030': 'Sadashiv Peth',
   '411045': 'Bavdhan',
@@ -493,14 +510,56 @@ export function nearestActiveAreaByCoords(lat, lng, activeAreaNames = null) {
   return null;
 }
 
+const UNICODE_AREA_ALIASES = Object.freeze({
+  'कोथरूड': 'Kothrud',
+  'कर्वेनगर': 'Karve Nagar',
+  'कर्वे नगर': 'Karve Nagar',
+  'शिवाजीनगर': 'Shivajinagar',
+  'शिवाजी नगर': 'Shivajinagar',
+  'डेक्कन': 'Deccan',
+  'वारजे': 'Warje',
+  'एरंडवणे': 'Erandwane',
+  'बावधन': 'Bavdhan',
+  'सदाशिव पेठ': 'Sadashiv Peth',
+  'सिंहगड रोड': 'Sinhagad Road',
+  'नांदेड सिटी': 'Nanded',
+  'नांदेड': 'Nanded',
+  'शिवणे': 'Shivane',
+  'धायरी': 'Sinhagad Road',
+  'वडगाव': 'Sinhagad Road',
+  'नऱ्हे': 'Sinhagad Road',
+  'नन्हे': 'Sinhagad Road',
+  'बुऱ्हाणी': 'Burhani Colony',
+});
+
+const ARTERIAL_ROAD_AREAS = new Set(['Sinhagad Road', 'SB Road', 'FC Road', 'JM Road', 'NDA Road']);
+
 export function directActivatedMatch(rawText, activeSet = null) {
-  const clean = normWords(rawText);
+  const raw = String(rawText || '').trim();
+  if (!raw) return null;
+  for (const [uKey, canonical] of Object.entries(UNICODE_AREA_ALIASES)) {
+    if (raw.includes(uKey) && (!activeSet || activeSet.has(canonical.toLowerCase()))) {
+      return canonical;
+    }
+  }
+  const clean = normWords(raw);
   if (!clean) return null;
+  const matched = new Set();
+  let firstMatch = null;
   for (const entry of SORTED_ALIAS_ENTRIES) {
     if (activeSet && !activeSet.has(entry.name.toLowerCase())) continue;
-    if (hasWordAlias(clean, entry.norm)) return entry.name;
+    if (hasWordAlias(clean, entry.norm)) {
+      if (!firstMatch) firstMatch = entry.name;
+      matched.add(entry.name);
+    }
   }
-  return null;
+  if (!firstMatch) return null;
+  if (matched.size > 1 && ARTERIAL_ROAD_AREAS.has(firstMatch)) {
+    for (const c of matched) {
+      if (!ARTERIAL_ROAD_AREAS.has(c)) return c;
+    }
+  }
+  return firstMatch;
 }
 
 export function extractActiveAreaNamesFromRacks(racks = []) {
@@ -550,19 +609,9 @@ export function resolveActivatedArea({
 
   const cleanKey = String(areaKey || '').trim();
   const cleanText = String(text || '').trim();
-  const combined = [cleanKey, cleanText].filter(Boolean).join(', ');
+  const textMatch = cleanText ? directActivatedMatch(cleanText, activeSet) : null;
 
-  // Tier 1: Direct activated area match
-  if (cleanKey) {
-    const mKey = directActivatedMatch(cleanKey, activeSet);
-    if (mKey) return mKey;
-  }
-  if (combined) {
-    const mCombined = directActivatedMatch(combined, activeSet);
-    if (mCombined) return mCombined;
-  }
-
-  // Tier 2: GPS Haversine nearest activated area
+  // Tier 1: GPS-FIRST (when valid Pune-bounded coords exist)
   if (
     lat !== null &&
     lng !== null &&
@@ -576,11 +625,27 @@ export function resolveActivatedArea({
     Number(lng) <= 74.25
   ) {
     const byGps = nearestActiveAreaByCoords(Number(lat), Number(lng), Array.from(activeSet));
-    if (byGps) return byGps;
+    if (byGps) {
+      if (textMatch && textMatch !== byGps) {
+        const nearestDef = ALL_PUNE_AREAS.find((a) => a.name === byGps);
+        const textDef = ALL_PUNE_AREAS.find((a) => a.name === textMatch);
+        if (nearestDef && textDef) {
+          const nearestDist = haversineKm(Number(lat), Number(lng), nearestDef.lat, nearestDef.lng);
+          const textDist = haversineKm(Number(lat), Number(lng), textDef.lat, textDef.lng);
+          if (textDist <= 2.2 && textDist - nearestDist <= 1.0) {
+            return textMatch;
+          }
+        }
+      }
+      return byGps;
+    }
   }
 
+  // Tier 2: User address text match (excludes stale areaKey override)
+  if (textMatch) return textMatch;
+
   // Tier 3: Non-activated nearby Pune locality & extended pincode
-  const normCombined = normWords(combined);
+  const normCombined = normWords(cleanText);
   if (normCombined) {
     const mapTargetToActive = (targetName) => {
       if (activeSet.has(targetName.toLowerCase())) return targetName;
@@ -595,7 +660,7 @@ export function resolveActivatedArea({
       }
     }
 
-    const compactCombined = combined.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const compactCombined = cleanText.toLowerCase().replace(/[^a-z0-9]+/g, '');
     for (const [pin, defaultTarget] of Object.entries(EXTENDED_PINCODE_TO_ACTIVATED)) {
       if (compactCombined.includes(pin)) {
         let target = defaultTarget;
@@ -605,7 +670,8 @@ export function resolveActivatedArea({
             normCombined.includes('sinhgad') ||
             normCombined.includes('dhayari') ||
             normCombined.includes('wadgaon') ||
-            normCombined.includes('manik'))
+            normCombined.includes('manik')) &&
+          !normCombined.includes('nanded')
         ) {
           target = 'Sinhagad Road';
         } else if (
@@ -622,7 +688,21 @@ export function resolveActivatedArea({
     }
   }
 
-  // Tier 4: Store HQ nearest fallback
+  // Tier 4: Fallback to stored areaKey ONLY when GPS & text did not resolve
+  if (cleanKey) {
+    const mKey = directActivatedMatch(cleanKey, activeSet);
+    if (mKey) return mKey;
+    const normKey = normWords(cleanKey);
+    if (normKey) {
+      for (const item of SORTED_NEARBY_ENTRIES) {
+        if (hasWordAlias(normKey, item.alias)) {
+          if (activeSet.has(item.target.toLowerCase())) return item.target;
+        }
+      }
+    }
+  }
+
+  // Tier 5: Store HQ nearest fallback (opt-in only)
   if (allowStoreHqFallback) {
     return nearestActiveAreaByCoords(STORE_HQ.lat, STORE_HQ.lng, Array.from(activeSet));
   }

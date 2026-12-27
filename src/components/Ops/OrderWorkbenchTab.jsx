@@ -1558,15 +1558,35 @@ export default function OrderWorkbenchTab({
                 </label>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
-                  <Truck size={14} color="#2563eb" /> Pickup: <strong>{pickupRiderName || 'Unassigned'}</strong> · Delivery: <strong>{deliveryRiderName || 'Unassigned'}</strong>
-                </span>
-                {!isViewer && (
+                {orderDoc.isWalkIn || String(orderDoc.source || orderDoc.orderSource || '').toLowerCase() === 'walk_in' || String(orderDoc.id || '').startsWith('walkin_') ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#1e3a8a', background: '#dbeafe', border: '1px solid #93c5fd', borderRadius: 99, padding: '4px 10px', fontSize: 11.5 }}>
+                    Walk-in · Store Only (No Rider)
+                  </span>
+                ) : (
                   <>
-                    <button type="button" onClick={() => setRiderPickerOpen((v) => !v)} style={navyBtn}>{orderDoc.riderId || orderDoc.deliveryRiderId ? 'Reassign' : 'Assign Rider'}</button>
-                    {(orderDoc.riderId || orderDoc.pickupRiderId || orderDoc.deliveryRiderId) && (
-                      <button type="button" disabled={riderBusy} onClick={handleUnassignRider} style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', borderRadius: 10, padding: '7px 11px', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}>Unassign</button>
-                    )}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
+                      <Truck size={14} color="#2563eb" /> Pickup: <strong>{pickupRiderName || 'Unassigned'}</strong> · Delivery: <strong>{deliveryRiderName || 'Unassigned'}</strong>
+                    </span>
+                    {!isViewer && (() => {
+                      const stNorm = String(orderDoc.status || '').toLowerCase().trim();
+                      const blockedNotReady = ['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || orderDoc.readyOnRack === false;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            disabled={blockedNotReady}
+                            title={blockedNotReady ? 'Bags must be Ready on Rack before assigning a delivery rider' : undefined}
+                            onClick={() => setRiderPickerOpen((v) => !v)}
+                            style={{ ...navyBtn, ...(blockedNotReady ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
+                          >
+                            {orderDoc.riderId || orderDoc.deliveryRiderId ? 'Reassign' : 'Assign Rider'}
+                          </button>
+                          {(orderDoc.riderId || orderDoc.pickupRiderId || orderDoc.deliveryRiderId) && (
+                            <button type="button" disabled={riderBusy} onClick={handleUnassignRider} style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', borderRadius: 10, padding: '7px 11px', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}>Unassign</button>
+                          )}
+                        </>
+                      );
+                    })()}
                   </>
                 )}
               </div>

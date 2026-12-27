@@ -1776,16 +1776,33 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         </span>
         <span className="b2c-schedule-item" title="Assigned rider for current leg">
           <Bike size={13} style={{ color: '#2563eb' }} />
-          <span><strong style={{ color: '#1e293b' }}><Highlight text={resolveOrderRiderDisplay(row.order).label} tokens={searchTokens} /></strong></span>
-          {!isClosedOrder(row.orderStatus) && (
-            <button type="button" className="chip" style={{ marginLeft: 6 }} onClick={() => onAssign(row)} title="Assign or reassign the rider">
-              {row.order?.riderId ? 'Reassign' : 'Assign rider'}
-            </button>
-          )}
-          {typeof row.riderPhone === 'string' && row.riderPhone && (
-            <a href={`tel:${row.riderPhone}`} style={{ color: '#2563eb', marginLeft: 4 }} title={`Call rider (${row.riderPhone})`}>
-              📞
-            </a>
+          {row.order?.isWalkIn || String(row.order?.source || row.order?.orderSource || '').toLowerCase() === 'walk_in' || String(row.id || '').startsWith('walkin_') ? (
+            <strong style={{ color: '#1e3a8a' }}>Walk-in · Store Only</strong>
+          ) : (
+            <>
+              <span><strong style={{ color: '#1e293b' }}><Highlight text={resolveOrderRiderDisplay(row.order).label} tokens={searchTokens} /></strong></span>
+              {!isClosedOrder(row.orderStatus) && (() => {
+                const stNorm = String(row.order?.status || row.orderStatus || '').toLowerCase().trim();
+                const blockedNotReady = ['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || row.order?.readyOnRack === false;
+                return (
+                  <button
+                    type="button"
+                    className="chip"
+                    disabled={blockedNotReady}
+                    style={{ marginLeft: 6, ...(blockedNotReady ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
+                    onClick={() => onAssign(row)}
+                    title={blockedNotReady ? 'Bags must be Ready on Rack before assigning a delivery rider' : 'Assign or reassign the rider'}
+                  >
+                    {row.order?.riderId ? 'Reassign' : 'Assign rider'}
+                  </button>
+                );
+              })()}
+              {typeof row.riderPhone === 'string' && row.riderPhone && (
+                <a href={`tel:${row.riderPhone}`} style={{ color: '#2563eb', marginLeft: 4 }} title={`Call rider (${row.riderPhone})`}>
+                  📞
+                </a>
+              )}
+            </>
           )}
         </span>
       </div>

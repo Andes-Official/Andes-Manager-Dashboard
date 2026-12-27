@@ -983,13 +983,13 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
           )}
         </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'stretch' }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <select
             className="form-input"
             value={riderFilter}
             onChange={(e) => setRiderFilter(e.target.value)}
             aria-label="Filter by rider"
-            style={{ width: 'auto', minWidth: 180, margin: 0, height: '100%', minHeight: 44 }}
+            style={{ width: 'auto', minWidth: 180, margin: 0, height: 40, boxSizing: 'border-box' }}
           >
             <option value="all">All Riders ({enrichedRows.length})</option>
             <option value="unassigned">Unassigned Rider ({statusCounts.unassigned})</option>
@@ -1002,7 +1002,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             value={areaFilter}
             onChange={(e) => setAreaFilter(e.target.value)}
             aria-label="Filter by canonical area"
-            style={{ width: 'auto', minWidth: 165, margin: 0, height: '100%', minHeight: 44 }}
+            style={{ width: 'auto', minWidth: 165, margin: 0, height: 40, boxSizing: 'border-box' }}
           >
             <option value="all">All Areas (19)</option>
             <option value="no_area">Unknown Area</option>
@@ -1015,7 +1015,11 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             onClick={() => setGroupByRider((v) => !v)}
             className={`chip ${groupByRider ? 'chip-active' : ''}`}
             style={{
-              minHeight: 44,
+              height: 40,
+              boxSizing: 'border-box',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
               padding: '0 14px',
               ...(groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : {}),
             }}
@@ -1027,7 +1031,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             aria-label="Filter by category"
-            style={{ width: 'auto', minWidth: 145, margin: 0, height: '100%', minHeight: 44 }}
+            style={{ width: 'auto', minWidth: 145, margin: 0, height: 40, boxSizing: 'border-box' }}
           >
             <option value="all">All Categories</option>
             <option value="wash_fold">Wash &amp; Fold</option>
@@ -1041,7 +1045,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             value={scheduleFilter}
             onChange={(e) => setScheduleFilter(e.target.value)}
             aria-label="Filter by pickup or delivery schedule"
-            style={{ width: 'auto', minWidth: 170, margin: 0, height: '100%', minHeight: 44 }}
+            style={{ width: 'auto', minWidth: 170, margin: 0, height: 40, boxSizing: 'border-box' }}
           >
             <option value="all">All Schedule</option>
             <option value="pickup_today">Pickups Today</option>
@@ -1057,13 +1061,13 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             value={dateFilter}
             onChange={(e) => setDateFilter(e.target.value)}
             aria-label="Filter by date"
-            style={{ width: 'auto', margin: 0, height: '100%', minHeight: 44 }}
+            style={{ width: 'auto', margin: 0, height: 40, boxSizing: 'border-box' }}
           />
           <button
             type="button"
             onClick={() => setPassOnly((v) => !v)}
             className={`chip ${passOnly ? 'chip-active' : ''}`}
-            style={{ minHeight: 44, padding: '0 12px' }}
+            style={{ height: 40, boxSizing: 'border-box', padding: '0 12px', display: 'inline-flex', alignItems: 'center' }}
           >
             Sub / Pass
           </button>
@@ -1072,7 +1076,10 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             onClick={() => setHideCancelled((v) => !v)}
             className={`chip ${hideCancelled ? 'chip-active' : ''}`}
             style={{
-              minHeight: 44,
+              height: 40,
+              boxSizing: 'border-box',
+              display: 'inline-flex',
+              alignItems: 'center',
               padding: '0 14px',
               ...(hideCancelled ? { background: '#1e3a8a', borderColor: '#1e3a8a', color: '#dbeafe', fontWeight: 800 } : {}),
             }}

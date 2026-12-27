@@ -1786,6 +1786,8 @@ textarea.form-input { resize: vertical; min-height: 80px; }
 }
 
 .b2c-filter-group {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1817,6 +1819,13 @@ textarea.form-input { resize: vertical; min-height: 80px; }
 .b2c-filter-row .chip-row {
   margin: 0;
   flex: 1;
+}
+@media (min-width: 769px) {
+  .b2c-filter-row .chip-row.scroll {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    padding-bottom: 0;
+  }
 }
 
 
