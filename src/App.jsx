@@ -1165,7 +1165,7 @@ export default function App() {
             {isDayTab && data.loading ? (
               <div className="loading-state"><Loader2 size={22} className="spin" /><span>Loading {rangeLabel(range)}…</span></div>
             ) : tab === 'overview' ? (
-              <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} onOpenDispatch={(bucket) => openDispatch(bucket, 'all')} subscriptions={subscriptionRevenue} />
+              <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
             ) : tab === 'dispatch' ? (
               <DispatchBoardTab
                 initialBucket={dispatchIntent.bucket}
@@ -1180,7 +1180,7 @@ export default function App() {
                 onManageBags={openOrderBagsModal}
               />
             ) : tab === 'all_orders' ? (
-              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} onOpenGlobalSearch={openGlobalSearch} onOpenOrderEditor={openOrderEditor} />
+              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} onOpenGlobalSearch={openGlobalSearch} onOpenOrderEditor={openOrderEditor} onOpenDispatch={(bucket, rId) => openDispatch(bucket, rId)} />
             ) : tab === 'order_editor' ? (
               <OrderWorkbenchTab
                 initialOrderId={workbenchOrderId}

@@ -27,7 +27,13 @@ import {
   resolveOrderRiderDisplay,
 } from '../../lib/orders';
 import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
-import { buildCanonicalRiderIndex, classifyOrderForDispatch } from '../../lib/dispatchTracker';
+import {
+  buildCanonicalRiderIndex,
+  classifyOrderForDispatch,
+  summarizeDispatch,
+  UNASSIGNED_RIDER_KEY,
+} from '../../lib/dispatchTracker';
+import useDispatchData from '../../hooks/useDispatchData';
 import { formatSlot24h } from '../../lib/timeFormat';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery } from '../../lib/b2cSearch';
 import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
@@ -262,7 +268,9 @@ function channelStyle(leadSource) {
   }
 }
 
-export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGlobalSearch, onOpenOrderEditor }) {
+export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGlobalSearch, onOpenOrderEditor, onOpenDispatch }) {
+  const istToday = todayIstDay();
+  const dispatchFeed = useDispatchData({ referenceDay: istToday, enabled: true });
   const [recentOrders, setRecentOrders] = useState([]);
   const [olderOrders, setOlderOrders] = useState([]);
   const [dbExtraOrders, setDbExtraOrders] = useState([]);
@@ -433,6 +441,28 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
   }, [riders]);
 
   const dispatchRiderIndex = useMemo(() => buildCanonicalRiderIndex(riders), [riders]);
+
+  const dispatchKpis = useMemo(() => {
+    const idx = buildCanonicalRiderIndex(dispatchFeed.riders.length ? dispatchFeed.riders : riders);
+    const classified = [];
+    for (const o of dispatchFeed.orders) {
+      const c = classifyOrderForDispatch(o, { referenceDay: istToday, riderIndex: idx });
+      if (c) classified.push(c);
+    }
+    let rf = 'all';
+    if (riderFilter === 'unassigned') rf = UNASSIGNED_RIDER_KEY;
+    else if (riderFilter !== 'all') {
+      const hit = idx.byName.get(String(riderFilter).toLowerCase().trim());
+      rf = hit ? hit.id : 'all';
+    }
+    return summarizeDispatch(classified, {
+      riders: dispatchFeed.riders.length ? dispatchFeed.riders : riders,
+      riderFilter: rf,
+      areaFilter,
+      search: '',
+      includeDoneToday: true,
+    }).counts;
+  }, [dispatchFeed.orders, dispatchFeed.riders, riders, riderFilter, areaFilter, istToday]);
 
   const activeLiveOrder = selectedOrderId && selectedLiveOrder.orderId === selectedOrderId
     ? selectedLiveOrder.data
@@ -781,34 +811,73 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
 
   return (
     <div>
-      {/* Top Live Status Strip + Summary KPIs */}
+      {/* Compact Clickable Today & Schedule Top Boxes */}
       <div
         className="card"
         style={{
-          marginBottom: 14,
-          padding: '14px 16px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 12,
+          marginBottom: 12,
+          padding: '10px 12px',
+          border: '1px solid #bfdbfe',
+          background: '#ffffff',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span className="sv-live-pill">
-            <Radio size={12} /> LIVE FEED
-          </span>
-          <span style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>
-            {enrichedRows.length} orders loaded
-          </span>
-          <span style={{ fontSize: 12, color: '#64748b' }}>
-            {statusCounts.active} active · {statusCounts.unassigned} unassigned · {statusCounts.completed} completed · {statusCounts.cancelled} cancelled
-          </span>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div style={{ fontSize: 12, color: '#475569', fontWeight: 600 }}>
-            Click any order row to open full controls
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className="sv-live-pill"><Radio size={11} /> LIVE</span>
+            <span style={{ fontSize: 12.5, fontWeight: 800, color: '#0b1329' }}>
+              Today &amp; Schedule{riderFilter !== 'all' ? ` · ${riderFilter === 'unassigned' ? 'Unassigned' : riderFilter}` : ''}
+            </span>
+            <span style={{ fontSize: 11.5, color: '#64748b', fontWeight: 600 }}>
+              Click a box to filter · {enrichedRows.length} loaded ({statusCounts.active} active · {statusCounts.unassigned} unassigned)
+            </span>
           </div>
+          {onOpenDispatch && (
+            <button
+              type="button"
+              className="btn-ghost"
+              style={{ fontSize: 11.5, padding: '4px 10px', minHeight: 28, borderColor: '#93c5fd', color: '#1d4ed8', background: '#eff6ff', fontWeight: 800 }}
+              onClick={() => onOpenDispatch(scheduleFilter !== 'all' ? scheduleFilter : 'pickup_today', riderFilter === 'unassigned' ? UNASSIGNED_RIDER_KEY : (dispatchRiderIndex.byName.get(String(riderFilter).toLowerCase().trim())?.id || 'all'))}
+            >
+              Per-Rider Breakdown <ArrowRight size={12} />
+            </button>
+          )}
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8 }}>
+          {[
+            { id: 'pickup_today', label: 'Pickups Today', val: dispatchKpis.pickupTodayTotal, sub: `${dispatchKpis.pickupTodayPending} left · ${dispatchKpis.pickupTodayDone} done`, accent: '#1d4ed8', bg: '#eff6ff', border: '#93c5fd' },
+            { id: 'delivery_today', label: 'Deliveries Today', val: dispatchKpis.deliveryTodayRiderTotal, sub: `${dispatchKpis.deliveryTodayPending} left · ${dispatchKpis.deliveryTodayDone} done`, accent: '#0284c7', bg: '#f0f9ff', border: '#7dd3fc' },
+            { id: 'pickup_delayed', label: 'Pickups Delayed', val: dispatchKpis.pickupDelayed, sub: 'Overdue pickups', accent: '#be123c', bg: '#fff1f2', border: '#fda4af' },
+            { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: dispatchKpis.processingDelayed > 0 ? `${dispatchKpis.processingDelayed} in store` : 'Overdue deliveries', accent: '#c2410c', bg: '#fff7ed', border: '#fdba74' },
+            { id: 'pickup_future', label: 'Upcoming Pickups', val: dispatchKpis.pickupFuture, sub: 'After today', accent: '#4338ca', bg: '#eef2ff', border: '#c7d2fe' },
+            { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} rdy · ${dispatchKpis.deliveryFutureInStore} store`, accent: '#1e3a8a', bg: '#eff6ff', border: '#bfdbfe' },
+          ].map((b) => {
+            const active = scheduleFilter === b.id;
+            return (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setScheduleFilter(active ? 'all' : b.id)}
+                style={{
+                  textAlign: 'left',
+                  padding: '8px 10px',
+                  borderRadius: 11,
+                  border: `${active ? 2 : 1}px solid ${active ? b.accent : b.border}`,
+                  background: active ? b.accent : b.bg,
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.03em', color: active ? 'rgba(255,255,255,0.88)' : '#475569' }}>
+                  {b.label}
+                </div>
+                <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: 21, fontWeight: 900, lineHeight: 1.15, color: active ? '#ffffff' : b.accent }}>
+                  {dispatchFeed.loading ? '…' : b.val}
+                </div>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: active ? 'rgba(255,255,255,0.9)' : '#64748b' }}>
+                  {b.sub}
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
