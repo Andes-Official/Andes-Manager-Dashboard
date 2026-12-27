@@ -3,7 +3,7 @@ import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromSer
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
 import { auth, db, searchOrdersInDatabase } from '../../firebase';
 import { logManagerActivity } from '../../lib/staffActivityLog';
-import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, WORKFLOW_LANES } from '../../lib/darkStore';
+import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, expandBagAliasSet, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, stripBagAliasesFromOrderDoc, WORKFLOW_LANES } from '../../lib/darkStore';
 import BagTimelinePanel from './BagTimelinePanel';
 import CustomerAvatar from '../Ops/CustomerAvatar';
 import {
@@ -1820,23 +1820,51 @@ export default function ManagerManualBagOrderModal({
             .map((x) => String(x).trim().toUpperCase()),
         );
 
+        const touchedOrderKeys = new Set();
         if (prevOrderLoaded?.data?.id) {
           const pd = prevOrderLoaded.data;
-          const cleanArr = (arr) =>
-            Array.isArray(arr) ? arr.filter((x) => !aliasSet.has(String(x || '').trim().toUpperCase())) : undefined;
-          const prevBags = Array.isArray(pd.bags)
-            ? pd.bags.filter((entry) => !aliasSet.has(String(entry?.bagId || entry?.bag_id || '').trim().toUpperCase()))
-            : [];
+          const { patch: stripPatch } = stripBagAliasesFromOrderDoc(pd, Array.from(aliasSet));
           const prevPatch = {
-            bags: prevBags,
-            juteBagIds: cleanArr(pd.juteBagIds) || [],
+            ...stripPatch,
             updatedAt: serverTimestamp(),
             ...(pd.id === orderDoc?.id ? orderChanges : {}),
           };
-          if (Array.isArray(pd.deliveryJuteBagIds)) prevPatch.deliveryJuteBagIds = cleanArr(pd.deliveryJuteBagIds);
-          if (Array.isArray(pd.readyBagIds)) prevPatch.readyBagIds = cleanArr(pd.readyBagIds);
           if (pd.id === orderDoc?.id) appliedOrderChangesToPrev = true;
           batch.set(doc(db, prevOrderLoaded.col, pd.id), prevPatch, { merge: true });
+          touchedOrderKeys.add(`${prevOrderLoaded.col}::${pd.id}`);
+        }
+        // Sweep orphan order refs when saving as unassigned (even if current_order_id was already empty)
+        if (effectiveStatus === 'unassigned') {
+          const rawAliasArr = Array.from(aliasSet);
+          const sweepAliases = Array.from(expandBagAliasSet(rawAliasArr)).slice(0, 8);
+          for (const colName of ['cartdetails', 'hostels_orders']) {
+            for (const a of sweepAliases) {
+              for (const field of ['juteBagIds', 'deliveryJuteBagIds', 'readyBagIds']) {
+                const qs = await getDocs(query(collection(db, colName), where(field, 'array-contains', a), limit(20))).catch(() => null);
+                if (qs) {
+                  qs.docs.forEach((d) => {
+                    const key = `${colName}::${d.id}`;
+                    if (touchedOrderKeys.has(key)) return;
+                    const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
+                    if (!changed) return;
+                    touchedOrderKeys.add(key);
+                    batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
+                  });
+                }
+              }
+            }
+            const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(150))).catch(() => null);
+            if (recentSnap) {
+              recentSnap.docs.forEach((d) => {
+                const key = `${colName}::${d.id}`;
+                if (touchedOrderKeys.has(key)) return;
+                const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
+                if (!changed) return;
+                touchedOrderKeys.add(key);
+                batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
+              });
+            }
+          }
         }
 
         if (targetOrderLoaded?.data?.id && nextOrderId && effectiveStatus !== 'unassigned') {

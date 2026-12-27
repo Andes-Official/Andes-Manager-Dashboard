@@ -100,6 +100,7 @@ import {
   DEFAULT_QR_PRINT_DIMS,
   DEFAULT_QUEUE_POLICY,
   effectiveOrderStatus,
+  expandBagAliasSet,
   generateQrDataUrl,
   generateShortCode,
   isShortCode,
@@ -108,6 +109,7 @@ import {
   printBagStickers,
   purposeMeta,
   stageMeta,
+  stripBagAliasesFromOrderDoc,
   WORKFLOW_LANES,
 } from '../../lib/darkStore';
 import {
@@ -1318,7 +1320,16 @@ export default function StoreViewHub({
 
   const detachBagsFromLinkedOrders = async (freedBags) => {
     const aliasSetsByOrder = new Map();
+    const allAliases = new Set();
     for (const b of freedBags || []) {
+      const bagAliases = [];
+      for (const cand of [b?.id, b?.short_code, b?.pending_short_code, ...(Array.isArray(b?.legacy_ids) ? b.legacy_ids : [])]) {
+        const norm = String(cand || '').trim();
+        if (norm) {
+          bagAliases.push(norm);
+          allAliases.add(norm);
+        }
+      }
       const oid = String(b?.current_order_id || '').trim();
       if (!oid) continue;
       const hintCol = String(b?.current_collection || 'cartdetails').trim() || 'cartdetails';
@@ -1327,42 +1338,56 @@ export default function StoreViewHub({
         aliasSetsByOrder.set(key, { oid, hintCol, aliases: new Set() });
       }
       const bucket = aliasSetsByOrder.get(key);
-      for (const cand of [b.id, b.short_code, b.pending_short_code]) {
-        const norm = String(cand || '').trim().toUpperCase();
-        if (norm) bucket.aliases.add(norm);
+      for (const norm of bagAliases) bucket.aliases.add(norm);
+    }
+    if (allAliases.size === 0) return;
+
+    const pendingPatches = [];
+    const touchedPaths = new Set();
+    const collectPatch = (colName, oid, od, aliases) => {
+      const docKey = `${colName}::${oid}`;
+      if (touchedPaths.has(docKey)) return;
+      const { changed, patch } = stripBagAliasesFromOrderDoc(od, aliases);
+      if (!changed) return;
+      touchedPaths.add(docKey);
+      pendingPatches.push({ colName, oid, patch });
+    };
+
+    for (const { oid, hintCol, aliases } of aliasSetsByOrder.values()) {
+      const cols = Array.from(new Set([hintCol, 'cartdetails', 'hostels_orders']));
+      for (const colName of cols) {
+        const oSnap = await getDoc(doc(db, colName, oid)).catch(() => null);
+        if (oSnap && oSnap.exists()) {
+          collectPatch(colName, oid, oSnap.data() || {}, Array.from(aliases));
+          break;
+        }
       }
     }
-    if (aliasSetsByOrder.size === 0) return;
 
-    const entries = Array.from(aliasSetsByOrder.values());
-    for (let i = 0; i < entries.length; i += 200) {
-      const batch = writeBatch(db);
-      let ops = 0;
-      for (const { oid, hintCol, aliases } of entries.slice(i, i + 200)) {
-        const cols = Array.from(new Set([hintCol, 'cartdetails', 'hostels_orders']));
-        for (const colName of cols) {
-          const oSnap = await getDoc(doc(db, colName, oid)).catch(() => null);
-          if (oSnap && oSnap.exists()) {
-            const od = oSnap.data() || {};
-            const cleanArr = (arr) =>
-              Array.isArray(arr) ? arr.filter((x) => !aliases.has(String(x || '').trim().toUpperCase())) : undefined;
-            const prevBags = Array.isArray(od.bags)
-              ? od.bags.filter((entry) => !aliases.has(String(entry?.bagId || entry?.bag_id || '').trim().toUpperCase()))
-              : [];
-            const patch = {
-              bags: prevBags,
-              juteBagIds: cleanArr(od.juteBagIds) || [],
-              updatedAt: serverTimestamp(),
-            };
-            if (Array.isArray(od.readyBagIds)) patch.readyBagIds = cleanArr(od.readyBagIds);
-            if (Array.isArray(od.deliveryJuteBagIds)) patch.deliveryJuteBagIds = cleanArr(od.deliveryJuteBagIds);
-            batch.set(doc(db, colName, oid), patch, { merge: true });
-            ops += 1;
-            break;
+    // Sweep orphan order refs even when bag.current_order_id was already empty
+    const aliasArr = Array.from(allAliases);
+    const sweepAliases = Array.from(expandBagAliasSet(aliasArr)).slice(0, 8);
+    for (const colName of ['cartdetails', 'hostels_orders']) {
+      for (const a of sweepAliases) {
+        for (const field of ['juteBagIds', 'deliveryJuteBagIds', 'readyBagIds']) {
+          const qs = await getDocs(query(collection(db, colName), where(field, 'array-contains', a), limit(25))).catch(() => null);
+          if (qs) {
+            qs.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
           }
         }
       }
-      if (ops > 0) await batch.commit();
+      const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(150))).catch(() => null);
+      if (recentSnap) {
+        recentSnap.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
+      }
+    }
+
+    for (let i = 0; i < pendingPatches.length; i += 200) {
+      const batch = writeBatch(db);
+      for (const { colName, oid, patch } of pendingPatches.slice(i, i + 200)) {
+        batch.set(doc(db, colName, oid), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
+      }
+      await batch.commit();
     }
   };
 
@@ -2105,9 +2130,7 @@ export default function StoreViewHub({
       }
     }
     await batch.commit();
-    if (bag.current_order_id) {
-      await detachBagsFromLinkedOrders([bag]).catch(() => {});
-    }
+    await detachBagsFromLinkedOrders([bag]).catch(() => {});
     await recordManagerDeletionReport(db, auth, {
       category: 'jute_bag_delete',
       actionLabel: `Deleted jute bag ${bagDisplayCode(bag)} (${bag.id})`,
