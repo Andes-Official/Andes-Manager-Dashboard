@@ -529,7 +529,60 @@ export default function OrderWorkbenchTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOrderId]);
 
-  const hydrateFormsFromDocs = useCallback((ord, ver, bags, colName) => {
+  const buildBagEditRows = useCallback((ord, matches, byKey = null) => {
+    const seenKeys = new Set();
+    const rows = (matches || []).map((b) => {
+      for (const k of [b.id, b.short_code, b.pending_short_code]) {
+        const norm = String(k || '').trim().toUpperCase();
+        if (norm) seenKeys.add(norm);
+      }
+      return {
+        id: b.id,
+        code: bagDisplayCode(b) || b.id,
+        status: b.status || 'at_store',
+        service_lane: b.service_lane || 'wash_fold',
+        current_service: b.current_service || canonicalServiceDisplay(b.service_lane || 'wash_fold'),
+        split_note: b.split_note || b.bag_contents_note || '',
+        weight_kg: b.weight_kg !== undefined && b.weight_kg !== null && b.weight_kg !== '' ? String(b.weight_kg) : (b.weightKg != null ? String(b.weightKg) : ''),
+        cloth_count: b.cloth_count !== undefined && b.cloth_count !== null && b.cloth_count !== '' ? String(b.cloth_count) : (b.verified_cloth_count != null ? String(b.verified_cloth_count) : ''),
+        slot_id: String(b.slot_id || '').trim(),
+        orig_slot_id: String(b.slot_id || '').trim(),
+        bag_stage: String(b.bag_stage || 'at_store_intake'),
+        conflict_flag: Boolean(b.conflict_flag),
+        is_orphan: false,
+      };
+    });
+    const addOrphan = (rawId, svcHint = '') => {
+      const bid = String(rawId || '').trim();
+      if (!bid || seenKeys.has(bid.toUpperCase())) return;
+      seenKeys.add(bid.toUpperCase());
+      const liveDoc = byKey ? byKey.get(bid.toUpperCase()) : null;
+      rows.push({
+        id: bid,
+        code: liveDoc ? (bagDisplayCode(liveDoc) || bid) : bid,
+        status: liveDoc?.status || 'unassigned',
+        service_lane: liveDoc?.service_lane || 'wash_fold',
+        current_service: String(svcHint || liveDoc?.current_service || ''),
+        split_note: '',
+        weight_kg: '',
+        cloth_count: '',
+        slot_id: '',
+        orig_slot_id: '',
+        bag_stage: '',
+        conflict_flag: Boolean(liveDoc?.conflict_flag),
+        is_orphan: true,
+      });
+    };
+    if (Array.isArray(ord?.bags)) {
+      ord.bags.forEach((e) => addOrphan(e?.bagId || e?.bag_id || e?.id, e?.service || ''));
+    }
+    if (Array.isArray(ord?.juteBagIds)) {
+      ord.juteBagIds.forEach((id) => addOrphan(id, ''));
+    }
+    return rows;
+  }, []);
+
+  const hydrateFormsFromDocs = useCallback((ord, ver, bags, colName, allBagsByKey = null) => {
     if (!ord) return;
     const coords = extractOrderCoordinates(ord, null);
     const fullAddr = fullAddressOf(ord);
@@ -560,20 +613,7 @@ export default function OrderWorkbenchTab({
 
     setServiceLines(extractLinesFromOrder(ord, ver, catalog.byKey));
 
-    setBagEdits((bags || []).map((b) => ({
-      id: b.id,
-      code: bagDisplayCode(b) || b.id,
-      status: b.status || 'at_store',
-      service_lane: b.service_lane || 'wash_fold',
-      current_service: b.current_service || canonicalServiceDisplay(b.service_lane || 'wash_fold'),
-      split_note: b.split_note || b.bag_contents_note || '',
-      weight_kg: b.weight_kg !== undefined && b.weight_kg !== null && b.weight_kg !== '' ? String(b.weight_kg) : (b.weightKg != null ? String(b.weightKg) : ''),
-      cloth_count: b.cloth_count !== undefined && b.cloth_count !== null && b.cloth_count !== '' ? String(b.cloth_count) : (b.verified_cloth_count != null ? String(b.verified_cloth_count) : ''),
-      slot_id: String(b.slot_id || '').trim(),
-      orig_slot_id: String(b.slot_id || '').trim(),
-      bag_stage: String(b.bag_stage || 'at_store_intake'),
-      conflict_flag: Boolean(b.conflict_flag),
-    })));
+    setBagEdits(buildBagEditRows(ord, bags, allBagsByKey));
 
     const totalRaw = toNum(ord.totalCost ?? ord.totalAmount ?? ord.finalAmount ?? ord.amount ?? ver?.payment?.amount ?? 0);
     const walletRaw = toNum(ord.walletAmountUsed ?? ord.breakdown?.fees?.walletAmountUsed ?? ver?.payment?.walletUsed ?? 0);
@@ -598,7 +638,7 @@ export default function OrderWorkbenchTab({
     setSelectedRiderId(ord.deliveryRiderId || ord.riderId || '');
     setDirty(false);
     setSaveErr('');
-  }, [catalog.byKey]);
+  }, [catalog.byKey, buildBagEditRows]);
 
   useEffect(() => {
     const targetId = String(activeOrderRef?.id || '').trim();
@@ -612,6 +652,7 @@ export default function OrderWorkbenchTab({
     let currentOrder = null;
     let currentVer = null;
     let currentBags = [];
+    let currentAllBagsByKey = null;
     let resolvedCol = activeOrderRef.col || 'cartdetails';
     let unsubOrder = () => {};
     let unsubVer = () => {};
@@ -623,7 +664,7 @@ export default function OrderWorkbenchTab({
       const key = `${resolvedCol}:${targetId}`;
       if (initializedKeyRef.current !== key) {
         initializedKeyRef.current = key;
-        hydrateFormsFromDocs(currentOrder, currentVer, currentBags, resolvedCol);
+        hydrateFormsFromDocs(currentOrder, currentVer, currentBags, resolvedCol, currentAllBagsByKey);
       }
     };
 
@@ -634,6 +675,9 @@ export default function OrderWorkbenchTab({
         currentOrder = snap.exists() ? { id: snap.id, _collection: colName, ...snap.data() } : null;
         setOrderDoc(currentOrder);
         setLoadingOrder(false);
+        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty && currentOrder) {
+          setBagEdits(buildBagEditRows(currentOrder, currentBags, currentAllBagsByKey));
+        }
         maybeHydrate();
       }, () => setLoadingOrder(false));
       unsubVer = onSnapshot(doc(db, 'managerVerifications', targetId), (snap) => {
@@ -656,58 +700,10 @@ export default function OrderWorkbenchTab({
         }
         const matches = allDocs.filter((b) => String(b.current_order_id || '').trim() === targetId);
         currentBags = matches;
+        currentAllBagsByKey = byKey;
         setLinkedBagDocs(matches);
         if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty) {
-          const seenKeys = new Set();
-          const rows = matches.map((b) => {
-            for (const k of [b.id, b.short_code, b.pending_short_code]) {
-              const norm = String(k || '').trim().toUpperCase();
-              if (norm) seenKeys.add(norm);
-            }
-            return {
-              id: b.id,
-              code: bagDisplayCode(b) || b.id,
-              status: b.status || 'at_store',
-              service_lane: b.service_lane || 'wash_fold',
-              current_service: b.current_service || canonicalServiceDisplay(b.service_lane || 'wash_fold'),
-              split_note: b.split_note || b.bag_contents_note || '',
-              weight_kg: b.weight_kg !== undefined && b.weight_kg !== null && b.weight_kg !== '' ? String(b.weight_kg) : (b.weightKg != null ? String(b.weightKg) : ''),
-              cloth_count: b.cloth_count !== undefined && b.cloth_count !== null && b.cloth_count !== '' ? String(b.cloth_count) : (b.verified_cloth_count != null ? String(b.verified_cloth_count) : ''),
-              slot_id: String(b.slot_id || '').trim(),
-              orig_slot_id: String(b.slot_id || '').trim(),
-              bag_stage: String(b.bag_stage || 'at_store_intake'),
-              conflict_flag: Boolean(b.conflict_flag),
-              is_orphan: false,
-            };
-          });
-          const addOrphan = (rawId, svcHint = '') => {
-            const bid = String(rawId || '').trim();
-            if (!bid || seenKeys.has(bid.toUpperCase())) return;
-            seenKeys.add(bid.toUpperCase());
-            const liveDoc = byKey.get(bid.toUpperCase());
-            rows.push({
-              id: bid,
-              code: liveDoc ? (bagDisplayCode(liveDoc) || bid) : bid,
-              status: liveDoc?.status || 'unassigned',
-              service_lane: liveDoc?.service_lane || 'wash_fold',
-              current_service: String(svcHint || liveDoc?.current_service || ''),
-              split_note: '',
-              weight_kg: '',
-              cloth_count: '',
-              slot_id: '',
-              orig_slot_id: '',
-              bag_stage: '',
-              conflict_flag: Boolean(liveDoc?.conflict_flag),
-              is_orphan: true,
-            });
-          };
-          if (Array.isArray(currentOrder?.bags)) {
-            currentOrder.bags.forEach((e) => addOrphan(e?.bagId || e?.bag_id || e?.id, e?.service || ''));
-          }
-          if (Array.isArray(currentOrder?.juteBagIds)) {
-            currentOrder.juteBagIds.forEach((id) => addOrphan(id, ''));
-          }
-          setBagEdits(rows);
+          setBagEdits(buildBagEditRows(currentOrder, matches, byKey));
         }
       }, () => {});
     };
