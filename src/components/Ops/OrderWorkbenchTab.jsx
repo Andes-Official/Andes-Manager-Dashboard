@@ -10,6 +10,7 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  Timestamp,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -59,6 +60,8 @@ import {
   washBucketFromHint,
 } from '../../lib/orderBagDetails';
 import { formatIst24h, formatSlot24h } from '../../lib/timeFormat';
+import { todayIstDay } from '../../lib/delayClassification';
+import { isPureStoreWalkIn } from '../../lib/dispatchTracker';
 import OrderLocationPinPicker from './OrderLocationPinPicker';
 
 // Strictly mirror Firestore rules so direct client writes never touch assignment or server-only fields.
@@ -609,6 +612,12 @@ export default function OrderWorkbenchTab({
       isSubscriptionOrder: Boolean(ord.isSubscriptionOrder || ord.subscriptionCovered || ord.usedSubscription),
       subscriptionKgUsed: String(ord.subscriptionKgUsed ?? ''),
       andesPassApplied: Boolean(ord.andesPassApplied),
+      deliveredDate: dateInputStr(ord.deliveredAt || ord.deliveryCompletedAt || ord.completedAt),
+      isBackdatedCleanup: Boolean(ord.manualDeliveredBackdated || ord.deliverySource === 'manual_cleanup'),
+      autoReleaseBagsOnDeliver: true,
+      isStorePickup: isPureStoreWalkIn(ord),
+      isEmployeeOrder: Boolean(ord.isEmployeeOrder),
+      employeeName: String(ord.employeeName || '').trim(),
     });
 
     setServiceLines(extractLinesFromOrder(ord, ver, catalog.byKey));
@@ -1206,12 +1215,41 @@ export default function OrderWorkbenchTab({
       });
 
       const isPaidNow = paymentForm.status === 'completed';
+      const isDeliveredNow = orderForm.status === 'delivered';
+      const todayDay = todayIstDay();
+      const chosenDeliveredDay = orderForm.deliveredDate || todayDay;
+      const deliveredTs = isDeliveredNow
+        ? (chosenDeliveredDay && chosenDeliveredDay !== todayDay
+          ? Timestamp.fromDate(new Date(`${chosenDeliveredDay}T18:00:00+05:30`))
+          : Timestamp.now())
+        : null;
+      const shouldReleaseBags = isDeliveredNow && orderForm.autoReleaseBagsOnDeliver !== false && bagEdits.length > 0;
+      const preservedDeliveredBagIds = Array.from(new Set([
+        ...(Array.isArray(orderDoc.deliveredJuteBagIds) ? orderDoc.deliveredJuteBagIds : []),
+        ...bagEdits.map((b) => b.id),
+      ]));
+
       const rawOrderPatch = {
         userName: orderForm.customerName.trim(),
         customerName: orderForm.customerName.trim(),
         userMobile: orderForm.customerPhone.trim(),
         phone: orderForm.customerPhone.trim(),
         status: orderForm.status,
+        zoneStatus: orderForm.status,
+        isStorePickup: Boolean(orderForm.isStorePickup),
+        deliverySelected: !orderForm.isStorePickup,
+        isEmployeeOrder: Boolean(orderForm.isEmployeeOrder),
+        employeeName: orderForm.isEmployeeOrder ? String(orderForm.employeeName || '').trim() : '',
+        ...(orderForm.isEmployeeOrder ? { priorityTier: 'low' } : {}),
+        ...(isDeliveredNow ? {
+          deliveredAt: deliveredTs,
+          deliveryCompletedAt: deliveredTs,
+          deliveredMarkedAt: deliveredTs,
+          completedAt: deliveredTs,
+          deliverySource: orderForm.isBackdatedCleanup ? 'manual_cleanup' : 'manual_editor',
+          manualDeliveredBackdated: Boolean(orderForm.isBackdatedCleanup),
+          lastUpdatedByManager: actorEmail,
+        } : {}),
         area: orderForm.area,
         areaKey: orderForm.area,
         address: orderForm.address.trim(),
@@ -1284,8 +1322,15 @@ export default function OrderWorkbenchTab({
           total: billSummary.totalBill,
           totalCost: billSummary.totalBill,
         },
-        bags: orderBagsArr,
-        juteBagIds: bagEdits.map((b) => b.id),
+        bags: shouldReleaseBags ? [] : orderBagsArr,
+        juteBagIds: shouldReleaseBags ? [] : bagEdits.map((b) => b.id),
+        ...(shouldReleaseBags ? {
+          deliveredJuteBagIds: preservedDeliveredBagIds,
+          deliveryJuteBagIds: [],
+          readyBagIds: [],
+          juteBagsDelivered: true,
+          juteBagsDeliveredAt: deliveredTs,
+        } : {}),
         updatedAt: serverTimestamp(),
         updatedBy: actorEmail,
       };
@@ -1295,41 +1340,79 @@ export default function OrderWorkbenchTab({
       batch.set(doc(db, col, orderDoc.id), cleanObj(safeOrderPatch), { merge: true });
 
       const slotChanges = new Map();
-      bagEdits.forEach((b) => {
-        if (b.is_orphan) return;
-        const wt = String(b.weight_kg).trim() !== '' ? Math.max(0, round1(b.weight_kg)) : null;
-        const pcs = String(b.cloth_count).trim() !== '' ? Math.max(0, Math.round(toNum(b.cloth_count))) : null;
-        const nextSlot = String(b.slot_id || '').trim().toUpperCase();
-        const prevSlot = String(b.orig_slot_id || '').trim().toUpperCase();
-        batch.set(doc(db, 'jute_bags', b.id), cleanObj({
-          service_lane: b.service_lane,
-          current_service: canonicalServiceDisplay(b.service_lane),
-          split_note: b.split_note.trim(),
-          bag_stage: b.bag_stage,
-          slot_id: nextSlot || null,
-          weight_kg: wt,
-          cloth_count: pcs,
-          cloth_count_verified: pcs,
-          verified_cloth_count: pcs,
-          order_total_kg: billSummary.totalServiceKg,
-          order_total_pieces: billSummary.totalServicePcs,
-          service_breakdown: compactBreakdown,
-          current_customer_name: orderForm.customerName.trim(),
-          area_zone: orderForm.area,
-          updated_at: serverTimestamp(),
-          updated_by: actorEmail,
-        }), { merge: true });
-        if (nextSlot !== prevSlot) {
+      if (shouldReleaseBags) {
+        bagEdits.forEach((b) => {
+          if (!b.is_orphan) {
+            batch.set(doc(db, 'jute_bags', b.id), {
+              status: 'unassigned',
+              bag_stage: '',
+              service_lane: null,
+              slot_id: null,
+              current_order_id: null,
+              current_collection: null,
+              current_customer_name: null,
+              current_service: null,
+              order_global_number: null,
+              cloth_count: null,
+              cloth_count_verified: null,
+              verified_cloth_count: null,
+              weight_kg: null,
+              order_total_kg: null,
+              order_total_pieces: null,
+              service_breakdown: null,
+              split_note: '',
+              conflict_flag: false,
+              conflict_reason: null,
+              conflict_slot_id: null,
+              conflict_order_id: null,
+              awaiting_crate_return: true,
+              updated_at: serverTimestamp(),
+              updated_by: actorEmail,
+            }, { merge: true });
+          }
+          const prevSlot = String(b.orig_slot_id || b.slot_id || '').trim().toUpperCase();
           if (prevSlot) {
             if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(slots.find((s) => s.slotId === prevSlot)?.bagIds || []));
             slotChanges.get(prevSlot).delete(b.id);
           }
-          if (nextSlot) {
-            if (!slotChanges.has(nextSlot)) slotChanges.set(nextSlot, new Set(slots.find((s) => s.slotId === nextSlot)?.bagIds || []));
-            slotChanges.get(nextSlot).add(b.id);
+        });
+      } else {
+        bagEdits.forEach((b) => {
+          if (b.is_orphan) return;
+          const wt = String(b.weight_kg).trim() !== '' ? Math.max(0, round1(b.weight_kg)) : null;
+          const pcs = String(b.cloth_count).trim() !== '' ? Math.max(0, Math.round(toNum(b.cloth_count))) : null;
+          const nextSlot = String(b.slot_id || '').trim().toUpperCase();
+          const prevSlot = String(b.orig_slot_id || '').trim().toUpperCase();
+          batch.set(doc(db, 'jute_bags', b.id), cleanObj({
+            service_lane: b.service_lane,
+            current_service: canonicalServiceDisplay(b.service_lane),
+            split_note: b.split_note.trim(),
+            bag_stage: b.bag_stage,
+            slot_id: nextSlot || null,
+            weight_kg: wt,
+            cloth_count: pcs,
+            cloth_count_verified: pcs,
+            verified_cloth_count: pcs,
+            order_total_kg: billSummary.totalServiceKg,
+            order_total_pieces: billSummary.totalServicePcs,
+            service_breakdown: compactBreakdown,
+            current_customer_name: orderForm.customerName.trim(),
+            area_zone: orderForm.area,
+            updated_at: serverTimestamp(),
+            updated_by: actorEmail,
+          }), { merge: true });
+          if (nextSlot !== prevSlot) {
+            if (prevSlot) {
+              if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(slots.find((s) => s.slotId === prevSlot)?.bagIds || []));
+              slotChanges.get(prevSlot).delete(b.id);
+            }
+            if (nextSlot) {
+              if (!slotChanges.has(nextSlot)) slotChanges.set(nextSlot, new Set(slots.find((s) => s.slotId === nextSlot)?.bagIds || []));
+              slotChanges.get(nextSlot).add(b.id);
+            }
           }
-        }
-      });
+        });
+      }
       slotChanges.forEach((idSet, slotId) => {
         const arr = Array.from(idSet);
         batch.set(doc(db, 'dark_store_slots', slotId), { slotId, bagIds: arr, usedUnits: arr.length, updatedAt: serverTimestamp() }, { merge: true });
@@ -1363,9 +1446,13 @@ export default function OrderWorkbenchTab({
         metadata: { orderId: orderDoc.id, totalBill: billSummary.totalBill, alreadyPaid: billSummary.alreadyPaid, remainingDue: billSummary.remainingDue },
       });
 
-      setBagEdits((prev) => prev.map((b) => ({ ...b, orig_slot_id: String(b.slot_id || '').trim().toUpperCase() })));
+      if (shouldReleaseBags) {
+        setBagEdits([]);
+      } else {
+        setBagEdits((prev) => prev.map((b) => ({ ...b, orig_slot_id: String(b.slot_id || '').trim().toUpperCase() })));
+      }
       setDirty(false);
-      showToast(`Saved all changes for Order #${orderDoc.globalOrderNumber || orderDoc.id}.`);
+      showToast(shouldReleaseBags ? `Saved Order #${orderDoc.globalOrderNumber || orderDoc.id} & released ${bagEdits.length} bag(s).` : `Saved all changes for Order #${orderDoc.globalOrderNumber || orderDoc.id}.`);
     } catch (err) {
       setSaveErr(err?.message || 'Failed to save changes.');
     } finally {
@@ -1496,10 +1583,74 @@ export default function OrderWorkbenchTab({
               <div><label style={lblStyle}>Phone</label><input disabled={isViewer} value={orderForm.customerPhone} onChange={(e) => { setOrderForm({ ...orderForm, customerPhone: e.target.value }); markDirty(); }} style={inputStyle} /></div>
               <div>
                 <label style={lblStyle}>Order Status</label>
-                <select disabled={isViewer} value={orderForm.status} onChange={(e) => { setOrderForm({ ...orderForm, status: e.target.value }); markDirty(); }} style={inputStyle}>
+                <select
+                  disabled={isViewer}
+                  value={orderForm.status}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value;
+                    if (nextStatus === 'delivered' && orderForm.status !== 'delivered') {
+                      const todayDay = todayIstDay();
+                      const isOldDrop = Boolean(orderForm.dropDate && orderForm.dropDate < todayDay);
+                      setOrderForm({
+                        ...orderForm,
+                        status: nextStatus,
+                        deliveredDate: isOldDrop ? orderForm.dropDate : todayDay,
+                        isBackdatedCleanup: isOldDrop,
+                        autoReleaseBagsOnDeliver: true,
+                      });
+                    } else {
+                      setOrderForm({ ...orderForm, status: nextStatus });
+                    }
+                    markDirty();
+                  }}
+                  style={inputStyle}
+                >
                   {CANONICAL_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
                 </select>
               </div>
+              {orderForm.status === 'delivered' && (
+                <div style={{ gridColumn: '1 / -1', background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 12, padding: '10px 14px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14, fontSize: 12 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#0b1329' }}>
+                    Actual Delivery Date (IST):
+                    <input
+                      type="date"
+                      disabled={isViewer}
+                      value={orderForm.deliveredDate || todayIstDay()}
+                      onChange={(e) => {
+                        const dt = e.target.value;
+                        const todayDay = todayIstDay();
+                        setOrderForm({
+                          ...orderForm,
+                          deliveredDate: dt,
+                          isBackdatedCleanup: Boolean(dt && dt < todayDay),
+                        });
+                        markDirty();
+                      }}
+                      style={{ ...inputStyle, width: 148, padding: '4px 8px' }}
+                    />
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#1e3a8a' }}>
+                    <input
+                      type="checkbox"
+                      disabled={isViewer}
+                      checked={Boolean(orderForm.isBackdatedCleanup)}
+                      onChange={(e) => { setOrderForm({ ...orderForm, isBackdatedCleanup: e.target.checked }); markDirty(); }}
+                    />
+                    Historical cleanup (don&apos;t count in Today&apos;s rider deliveries)
+                  </label>
+                  {bagEdits.length > 0 && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#1e3a8a' }}>
+                      <input
+                        type="checkbox"
+                        disabled={isViewer}
+                        checked={orderForm.autoReleaseBagsOnDeliver !== false}
+                        onChange={(e) => { setOrderForm({ ...orderForm, autoReleaseBagsOnDeliver: e.target.checked }); markDirty(); }}
+                      />
+                      Auto-release {bagEdits.length} attached bag{bagEdits.length === 1 ? '' : 's'} &amp; clear rack slot{bagEdits.length === 1 ? '' : 's'}
+                    </label>
+                  )}
+                </div>
+              )}
               {orderForm.status === 'cancelled' && !String(orderDoc.status || '').toLowerCase().includes('cancel') && (
                 <div style={{ gridColumn: '1 / -1' }}>
                   <label style={{ ...lblStyle, color: '#dc2626' }}>Cancellation Reason (required) *</label>
@@ -1556,6 +1707,21 @@ export default function OrderWorkbenchTab({
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
                   <input type="checkbox" disabled={isViewer} checked={orderForm.andesPassApplied} onChange={(e) => { setOrderForm({ ...orderForm, andesPassApplied: e.target.checked }); markDirty(); }} /> Andes Pass Applied
                 </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                  <input type="checkbox" disabled={isViewer} checked={Boolean(orderForm.isStorePickup)} onChange={(e) => { setOrderForm({ ...orderForm, isStorePickup: e.target.checked }); markDirty(); }} /> Pure Store Walk-In (no rider)
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#3730a3' }}>
+                  <input type="checkbox" disabled={isViewer} checked={Boolean(orderForm.isEmployeeOrder)} onChange={(e) => { setOrderForm({ ...orderForm, isEmployeeOrder: e.target.checked }); markDirty(); }} /> Employee Order (Low Priority)
+                </label>
+                {orderForm.isEmployeeOrder && (
+                  <input
+                    disabled={isViewer}
+                    placeholder="Employee name"
+                    value={orderForm.employeeName || ''}
+                    onChange={(e) => { setOrderForm({ ...orderForm, employeeName: e.target.value }); markDirty(); }}
+                    style={{ ...inputStyle, width: 150, padding: '4px 8px' }}
+                  />
+                )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 {orderDoc.isWalkIn || String(orderDoc.source || orderDoc.orderSource || '').toLowerCase() === 'walk_in' || String(orderDoc.id || '').startsWith('walkin_') ? (

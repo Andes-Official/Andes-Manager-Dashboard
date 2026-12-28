@@ -18,8 +18,65 @@ import {
   normalizeAreaKey,
   resolveActivatedArea,
 } from './puneAreas.js';
+import { bagDisplayCode } from './darkStore.js';
 
 export const UNASSIGNED_RIDER_KEY = '__unassigned__';
+
+const PURE_STORE_ADDRESS_RE = /^(store\s*walk[-\s]*in|walk[-\s]*in|andes(\s+laundry(\s+store)?)?|dark\s*store|self\s*pickup|store\s*pickup|counter|shop|unknown|n\/a|-)$/i;
+
+const TERMINAL_STATUS_VALUES = new Set(['delivered', 'delivered_at_next_door', 'completed']);
+
+function lifecycleRank(raw) {
+  const s = String(raw || '').toLowerCase().trim();
+  if (!s) return 0;
+  if (TERMINAL_STATUS_VALUES.has(s) || s.includes('delivered')) return 60;
+  if (s.includes('out for delivery') || s.includes('delivery partner')) return 50;
+  if (s.includes('ready for delivery') || s.includes('ready for dispatch') || s === 'ready') return 45;
+  if (
+    s.includes('washing')
+    || s.includes('drying')
+    || s.includes('ironing')
+    || s.includes('folding')
+    || s.includes('processing')
+    || s.includes('reached laundry')
+    || s.includes('reached store')
+    || s.includes('at_store')
+    || s.includes('in_store')
+  ) {
+    return 35;
+  }
+  if (s.includes('picked up') || s.includes('picked_up') || s.includes('order picked')) return 25;
+  if (s.includes('pickup partner') || s.includes('out for pickup')) return 15;
+  if (s.includes('confirm')) return 10;
+  return 5;
+}
+
+function dayDiffIst(fromDay, toDay) {
+  if (!fromDay || !toDay) return 0;
+  const a = Date.parse(`${String(fromDay).slice(0, 10)}T12:00:00+05:30`);
+  const b = Date.parse(`${String(toDay).slice(0, 10)}T12:00:00+05:30`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 86400e3);
+}
+
+export function isWalkInDropOff(order) {
+  if (!order) return false;
+  return (
+    Boolean(order.isWalkIn)
+    || String(order.orderSource || '').toLowerCase() === 'walk_in'
+    || String(order.id || '').startsWith('walkin_')
+  );
+}
+
+export function isPureStoreWalkIn(order) {
+  if (!order) return false;
+  if (order.isStorePickup === true || order.storeSelfPickup === true || order.deliverySelected === false) {
+    return true;
+  }
+  if (!isWalkInDropOff(order)) return false;
+  const addr = extractAddress(order).trim();
+  return !addr || PURE_STORE_ADDRESS_RE.test(addr);
+}
 
 export const DISPATCH_BUCKETS = [
   { id: 'pickup_today', label: 'Pickups Today' },
@@ -28,6 +85,7 @@ export const DISPATCH_BUCKETS = [
   { id: 'delivery_delayed', label: 'Deliveries Delayed' },
   { id: 'pickup_future', label: 'Upcoming Pickups' },
   { id: 'delivery_future', label: 'Upcoming Deliveries' },
+  { id: 'store_walkins', label: 'Store Walk-Ins' },
   { id: 'all', label: 'All Matching' },
 ];
 
@@ -35,23 +93,31 @@ export const DISPATCH_SUB_FILTERS = {
   pickup_today: [
     { id: 'all', label: 'All Today' },
     { id: 'pending', label: 'Pending' },
-    { id: 'done', label: 'Picked Up Today' },
+    { id: 'done', label: 'Picked Up' },
   ],
   delivery_today: [
-    { id: 'all', label: 'All Today' },
-    { id: 'active', label: 'Ready & Out' },
-    { id: 'done', label: 'Delivered Today' },
+    { id: 'rider', label: 'Rider Deliveries (Active + Done)' },
+    { id: 'pending', label: 'Out / Ready' },
+    { id: 'done', label: 'Delivered' },
     { id: 'in_store', label: 'In Store (Due Today)' },
+    { id: 'holds', label: 'Customer Holds' },
+    { id: 'cleanup', label: 'Manual Cleanups' },
   ],
   delivery_delayed: [
-    { id: 'all', label: 'All Delayed' },
-    { id: 'delivery_leg', label: 'Delivery Leg Delayed' },
-    { id: 'processing', label: 'In-Store Processing Delayed' },
+    { id: 'delivery_only', label: 'Delivery Leg Delayed' },
+    { id: 'in_store', label: 'In-Store Processing Delayed' },
+    { id: 'all', label: 'All Overdue (Delivery + Store)' },
   ],
   delivery_future: [
     { id: 'all', label: 'All Upcoming' },
     { id: 'ready', label: 'Ready / Assigned' },
     { id: 'in_store', label: 'In Store (Processing)' },
+  ],
+  store_walkins: [
+    { id: 'active', label: 'Active Walk-Ins' },
+    { id: 'ready', label: 'Ready for Pickup' },
+    { id: 'in_store', label: 'In Store' },
+    { id: 'collected', label: 'Collected' },
   ],
 };
 
@@ -255,21 +321,63 @@ export function extractActualPickedUpMs(order) {
   ]);
 }
 
+function isDeliveredOrderTruth(order, phase) {
+  if (!order) return false;
+  if (phase === 'terminal') return true;
+  const st = String(order.status || '').toLowerCase().trim();
+  const zs = String(order.zoneStatus || '').toLowerCase().trim();
+  if (TERMINAL_STATUS_VALUES.has(st) || TERMINAL_STATUS_VALUES.has(zs)) return true;
+  if (Boolean(order.deliveredAt || order.deliveryCompletedAt) && Boolean(order.deliveredMarkedBy)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveCleanStatusLabel(order, isDelivered) {
+  if (isDelivered) return 'Delivered';
+  const rawSt = String(order?.status || '').trim();
+  const rawZs = String(order?.zoneStatus || '').trim();
+  if (rawSt && rawZs) {
+    return lifecycleRank(rawSt) > lifecycleRank(rawZs) ? rawSt : rawZs;
+  }
+  return rawZs || rawSt || 'pending';
+}
+
 export function extractActualDeliveredMs(order) {
   if (!order) return 0;
   const fromFields = firstValidMs([
     order.deliveredAt,
     order.deliveryCompletedAt,
+    order.deliveredMarkedAt,
+    order.completedAt,
     order.juteBagsDeliveredAt,
   ]);
   if (fromFields) return fromFields;
-  const fromZones = zoneTimeMs(order, [
+  return zoneTimeMs(order, [
     'delivered',
     'delivered_at_next_door',
     'completed',
   ]);
-  if (fromZones) return fromZones;
-  return firstValidMs([order.updatedAt]);
+}
+
+function detectManualBackdatedCleanup(order, isDelivered, actualDeliveredDay, dropDay, bookedDay) {
+  if (!isDelivered || !order) return false;
+  if (order.manualDeliveredBackdated === true || order.deliverySource === 'manual_cleanup') {
+    return true;
+  }
+  if (
+    !order.deliverySource
+    && !order.deliveredMarkedBy
+    && !order.deliveryOtpVerified
+    && !order.deliveryOtpVerifiedAt
+    && actualDeliveredDay
+  ) {
+    const baseline = dropDay || bookedDay;
+    if (baseline && dayDiffIst(baseline, actualDeliveredDay) >= 3) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function classifyOrderForDispatch(
@@ -280,29 +388,48 @@ export function classifyOrderForDispatch(
     riderIndex = null,
     riders = null,
     bags = [],
+    liveBagsByOrderId = null,
   } = {},
 ) {
   if (isExcludedNoiseOrder(order)) return null;
 
   const idx = riderIndex || buildCanonicalRiderIndex(riders || []);
-  const phase = resolveDispatchPhase(order);
+  const rawPhase = resolveDispatchPhase(order);
   const rawStatus = String(order.status || order.zoneStatus || '').toLowerCase().trim();
-  const isDelivered = phase === 'terminal';
-  const pickedUp = hasBeenPickedUp(order.zoneStatus || order.status) || isDelivered || phase === 'processing' || phase === 'delivery';
+  const isDelivered = isDeliveredOrderTruth(order, rawPhase);
+  const phase = isDelivered ? 'terminal' : rawPhase;
+  const walkInDropOff = isWalkInDropOff(order);
+  const pureStoreWalkIn = isPureStoreWalkIn(order);
+  const pickedUp =
+    walkInDropOff
+    || hasBeenPickedUp(order.zoneStatus || order.status)
+    || isDelivered
+    || phase === 'processing'
+    || phase === 'delivery';
 
   const delayInfo = classifyOrderDelay(order, { bags, referenceDay, nowMs });
   const pickupDay = resolvePickupDay(order) || delayInfo.pickupDay || '';
   const dropDay = resolveDropDay(order) || delayInfo.dropDay || '';
+  const bookedDay = delayInfo.bookedMs ? msToIstDay(delayInfo.bookedMs) : '';
 
-  const actualPickedUpMs = pickedUp ? extractActualPickedUpMs(order) : 0;
+  const actualPickedUpMs = pickedUp && !walkInDropOff ? extractActualPickedUpMs(order) : 0;
   const actualPickedUpDay = actualPickedUpMs ? msToIstDay(actualPickedUpMs) : '';
 
   const actualDeliveredMs = isDelivered ? extractActualDeliveredMs(order) : 0;
   const actualDeliveredDay = actualDeliveredMs ? msToIstDay(actualDeliveredMs) : '';
+  const isManualBackdatedCleanup = detectManualBackdatedCleanup(
+    order,
+    isDelivered,
+    actualDeliveredDay,
+    dropDay,
+    bookedDay,
+  );
 
   // Pickup rider attribution
   let pickupRider;
-  if (phase === 'pickup') {
+  if (pureStoreWalkIn) {
+    pickupRider = { key: UNASSIGNED_RIDER_KEY, name: 'Store Counter', isAssigned: false };
+  } else if (phase === 'pickup') {
     const rid = order.riderId || order.pickupRiderId || '';
     const rname = order.pickupRiderName || order.riderName || '';
     pickupRider = resolveCanonicalRider(rid, rname, idx);
@@ -315,7 +442,9 @@ export function classifyOrderForDispatch(
 
   // Delivery rider attribution
   let deliveryRider;
-  if (phase === 'delivery' || isDelivered) {
+  if (pureStoreWalkIn) {
+    deliveryRider = { key: UNASSIGNED_RIDER_KEY, name: 'Store Pickup', isAssigned: false };
+  } else if (phase === 'delivery' || isDelivered) {
     const rid = order.deliveryRiderId || order.riderId || '';
     const rname = order.deliveryRiderName || (order.deliveryRiderId ? '' : order.riderName) || order.riderName || '';
     deliveryRider = resolveCanonicalRider(rid, rname, idx);
@@ -330,47 +459,62 @@ export function classifyOrderForDispatch(
     deliveryRider = resolveCanonicalRider(rid, rname, idx);
   }
 
-  // Compute Pickup Bucket
+  // Compute Pickup, Delivery, or Pure Store Walk-In Bucket
   let pickupBucket = null;
-  if (phase === 'pickup') {
-    if (delayInfo.category === 'pickup_delay') {
-      pickupBucket = 'pickup_delayed';
-    } else if (pickupDay && pickupDay > referenceDay) {
-      pickupBucket = 'pickup_future';
-    } else if (!delayInfo.isCustomerHold) {
-      pickupBucket = 'pickup_today_pending';
-    } else if (!pickupDay || pickupDay === referenceDay) {
-      pickupBucket = 'pickup_today_pending';
-    }
-  } else if (pickedUp) {
-    if (actualPickedUpDay === referenceDay || (!actualPickedUpDay && pickupDay === referenceDay)) {
-      pickupBucket = 'pickup_today_done';
-    }
-  }
-
-  // Compute Delivery Bucket
   let deliveryBucket = null;
-  if (isDelivered) {
-    if (actualDeliveredDay === referenceDay || (!actualDeliveredDay && dropDay === referenceDay)) {
-      deliveryBucket = 'delivery_today_done';
+  let walkInBucket = null;
+
+  if (pureStoreWalkIn) {
+    if (isDelivered) {
+      if (actualDeliveredDay === referenceDay && !isManualBackdatedCleanup) {
+        walkInBucket = 'walkin_collected_today';
+      }
+    } else if (phase === 'delivery' || rawStatus.includes('ready')) {
+      walkInBucket = 'walkin_ready';
+    } else {
+      walkInBucket = 'walkin_in_store';
     }
-  } else if (phase === 'delivery' || rawStatus.includes('partial')) {
-    if (delayInfo.category === 'delivery_delay') {
-      deliveryBucket = 'delivery_delayed';
-    } else if (dropDay && dropDay > referenceDay) {
-      deliveryBucket = 'delivery_future';
-    } else if (!delayInfo.isCustomerHold) {
-      deliveryBucket = 'delivery_today_pending';
-    } else if (!dropDay || dropDay === referenceDay) {
-      deliveryBucket = 'delivery_today_pending';
+  } else {
+    // Pickup bucket
+    if (phase === 'pickup') {
+      if (delayInfo.category === 'pickup_delay' && !walkInDropOff) {
+        pickupBucket = 'pickup_delayed';
+      } else if (pickupDay && pickupDay > referenceDay) {
+        pickupBucket = 'pickup_future';
+      } else if (!delayInfo.isCustomerHold) {
+        pickupBucket = 'pickup_today_pending';
+      } else if (!pickupDay || pickupDay === referenceDay) {
+        pickupBucket = 'pickup_today_pending';
+      }
+    } else if (pickedUp && !walkInDropOff) {
+      if (actualPickedUpDay === referenceDay || (!actualPickedUpDay && pickupDay === referenceDay)) {
+        pickupBucket = 'pickup_today_done';
+      }
     }
-  } else if (phase === 'processing') {
-    if (delayInfo.category === 'processing_delay') {
-      deliveryBucket = 'delivery_in_store_delayed';
-    } else if (dropDay === referenceDay) {
-      deliveryBucket = 'delivery_today_in_store';
-    } else if (dropDay && dropDay > referenceDay) {
-      deliveryBucket = 'delivery_future_in_store';
+
+    // Delivery bucket
+    if (isDelivered) {
+      if (actualDeliveredDay === referenceDay || (!actualDeliveredDay && dropDay === referenceDay)) {
+        deliveryBucket = isManualBackdatedCleanup ? 'delivery_today_cleanup' : 'delivery_today_done';
+      }
+    } else if (phase === 'delivery' || rawStatus.includes('partial')) {
+      if (delayInfo.category === 'delivery_delay') {
+        deliveryBucket = 'delivery_delayed';
+      } else if (dropDay && dropDay > referenceDay) {
+        deliveryBucket = 'delivery_future';
+      } else if (!delayInfo.isCustomerHold) {
+        deliveryBucket = 'delivery_today_pending';
+      } else if (!dropDay || dropDay === referenceDay) {
+        deliveryBucket = 'delivery_today_pending';
+      }
+    } else if (phase === 'processing') {
+      if (delayInfo.category === 'processing_delay') {
+        deliveryBucket = 'delivery_in_store_delayed';
+      } else if (dropDay === referenceDay) {
+        deliveryBucket = 'delivery_today_in_store';
+      } else if (dropDay && dropDay > referenceDay) {
+        deliveryBucket = 'delivery_future_in_store';
+      }
     }
   }
 
@@ -384,7 +528,15 @@ export function classifyOrderForDispatch(
       lng: coords?.lng ?? null,
     }) || String(order.areaZone || order.area || order.society || '').trim();
 
-  const bagCodes = extractBagCodes(order);
+  // Cross-check live jute_bags so delivered orders never show already-freed/reused bag pills.
+  const boundBags = liveBagsByOrderId instanceof Map ? (liveBagsByOrderId.get(order.id) || []) : [];
+  const boundBagCodes = boundBags.map((b) => String(bagDisplayCode(b) || b.id || '').trim().toUpperCase()).filter(Boolean);
+  const bagCodes = isDelivered
+    ? []
+    : (boundBagCodes.length > 0 ? boundBagCodes : (liveBagsByOrderId instanceof Map ? [] : extractBagCodes(order)));
+  const stillBoundBags = isDelivered ? boundBags : [];
+  const stillBoundBagCodes = isDelivered ? boundBagCodes : [];
+
   const customerName = String(order.customerName || order.userName || order.name || 'Customer').trim();
   const phone = String(order.userMobile || order.customerNumber || order.phoneNumber || order.phone || '').trim();
   const orderNumber = order.globalOrderNumber && Number(order.globalOrderNumber) > 0
@@ -401,12 +553,19 @@ export function classifyOrderForDispatch(
     globalOrderNumber: order.globalOrderNumber || null,
     customerName,
     phone,
-    address,
+    address: pureStoreWalkIn && (!address || PURE_STORE_ADDRESS_RE.test(address)) ? 'Andes Dark Store' : address,
     area,
     bagCodes,
-    statusLabel: String(order.zoneStatus || order.status || 'pending').trim(),
+    stillBoundBags,
+    stillBoundBagCodes,
+    statusLabel: resolveCleanStatusLabel(order, isDelivered),
     phase,
     isDelivered,
+    isWalkInDropOff: walkInDropOff,
+    isPureStoreWalkIn: pureStoreWalkIn,
+    isEmployeeOrder: Boolean(order.isEmployeeOrder),
+    employeeName: String(order.employeeName || '').trim(),
+    isManualBackdatedCleanup,
     isCustomerHold: delayInfo.isCustomerHold,
     holdSubReasonLabel: delayInfo.subReasonLabel || '',
     delayInfo,
@@ -427,7 +586,8 @@ export function classifyOrderForDispatch(
     deliveryRiderAssigned: deliveryRider.isAssigned,
     pickupBucket,
     deliveryBucket,
-    hasRelevantBucket: Boolean(pickupBucket || deliveryBucket || delayInfo.isCustomerHold),
+    walkInBucket,
+    hasRelevantBucket: Boolean(pickupBucket || deliveryBucket || walkInBucket || (!pureStoreWalkIn && delayInfo.isCustomerHold)),
     isInStoreUnassignedDelivery:
       (deliveryBucket === 'delivery_today_in_store' || deliveryBucket === 'delivery_future_in_store' || deliveryBucket === 'delivery_in_store_delayed')
       && !deliveryRider.isAssigned,
@@ -498,7 +658,7 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
   };
 
   for (const item of classifiedOrders) {
-    if (!item) continue;
+    if (!item || item.isPureStoreWalkIn) continue;
 
     // Pickup bucket attribution -> ALWAYS pickupRiderKey
     if (item.pickupBucket) {
@@ -509,8 +669,8 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
       else if (item.pickupBucket === 'pickup_future') pRow.pickupsFuture += 1;
     }
 
-    // Delivery bucket attribution -> ALWAYS deliveryRiderKey, except unassigned in-store goes to inStoreSummary
-    if (item.deliveryBucket) {
+    // Delivery bucket attribution -> ALWAYS deliveryRiderKey, excluding manual cleanups & unassigned in-store
+    if (item.deliveryBucket && item.deliveryBucket !== 'delivery_today_cleanup') {
       if (item.isInStoreUnassignedDelivery) {
         if (item.deliveryBucket === 'delivery_today_in_store') inStoreSummary.dueToday += 1;
         else if (item.deliveryBucket === 'delivery_future_in_store') inStoreSummary.future += 1;
@@ -624,16 +784,30 @@ export function summarizeDispatch(
   let pickupFuture = 0;
 
   let deliveryTodayPending = 0;
+  let deliveryTodayActiveNonHold = 0;
+  let deliveryTodayHolds = 0;
   let deliveryTodayDone = 0;
+  let deliveryTodayCleanup = 0;
   let deliveryTodayInStore = 0;
   let deliveryDelayed = 0;
   let processingDelayed = 0;
   let deliveryFuture = 0;
   let deliveryFutureInStore = 0;
 
+  let walkInReady = 0;
+  let walkInInStore = 0;
+  let walkInCollectedToday = 0;
+
   let customerHoldCount = 0;
 
   for (const item of baseFiltered) {
+    if (item.isPureStoreWalkIn) {
+      if (item.walkInBucket === 'walkin_ready') walkInReady += 1;
+      else if (item.walkInBucket === 'walkin_in_store') walkInInStore += 1;
+      else if (item.walkInBucket === 'walkin_collected_today') walkInCollectedToday += 1;
+      continue;
+    }
+
     const pMatch = pickupMatchesRider(item);
     const dMatch = deliveryMatchesRider(item);
 
@@ -655,8 +829,12 @@ export function summarizeDispatch(
     }
 
     if (dMatch && item.deliveryBucket) {
-      if (item.deliveryBucket === 'delivery_today_pending') deliveryTodayPending += 1;
-      else if (item.deliveryBucket === 'delivery_today_done') deliveryTodayDone += 1;
+      if (item.deliveryBucket === 'delivery_today_pending') {
+        deliveryTodayPending += 1;
+        if (item.isCustomerHold) deliveryTodayHolds += 1;
+        else deliveryTodayActiveNonHold += 1;
+      } else if (item.deliveryBucket === 'delivery_today_done') deliveryTodayDone += 1;
+      else if (item.deliveryBucket === 'delivery_today_cleanup') deliveryTodayCleanup += 1;
       else if (item.deliveryBucket === 'delivery_today_in_store') deliveryTodayInStore += 1;
       else if (item.deliveryBucket === 'delivery_delayed') deliveryDelayed += 1;
       else if (item.deliveryBucket === 'delivery_in_store_delayed') processingDelayed += 1;
@@ -669,6 +847,7 @@ export function summarizeDispatch(
   const deliveryTodayRiderTotal = deliveryTodayPending + (includeDoneToday ? deliveryTodayDone : 0);
   const deliveryTodayScheduledTotal = deliveryTodayRiderTotal + deliveryTodayInStore;
   const deliveryFutureTotal = deliveryFuture + deliveryFutureInStore;
+  const walkInActiveTotal = walkInReady + walkInInStore;
 
   return {
     counts: {
@@ -678,7 +857,10 @@ export function summarizeDispatch(
       pickupDelayed,
       pickupFuture,
       deliveryTodayPending,
+      deliveryTodayActiveNonHold,
+      deliveryTodayHolds,
       deliveryTodayDone,
+      deliveryTodayCleanup,
       deliveryTodayInStore,
       deliveryTodayRiderTotal,
       deliveryTodayScheduledTotal,
@@ -687,6 +869,10 @@ export function summarizeDispatch(
       deliveryFuture,
       deliveryFutureInStore,
       deliveryFutureTotal,
+      walkInReady,
+      walkInInStore,
+      walkInActiveTotal,
+      walkInCollectedToday,
       customerHoldCount,
     },
     breakdown,
@@ -712,8 +898,15 @@ export function filterDispatchItems(
   };
 
   const out = baseFiltered.filter((item) => {
+    if (bucket === 'store_walkins') {
+      if (!item.isPureStoreWalkIn) return false;
+      if (subFilter === 'ready') return item.walkInBucket === 'walkin_ready';
+      if (subFilter === 'in_store') return item.walkInBucket === 'walkin_in_store';
+      if (subFilter === 'collected') return item.walkInBucket === 'walkin_collected_today';
+      return item.walkInBucket === 'walkin_ready' || item.walkInBucket === 'walkin_in_store';
+    }
     if (bucket === 'pickup_today') {
-      if (!pOk(item)) return false;
+      if (item.isPureStoreWalkIn || !pOk(item)) return false;
       if (subFilter === 'pending') return item.pickupBucket === 'pickup_today_pending';
       if (subFilter === 'done') return item.pickupBucket === 'pickup_today_done';
       return (
@@ -722,10 +915,22 @@ export function filterDispatchItems(
       );
     }
     if (bucket === 'delivery_today') {
-      if (!dOk(item)) return false;
-      if (subFilter === 'active') return item.deliveryBucket === 'delivery_today_pending';
+      if (item.isPureStoreWalkIn || !dOk(item)) return false;
+      if (subFilter === 'pending' || subFilter === 'active') {
+        return item.deliveryBucket === 'delivery_today_pending' && !item.isCustomerHold;
+      }
+      if (subFilter === 'holds') {
+        return item.deliveryBucket === 'delivery_today_pending' && item.isCustomerHold;
+      }
       if (subFilter === 'done') return item.deliveryBucket === 'delivery_today_done';
       if (subFilter === 'in_store') return item.deliveryBucket === 'delivery_today_in_store';
+      if (subFilter === 'cleanup') return item.deliveryBucket === 'delivery_today_cleanup';
+      if (subFilter === 'rider') {
+        return (
+          item.deliveryBucket === 'delivery_today_pending'
+          || (includeDoneToday && item.deliveryBucket === 'delivery_today_done')
+        );
+      }
       return (
         item.deliveryBucket === 'delivery_today_pending'
         || (includeDoneToday && item.deliveryBucket === 'delivery_today_done')
@@ -733,25 +938,30 @@ export function filterDispatchItems(
       );
     }
     if (bucket === 'pickup_delayed') {
-      return pOk(item) && item.pickupBucket === 'pickup_delayed';
+      return !item.isPureStoreWalkIn && pOk(item) && item.pickupBucket === 'pickup_delayed';
     }
     if (bucket === 'delivery_delayed') {
-      if (!dOk(item)) return false;
-      if (subFilter === 'delivery_leg') return item.deliveryBucket === 'delivery_delayed';
-      if (subFilter === 'processing') return item.deliveryBucket === 'delivery_in_store_delayed';
+      if (item.isPureStoreWalkIn || !dOk(item)) return false;
+      if (subFilter === 'delivery_only' || subFilter === 'delivery_leg') {
+        return item.deliveryBucket === 'delivery_delayed';
+      }
+      if (subFilter === 'in_store' || subFilter === 'processing') {
+        return item.deliveryBucket === 'delivery_in_store_delayed';
+      }
       return item.deliveryBucket === 'delivery_delayed' || item.deliveryBucket === 'delivery_in_store_delayed';
     }
     if (bucket === 'pickup_future') {
-      return pOk(item) && item.pickupBucket === 'pickup_future';
+      return !item.isPureStoreWalkIn && pOk(item) && item.pickupBucket === 'pickup_future';
     }
     if (bucket === 'delivery_future') {
-      if (!dOk(item)) return false;
+      if (item.isPureStoreWalkIn || !dOk(item)) return false;
       if (subFilter === 'ready') return item.deliveryBucket === 'delivery_future';
       if (subFilter === 'in_store') return item.deliveryBucket === 'delivery_future_in_store';
       return item.deliveryBucket === 'delivery_future' || item.deliveryBucket === 'delivery_future_in_store';
     }
     // 'all'
     if (hasRiderFilter) {
+      if (item.isPureStoreWalkIn) return false;
       return (Boolean(item.pickupBucket) && pOk(item)) || (Boolean(item.deliveryBucket) && dOk(item));
     }
     return item.hasRelevantBucket;
@@ -767,14 +977,23 @@ export function filterDispatchItems(
       if (cmp !== 0) return cmp;
     }
 
-    // Completed items after pending on Today views
+    // Completed / collected items after pending on Today / Walk-In views
     const aDone =
       (bucket === 'pickup_today' && a.pickupBucket === 'pickup_today_done')
-      || (bucket === 'delivery_today' && a.deliveryBucket === 'delivery_today_done');
+      || (bucket === 'delivery_today' && (a.deliveryBucket === 'delivery_today_done' || a.deliveryBucket === 'delivery_today_cleanup'))
+      || (bucket === 'store_walkins' && a.walkInBucket === 'walkin_collected_today');
     const bDone =
       (bucket === 'pickup_today' && b.pickupBucket === 'pickup_today_done')
-      || (bucket === 'delivery_today' && b.deliveryBucket === 'delivery_today_done');
+      || (bucket === 'delivery_today' && (b.deliveryBucket === 'delivery_today_done' || b.deliveryBucket === 'delivery_today_cleanup'))
+      || (bucket === 'store_walkins' && b.walkInBucket === 'walkin_collected_today');
     if (aDone !== bDone) return aDone ? 1 : -1;
+
+    // Ready walk-ins before in-store walk-ins
+    if (bucket === 'store_walkins') {
+      const aReady = a.walkInBucket === 'walkin_ready';
+      const bReady = b.walkInBucket === 'walkin_ready';
+      if (aReady !== bReady) return aReady ? -1 : 1;
+    }
 
     // Future views sort ascending by target day (soonest first)
     if (bucket === 'pickup_future') {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   collection,
   limit,
@@ -8,6 +8,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { bagIsInCirculation } from '../lib/darkStore';
 import { todayIstDay } from '../lib/delayClassification';
 
 const CLOSED_QUERY_STATUSES = [
@@ -37,23 +38,28 @@ function istDayRangeTimestamps(dayStr) {
 /**
  * Live dispatch data feed covering:
  *  1. All non-closed orders (active, delayed, in-store, upcoming)
- *  2. All orders updated during `referenceDay` IST (captures same-day pickups & deliveries of older orders)
- *  3. All orders created during `referenceDay` IST (fallback when updatedAt is missing)
- *  4. Active riders list
+ *  2. All orders updated during `referenceDay` IST (captures same-day pickups & edits of older orders)
+ *  3. All orders delivered during `referenceDay` IST (reliable historical Yesterday/past-date lookups)
+ *  4. All orders created during `referenceDay` IST (fallback when updatedAt is missing)
+ *  5. Active riders list
+ *  6. Live jute bags index (for verifying whether any bag is still genuinely bound to an order)
  *
  * Uses strictly single-field Firestore queries so no extra composite indexes are required.
  */
 export default function useDispatchData({ referenceDay = todayIstDay(), enabled = true } = {}) {
   const [activeOrders, setActiveOrders] = useState(null);
   const [updatedOrders, setUpdatedOrders] = useState(null);
+  const [deliveredOrders, setDeliveredOrders] = useState(null);
   const [createdOrders, setCreatedOrders] = useState(null);
   const [riders, setRiders] = useState([]);
+  const [juteBags, setJuteBags] = useState([]);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!enabled) return undefined;
     setActiveOrders(null);
     setUpdatedOrders(null);
+    setDeliveredOrders(null);
     setCreatedOrders(null);
     setError('');
 
@@ -81,6 +87,15 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
       onSnapshot(
         query(
           collection(db, 'cartdetails'),
+          where('deliveredAt', '>=', startTs),
+          where('deliveredAt', '<', endTs),
+        ),
+        (snap) => setDeliveredOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        () => setDeliveredOrders([]),
+      ),
+      onSnapshot(
+        query(
+          collection(db, 'cartdetails'),
           where('createdAt', '>=', startTs),
           where('createdAt', '<', endTs),
         ),
@@ -92,6 +107,11 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
         (snap) => setRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
         () => {},
       ),
+      onSnapshot(
+        query(collection(db, 'jute_bags'), limit(600)),
+        (snap) => setJuteBags(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+        () => setJuteBags([]),
+      ),
     ];
 
     return () => unsubs.forEach((u) => {
@@ -99,17 +119,34 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
     });
   }, [referenceDay, enabled]);
 
+  const liveBagsByOrderId = useMemo(() => {
+    const map = new Map();
+    for (const bag of juteBags || []) {
+      if (!bagIsInCirculation(bag)) continue;
+      const oid = String(bag.current_order_id || bag.order_id || '').trim();
+      if (!oid) continue;
+      if (!map.has(oid)) map.set(oid, []);
+      map.get(oid).push(bag);
+    }
+    return map;
+  }, [juteBags]);
+
   const byId = new Map();
   if (createdOrders) createdOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+  if (deliveredOrders) deliveredOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
   if (updatedOrders) updatedOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
   if (activeOrders) activeOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
 
   const orders = [...byId.values()];
-  const loading = enabled && !error && (activeOrders === null || updatedOrders === null || createdOrders === null);
+  const loading =
+    enabled
+    && !error
+    && (activeOrders === null || updatedOrders === null || deliveredOrders === null || createdOrders === null);
 
   return {
     orders,
     riders,
+    liveBagsByOrderId,
     loading,
     error,
   };

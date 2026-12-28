@@ -170,6 +170,9 @@ export default function CreateWalkInOrderSheet({
 
   // Delivery Options
   const [deliverySelected, setDeliverySelected] = useState(true);
+  const [isStorePickup, setIsStorePickup] = useState(true);
+  const [isEmployeeOrder, setIsEmployeeOrder] = useState(false);
+  const [employeeName, setEmployeeName] = useState('');
   const [dropDate, setDropDate] = useState(() => initialDraft?.dropDate || TOMORROW_STR());
   const [dropSlot, setDropSlot] = useState(() =>
     DELIVERY_SLOTS.includes(initialDraft?.dropSlot) ? initialDraft.dropSlot : CANONICAL_SLOT_24H,
@@ -749,10 +752,13 @@ export default function CreateWalkInOrderSheet({
         passApplied: hasAndesPass,
         passPlanLabel,
         lines,
-        deliverySelected,
-        dropDate: deliverySelected ? dropDate : null,
-        dropSlot: deliverySelected ? resolvedDropSlot : null,
-        walkInRequestedTime: isWalkIn && deliverySelected ? resolvedDropSlot : null,
+        deliverySelected: isWalkIn ? !isStorePickup : deliverySelected,
+        isStorePickup: isWalkIn ? isStorePickup : false,
+        isEmployeeOrder,
+        employeeName: isEmployeeOrder ? employeeName.trim() : '',
+        dropDate: (isWalkIn ? true : deliverySelected) ? dropDate : null,
+        dropSlot: (isWalkIn ? true : deliverySelected) ? resolvedDropSlot : null,
+        walkInRequestedTime: isWalkIn ? resolvedDropSlot : null,
         assignedRider: !isWalkIn && deliverySelected ? selectedRiderObj : null,
         linkedBags: selectedBags,
         payment: {
@@ -1631,15 +1637,28 @@ export default function CreateWalkInOrderSheet({
             {orderChannelType === 'walk_in' ? (
               <div style={{
                 marginTop: 6,
-                padding: '9px 11px',
+                padding: '10px 12px',
                 borderRadius: 8,
                 background: '#dbeafe',
                 border: '1px solid #93c5fd',
                 color: '#1e3a8a',
                 fontSize: 12,
                 fontWeight: 700,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
               }}>
-                Walk-in orders cannot be assigned to a rider. Only managers are notified when ready or when collection/delivery time approaches.
+                <div>
+                  Walk-in orders do not auto-assign a pickup rider. Choose whether the customer will collect from the store counter or need home delivery.
+                </div>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={isStorePickup}
+                    onChange={(e) => setIsStorePickup(e.target.checked)}
+                  />
+                  Store Pickup (Customer collects from store, no rider needed)
+                </label>
               </div>
             ) : (
               <div className="form-row" style={{ marginBottom: 0 }}>
@@ -1719,6 +1738,26 @@ export default function CreateWalkInOrderSheet({
                 style={{ background: '#f8fafc', fontWeight: 700, color: '#1d4ed8' }}
               />
             </div>
+          </div>
+
+          <div className="form-row" style={{ marginBottom: 10, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: '#3730a3', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={isEmployeeOrder}
+                onChange={(e) => setIsEmployeeOrder(e.target.checked)}
+              />
+              Employee Order (Low Priority)
+            </label>
+            {isEmployeeOrder && (
+              <input
+                className="form-input"
+                style={{ flex: '1 1 180px', margin: 0 }}
+                placeholder="Employee name (optional)"
+                value={employeeName}
+                onChange={(e) => setEmployeeName(e.target.value)}
+              />
+            )}
           </div>
 
           <div className="form-row" style={{ marginBottom: 0 }}>
