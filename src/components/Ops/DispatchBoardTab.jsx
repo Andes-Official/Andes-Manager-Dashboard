@@ -27,7 +27,8 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { auth, db } from '../../firebase';
+import { auth, db, maskPhone } from '../../firebase';
+import { RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import useDispatchData from '../../hooks/useDispatchData';
 import {
@@ -171,7 +172,10 @@ export default function DispatchBoardTab({
   onOpenOrder,
   onOpenOrderEditor,
   onManageBags,
+  isAdmin = false,
+  isDeveloper = false,
 }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const istToday = todayIstDay();
   const [referenceDay, setReferenceDay] = useState(istToday);
   const [activeBucket, setActiveBucket] = useState(initialBucket || 'pickup_today');
@@ -555,18 +559,25 @@ export default function DispatchBoardTab({
 
   const isDayPreset = (day) => referenceDay === day;
 
+  const maxRiderOpen = useMemo(
+    () => Math.max(1, ...breakdown.rows.filter((x) => x.riderId !== UNASSIGNED_RIDER_KEY).map((x) => x.totalOpen || 0)),
+    [breakdown.rows],
+  );
+  const unassignedCount = useMemo(() => {
+    const u = breakdown.rows.find((r) => r.riderId === UNASSIGNED_RIDER_KEY);
+    return u ? u.totalOpen : 0;
+  }, [breakdown.rows]);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
       {/* Toolbar: Date Presets + Rider Filter + Area Filter + Search */}
       <div
-        className="panel"
+        className="ck-card"
         style={{
           padding: 14,
           display: 'flex',
           flexDirection: 'column',
           gap: 10,
-          border: '1px solid #bfdbfe',
-          background: '#ffffff',
         }}
       >
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
@@ -579,7 +590,8 @@ export default function DispatchBoardTab({
               <button
                 key={p.id}
                 type="button"
-                className={`chip ${isDayPreset(p.day) ? 'chip-active' : ''}`}
+                className={isDayPreset(p.day) ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
                 onClick={() => setReferenceDay(p.day)}
               >
                 {p.label}
@@ -590,53 +602,86 @@ export default function DispatchBoardTab({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                background: '#f8fafc',
-                border: '1px solid #cbd5e1',
+                background: 'var(--ck-surface)',
+                border: '1px solid var(--ck-border-strong)',
                 borderRadius: 10,
-                padding: '4px 10px',
+                padding: '5px 10px',
                 fontSize: 12,
-                fontWeight: 700,
-                color: '#334155',
+                fontWeight: 600,
+                color: 'var(--ck-text-dim)',
               }}
             >
-              <Calendar size={13} color="#1d4ed8" />
+              <Calendar size={13} style={{ color: 'var(--ck-accent-2)' }} />
               <input
                 type="date"
                 value={referenceDay}
                 onChange={(e) => e.target.value && setReferenceDay(e.target.value)}
                 aria-label="Dispatch reference date"
-                style={{ border: 'none', background: 'transparent', fontSize: 12, fontWeight: 700, color: '#0f172a', outline: 'none' }}
+                style={{ border: 'none', background: 'transparent', fontSize: 12, fontWeight: 600, color: 'var(--ck-text)', outline: 'none' }}
               />
             </label>
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+            {unassignedCount > 0 && (
+              <button
+                type="button"
+                className="ck-btn-primary"
+                style={{ fontSize: 12, padding: '6px 12px' }}
+                onClick={() => selectRiderAndBucket(UNASSIGNED_RIDER_KEY, 'all')}
+              >
+                Unassigned Queue ({unassignedCount})
+              </button>
+            )}
             <button
               type="button"
-              className={`chip ${includeDoneToday ? 'chip-active' : ''}`}
+              className={includeDoneToday ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ fontSize: 12, padding: '6px 12px' }}
               onClick={() => setIncludeDoneToday((v) => !v)}
-              style={includeDoneToday ? { background: '#1e3a8a', borderColor: '#1e3a8a', color: '#dbeafe', fontWeight: 800 } : undefined}
             >
               <CheckCircle2 size={12} /> {includeDoneToday ? 'Done Today: Shown' : 'Done Today: Hidden'}
             </button>
             <button
               type="button"
-              className={`chip ${groupByRider ? 'chip-active' : ''}`}
+              className={groupByRider ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ fontSize: 12, padding: '6px 12px' }}
               onClick={() => setGroupByRider((v) => !v)}
-              style={groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : undefined}
             >
               <Bike size={12} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
             </button>
             <button
               type="button"
-              className="chip"
+              className="ck-btn-secondary"
+              style={{ fontSize: 12, padding: '6px 12px' }}
               onClick={() => setShowRiderTable((v) => !v)}
-              style={{ borderColor: '#93c5fd', color: '#1e3a8a', background: showRiderTable ? '#eff6ff' : '#ffffff', fontWeight: 700 }}
             >
               <Table2 size={12} /> {showRiderTable ? 'Hide Rider Table' : 'Show Rider Table'}
               {showRiderTable ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </button>
           </div>
+        </div>
+
+        {/* 19 Pune Area Chips Strip */}
+        <div style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 2 }}>
+          <button
+            type="button"
+            className={areaFilter === 'all' ? 'ck-btn-primary' : 'ck-btn-ghost'}
+            style={{ borderRadius: 999, padding: '4px 10px', fontSize: 11, flexShrink: 0 }}
+            onClick={() => setAreaFilter('all')}
+          >
+            All Areas (19)
+          </button>
+          {ALL_AREA_NAMES.map((a) => (
+            <button
+              key={a}
+              type="button"
+              className={areaFilter === a ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '4px 10px', fontSize: 11, flexShrink: 0 }}
+              onClick={() => setAreaFilter(areaFilter === a ? 'all' : a)}
+            >
+              {a}
+            </button>
+          ))}
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -734,11 +779,11 @@ export default function DispatchBoardTab({
         </div>
       )}
 
-      {/* 7-Card Interactive Scoreboard */}
+      {/* Interactive Scoreboard (RollingNumber) */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
           gap: 10,
         }}
       >
@@ -749,24 +794,22 @@ export default function DispatchBoardTab({
               key={c.id}
               type="button"
               onClick={() => selectBucket(c.id)}
+              className="ck-card"
               style={{
                 textAlign: 'left',
-                background: isActive ? c.accent : c.bg,
-                border: `${isActive ? 2 : 1.5}px solid ${isActive ? c.accent : c.border}`,
-                borderRadius: 14,
-                padding: '13px 14px',
+                background: isActive ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                border: `1px solid ${isActive ? 'var(--ck-accent)' : 'var(--ck-border)'}`,
+                padding: '12px 14px',
                 cursor: 'pointer',
-                boxShadow: isActive ? '0 8px 20px rgba(15,23,42,0.14)' : 'none',
-                transition: 'transform 0.12s ease, box-shadow 0.12s ease',
               }}
             >
-              <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.04em', color: isActive ? 'rgba(255,255,255,0.88)' : '#475569' }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)' }}>
                 {c.label}
               </div>
-              <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: 28, fontWeight: 900, lineHeight: 1.1, marginTop: 4, color: isActive ? '#ffffff' : c.accent }}>
-                {loading ? '…' : c.value}
+              <div style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.15, marginTop: 4, color: isActive ? 'var(--ck-accent-2)' : 'var(--ck-text)' }}>
+                {loading ? '…' : <RollingNumber value={c.value} />}
               </div>
-              <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 4, color: isActive ? 'rgba(255,255,255,0.9)' : '#475569' }}>
+              <div className="tabular" style={{ fontSize: 11, fontWeight: 500, marginTop: 3, color: 'var(--ck-text-muted)' }}>
                 {c.sub}
               </div>
             </button>
@@ -1014,8 +1057,21 @@ export default function DispatchBoardTab({
                           </button>
                         </td>
 
-                        <td style={{ padding: '8px 12px', textAlign: 'center', fontWeight: 900, color: '#0b1329' }}>
-                          {r.totalOpen}
+                        <td className="tabular" style={{ padding: '8px 12px', textAlign: 'center', fontWeight: 700, color: '#0b1329', minWidth: 96 }}>
+                          <div>{r.totalOpen}</div>
+                          {!isUnassigned && (
+                            <div style={{ marginTop: 4, height: 5, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden' }}>
+                              <div
+                                style={{
+                                  height: '100%',
+                                  width: `${Math.min(100, Math.round(((r.totalOpen || 0) / maxRiderOpen) * 100))}%`,
+                                  background: '#1a8cff',
+                                  borderRadius: 999,
+                                  transition: 'width 320ms cubic-bezier(0.22, 0.8, 0.2, 1)',
+                                }}
+                              />
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );

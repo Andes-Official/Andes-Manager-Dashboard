@@ -47,9 +47,8 @@ const DELIVERY_SLOTS = [
 ];
 
 const PAYMENT_METHODS = [
-  { id: 'cod', label: 'Doorstep Payment' },
+  { id: 'upi', label: 'UPI (Default)' },
   { id: 'online', label: 'Online (App / Website)' },
-  { id: 'cash', label: 'Cash' },
 ];
 
 const TOMORROW_STR = () => {
@@ -183,11 +182,12 @@ export default function CreateWalkInOrderSheet({
   const [assignedRiderId, setAssignedRiderId] = useState(() => initialDraft?.assignedRiderId || '');
   const [riders, setRiders] = useState([]);
 
-  // Payment Details
+  // Payment Details (UPI-first default; Cash tucked in last-resort fallback)
   const [paymentStatus, setPaymentStatus] = useState(() => initialDraft?.paymentStatus || 'pending');
   const [paymentMethod, setPaymentMethod] = useState(() =>
-    PAYMENT_METHODS.some((m) => m.id === initialDraft?.paymentMethod) ? initialDraft.paymentMethod : 'cod',
+    ['upi', 'online', 'cash'].includes(initialDraft?.paymentMethod) ? initialDraft.paymentMethod : 'upi',
   );
+  const [showCashFallback, setShowCashFallback] = useState(() => initialDraft?.paymentMethod === 'cash');
   const [paymentNotes, setPaymentNotes] = useState(() => initialDraft?.paymentNotes || '');
 
   // Catalog & Bag Resources
@@ -414,7 +414,8 @@ export default function CreateWalkInOrderSheet({
     setDropSlot(DELIVERY_SLOTS[0]);
     setAssignedRiderId('');
     setPaymentStatus('pending');
-    setPaymentMethod('cod');
+    setPaymentMethod('upi');
+    setShowCashFallback(false);
     setPaymentNotes('');
     setSelectedBags(initialBag?.id ? [makeBagEntry(initialBag, 'Wash & Fold')] : []);
     setError('');
@@ -1715,10 +1716,11 @@ export default function CreateWalkInOrderSheet({
 
           <div className="form-row two-col">
             <div>
-              <label className="form-label">Payment Method</label>
+              <label className="form-label">Payment Method (UPI Default)</label>
               <select
                 className="form-input"
-                value={paymentMethod}
+                value={paymentMethod === 'cash' ? 'upi' : paymentMethod}
+                disabled={paymentMethod === 'cash'}
                 onChange={(e) => setPaymentMethod(e.target.value)}
               >
                 {PAYMENT_METHODS.map((m) => (
@@ -1729,7 +1731,7 @@ export default function CreateWalkInOrderSheet({
             <div>
               <label className="form-label">Final Amount (₹)</label>
               <input
-                className="form-input"
+                className="form-input tabular"
                 type="number"
                 step="1"
                 min="0"
@@ -1738,6 +1740,56 @@ export default function CreateWalkInOrderSheet({
                 style={{ background: '#f8fafc', fontWeight: 700, color: '#1d4ed8' }}
               />
             </div>
+          </div>
+
+          <div className="form-row" style={{ marginBottom: 10 }}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCashFallback((v) => {
+                  const next = !v;
+                  if (!next && paymentMethod === 'cash') setPaymentMethod('upi');
+                  return next;
+                });
+              }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: '#64748b',
+                fontSize: 12,
+                fontWeight: 600,
+                padding: '2px 0',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+              }}
+            >
+              {showCashFallback ? 'Hide last-resort Cash fallback' : 'Last-resort fallback: Record Cash'}
+            </button>
+            {showCashFallback && (
+              <label
+                style={{
+                  marginTop: 8,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  border: '1px solid #fde68a',
+                  background: '#fffbeb',
+                  color: '#92400e',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={paymentMethod === 'cash'}
+                  onChange={(e) => setPaymentMethod(e.target.checked ? 'cash' : 'upi')}
+                />
+                Record as Cash (use only when customer cannot pay via UPI)
+              </label>
+            )}
           </div>
 
           <div className="form-row" style={{ marginBottom: 10, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>

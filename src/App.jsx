@@ -1,7 +1,10 @@
-import React, { Suspense, useState, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
-  Plus, Loader2, Users, LogOut, Boxes, LayoutDashboard, Building2, Archive, AlertCircle, AlertTriangle, Search, X, Clock, ShieldAlert, Settings, Download, Store,
-  Grid3X3, Star, Layers, QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList, MapPin, FileEdit, Truck,
+  Plus, Loader2, Users, LogOut, LayoutDashboard, Building2, AlertCircle, AlertTriangle,
+  Search, X, Clock, ShieldAlert, Settings, Download, Store, Grid3X3, Star, Layers,
+  QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList,
+  MapPin, Truck, Lock, ChevronDown, Check, Sun, Moon, ArrowLeftRight, Menu,
 } from 'lucide-react';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -14,10 +17,24 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData, { clearRangeCache } from './hooks/useDayData';
+import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill } from './components/ui';
 import {
-  fetchSubscribers, subscribeHostels, subscribeB2bProperties, subscribeAuth, subscribeStaffSession, signIn, signOut,
-  isAllowedUser, isManagerUser, resolveManagerAccess, auth,
-  readMgrForcedLogoutNotice, setMgrForcedLogoutNotice, mgrRevokeReasonMessage,
+  DEFAULT_STORES,
+  fetchSubscribers,
+  subscribeStores,
+  subscribeHostels,
+  subscribeB2bProperties,
+  subscribeAuth,
+  subscribeStaffSession,
+  signIn,
+  signOut,
+  isAllowedUser,
+  isManagerUser,
+  resolveManagerAccess,
+  auth,
+  readMgrForcedLogoutNotice,
+  setMgrForcedLogoutNotice,
+  mgrRevokeReasonMessage,
 } from './firebase';
 
 // Lazy-load heavy tabs & Store View so initial load stays tiny and switching stays fast.
@@ -37,47 +54,65 @@ const LiveTeamMapTab = lazyWithRetry(() => import('./components/Ops/LiveTeamMapT
 const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 const GlobalSearchModal = lazyWithRetry(() => import('./components/Ops/GlobalSearchModal'));
 
-const TABS = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Dashboard Overview' },
-  { id: 'dispatch', label: 'Pickup & Delivery', icon: Truck, title: 'Pickups & Deliveries' },
-  { id: 'all_orders', label: 'All Orders', icon: ClipboardList, title: 'All Orders' },
-  { id: 'order_editor', label: 'Order Editor', icon: FileEdit, title: 'Order Editor & Reconciliation' },
-  { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Entries' },
-  { id: 'b2c', label: 'B2C', icon: Users, title: 'B2C Orders' },
-  { id: 'delayed_hold', label: 'Delayed & On Hold', icon: AlertTriangle, title: 'Delayed & On Hold' },
-  { id: 'riders', label: 'Riders', icon: Navigation, title: 'Riders & Auto-Assign' },
-  { id: 'live_map', label: 'Live Map', icon: MapPin, title: 'Live Team Map (Riders & Workers)' },
-  { id: 'issues', label: 'Issues', icon: AlertCircle, title: 'Operations Issues' },
-  // Hidden from the menu (the pages and their code are kept). To show them again,
-  // add these two entries back to this list:
-  //   { id: 'inventory', label: 'Inventory', icon: Boxes, title: 'Inventory' },
-  //   { id: 'archive', label: 'Archive', icon: Archive, title: 'Archive' },
+// Outlet modules (Wave 2 Subagent B3 replaces stubs with full screens)
+const OutletOverviewIntake = lazyWithRetry(() => import('./components/Outlet/OutletOverviewIntake'));
+const OutletOrdersTab = lazyWithRetry(() => import('./components/Outlet/OutletOrdersTab'));
+const OutletTransfersTab = lazyWithRetry(() => import('./components/Outlet/OutletTransfersTab'));
+const OutletPickupShelfTab = lazyWithRetry(() => import('./components/Outlet/OutletPickupShelfTab'));
+const OutletIssuesTeamTab = lazyWithRetry(() => import('./components/Outlet/OutletIssuesTeamTab'));
+
+const THEME_KEY = 'andes_mgr_theme';
+
+// 7 unified Dark Store sidebar items
+const DARK_STORE_TABS = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'Operations Overview' },
+  { id: 'orders', label: 'Orders', icon: ClipboardList, title: 'Orders & Reconciliation' },
+  { id: 'dispatch', label: 'Dispatch', icon: Truck, title: 'Pickup & Delivery Dispatch' },
+  { id: 'floor', label: 'Floor & Bags', icon: Grid3X3, title: 'Floor Map & Jute Bags' },
+  { id: 'delays_issues', label: 'Delays & Issues', icon: AlertTriangle, title: 'Delays & Operations Issues' },
+  { id: 'team_live', label: 'Team & Live', icon: Users, title: 'Team, Riders & Live Map' },
+  { id: 'b2b', label: 'B2B', icon: Building2, title: 'B2B Batches & Hostels' },
 ];
-const DAY_TABS = ['overview', 'b2b', 'b2c'];
-// B2C has two sections, chosen from the sidebar: regular orders (three lists by stage)
-// and subscription (the subscribers, and the orders placed on plans).
+
+// 6 unified Outlet sidebar items
+const OUTLET_TABS = [
+  { id: 'outlet_overview', label: 'Overview & Intake', icon: LayoutDashboard, title: 'Outlet Overview & Intake' },
+  { id: 'outlet_orders', label: 'Outlet Orders', icon: ClipboardList, title: 'Outlet Orders' },
+  { id: 'outlet_transfers', label: 'Kothrud Transfers', icon: ArrowLeftRight, title: 'Kothrud Transfer Batches' },
+  { id: 'outlet_shelf', label: 'Pickup Shelf', icon: Package, title: 'Pickup Shelf (S-01 – S-20)' },
+  { id: 'outlet_issues', label: 'Outlet Issues', icon: AlertCircle, title: 'Outlet Issues' },
+  { id: 'outlet_team', label: 'Counter Team', icon: Users, title: 'Outlet Counter Team' },
+];
+
+const DARK_STORE_IDS = new Set(DARK_STORE_TABS.map((t) => t.id));
+const OUTLET_IDS = new Set(OUTLET_TABS.map((t) => t.id));
+
+const FLOOR_INNER_TABS = [
+  { id: 'floor', label: 'Floor Map', icon: Grid3X3 },
+  { id: 'priority', label: 'Priority Queue', icon: Star },
+  { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
+  { id: 'scan', label: 'Scan / Lookup Bag', icon: QrCode },
+  { id: 'footwear', label: 'Footwear & Bags', icon: Footprints },
+];
+const FLOOR_SECTION_IDS = new Set(FLOOR_INNER_TABS.map((t) => t.id));
+
+const TEAM_INNER_TABS = [
+  { id: 'live_board', label: 'Live Activity', icon: Columns3 },
+  { id: 'ops', label: 'Workers & Shifts', icon: WashingMachine },
+  { id: 'riders', label: 'Riders', icon: Navigation },
+  { id: 'live_map', label: 'Live Team Map', icon: MapPin },
+];
+const TEAM_SUB_IDS = new Set(TEAM_INNER_TABS.map((t) => t.id));
+
+const DELAYS_INNER_TABS = [
+  { id: 'delays', label: 'Delayed & On Hold', icon: AlertTriangle },
+  { id: 'issues', label: 'Issues', icon: AlertCircle },
+];
+
 const B2C_STAGES = [
   { id: 'placed', label: 'Order placed' },
   { id: 'pickedup', label: 'Picked up' },
   { id: 'delivered', label: 'Delivered' },
-];
-// The subscription orders have the same three lists as regular orders (ids start with "sub-").
-const SUB_VIEWS = [
-  { id: 'subscribers', label: 'Subscribers' },
-  { id: 'sub-placed', label: 'Order placed' },
-  { id: 'sub-pickedup', label: 'Picked up' },
-  { id: 'sub-delivered', label: 'Delivered' },
-];
-const STORE_SIDEBAR_SECTIONS = [
-  { id: 'floor', label: 'Floor Map & Racks', icon: Grid3X3 },
-  { id: 'priority', label: 'Priority Queue', icon: Star },
-  { id: 'orders', label: 'Store Orders (B2C)', icon: Layers },
-  { id: 'scan', label: 'Scan / Lookup Bag', icon: QrCode },
-  { id: 'bags', label: 'Jute Bags & Stickers', icon: Package },
-  { id: 'footwear', label: 'Footwear & Bags', icon: Footprints },
-  { id: 'live_board', label: 'Live Activity Board', icon: Columns3 },
-  { id: 'live_map', label: 'Live Team Map', icon: MapPin },
-  { id: 'ops', label: 'Workers & Shifts', icon: WashingMachine },
 ];
 
 const EMPTY_PERMISSIONS = {
@@ -93,9 +128,14 @@ const EMPTY_PERMISSIONS = {
   canManageQueuePolicy: false,
   canManageRiders: false,
   canManageStaff: false,
+  canGlobalAutoAssign: false,
+  canMassReassign: false,
+  canViewRiderPasswords: false,
+  canEditSecuritySettings: false,
+  canEditApiKeys: false,
 };
 
-const FULL_PERMISSIONS = {
+const FULL_ADMIN_PERMISSIONS = {
   canDelete: true,
   canExportData: true,
   canEditDarkStore: true,
@@ -108,11 +148,26 @@ const FULL_PERMISSIONS = {
   canManageQueuePolicy: true,
   canManageRiders: true,
   canManageStaff: true,
+  canGlobalAutoAssign: true,
+  canMassReassign: true,
+  canViewRiderPasswords: true,
+  canEditSecuritySettings: true,
+  canEditApiKeys: false, // Developer-only
 };
+
 const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 
 const SEARCH_HISTORY_KEY = 'andes_mgr_b2c_search_history_v1';
 const MAX_SEARCH_HISTORY = 12;
+
+function readInitialTheme() {
+  try {
+    const saved = window.localStorage.getItem(THEME_KEY);
+    return saved === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
 
 function readSearchHistory() {
   try {
@@ -132,7 +187,105 @@ function writeSearchHistory(list) {
   }
 }
 
-/** Persistent, top-level B2C search bar with per-device search history and /all slash command. */
+/** Parse initial / popstate URL parameters, mapping legacy ?mode=store & old tab names seamlessly. */
+function parseUrlState() {
+  const today = todayStr();
+  const fallback = {
+    storeParam: '',
+    tab: 'overview',
+    ordersSub: 'all',
+    delaysSub: 'delays',
+    teamSub: 'live_board',
+    sv: 'floor',
+    rack: '',
+    range: { from: today, to: today },
+    stage: 'placed',
+    filter: 'all',
+    orderId: '',
+  };
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    const legacyMode = sp.get('mode');
+    const rawTab = sp.get('tab') || '';
+    const rawSv = sp.get('sv') || '';
+    const rawSub = sp.get('sub') || '';
+    const rawOrder = sp.get('order') || '';
+    const fromParam = sp.get('from');
+    const toParam = sp.get('to');
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+    const from = isoRe.test(fromParam || '') ? fromParam : today;
+    const to = isoRe.test(toParam || '') && toParam >= from ? toParam : from;
+    const stageParam = sp.get('stage') || 'placed';
+    const filterParam = sp.get('filter') || 'all';
+
+    let tab = fallback.tab;
+    let ordersSub = rawSub === 'placed' || rawSub === 'pickedup' || rawSub === 'delivered' || rawSub === 'sub_orders' || rawSub === 'subscribers' ? rawSub : 'all';
+    let delaysSub = rawSub === 'issues' ? 'issues' : 'delays';
+    let teamSub = TEAM_SUB_IDS.has(rawSub) ? rawSub : 'live_board';
+    let sv = FLOOR_SECTION_IDS.has(rawSv) ? rawSv : 'floor';
+
+    if (legacyMode === 'store') {
+      if (rawSv === 'live_board' || rawSv === 'ops' || rawSv === 'live_map') {
+        tab = 'team_live';
+        teamSub = rawSv;
+      } else if (rawSv === 'orders') {
+        tab = 'orders';
+        ordersSub = 'all';
+      } else {
+        tab = 'floor';
+        sv = FLOOR_SECTION_IDS.has(rawSv) ? rawSv : 'floor';
+      }
+    } else if (DARK_STORE_IDS.has(rawTab) || OUTLET_IDS.has(rawTab)) {
+      tab = rawTab;
+      if (rawTab === 'floor' && FLOOR_SECTION_IDS.has(rawSv)) sv = rawSv;
+      if (rawTab === 'team_live' && TEAM_SUB_IDS.has(rawSv)) teamSub = rawSv;
+    } else if (rawTab === 'all_orders') {
+      tab = 'orders';
+      ordersSub = 'all';
+    } else if (rawTab === 'b2c') {
+      tab = 'orders';
+      if (stageParam === 'subscribers') ordersSub = 'subscribers';
+      else if (stageParam.startsWith('sub-')) ordersSub = 'sub_orders';
+      else if (stageParam === 'pickedup' || stageParam === 'delivered') ordersSub = stageParam;
+      else ordersSub = 'placed';
+    } else if (rawTab === 'order_editor') {
+      tab = 'orders';
+      ordersSub = 'all';
+    } else if (rawTab === 'delayed_hold') {
+      tab = 'delays_issues';
+      delaysSub = 'delays';
+    } else if (rawTab === 'issues') {
+      tab = 'delays_issues';
+      delaysSub = 'issues';
+    } else if (rawTab === 'riders') {
+      tab = 'team_live';
+      teamSub = 'riders';
+    } else if (rawTab === 'live_map') {
+      tab = 'team_live';
+      teamSub = 'live_map';
+    } else if (rawTab === 'inventory' || rawTab === 'archive') {
+      tab = rawTab;
+    }
+
+    return {
+      storeParam: sp.get('store') || '',
+      tab,
+      ordersSub,
+      delaysSub,
+      teamSub,
+      sv,
+      rack: sp.get('rack') || '',
+      range: { from, to },
+      stage: stageParam,
+      filter: filterParam,
+      orderId: rawOrder,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Persistent B2C search bar with device search history and /all slash command. */
 function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearch }) {
   const inputRef = useRef(null);
   const wrapRef = useRef(null);
@@ -164,7 +317,6 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
     onChange(nextVal);
   };
 
-  // Auto-save settled queries (after 1.2s pause) so normal typing builds device history automatically.
   useEffect(() => {
     const q = String(value || '').trim();
     if (q.length < 2 || q.startsWith('/')) return undefined;
@@ -219,14 +371,14 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
   };
 
   return (
-    <div ref={wrapRef} style={{ position: 'relative' }}>
+    <div ref={wrapRef} className="ck-search-adapt" style={{ position: 'relative', marginBottom: 12 }}>
       <div className={`b2c-search-bar ${value ? 'has-query' : ''}`}>
         <Search size={17} className="b2c-search-icon" />
         <input
           ref={inputRef}
           type="text"
           className="b2c-search-input"
-          placeholder="Search B2C orders… or type /all to search everything"
+          placeholder="Search orders… or type /all for global search"
           value={value}
           onFocus={() => setOpenHistory(true)}
           onChange={(e) => handleInputChange(e.target.value)}
@@ -252,21 +404,19 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
             <span className="b2c-search-pill">
               <Loader2 size={12} className="spin" /> Loading…
             </span>
+          ) : !value && onOpenGlobalSearch ? (
+            <button
+              type="button"
+              className="b2c-search-kbd"
+              style={{ cursor: 'pointer', border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)', color: 'var(--ck-accent-2)', padding: '2px 7px' }}
+              title="Type /all or press Ctrl+K / Cmd+K"
+              onClick={() => triggerGlobal('')}
+            >
+              /all
+            </button>
           ) : (
-            !value && onOpenGlobalSearch ? (
-              <button
-                type="button"
-                className="b2c-search-kbd"
-                style={{ cursor: 'pointer', border: '1px solid #cbd5e1', background: '#f8fafc', padding: '2px 7px' }}
-                title="Type /all or press Ctrl+K to search everything"
-                onClick={() => triggerGlobal('')}
-              >
-                /all
-              </button>
-            ) : (
-              !value && totalLoaded > 0 && (
-                <span className="b2c-search-kbd" title="Press / to search">/</span>
-              )
+            !value && totalLoaded > 0 && (
+              <span className="b2c-search-kbd" title="Press / to search">/</span>
             )
           )}
           {value && (
@@ -288,9 +438,16 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
       {(isSlashInput || (openHistory && (onOpenGlobalSearch || filteredHistory.length > 0))) && (
         <div
           style={{
-            position: 'absolute', left: 0, right: 0, top: 'calc(100% + 6px)', zIndex: 40,
-            background: '#fff', border: '1px solid #e2e8f0', borderRadius: 12,
-            boxShadow: '0 10px 25px rgba(15,23,42,0.12)', overflow: 'hidden',
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: 'calc(100% + 6px)',
+            zIndex: 40,
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border-strong)',
+            borderRadius: 12,
+            boxShadow: 'var(--ck-shadow-md)',
+            overflow: 'hidden',
           }}
         >
           {onOpenGlobalSearch && (isSlashInput || !trimmedVal) && (
@@ -305,36 +462,44 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
                 gap: 8,
                 padding: '9px 12px',
                 border: 'none',
-                borderBottom: filteredHistory.length > 0 && !isSlashInput ? '1px solid #f1f5f9' : 'none',
-                background: isSlashInput ? '#eff6ff' : '#f8fafc',
-                color: '#0f172a',
+                borderBottom: filteredHistory.length > 0 && !isSlashInput ? '1px solid var(--ck-border)' : 'none',
+                background: isSlashInput ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+                color: 'var(--ck-text)',
                 fontSize: 12.5,
                 cursor: 'pointer',
                 textAlign: 'left',
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 800, fontSize: 11.5, color: '#1d4ed8', background: '#dbeafe', padding: '1px 6px', borderRadius: 5 }}>/all</span>
-                <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 700, fontSize: 11, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', padding: '1px 6px', borderRadius: 5 }}>/all</span>
+                <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {slashRemainder
-                    ? `Search everything for “${slashRemainder}”`
-                    : 'Search everything (Orders, B2B, Customers, Riders & Bags)'}
+                    ? `Global search for “${slashRemainder}”`
+                    : 'Orders, B2B, Customers, Riders & Bags (⌘K)'}
                 </span>
               </span>
-              <span style={{ fontSize: 10.5, fontWeight: 700, color: '#64748b', flexShrink: 0 }}>Enter</span>
+              <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)', flexShrink: 0 }}>Enter</span>
             </button>
           )}
           {!isSlashInput && filteredHistory.length > 0 && (
             <>
-              <div style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '6px 12px', borderBottom: '1px solid #f1f5f9', fontSize: 11, color: '#64748b', fontWeight: 700,
-              }}>
-                <span>Recent searches (this device)</span>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '6px 12px',
+                  borderBottom: '1px solid var(--ck-border)',
+                  fontSize: 11,
+                  color: 'var(--ck-text-muted)',
+                  fontWeight: 600,
+                }}
+              >
+                <span>Recent searches</span>
                 <button
                   type="button"
                   onClick={clearHistory}
-                  style={{ border: 'none', background: 'transparent', color: '#dc2626', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                  style={{ border: 'none', background: 'transparent', color: 'var(--ck-danger)', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
                 >
                   Clear
                 </button>
@@ -358,20 +523,26 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
                       }
                     }}
                     style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-                      padding: '8px 12px', cursor: 'pointer', fontSize: 13, color: '#0f172a',
-                      borderBottom: '1px solid #f8fafc',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '8px 12px',
+                      cursor: 'pointer',
+                      fontSize: 12.5,
+                      color: 'var(--ck-text)',
+                      borderBottom: '1px solid var(--ck-border)',
                     }}
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                      <Clock size={13} style={{ color: '#94a3b8', flexShrink: 0 }} />
+                      <Clock size={13} style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item}</span>
                     </span>
                     <button
                       type="button"
                       onClick={(e) => removeHistoryItem(item, e)}
                       title="Remove from history"
-                      style={{ border: 'none', background: 'transparent', color: '#94a3b8', cursor: 'pointer', padding: 2 }}
+                      style={{ border: 'none', background: 'transparent', color: 'var(--ck-text-muted)', cursor: 'pointer', padding: 2 }}
                     >
                       <X size={13} />
                     </button>
@@ -391,51 +562,42 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
 export default function App() {
   const [user, setUser] = useState(undefined); // undefined = checking
   const [authError, setAuthError] = useState('');
-  const readUrlState = () => {
+  const [theme, setTheme] = useState(() => readInitialTheme());
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
     try {
-      const sp = new URLSearchParams(window.location.search);
-      const modeParam = sp.get('mode') === 'store' ? 'store' : 'manager';
-      const tabParam = sp.get('tab');
-      const validTab = TABS.some((t) => t.id === tabParam) ? tabParam : 'overview';
-      const fromParam = sp.get('from');
-      const toParam = sp.get('to');
-      const isoRe = /^\d{4}-\d{2}-\d{2}$/;
-      const today = todayStr();
-      const stageParam = sp.get('stage') || 'placed';
-      const validStages = new Set([...B2C_STAGES.map((s) => s.id), 'placed', 'pickedup', 'delivered']);
-      const filterParam = sp.get('filter') || 'all';
-      return {
-        mode: modeParam,
-        tab: validTab,
-        range: {
-          from: isoRe.test(fromParam || '') ? fromParam : today,
-          to: isoRe.test(toParam || '') ? (toParam >= (isoRe.test(fromParam || '') ? fromParam : today) ? toParam : today) : today,
-        },
-        stage: validStages.has(stageParam) ? stageParam : 'placed',
-        filter: filterParam,
-        sv: sp.get('sv') || 'floor',
-        rack: sp.get('rack') || '',
-      };
+      window.localStorage.setItem(THEME_KEY, theme);
     } catch {
-      const today = todayStr();
-      return { mode: 'manager', tab: 'overview', range: { from: today, to: today }, stage: 'placed', filter: 'all', sv: 'floor', rack: '' };
+      // ignore storage errors
     }
-  };
-  const initialUrl = useMemo(() => readUrlState(), []);
+  }, [theme]);
+
+  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+
+  const initialUrl = useMemo(() => parseUrlState(), []);
   const pendingAuthErrorRef = useRef('');
+
+  const [stores, setStores] = useState(DEFAULT_STORES);
+  const [selectedStoreId, setSelectedStoreId] = useState(initialUrl.storeParam || 'kothrud-dark-store');
+  const [storeMenuOpen, setStoreMenuOpen] = useState(false);
+  const storeMenuRef = useRef(null);
+
   const [tab, setTab] = useState(initialUrl.tab);
-  const [workspaceMode, setWorkspaceMode] = useState(initialUrl.mode); // 'manager' | 'store'
-  const [range, setRange] = useState(initialUrl.range);
-  const [focusId, setFocusId] = useState(null);
-  const [workbenchOrderId, setWorkbenchOrderId] = useState(() => {
-    try { return new URLSearchParams(window.location.search).get('order') || ''; } catch { return ''; }
-  });
-  const [b2cFilter, setB2cFilter] = useState(initialUrl.filter);
-  const [b2cStage, setB2cStage] = useState(initialUrl.stage);
+  const [ordersSub, setOrdersSub] = useState(initialUrl.ordersSub);
+  const [delaysSub, setDelaysSub] = useState(initialUrl.delaysSub);
+  const [teamSub, setTeamSub] = useState(initialUrl.teamSub);
   const [svSection, setSvSection] = useState(initialUrl.sv);
   const [svRack, setSvRack] = useState(initialUrl.rack);
+
+  const [range, setRange] = useState(initialUrl.range);
+  const [focusId, setFocusId] = useState(null);
+  const [workbenchOrderId, setWorkbenchOrderId] = useState(initialUrl.orderId);
+  const [orderEditorOpen, setOrderEditorOpen] = useState(Boolean(initialUrl.orderId));
+  const [b2cFilter, setB2cFilter] = useState(initialUrl.filter);
+  const [b2cStage, setB2cStage] = useState(initialUrl.stage);
   const [b2cSearch, setB2cSearch] = useState('');
-  const [subsLight, setSubsLight] = useState(null); // everyone who bought a plan (amounts only)
+  const [subsLight, setSubsLight] = useState(null);
   const [adding, setAdding] = useState(false);
   const [createOrderModal, setCreateOrderModal] = useState({ open: false, initialBag: null, bags: null, slots: null });
   const [pendingBagOrder, setPendingBagOrder] = useState(null);
@@ -455,13 +617,14 @@ export default function App() {
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchSeed, setGlobalSearchSeed] = useState('');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
+  const forcingLogoutRef = useRef(false);
+  const lastTokenCheckRef = useRef(0);
+
   const openGlobalSearch = (seed = '') => {
     setGlobalSearchSeed(String(seed || ''));
     setGlobalSearchOpen(true);
   };
-  const [forcedNotice, setForcedNotice] = useState(() => readMgrForcedLogoutNotice());
-  const forcingLogoutRef = useRef(false);
-  const lastTokenCheckRef = useRef(0);
 
   const clearLocalDashboardCaches = () => {
     clearRangeCache();
@@ -476,7 +639,7 @@ export default function App() {
     setSubsLight(null);
   };
 
-  const handleForcedLogout = (message) => {
+  const handleForcedLogout = useCallback((message) => {
     if (forcingLogoutRef.current) return;
     forcingLogoutRef.current = true;
     const msg = String(message || mgrRevokeReasonMessage('password_changed'));
@@ -492,7 +655,7 @@ export default function App() {
     } finally {
       window.setTimeout(() => { forcingLogoutRef.current = false; }, 1000);
     }
-  };
+  }, []);
 
   useEffect(() => {
     const onReport = (e) => {
@@ -509,24 +672,95 @@ export default function App() {
     return () => window.removeEventListener('andes:deletion-report', onReport);
   }, []);
 
+  // Close store switcher dropdown on outside click
+  useEffect(() => {
+    const onDocDown = (e) => {
+      if (storeMenuRef.current && !storeMenuRef.current.contains(e.target)) {
+        setStoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, []);
+
   const [accessState, setAccessState] = useState({
     checked: false,
     allowed: false,
     isAdmin: false,
     isDeveloper: false,
     role: '',
+    storeId: 'kothrud-dark-store',
+    storeType: 'dark_store',
     permissions: { ...EMPTY_PERMISSIONS },
   });
+
   const isViewer = accessState.role === 'admin_viewer';
   const isAdmin = Boolean(user && (isAllowedUser(user) || accessState.isAdmin));
-  const permissions = useMemo(() => {
+  const isDeveloper = Boolean(user && accessState.isDeveloper);
+  const canSwitchStores = Boolean(isAdmin || isDeveloper);
+
+  const effectivePerms = useMemo(() => {
     if (user && isAllowedUser(user)) {
-      return { ...FULL_PERMISSIONS };
+      return { ...FULL_ADMIN_PERMISSIONS, canEditApiKeys: Boolean(accessState.isDeveloper) };
     }
     return accessState.permissions || { ...EMPTY_PERMISSIONS };
-  }, [user, accessState.permissions]);
+  }, [user, accessState.permissions, accessState.isDeveloper]);
+
+  const canSeeDeletionReports = Boolean(effectivePerms.canDelete || isAdmin);
   const canUseApp = Boolean(user && (isAllowedUser(user) || isManagerUser(user) || accessState.allowed));
-  const data = useRangeData(range, canUseApp && workspaceMode === 'manager');
+
+  // Subscribe to physical store facilities (`store_locations`)
+  useEffect(() => {
+    if (!canUseApp) return undefined;
+    return subscribeStores((list) => {
+      if (Array.isArray(list) && list.length > 0) setStores(list);
+    });
+  }, [canUseApp]);
+
+  // Enforce strict store scoping: non-admin/non-dev users are locked to their assigned storeId.
+  const activeStore = useMemo(() => {
+    const fallback = stores[0] || DEFAULT_STORES[0];
+    if (!canSwitchStores) {
+      const assignedId = accessState.storeId || 'kothrud-dark-store';
+      return (
+        stores.find((s) => s.id === assignedId)
+        || {
+          id: assignedId,
+          name: assignedId.includes('bhugaon') ? 'Bhugaon' : 'Kothrud',
+          shortLabel: assignedId.includes('bhugaon') ? 'Bhugaon' : 'Kothrud',
+          storeType: accessState.storeType || (assignedId.includes('bhugaon') ? 'outlet' : 'dark_store'),
+          label: `${assignedId.includes('bhugaon') ? 'Bhugaon' : 'Kothrud'} · ${(accessState.storeType || (assignedId.includes('bhugaon') ? 'outlet' : 'dark_store')) === 'outlet' ? 'Outlet' : 'Dark Store'}`,
+        }
+      );
+    }
+    return stores.find((s) => s.id === selectedStoreId) || stores.find((s) => s.id === accessState.storeId) || fallback;
+  }, [stores, canSwitchStores, selectedStoreId, accessState.storeId, accessState.storeType]);
+
+  const isOutlet = activeStore.storeType === 'outlet';
+
+  // Ensure active tab matches active store type (Dark Store vs Outlet)
+  useEffect(() => {
+    if (isOutlet) {
+      if (!OUTLET_IDS.has(tab)) setTab('outlet_overview');
+    } else if (OUTLET_IDS.has(tab)) {
+      setTab('overview');
+    }
+  }, [isOutlet, tab]);
+
+  const handleSelectStore = (storeId) => {
+    if (!canSwitchStores) return;
+    const next = stores.find((s) => s.id === storeId);
+    if (!next) return;
+    setSelectedStoreId(next.id);
+    setStoreMenuOpen(false);
+    setFocusId(null);
+    setOrderEditorOpen(false);
+    setTab(next.storeType === 'outlet' ? 'outlet_overview' : 'overview');
+  };
+
+  // Load range data for Dark Store operational tabs (kept live so Wave 2 tabs work seamlessly)
+  const needsRangeData = canUseApp && !isOutlet && (tab === 'overview' || tab === 'orders' || tab === 'b2b' || tab === 'delays_issues');
+  const data = useRangeData(range, needsRangeData);
 
   /* auth listener + real-time session revocation watcher */
   useEffect(() => {
@@ -547,6 +781,8 @@ export default function App() {
           isAdmin: false,
           isDeveloper: false,
           role: '',
+          storeId: 'kothrud-dark-store',
+          storeType: 'dark_store',
           permissions: { ...EMPTY_PERMISSIONS },
         });
         if (pendingAuthErrorRef.current) {
@@ -558,6 +794,14 @@ export default function App() {
       resolveManagerAccess(u).then((res) => {
         if (myGen !== authGen) return;
         setAccessState({ checked: true, ...res });
+        if (res.allowed) {
+          setSelectedStoreId((prev) => {
+            if (res.isAdmin || res.isDeveloper) {
+              return prev || res.storeId || 'kothrud-dark-store';
+            }
+            return res.storeId || 'kothrud-dark-store';
+          });
+        }
         if (!res.allowed) {
           const msg = res.role === 'disabled'
             ? 'Your staff account has been disabled. Contact an administrator.'
@@ -593,7 +837,7 @@ export default function App() {
       }
       unsubAuth?.();
     };
-  }, []);
+  }, [handleForcedLogout]);
 
   useEffect(() => {
     const verifyToken = async (minIntervalMs = 60000) => {
@@ -628,16 +872,16 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(intervalId);
     };
-  }, []);
+  }, [handleForcedLogout]);
 
-  /* B2B client names (only load when on B2B, Overview, Issues, or Add modal) */
-  const needB2bProps = canUseApp && workspaceMode === 'manager' && (tab === 'b2b' || tab === 'overview' || tab === 'issues' || adding);
+  /* B2B client names */
+  const needB2bProps = canUseApp && !isOutlet && (tab === 'b2b' || tab === 'overview' || tab === 'delays_issues' || adding);
   useEffect(() => (needB2bProps ? subscribeHostels(setHostels) : undefined), [needB2bProps]);
   useEffect(() => (needB2bProps ? subscribeB2bProperties(setProperties) : undefined), [needB2bProps]);
 
-  /* subscription purchases, cached 5 mins in sessionStorage for instant load */
+  /* subscription purchases, cached 5 mins in sessionStorage */
   useEffect(() => {
-    if (!canUseApp || workspaceMode !== 'manager') return;
+    if (!canUseApp || isOutlet) return;
     const cacheKey = 'andes_mgr_subs_light_v1';
     try {
       const raw = window.sessionStorage.getItem(cacheKey);
@@ -664,12 +908,13 @@ export default function App() {
         console.error(err);
         setSubsLight((prev) => prev ?? []);
       });
-  }, [canUseApp, workspaceMode]);
+  }, [canUseApp, isOutlet]);
 
-  const go = (t, id = null, filter = 'all') => {
-    setTab(t); setFocusId(id);
-    // Opening B2C from the menu starts on Order placed; jumping to one order opens its own list.
-    if (t === 'b2c') {
+  /* Navigation helper (supports legacy tab names from child components like OverviewTab) */
+  const go = useCallback((rawTarget, id = null, filter = 'all') => {
+    if (rawTarget === 'b2c') {
+      setTab('orders');
+      setFocusId(id);
       const target = id && data.b2cRows.find((r) => r.id === id);
       const st = target ? stageOf(target) : null;
       const filterStageMap = {
@@ -678,55 +923,150 @@ export default function App() {
         bagdiff: 'pickedup',
         delivered: 'delivered',
       };
-      const base = (st && st !== 'cancelled')
-        ? st
-        : (filterStageMap[filter] || 'placed');
+      const base = st && st !== 'cancelled' ? st : (filterStageMap[filter] || 'placed');
       const nextFilter = filter === 'pickedup' || filter === 'delivered' ? 'all' : filter;
       setB2cFilter(nextFilter);
-      setB2cStage(target && isSubscriptionRow(target) ? `sub-${base}` : base);
-    } else {
-      setB2cFilter(filter);
+      if (target && isSubscriptionRow(target)) {
+        setOrdersSub('sub_orders');
+        setB2cStage(`sub-${base}`);
+      } else {
+        setOrdersSub(base);
+        setB2cStage(base);
+      }
+      return;
     }
+    if (rawTarget === 'all_orders') {
+      setTab('orders');
+      setOrdersSub('all');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'delayed_hold') {
+      setTab('delays_issues');
+      setDelaysSub('delays');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'issues') {
+      setTab('delays_issues');
+      setDelaysSub('issues');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'riders') {
+      setTab('team_live');
+      setTeamSub('riders');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'live_map') {
+      setTab('team_live');
+      setTeamSub('live_map');
+      setFocusId(id);
+      return;
+    }
+    setTab(rawTarget);
+    setFocusId(id);
+    setB2cFilter(filter);
+  }, [data.b2cRows]);
+
+  const handleStoreSectionChange = (sec) => {
+    if (sec === 'orders') {
+      setTab('orders');
+      setOrdersSub('all');
+      return;
+    }
+    if (sec === 'live_board' || sec === 'ops' || sec === 'live_map') {
+      setTab('team_live');
+      setTeamSub(sec);
+      return;
+    }
+    setSvSection(sec);
+    setTab('floor');
   };
 
+  const openOrderBagsModal = (row) => {
+    if (!row?.id) return;
+    setPendingBagOrder({ order: { id: row.id, ...(row.order || {}) }, nonce: Date.now() });
+    setSvSection('bags');
+    setTab('floor');
+  };
+
+  const openOrderEditor = (orderId) => {
+    const id = String(orderId?.id || orderId || '').trim();
+    if (!id) return;
+    setWorkbenchOrderId(id);
+    setOrderEditorOpen(true);
+  };
+
+  const openDispatch = (bucket = 'pickup_today', riderId = 'all') => {
+    setDispatchIntent({ bucket: bucket || 'pickup_today', riderId: riderId || 'all' });
+    setTab('dispatch');
+  };
+
+  const openQrScanner = () => {
+    if (isOutlet) {
+      setTab('outlet_shelf');
+      return;
+    }
+    setSvSection('scan');
+    setTab('floor');
+  };
+
+  /* URL Deep-Link Sync: ?store=, ?tab=, ?order=, ?sv=, ?rack=, ?from=, ?to=, ?sub=, ?stage=, ?filter= */
   useEffect(() => {
+    if (!canUseApp) return;
     try {
       const sp = new URLSearchParams();
-      if (workspaceMode === 'store') sp.set('mode', 'store');
-      if (tab && tab !== 'overview') sp.set('tab', tab);
+      if (activeStore?.id) sp.set('store', activeStore.id);
+      if (tab && tab !== 'overview' && tab !== 'outlet_overview') sp.set('tab', tab);
       const today = todayStr();
       if (range?.from && range.from !== today) sp.set('from', range.from);
       if (range?.to && range.to !== today) sp.set('to', range.to);
-      if (tab === 'b2c') {
+      if (tab === 'orders') {
+        if (ordersSub && ordersSub !== 'all') sp.set('sub', ordersSub);
         if (b2cStage && b2cStage !== 'placed') sp.set('stage', b2cStage);
         if (b2cFilter && b2cFilter !== 'all') sp.set('filter', b2cFilter);
-      }
-      if (workspaceMode === 'store') {
+      } else if (tab === 'delays_issues' && delaysSub !== 'delays') {
+        sp.set('sub', delaysSub);
+      } else if (tab === 'team_live' && teamSub !== 'live_board') {
+        sp.set('sv', teamSub);
+      } else if (tab === 'floor') {
         if (svSection) sp.set('sv', svSection);
         if (svRack) sp.set('rack', svRack);
       }
+      if (orderEditorOpen && workbenchOrderId) sp.set('order', workbenchOrderId);
       const nextSearch = sp.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
       window.history.replaceState(null, '', nextUrl);
     } catch {
       // ignore URL sync errors
     }
-  }, [workspaceMode, tab, range?.from, range?.to, b2cStage, b2cFilter, svSection, svRack]);
+  }, [canUseApp, activeStore?.id, tab, ordersSub, delaysSub, teamSub, svSection, svRack, range?.from, range?.to, b2cStage, b2cFilter, orderEditorOpen, workbenchOrderId]);
 
   useEffect(() => {
     const onPopState = () => {
-      const next = readUrlState();
-      setWorkspaceMode(next.mode);
+      const next = parseUrlState();
+      if (canSwitchStores && next.storeParam) setSelectedStoreId(next.storeParam);
       setTab(next.tab);
+      setOrdersSub(next.ordersSub);
+      setDelaysSub(next.delaysSub);
+      setTeamSub(next.teamSub);
+      setSvSection(next.sv);
+      setSvRack(next.rack);
       setRange(next.range);
       setB2cStage(next.stage);
       setB2cFilter(next.filter);
-      setSvSection(next.sv);
-      setSvRack(next.rack);
+      if (next.orderId) {
+        setWorkbenchOrderId(next.orderId);
+        setOrderEditorOpen(true);
+      } else {
+        setOrderEditorOpen(false);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [canSwitchStores]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -774,20 +1114,29 @@ export default function App() {
 
   if (user === undefined || (user && !accessState.checked)) {
     return (
-      <div className="layout-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
-        <div className="loading-state"><Loader2 size={22} className="spin" /><span>Checking auth…</span></div>
+      <div className="ck-auth-screen">
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, color: 'var(--ck-text-dim)', fontSize: 13 }}>
+          <Loader2 size={22} className="spin" style={{ color: 'var(--ck-accent-2)' }} />
+          <span>Initializing Cockpit…</span>
+        </div>
       </div>
     );
   }
 
   if (!canUseApp) {
     return (
-      <div className="layout-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: 16 }}>
+      <div className="ck-auth-screen">
         <DeployUpdateBanner />
         <PreviewEnvBadge />
-        <div style={{ width: '100%', maxWidth: 380, background: '#fff', borderRadius: 16, padding: 24, boxShadow: '0 10px 30px rgba(15,23,42,0.08)' }}>
-          <div className="sidebar-title" style={{ color: '#0f172a', marginBottom: 4 }}>Andes Manager Portal</div>
-          <p style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>Sign in with the manager or admin account.</p>
+        <div className="ck-auth-card">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 18 }}>
+            <img src="/andes-logo.png" alt="Andes" style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'contain' }} />
+            <div>
+              <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.02em' }}>Andes Manager</div>
+              <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>Midnight Ops Cockpit</div>
+            </div>
+          </div>
+
           {forcedNotice && (
             <div
               role="alert"
@@ -795,37 +1144,67 @@ export default function App() {
                 display: 'flex',
                 alignItems: 'flex-start',
                 gap: 10,
-                background: '#fffbeb',
-                border: '1px solid #f59e0b',
-                borderRadius: 12,
+                background: 'var(--ck-warn-soft)',
+                border: '1px solid var(--ck-warn-border)',
+                borderRadius: 11,
                 padding: '10px 12px',
                 marginBottom: 14,
-                color: '#78350f',
+                color: 'var(--ck-warn)',
                 fontSize: 12,
                 lineHeight: 1.45,
               }}
             >
-              <AlertTriangle size={16} style={{ color: '#d97706', flexShrink: 0, marginTop: 2 }} />
+              <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
-                <div style={{ fontWeight: 700, color: '#92400e', marginBottom: 2 }}>Session signed out</div>
+                <div style={{ fontWeight: 700, marginBottom: 2 }}>Session signed out</div>
                 <div>{forcedNotice}</div>
               </div>
             </div>
           )}
-          <form onSubmit={handleSignIn} style={{ width: '100%' }}>
-            <div className="form-row">
-              <label className="form-label">Email</label>
-              <input className="form-input" type="email" placeholder="you@andes.co.in"
-                value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} autoFocus />
+
+          <form onSubmit={handleSignIn} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div>
+              <label style={{ display: 'block', fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', color: 'var(--ck-text-dim)', marginBottom: 5 }}>
+                EMAIL
+              </label>
+              <input
+                className="ck-input"
+                type="email"
+                placeholder="you@andes.co.in"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                autoFocus
+              />
             </div>
-            <div className="form-row">
-              <label className="form-label">Password</label>
-              <input className="form-input" type="password" placeholder="••••••••"
-                value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} />
+            <div>
+              <label style={{ display: 'block', fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', color: 'var(--ck-text-dim)', marginBottom: 5 }}>
+                PASSWORD
+              </label>
+              <input
+                className="ck-input"
+                type="password"
+                placeholder="••••••••"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+              />
             </div>
-            {authError && <div className="form-error" style={{ textAlign: 'center', marginBottom: 10 }}>{authError}</div>}
-            <button className="btn-primary" type="submit" style={{ width: '100%' }} disabled={loginLoading}>
-              {loginLoading ? <><Loader2 size={16} className="spin" /> Signing in…</> : 'Sign in'}
+            {authError && (
+              <div
+                style={{
+                  padding: '9px 11px',
+                  borderRadius: 10,
+                  background: 'var(--ck-danger-soft)',
+                  border: '1px solid var(--ck-danger-border)',
+                  color: 'var(--ck-danger)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                {authError}
+              </div>
+            )}
+            <button className="ck-btn-primary" type="submit" style={{ width: '100%', padding: '10px 14px', marginTop: 4 }} disabled={loginLoading}>
+              {loginLoading ? <><Loader2 size={15} className="spin" /> Signing in…</> : 'Sign in'}
             </button>
           </form>
         </div>
@@ -833,424 +1212,893 @@ export default function App() {
     );
   }
 
-  const current = TABS.find((t) => t.id === tab) || TABS[0];
-  const isDayTab = DAY_TABS.includes(tab);
+  const navTabs = isOutlet ? OUTLET_TABS : DARK_STORE_TABS;
+  const current = navTabs.find((t) => t.id === tab) || navTabs[0];
+  const isDayTab = !isOutlet && (tab === 'overview' || tab === 'b2b' || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers'));
+
   const toVerify = data.b2cRows.filter((r) => r.status === 'pending' || r.status === 'changed').length
     + data.b2bEntries.filter((e) => e.status === 'pending').length;
+
   const regularRows = data.b2cRows.filter((r) => !isSubscriptionRow(r));
   const subRows = data.b2cRows.filter((r) => isSubscriptionRow(r));
   const stageCounts = { placed: 0, pickedup: 0, delivered: 0 };
   regularRows.forEach((r) => { const st = stageOf(r); if (stageCounts[st] !== undefined) stageCounts[st] += 1; });
   const subStageCounts = { placed: 0, pickedup: 0, delivered: 0 };
   subRows.forEach((r) => { const st = stageOf(r); if (subStageCounts[st] !== undefined) subStageCounts[st] += 1; });
-  const isSubOrdersView = b2cStage.startsWith('sub-');
+
   const subscriptionRevenue = (() => {
     const inRange = (subsLight || []).filter((s) => s.startMs && istDay(s.startMs) >= range.from && istDay(s.startMs) <= range.to);
     return { amount: inRange.reduce((t, s) => t + (s.amount || 0), 0), count: inRange.length, loaded: subsLight !== null };
   })();
-  const isRegularView = b2cStage !== 'subscribers';
-  const openStoreSection = (sec) => {
-    setWorkspaceMode('store');
-    setSvSection(sec);
+
+  const ordersTabs = [
+    { id: 'all', label: 'All Orders' },
+    { id: 'placed', label: 'Placed', count: stageCounts.placed },
+    { id: 'pickedup', label: 'Picked Up', count: stageCounts.pickedup },
+    { id: 'delivered', label: 'Delivered', count: stageCounts.delivered },
+    { id: 'sub_orders', label: 'Subscriptions', count: subRows.length },
+    { id: 'subscribers', label: 'Subscribers', count: subsLight ? subsLight.length : undefined },
+  ];
+
+  const handleOrdersSubChange = (nextSub) => {
+    setOrdersSub(nextSub);
+    setFocusId(null);
+    if (nextSub === 'placed' || nextSub === 'pickedup' || nextSub === 'delivered') {
+      setB2cStage(nextSub);
+    } else if (nextSub === 'sub_orders') {
+      setB2cStage((prev) => (prev.startsWith('sub-') ? prev : 'sub-placed'));
+    }
   };
-  const openOrderBagsModal = (row) => {
-    if (!row?.id) return;
-    setPendingBagOrder({ order: { id: row.id, ...(row.order || {}) }, nonce: Date.now() });
-    setWorkspaceMode('store');
-    setSvSection('bags');
+
+  const sharedOutletProps = {
+    activeStore,
+    permissions: effectivePerms,
+    isAdmin,
+    isDeveloper,
+    user,
+    onNavigate: go,
+    onOpenCreateOrder: (opts = {}) => setCreateOrderModal({ open: true, initialBag: opts.initialBag || null, bags: opts.bags || null, slots: opts.slots || null }),
+    onOpenOrderEditor: openOrderEditor,
   };
-  const openOrderEditor = (orderId) => {
-    const id = String(orderId?.id || orderId || '').trim();
-    if (!id) return;
-    setWorkbenchOrderId(id);
-    setWorkspaceMode('manager');
-    setTab('order_editor');
-  };
-  const openDispatch = (bucket = 'pickup_today', riderId = 'all') => {
-    setDispatchIntent({ bucket: bucket || 'pickup_today', riderId: riderId || 'all' });
-    setWorkspaceMode('manager');
-    setTab('dispatch');
-  };
-  const addButton = tab === 'b2b' ? (
-    <button className="btn-action-primary" onClick={() => setAdding(true)}>
-      <Plus size={16} /><span>Add B2B entry</span>
+
+  const subtitle = isOutlet
+    ? `${activeStore.label} · Counter & inter-store operations`
+    : tab === 'overview'
+      ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
+      : tab === 'orders'
+        ? `${activeStore.shortLabel} orders · press /all or ⌘K for global search`
+        : tab === 'dispatch'
+          ? 'Today, delayed & upcoming pickups and deliveries'
+          : tab === 'floor'
+            ? 'Ground-floor rack map, priority queue, jute bags & QR scanner'
+            : tab === 'delays_issues'
+              ? 'SLA delays, customer-denied holds & operational issue queue'
+              : tab === 'team_live'
+                ? 'Live activity board, store workers, riders & GPS map'
+                : tab === 'b2b'
+                  ? `${rangeLabel(range)} · Hostel & commercial laundry batches`
+                  : '';
+
+  const headerAction = !isOutlet && tab === 'b2b' ? (
+    <button type="button" className="ck-btn-primary" onClick={() => setAdding(true)}>
+      <Plus size={15} />
+      <span>Add B2B Entry</span>
     </button>
-  ) : (tab === 'b2c' || tab === 'all_orders' || tab === 'overview') ? (
+  ) : (tab === 'overview' || tab === 'orders' || tab === 'floor' || tab === 'outlet_overview' || tab === 'outlet_orders') ? (
     <button
-      className="btn-action-primary"
+      type="button"
+      className="ck-btn-primary"
       onClick={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
     >
-      <Plus size={16} /><span>Create Order</span>
+      <Plus size={15} />
+      <span>Create Order</span>
     </button>
   ) : null;
 
+  const roleLabel = isAdmin ? 'ADMIN' : String(accessState.role || 'manager').toUpperCase();
+
   return (
-    <div className="layout-container">
+    <div className="ck-shell">
       <DeployUpdateBanner />
       <PreviewEnvBadge />
 
-      {/* 1. WIDESCREEN SIDEBAR */}
-      <aside className="sidebar">
-        <div className="sidebar-top">
-          <div className="sidebar-brand">
-            <img className="sidebar-logo-img" src="/andes-logo.png" alt="Andes" />
-          </div>
-
-          <div className="sidebar-mode-wrap">
-            <div className="sidebar-mode-switch">
-              <button
-                type="button"
-                className={`sidebar-mode-btn ${workspaceMode === 'manager' ? 'active' : ''}`}
-                onClick={() => setWorkspaceMode('manager')}
-                title="Manager View"
-              >
-                <LayoutDashboard size={13} />
-                <span>Manager</span>
-              </button>
-              <button
-                type="button"
-                className={`sidebar-mode-btn ${workspaceMode === 'store' ? 'active' : ''}`}
-                onClick={() => setWorkspaceMode('store')}
-                title="Store View"
-              >
-                <Store size={13} />
-                <span>Store</span>
-              </button>
+      {/* 1. DESKTOP SIDEBAR (NO Manager/Store toggle!) */}
+      <aside className="ck-sidebar">
+        <div className="ck-sidebar-scroll">
+          <div className="ck-brand">
+            <img src="/andes-logo.png" alt="Andes" />
+            <div className="ck-brand-text">
+              <div className="ck-brand-title">Andes Ops</div>
+              <div className="ck-brand-sub">Cockpit</div>
             </div>
           </div>
 
-          {workspaceMode === 'manager' && (
-          <nav className="sidebar-menu">
-            {TABS.map(({ id, label, icon: Icon }) => (
-              <React.Fragment key={id}>
-                <button className={`menu-item ${tab === id ? 'active' : ''}`} onClick={() => go(id)}>
-                  <Icon size={18} />
-                  <span>{label}</span>
-                </button>
-                {id === 'b2c' && tab === 'b2c' && (
-                  <div className="menu-sub">
-                    <div className="menu-sub-head">Regular orders</div>
-                    {B2C_STAGES.map((s) => (
-                      <button key={s.id} className={`menu-sub-item ${b2cStage === s.id ? 'active' : ''}`} onClick={() => { setB2cStage(s.id); setFocusId(null); }}>
-                        <span>{s.label}</span>
-                        <span className="menu-sub-count">{stageCounts[s.id]}</span>
-                      </button>
-                    ))}
-                    <div className="menu-sub-head">Subscription</div>
-                    {SUB_VIEWS.map((s) => (
-                      <button key={s.id} className={`menu-sub-item ${b2cStage === s.id ? 'active' : ''}`} onClick={() => { setB2cStage(s.id); setFocusId(null); }}>
-                        <span>{s.label}</span>
-                        <span className="menu-sub-count">{s.id === 'subscribers' ? (subsLight ? subsLight.length : '…') : subStageCounts[s.id.slice(4)]}</span>
-                      </button>
-                    ))}
+          {/* Store Switcher (Admin/Dev) OR Locked Store Badge (Manager/Ops) */}
+          <div className="ck-store-box" ref={storeMenuRef}>
+            {canSwitchStores ? (
+              <>
+                <button
+                  type="button"
+                  className="ck-store-btn"
+                  onClick={() => setStoreMenuOpen((v) => !v)}
+                  aria-expanded={storeMenuOpen}
+                  aria-label="Switch store location"
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                    <span className="ck-store-icon">
+                      {isOutlet ? <Store size={15} /> : <Grid3X3 size={15} />}
+                    </span>
+                    <div className="ck-store-text" style={{ minWidth: 0 }}>
+                      <div className="ck-store-name">{activeStore.shortLabel || activeStore.name}</div>
+                      <div className="ck-store-type">{isOutlet ? 'Outlet' : 'Dark Store'}</div>
+                    </div>
                   </div>
-                )}
-              </React.Fragment>
-            ))}
-            <div style={{ padding: '12px 12px 4px', fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#93c5fd' }}>
-              Bags &amp; Store
-            </div>
-            <button type="button" className="menu-item" onClick={() => openStoreSection('bags')}>
-              <Package size={18} />
-              <span>Jute Bags &amp; QR</span>
-            </button>
-            <button type="button" className="menu-item" onClick={() => openStoreSection('scan')}>
-              <QrCode size={18} />
-              <span>Scan / Lookup Bag</span>
-            </button>
-            <button type="button" className="menu-item" onClick={() => openStoreSection('floor')}>
-              <Grid3X3 size={18} />
-              <span>Floor Map &amp; Racks</span>
-            </button>
-          </nav>
-          )}
-          {workspaceMode === 'store' && (
-            <nav className="sidebar-menu">
-              <div style={{ padding: '4px 12px 8px', fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', textTransform: 'uppercase', color: '#93c5fd' }}>
-                Store Operations
+                  <ChevronDown
+                    size={15}
+                    className="ck-store-chevron"
+                    style={{
+                      color: 'var(--ck-text-muted)',
+                      flexShrink: 0,
+                      transform: storeMenuOpen ? 'rotate(180deg)' : 'none',
+                      transition: 'transform 150ms ease',
+                    }}
+                  />
+                </button>
+                <AnimatePresence>
+                  {storeMenuOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: -4 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.14 }}
+                      className="ck-store-menu"
+                      role="listbox"
+                    >
+                      {stores.map((s) => {
+                        const selected = s.id === activeStore.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            className={`ck-store-opt ${selected ? 'is-active' : ''}`}
+                            onClick={() => handleSelectStore(s.id)}
+                          >
+                            <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                              <span style={{ color: 'inherit' }}>{s.shortLabel || s.name}</span>
+                              <span style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)' }}>
+                                {s.storeType === 'outlet' ? 'Outlet' : 'Dark Store'}
+                              </span>
+                            </span>
+                            {selected && <Check size={14} />}
+                          </button>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </>
+            ) : (
+              <div className="ck-store-locked" title={`Assigned facility: ${activeStore.label}`}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                  <span className="ck-store-icon">
+                    {isOutlet ? <Store size={15} /> : <Grid3X3 size={15} />}
+                  </span>
+                  <div className="ck-store-text" style={{ minWidth: 0 }}>
+                    <div className="ck-store-name">{activeStore.shortLabel || activeStore.name}</div>
+                    <div className="ck-store-type">{isOutlet ? 'Outlet' : 'Dark Store'}</div>
+                  </div>
+                </div>
+                <Lock size={13} className="ck-store-chevron" style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }} />
               </div>
-              {STORE_SIDEBAR_SECTIONS.map(({ id, label, icon: Icon }) => (
+            )}
+          </div>
+
+          <nav className="ck-nav" aria-label="Primary navigation">
+            <div className="ck-nav-label">{isOutlet ? 'Outlet Operations' : 'Dark Store'}</div>
+            {navTabs.map(({ id, label, icon: Icon }) => {
+              const active = tab === id;
+              const badge = id === 'delays_issues' && toVerify > 0 ? toVerify : null;
+              return (
                 <button
                   key={id}
                   type="button"
-                  className={`menu-item ${svSection === id ? 'active' : ''}`}
-                  onClick={() => setSvSection(id)}
+                  className={`ck-nav-item ${active ? 'is-active' : ''}`}
+                  onClick={() => go(id)}
+                  title={label}
                 >
-                  <Icon size={17} />
-                  <span>{label}</span>
+                  <span className="ck-nav-item-left">
+                    <Icon size={17} />
+                    <span className="ck-nav-text">{label}</span>
+                  </span>
+                  {badge !== null && <span className="ck-nav-badge">{badge}</span>}
                 </button>
-              ))}
-            </nav>
-          )}
+              );
+            })}
+          </nav>
         </div>
 
-        <div className="sidebar-profile">
+        {/* Sidebar Footer */}
+        <div className="ck-sidebar-footer">
           {user?.email && (
-            <div className="sidebar-user-card" title={`${user.email} (${isAdmin ? 'Admin' : (accessState.role || 'manager')})`}>
-              <div className="sidebar-user-email">{user.email}</div>
-              <div className="sidebar-user-role">
-                {(isAdmin ? 'ADMIN' : String(accessState.role || 'manager').toUpperCase())}
-                {accessState.isDeveloper && isAdmin ? ' · DEV' : ''}
+            <div className="ck-user-chip" title={`${user.email} (${roleLabel})`}>
+              <div className="ck-user-email">{user.email}</div>
+              <div className="ck-user-meta">
+                <span>{roleLabel}</span>
+                {isDeveloper && <span style={{ color: 'var(--ck-text-dim)' }}>· DEV</span>}
               </div>
             </div>
           )}
+
+          {canSeeDeletionReports && (
+            <button
+              type="button"
+              className="ck-nav-item"
+              onClick={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
+              title="Deletion Reports (Admin only)"
+            >
+              <span className="ck-nav-item-left">
+                <ShieldAlert size={16} />
+                <span className="ck-nav-text">Deletion Reports</span>
+              </span>
+            </button>
+          )}
+
           <button
-            className="menu-item"
-            onClick={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
-            title="View saved deletion audit reports"
-          >
-            <ShieldAlert size={18} />
-            <span>Deletion Reports</span>
-          </button>
-          <button
-            className="menu-item"
+            type="button"
+            className="ck-nav-item"
             onClick={() => setSettingsModalOpen(true)}
-            title="Print settings, security & password"
+            title="Settings"
           >
-            <Settings size={18} />
-            <span>Settings</span>
+            <span className="ck-nav-item-left">
+              <Settings size={16} />
+              <span className="ck-nav-text">Settings</span>
+            </span>
           </button>
-          <button className="menu-item" onClick={handleSignOut} title="Sign out">
-            <LogOut size={18} />
-            <span>Sign out</span>
+
+          <button
+            type="button"
+            className="ck-nav-item"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? 'Switch to light slate theme' : 'Switch to midnight dark theme'}
+          >
+            <span className="ck-nav-item-left">
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              <span className="ck-nav-text">{theme === 'dark' ? 'Light Slate' : 'Midnight Dark'}</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="ck-nav-item"
+            onClick={handleSignOut}
+            title="Sign out"
+          >
+            <span className="ck-nav-item-left">
+              <LogOut size={16} />
+              <span className="ck-nav-text">Sign out</span>
+            </span>
           </button>
         </div>
       </aside>
 
-      {/* 2. MAIN AREA */}
-      <main className="main-area">
-
-        {/* Desktop Header */}
-        {workspaceMode === 'store' ? (
-        <header className="main-header">
-          <div className="main-title-wrap">
-            <h1>Andes Now Store · Live Floor Cockpit</h1>
-            <p>Everything from the Store app + interactive ground-floor B2C rack map</p>
+      {/* 2. MAIN WORKSPACE */}
+      <main className="ck-main">
+        {/* Desktop Header (no ugly "Search everything" top button — /all & Cmd+K!) */}
+        <header className="ck-topbar">
+          <div className="ck-topbar-title">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <h1>{current.title}</h1>
+              <StatusPill
+                tone="blue"
+                size="xs"
+                label={activeStore.shortLabel || activeStore.name}
+              />
+            </div>
+            {subtitle && <p>{subtitle}</p>}
           </div>
-          <div className="header-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div className="ck-topbar-actions">
+            {headerAction}
+          </div>
+        </header>
+
+        {/* Sticky Frosted Mobile Topbar (390px) */}
+        <div className="ck-mobile-topbar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <img src="/andes-logo.png" alt="Andes" style={{ width: 30, height: 30, borderRadius: 8, flexShrink: 0 }} />
+            {canSwitchStores ? (
+              <select
+                aria-label="Select store"
+                value={activeStore.id}
+                onChange={(e) => handleSelectStore(e.target.value)}
+                style={{
+                  background: 'var(--ck-surface-2)',
+                  color: 'var(--ck-text)',
+                  border: '1px solid var(--ck-border-strong)',
+                  borderRadius: 9,
+                  padding: '5px 8px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  maxWidth: 165,
+                }}
+              >
+                {stores.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.shortLabel || s.name} · {s.storeType === 'outlet' ? 'Outlet' : 'DS'}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '5px 9px',
+                  borderRadius: 9,
+                  background: 'var(--ck-surface-2)',
+                  border: '1px solid var(--ck-border)',
+                  color: 'var(--ck-text)',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Lock size={11} style={{ color: 'var(--ck-text-muted)' }} />
+                {activeStore.shortLabel || activeStore.name}
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
             <button
               type="button"
-              className="btn-action-primary"
-              style={{ background: '#1e3a8a', borderColor: '#1e3a8a' }}
-              onClick={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
-            >
-              <Plus size={16} /><span>Create Order</span>
-            </button>
-            <button type="button" className="btn-action-primary" onClick={() => setWorkspaceMode('manager')}>
-              Switch to Manager View
-            </button>
-          </div>
-        </header>
-        ) : (
-        <header className="main-header">
-          <div className="main-title-wrap">
-            <h1>{current.title}</h1>
-            <p>{isDayTab
-              ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
-              : tab === 'dispatch' ? 'Today, delayed & upcoming pickups and deliveries · live counts & per-rider breakdown'
-              : tab === 'all_orders' ? 'Live incoming orders & complete history · click any order for controls'
-              : tab === 'order_editor' ? 'Enter any order number to edit services, bags, weights, details & payment reconciliation'
-              : tab === 'delayed_hold' ? 'Delayed deliveries & customer-denied holds · WhatsApp/call logging & disposition actions'
-              : tab === 'live_map' ? 'Live GPS positions & daily trails for all riders and store workers'
-              : tab === 'issues' ? 'Report & monitor B2B and B2C operational issues'
-              : tab === 'inventory' ? 'Daily stock, cleanliness, vehicle & utility log' : 'Old hand-typed records'}</p>
-          </div>
-          <div className="header-actions">{addButton}</div>
-        </header>
-        )}
-
-        {/* Mobile Header (Hidden on Desktop) */}
-        <div className="mobile-topbar">
-          <div className="brand" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <img className="sidebar-logo-img" src="/andes-logo.png" alt="Andes" style={{ width: 36, height: 36 }} />
-            <div style={{ display: 'inline-flex', background: '#f1f5f9', padding: 3, borderRadius: 10 }}>
-              <button type="button" onClick={() => setWorkspaceMode('manager')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'manager' ? '#2563eb' : 'transparent', color: workspaceMode === 'manager' ? '#fff' : '#475569' }}>Manager</button>
-              <button type="button" onClick={() => setWorkspaceMode('store')} style={{ border: 'none', borderRadius: 7, padding: '4px 9px', fontSize: 11, fontWeight: 800, background: workspaceMode === 'store' ? '#2563eb' : 'transparent', color: workspaceMode === 'store' ? '#fff' : '#475569' }}>Store</button>
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              className="icon-btn"
+              className="ck-icon-btn"
               onClick={() => setGlobalSearchOpen(true)}
-              title="Search everything"
-              aria-label="Search everything"
+              aria-label="Global search"
+              title="Search (⌘K)"
             >
-              <Search size={16} />
+              <Search size={15} />
             </button>
             <button
-              className="icon-btn"
-              onClick={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
-              title="Deletion Reports"
+              type="button"
+              className="ck-icon-btn"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
+              title="Toggle theme"
             >
-              <ShieldAlert size={16} />
+              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             </button>
             <button
-              className="icon-btn"
-              onClick={() => setSettingsModalOpen(true)}
-              title="Settings"
+              type="button"
+              className="ck-icon-btn"
+              onClick={() => setMobileMoreOpen(true)}
+              aria-label="Open menu"
+              title="More"
             >
-              <Settings size={16} />
+              <Menu size={16} />
             </button>
-            <button className="icon-btn" onClick={handleSignOut} title="Sign out"><LogOut size={16} /></button>
           </div>
         </div>
 
-        {/* Mobile Navigation Tabs (Hidden on Desktop) */}
-        {workspaceMode === 'manager' && (
-        <nav className="mobile-tabs">
-          {TABS.map((t) => (
-            <button key={t.id} className={`mobile-tab-btn ${tab === t.id ? 'active' : ''}`} onClick={() => go(t.id)}>{t.label}</button>
-          ))}
-          <button type="button" className="mobile-tab-btn" onClick={() => openStoreSection('bags')}>Jute Bags</button>
-        </nav>
-        )}
-        {workspaceMode === 'manager' && tab === 'b2c' && (
-          <nav className="mobile-tabs mobile-subtabs" style={{ overflowX: 'auto' }}>
-            {[...B2C_STAGES, ...SUB_VIEWS].map((s) => (
-              <button key={s.id} className={`mobile-tab-btn ${b2cStage === s.id ? 'active' : ''}`} style={{ whiteSpace: 'nowrap', padding: '8px 10px' }} onClick={() => { setB2cStage(s.id); setFocusId(null); }}>
-                {s.id.startsWith('sub-') ? `Sub: ${s.label}` : s.label}
-              </button>
-            ))}
-          </nav>
-        )}
-        {workspaceMode === 'store' && (
-          <nav className="mobile-tabs mobile-subtabs" style={{ overflowX: 'auto' }}>
-            {STORE_SIDEBAR_SECTIONS.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className={`mobile-tab-btn ${svSection === s.id ? 'active' : ''}`}
-                style={{ whiteSpace: 'nowrap', padding: '8px 10px' }}
-                onClick={() => setSvSection(s.id)}
-              >
-                {s.label}
-              </button>
-            ))}
-          </nav>
-        )}
-
-        {/* Active Tab Panel */}
+        {/* Active View Panel */}
         <div className="tab-content-panel">
-          <ErrorBoundary key={`${workspaceMode}-${tab}`}>
-            <Suspense fallback={<div className="loading-state"><Loader2 size={20} className="spin" /><span>Loading view…</span></div>}>
-            {workspaceMode === 'store' ? (
-              <StoreViewHub
-                isAdmin={isAdmin}
-                isViewer={isViewer}
-                user={user}
-                permissions={permissions}
-                section={svSection}
-                onSectionChange={setSvSection}
-                selectedRack={svRack}
-                onRackChange={setSvRack}
-                pendingOrderTarget={pendingBagOrder}
-                onPendingOrderHandled={() => setPendingBagOrder(null)}
-                initialBagSearch={pendingBagSearch}
-                onBagSearchHandled={() => setPendingBagSearch('')}
-                onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
-                  setCreateOrderModal({ open: true, initialBag, bags, slots })
-                }
-                onOpenOrderEditor={openOrderEditor}
-              />
-            ) : (
-            <>
-            {tab === 'b2c' && b2cStage !== 'subscribers' && (
-              <B2cSearchBar
-                value={b2cSearch}
-                onChange={setB2cSearch}
-                loading={data.loading}
-                totalLoaded={data.b2cRows.length}
-                onOpenGlobalSearch={openGlobalSearch}
-              />
-            )}
-            {isDayTab && <RangeBar range={range} hideDates={false} onChange={(r) => { setRange(r); setFocusId(null); }} />}
-            {isDayTab && data.error && <div className="form-error" style={{ marginBottom: 12 }}>{data.error}</div>}
-            {isDayTab && data.loading ? (
-              <div className="loading-state"><Loader2 size={22} className="spin" /><span>Loading {rangeLabel(range)}…</span></div>
-            ) : tab === 'overview' ? (
-              <OverviewTab b2c={data.b2c} b2bSum={data.b2bSum} rows={data.b2cRows} range={range} onGo={go} subscriptions={subscriptionRevenue} />
-            ) : tab === 'dispatch' ? (
-              <DispatchBoardTab
-                initialBucket={dispatchIntent.bucket}
-                initialRiderId={dispatchIntent.riderId}
-                onInitialHandled={() => setDispatchIntent({ bucket: '', riderId: '' })}
-                onOpenOrder={(orderId) => {
-                  setWorkspaceMode('manager');
-                  setTab('all_orders');
-                  setFocusId(orderId);
-                }}
-                onOpenOrderEditor={openOrderEditor}
-                onManageBags={openOrderBagsModal}
-              />
-            ) : tab === 'all_orders' ? (
-              <AllOrdersTab focusId={focusId} onManageBags={openOrderBagsModal} onOpenGlobalSearch={openGlobalSearch} onOpenOrderEditor={openOrderEditor} onOpenDispatch={(bucket, rId) => openDispatch(bucket, rId)} />
-            ) : tab === 'order_editor' ? (
-              <OrderWorkbenchTab
-                initialOrderId={workbenchOrderId}
-                onOrderLoaded={(id) => setWorkbenchOrderId(id)}
-                isViewer={isViewer}
-                user={user}
-              />
-            ) : tab === 'delayed_hold' ? (
-              <DelayedOnHoldTab staffUser={user} />
-            ) : tab === 'b2b' ? (
-              <B2BTab range={range} entries={data.b2bEntries} clients={hostels} properties={properties} adding={adding} onAddClose={() => setAdding(false)} canDelete={permissions.canDelete} />
-            ) : tab === 'b2c' && b2cStage === 'subscribers' ? (
-              <SubscribersTab />
-            ) : tab === 'b2c' ? (
-              <B2CTab
-                rows={isSubOrdersView ? subRows : regularRows}
-                allRows={data.b2cRows}
-                search={b2cSearch}
-                onClearSearch={() => setB2cSearch('')}
-                focusId={focusId}
-                range={range}
-                initialFilter={b2cFilter}
-                stage={isSubOrdersView ? b2cStage.slice(4) : b2cStage}
-                onStageChange={(s) => setB2cStage(isSubOrdersView ? `sub-${s}` : s)}
-                onManageBags={openOrderBagsModal}
-                onOpenOrderEditor={openOrderEditor}
-              />
-            ) : tab === 'riders' ? (
-              <RidersTab
-                permissions={permissions}
-                isAdmin={isAdmin}
-                isDeveloper={accessState.isDeveloper}
-                isViewer={isViewer}
-                initialRiderId={pendingRiderId}
-                onInitialRiderHandled={() => setPendingRiderId('')}
-                onOpenRiderDispatch={(riderId) => openDispatch('pickup_today', riderId)}
-              />
-            ) : tab === 'live_map' ? (
-              <LiveTeamMapTab />
-            ) : tab === 'issues' ? (
-              <IssuesTab clients={hostels} canDelete={permissions.canDelete} />
-            ) : tab === 'inventory' ? (
-              <InventoryTab />
-            ) : (
-              <ArchiveTab />
-            )}
-            </>
-            )}
+          <ErrorBoundary key={`${activeStore.id}-${tab}`}>
+            <Suspense fallback={<CockpitSkeleton variant="page" rows={6} />}>
+              {/* ---- OUTLET ROUTES ---- */}
+              {isOutlet ? (
+                tab === 'outlet_overview' ? (
+                  <OutletOverviewIntake {...sharedOutletProps} />
+                ) : tab === 'outlet_orders' ? (
+                  <OutletOrdersTab {...sharedOutletProps} />
+                ) : tab === 'outlet_transfers' ? (
+                  <OutletTransfersTab {...sharedOutletProps} />
+                ) : tab === 'outlet_shelf' ? (
+                  <OutletPickupShelfTab {...sharedOutletProps} />
+                ) : (
+                  <OutletIssuesTeamTab
+                    {...sharedOutletProps}
+                    section={tab === 'outlet_team' ? 'team' : 'issues'}
+                  />
+                )
+              ) : (
+                /* ---- DARK STORE UNIFIED ROUTES ---- */
+                <>
+                  {tab === 'orders' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 14 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                        <SlidingTabs
+                          tabs={ordersTabs}
+                          activeId={ordersSub}
+                          onChange={handleOrdersSubChange}
+                          layoutId="orders-sub-tabs"
+                        />
+                        {ordersSub === 'sub_orders' && (
+                          <SlidingTabs
+                            tabs={B2C_STAGES.map((s) => ({
+                              id: `sub-${s.id}`,
+                              label: s.label,
+                              count: subStageCounts[s.id],
+                            }))}
+                            activeId={b2cStage.startsWith('sub-') ? b2cStage : 'sub-placed'}
+                            onChange={(s) => { setB2cStage(s); setFocusId(null); }}
+                            layoutId="orders-sub-stage-tabs"
+                          />
+                        )}
+                      </div>
+                      {ordersSub !== 'all' && ordersSub !== 'subscribers' && (
+                        <B2cSearchBar
+                          value={b2cSearch}
+                          onChange={setB2cSearch}
+                          loading={data.loading}
+                          totalLoaded={data.b2cRows.length}
+                          onOpenGlobalSearch={openGlobalSearch}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {tab === 'floor' && (
+                    <div style={{ marginBottom: 14 }}>
+                      <SlidingTabs
+                        tabs={FLOOR_INNER_TABS}
+                        activeId={FLOOR_SECTION_IDS.has(svSection) ? svSection : 'floor'}
+                        onChange={(sec) => setSvSection(sec)}
+                        layoutId="floor-inner-tabs"
+                      />
+                    </div>
+                  )}
+
+                  {tab === 'delays_issues' && (
+                    <div style={{ marginBottom: 14 }}>
+                      <SlidingTabs
+                        tabs={DELAYS_INNER_TABS}
+                        activeId={delaysSub}
+                        onChange={setDelaysSub}
+                        layoutId="delays-issues-tabs"
+                      />
+                    </div>
+                  )}
+
+                  {tab === 'team_live' && (
+                    <div style={{ marginBottom: 14 }}>
+                      <SlidingTabs
+                        tabs={TEAM_INNER_TABS}
+                        activeId={teamSub}
+                        onChange={setTeamSub}
+                        layoutId="team-live-tabs"
+                      />
+                    </div>
+                  )}
+
+                  <div className="ck-legacy-wrap">
+                    {isDayTab && (
+                      <RangeBar range={range} hideDates={false} onChange={(r) => { setRange(r); setFocusId(null); }} />
+                    )}
+                    {isDayTab && data.error && (
+                      <div className="form-error" style={{ marginBottom: 12 }}>{data.error}</div>
+                    )}
+
+                    {isDayTab && data.loading ? (
+                      <CockpitSkeleton variant="page" rows={6} />
+                    ) : tab === 'overview' ? (
+                      <OverviewTab
+                        b2c={data.b2c}
+                        b2bSum={data.b2bSum}
+                        rows={data.b2cRows}
+                        range={range}
+                        onGo={go}
+                        subscriptions={subscriptionRevenue}
+                        activeStore={activeStore}
+                        permissions={effectivePerms}
+                        isAdmin={isAdmin}
+                        isDeveloper={isDeveloper}
+                      />
+                    ) : tab === 'orders' ? (
+                      ordersSub === 'all' ? (
+                        <AllOrdersTab
+                          focusId={focusId}
+                          onManageBags={openOrderBagsModal}
+                          onOpenGlobalSearch={openGlobalSearch}
+                          onOpenOrderEditor={openOrderEditor}
+                          onOpenDispatch={(bucket, rId) => openDispatch(bucket, rId)}
+                          activeStore={activeStore}
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                          deepLinkOrderId={workbenchOrderId}
+                        />
+                      ) : ordersSub === 'subscribers' ? (
+                        <SubscribersTab
+                          activeStore={activeStore}
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                        />
+                      ) : (
+                        <B2CTab
+                          rows={ordersSub === 'sub_orders' ? subRows : regularRows}
+                          allRows={data.b2cRows}
+                          search={b2cSearch}
+                          onClearSearch={() => setB2cSearch('')}
+                          focusId={focusId}
+                          range={range}
+                          initialFilter={b2cFilter}
+                          stage={ordersSub === 'sub_orders' ? (b2cStage.startsWith('sub-') ? b2cStage.slice(4) : 'placed') : ordersSub}
+                          onStageChange={(s) => {
+                            if (ordersSub === 'sub_orders') setB2cStage(`sub-${s}`);
+                            else {
+                              setB2cStage(s);
+                              setOrdersSub(s);
+                            }
+                          }}
+                          onManageBags={openOrderBagsModal}
+                          onOpenOrderEditor={openOrderEditor}
+                          activeStore={activeStore}
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                        />
+                      )
+                    ) : tab === 'dispatch' ? (
+                      <DispatchBoardTab
+                        initialBucket={dispatchIntent.bucket}
+                        initialRiderId={dispatchIntent.riderId}
+                        onInitialHandled={() => setDispatchIntent({ bucket: '', riderId: '' })}
+                        onOpenOrder={(orderId) => {
+                          setTab('orders');
+                          setOrdersSub('all');
+                          setFocusId(orderId);
+                        }}
+                        onOpenOrderEditor={openOrderEditor}
+                        onManageBags={openOrderBagsModal}
+                        activeStore={activeStore}
+                        permissions={effectivePerms}
+                        isAdmin={isAdmin}
+                        isDeveloper={isDeveloper}
+                      />
+                    ) : tab === 'floor' ? (
+                      <StoreViewHub
+                        isAdmin={isAdmin}
+                        isViewer={isViewer}
+                        user={user}
+                        permissions={effectivePerms}
+                        isDeveloper={isDeveloper}
+                        activeStore={activeStore}
+                        section={FLOOR_SECTION_IDS.has(svSection) ? svSection : 'floor'}
+                        storeModeSection={FLOOR_SECTION_IDS.has(svSection) ? svSection : 'floor'}
+                        onSectionChange={handleStoreSectionChange}
+                        selectedRack={svRack}
+                        onRackChange={setSvRack}
+                        pendingOrderTarget={pendingBagOrder}
+                        onPendingOrderHandled={() => setPendingBagOrder(null)}
+                        initialBagSearch={pendingBagSearch}
+                        onBagSearchHandled={() => setPendingBagSearch('')}
+                        onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
+                          setCreateOrderModal({ open: true, initialBag, bags, slots })
+                        }
+                        onOpenOrderEditor={openOrderEditor}
+                      />
+                    ) : tab === 'delays_issues' ? (
+                      delaysSub === 'issues' ? (
+                        <IssuesTab
+                          clients={hostels}
+                          canDelete={effectivePerms.canDelete}
+                          activeStore={activeStore}
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                        />
+                      ) : (
+                        <DelayedOnHoldTab
+                          staffUser={user}
+                          activeStore={activeStore}
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                        />
+                      )
+                    ) : tab === 'team_live' ? (
+                      teamSub === 'riders' ? (
+                        <RidersTab
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                          isViewer={isViewer}
+                          activeStore={activeStore}
+                          initialRiderId={pendingRiderId}
+                          onInitialRiderHandled={() => setPendingRiderId('')}
+                          onOpenRiderDispatch={(riderId) => openDispatch('pickup_today', riderId)}
+                        />
+                      ) : teamSub === 'live_map' ? (
+                        <LiveTeamMapTab
+                          activeStore={activeStore}
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                        />
+                      ) : (
+                        <StoreViewHub
+                          isAdmin={isAdmin}
+                          isViewer={isViewer}
+                          user={user}
+                          permissions={effectivePerms}
+                          isDeveloper={isDeveloper}
+                          activeStore={activeStore}
+                          section={teamSub === 'ops' ? 'ops' : 'live_board'}
+                          storeModeSection={teamSub === 'ops' ? 'ops' : 'live_board'}
+                          onSectionChange={handleStoreSectionChange}
+                          selectedRack={svRack}
+                          onRackChange={setSvRack}
+                          onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
+                            setCreateOrderModal({ open: true, initialBag, bags, slots })
+                          }
+                          onOpenOrderEditor={openOrderEditor}
+                        />
+                      )
+                    ) : tab === 'b2b' ? (
+                      <B2BTab
+                        range={range}
+                        entries={data.b2bEntries}
+                        clients={hostels}
+                        properties={properties}
+                        adding={adding}
+                        onAddClose={() => setAdding(false)}
+                        canDelete={effectivePerms.canDelete}
+                        activeStore={activeStore}
+                        permissions={effectivePerms}
+                        isAdmin={isAdmin}
+                        isDeveloper={isDeveloper}
+                      />
+                    ) : tab === 'inventory' ? (
+                      <InventoryTab activeStore={activeStore} permissions={effectivePerms} />
+                    ) : (
+                      <ArchiveTab activeStore={activeStore} permissions={effectivePerms} />
+                    )}
+                  </div>
+                </>
+              )}
             </Suspense>
           </ErrorBoundary>
         </div>
-
       </main>
 
-      {/* Mobile Floating Action Button (FAB) */}
-      {(workspaceMode === 'store' || tab === 'all_orders' || (!data.loading && (tab === 'b2b' || tab === 'b2c' || tab === 'overview'))) && (
-        <button
-          className="fab"
-          onClick={() => {
-            if (workspaceMode === 'manager' && tab === 'b2b') setAdding(true);
-            else setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null });
-          }}
-        >
-          <Plus size={20} /> <span>{workspaceMode === 'manager' && tab === 'b2b' ? 'Add B2B entry' : 'Create Order'}</span>
-        </button>
-      )}
+      {/* Slide-Over Order Editor (replaces full-page Order Editor route) */}
+      <SlideOverDrawer
+        open={orderEditorOpen}
+        onClose={() => setOrderEditorOpen(false)}
+        title={workbenchOrderId ? `Order Editor · ${workbenchOrderId}` : 'Order Editor'}
+        subtitle="Edit services, bags, weights, details & payment reconciliation"
+        widthClass="max-w-[920px]"
+      >
+        <div className="ck-legacy-wrap">
+          <Suspense fallback={<CockpitSkeleton variant="table" rows={6} />}>
+            <OrderWorkbenchTab
+              initialOrderId={workbenchOrderId}
+              deepLinkOrderId={workbenchOrderId}
+              onOrderLoaded={(id) => setWorkbenchOrderId(id)}
+              isViewer={isViewer}
+              user={user}
+              activeStore={activeStore}
+              permissions={effectivePerms}
+              isAdmin={isAdmin}
+              isDeveloper={isDeveloper}
+            />
+          </Suspense>
+        </div>
+      </SlideOverDrawer>
 
+      {/* Mobile Near-Native Bottom Navigation Bar (4 core tabs + Floating Bluish QR Scan FAB) */}
+      <nav className="ck-mobile-bnav" aria-label="Mobile navigation">
+        {isOutlet ? (
+          <>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'outlet_overview' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); setTab('outlet_overview'); }}
+            >
+              <LayoutDashboard size={18} />
+              <span className="ck-bnav-label">Intake</span>
+            </button>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'outlet_orders' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); setTab('outlet_orders'); }}
+            >
+              <ClipboardList size={18} />
+              <span className="ck-bnav-label">Orders</span>
+            </button>
+            <button
+              type="button"
+              className="ck-scan-fab"
+              onClick={openQrScanner}
+              aria-label="Scan QR or Bag"
+              title="Scan QR"
+            >
+              <QrCode size={22} />
+            </button>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'outlet_transfers' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); setTab('outlet_transfers'); }}
+            >
+              <ArrowLeftRight size={18} />
+              <span className="ck-bnav-label">Transfers</span>
+            </button>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'outlet_shelf' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); setTab('outlet_shelf'); }}
+            >
+              <Package size={18} />
+              <span className="ck-bnav-label">Shelf</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'overview' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); go('overview'); }}
+            >
+              <LayoutDashboard size={18} />
+              <span className="ck-bnav-label">Overview</span>
+            </button>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'orders' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); go('orders'); }}
+            >
+              <ClipboardList size={18} />
+              <span className="ck-bnav-label">Orders</span>
+            </button>
+            <button
+              type="button"
+              className="ck-scan-fab"
+              onClick={openQrScanner}
+              aria-label="Scan Bag QR"
+              title="Scan Bag QR"
+            >
+              <QrCode size={22} />
+            </button>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'dispatch' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); openDispatch('pickup_today', 'all'); }}
+            >
+              <Truck size={18} />
+              <span className="ck-bnav-label">Dispatch</span>
+            </button>
+            <button
+              type="button"
+              className={`ck-bnav-btn ${tab === 'floor' ? 'is-active' : ''}`}
+              onClick={() => { setMobileMoreOpen(false); setTab('floor'); }}
+            >
+              <Grid3X3 size={18} />
+              <span className="ck-bnav-label">Floor</span>
+            </button>
+          </>
+        )}
+      </nav>
+
+      {/* Mobile More Sheet */}
+      <AnimatePresence>
+        {mobileMoreOpen && (
+          <div
+            onClick={() => setMobileMoreOpen(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 8500,
+              background: 'var(--ck-backdrop)',
+              backdropFilter: 'blur(4px)',
+              display: 'flex',
+              alignItems: 'flex-end',
+            }}
+          >
+            <motion.div
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ duration: 0.2, ease: [0.22, 0.8, 0.2, 1] }}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxHeight: '80vh',
+                overflowY: 'auto',
+                background: 'var(--ck-surface)',
+                borderTop: '1px solid var(--ck-border-strong)',
+                borderRadius: '20px 20px 0 0',
+                padding: '16px 16px calc(22px + env(safe-area-inset-bottom, 0px))',
+                boxShadow: 'var(--ck-shadow-lg)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)' }}>
+                    {activeStore.label}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{user?.email} · {roleLabel}</div>
+                </div>
+                <button type="button" className="ck-icon-btn" onClick={() => setMobileMoreOpen(false)}>
+                  <X size={16} />
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+                {navTabs.map((t) => {
+                  const Icon = t.icon;
+                  const active = tab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => { setMobileMoreOpen(false); go(t.id); }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '11px 12px',
+                        borderRadius: 11,
+                        border: `1px solid ${active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
+                        background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                        color: active ? 'var(--ck-accent-2)' : 'var(--ck-text)',
+                        fontWeight: 600,
+                        fontSize: 12.5,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <Icon size={15} />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--ck-border)' }}>
+                <button
+                  type="button"
+                  className="ck-btn-primary"
+                  style={{ flex: '1 1 100%' }}
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null });
+                  }}
+                >
+                  <Plus size={15} /> Create Order
+                </button>
+                {canSeeDeletionReports && (
+                  <button
+                    type="button"
+                    className="ck-btn-secondary"
+                    style={{ flex: 1 }}
+                    onClick={() => { setMobileMoreOpen(false); setActiveDeletionReport(null); setDeletionModalOpen(true); }}
+                  >
+                    <ShieldAlert size={14} /> Deletion Reports
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ck-btn-secondary"
+                  style={{ flex: 1 }}
+                  onClick={() => { setMobileMoreOpen(false); setSettingsModalOpen(true); }}
+                >
+                  <Settings size={14} /> Settings
+                </button>
+                <button
+                  type="button"
+                  className="ck-btn-secondary"
+                  style={{ flex: '1 1 100%' }}
+                  onClick={() => { setMobileMoreOpen(false); handleSignOut(); }}
+                >
+                  <LogOut size={14} /> Sign out
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Created Order Banner */}
       {orderCreatedBanner && (
         <div
           style={{
@@ -1258,23 +2106,24 @@ export default function App() {
             bottom: 20,
             left: 20,
             zIndex: 9500,
-            background: '#0b1329',
-            color: '#fff',
+            background: 'var(--ck-surface-2)',
+            color: 'var(--ck-text)',
+            border: '1px solid var(--ck-accent-border)',
             borderRadius: 12,
             padding: '10px 14px',
-            boxShadow: '0 14px 32px rgba(15, 23, 42, 0.3)',
+            boxShadow: 'var(--ck-shadow-md)',
             display: 'flex',
             alignItems: 'center',
             gap: 10,
             fontSize: 12.5,
-            fontWeight: 700,
+            fontWeight: 600,
           }}
         >
           <span>{orderCreatedBanner}</span>
           <button
             type="button"
             onClick={() => setOrderCreatedBanner(null)}
-            style={{ background: 'transparent', border: 'none', color: '#93c5fd', cursor: 'pointer', padding: 2 }}
+            style={{ background: 'transparent', border: 'none', color: 'var(--ck-accent-2)', cursor: 'pointer', padding: 2 }}
           >
             <X size={14} />
           </button>
@@ -1288,6 +2137,7 @@ export default function App() {
             freeBags={createOrderModal.bags}
             slots={createOrderModal.slots}
             recentRows={data.b2cRows}
+            activeStore={activeStore}
             onCreated={(created) => {
               const ordNum = created?.globalOrderNumber ? `#${created.globalOrderNumber}` : '';
               const bagTxt = created?.linkedBags?.length
@@ -1295,10 +2145,10 @@ export default function App() {
                 : '';
               setOrderCreatedBanner(`Order ${ordNum} created${bagTxt}`);
               window.setTimeout(() => setOrderCreatedBanner(null), 5000);
-              if (workspaceMode === 'manager' && created?.id) {
+              if (!isOutlet && created?.id) {
                 setFocusId(created.id);
-                if (tab !== 'all_orders') setTab('b2c');
-                setB2cFilter('all');
+                setTab('orders');
+                setOrdersSub('all');
               }
             }}
             onClose={() => setCreateOrderModal({ open: false, initialBag: null, bags: null, slots: null })}
@@ -1306,19 +2156,20 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Post-deletion quick report banner */}
-      {deletionToast && (
+      {/* Post-deletion quick report banner (Admin only) */}
+      {canSeeDeletionReports && deletionToast && (
         <div
           style={{
             position: 'fixed',
             bottom: 20,
             right: 20,
             zIndex: 9500,
-            background: '#0f172a',
-            color: '#fff',
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border-strong)',
+            color: 'var(--ck-text)',
             borderRadius: 14,
             padding: '12px 16px',
-            boxShadow: '0 18px 40px rgba(15, 23, 42, 0.35)',
+            boxShadow: 'var(--ck-shadow-lg)',
             display: 'flex',
             alignItems: 'center',
             gap: 12,
@@ -1326,31 +2177,33 @@ export default function App() {
             flexWrap: 'wrap',
           }}
         >
-          <ShieldAlert size={18} style={{ color: '#60a5fa', flexShrink: 0 }} />
+          <ShieldAlert size={18} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
           <div style={{ flex: '1 1 180px', minWidth: 0 }}>
-            <div style={{ fontSize: 12, fontWeight: 800 }}>Deletion Report Saved</div>
-            <div style={{ fontSize: 11, color: '#cbd5e1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <div style={{ fontSize: 12, fontWeight: 700 }}>Deletion Report Saved</div>
+            <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {deletionToast.actionLabel}
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            {permissions.canExportData && (
+            {effectivePerms.canExportData && (
               <button
                 type="button"
+                className="ck-btn-secondary"
+                style={{ padding: '5px 10px', fontSize: 11 }}
                 onClick={() => downloadDeletionReportCsv(deletionToast)}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
               >
                 <Download size={12} /> CSV
               </button>
             )}
             <button
               type="button"
+              className="ck-btn-primary"
+              style={{ padding: '5px 10px', fontSize: 11 }}
               onClick={() => {
                 setActiveDeletionReport(deletionToast);
                 setDeletionModalOpen(true);
                 setDeletionToast(null);
               }}
-              style={{ background: '#2563eb', color: '#ffffff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
             >
               View Report
             </button>
@@ -1358,7 +2211,7 @@ export default function App() {
               type="button"
               onClick={() => setDeletionToast(null)}
               aria-label="Dismiss"
-              style={{ background: 'transparent', color: '#94a3b8', border: 'none', padding: 4, cursor: 'pointer' }}
+              style={{ background: 'transparent', color: 'var(--ck-text-muted)', border: 'none', padding: 4, cursor: 'pointer' }}
             >
               <X size={15} />
             </button>
@@ -1366,175 +2219,16 @@ export default function App() {
         </div>
       )}
 
-      {/* Deletion Reports Modal */}
-      {deletionModalOpen && (
+      {/* Deletion Reports Modal (Strictly Admin-only) */}
+      {canSeeDeletionReports && deletionModalOpen && (
         <DeletionReportsModal
           initialReport={activeDeletionReport}
-          canExportData={permissions.canExportData}
+          canExportData={effectivePerms.canExportData}
           onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
         />
       )}
 
-      {/* Mobile-only native bottom navigation bar (hidden on desktop) */}
-      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
-        {workspaceMode === 'manager' ? (
-          <>
-            <button type="button" className={`mobile-bnav-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('overview'); }}>
-              <LayoutDashboard size={17} />
-              <span>Overview</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${tab === 'dispatch' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); openDispatch('pickup_today', 'all'); }}>
-              <Truck size={17} />
-              <span>Dispatch</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${tab === 'all_orders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('all_orders'); }}>
-              <ClipboardList size={17} />
-              <span>Orders</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${tab === 'riders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); go('riders'); }}>
-              <Navigation size={17} />
-              <span>Riders</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${mobileMoreOpen ? 'active' : ''}`} onClick={() => setMobileMoreOpen((v) => !v)}>
-              <Grid3X3 size={17} />
-              <span>More</span>
-            </button>
-          </>
-        ) : (
-          <>
-            <button type="button" className={`mobile-bnav-btn ${svSection === 'floor' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setSvSection('floor'); }}>
-              <Grid3X3 size={17} />
-              <span>Floor</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${svSection === 'priority' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setSvSection('priority'); }}>
-              <Star size={17} />
-              <span>Priority</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${svSection === 'orders' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setSvSection('orders'); }}>
-              <Layers size={17} />
-              <span>Orders</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${svSection === 'bags' ? 'active' : ''}`} onClick={() => { setMobileMoreOpen(false); setSvSection('bags'); }}>
-              <Package size={17} />
-              <span>Bags</span>
-            </button>
-            <button type="button" className={`mobile-bnav-btn ${mobileMoreOpen ? 'active' : ''}`} onClick={() => setMobileMoreOpen((v) => !v)}>
-              <Store size={17} />
-              <span>More</span>
-            </button>
-          </>
-        )}
-      </nav>
-
-      {/* Mobile More Sheet (strictly bluish) */}
-      {mobileMoreOpen && (
-        <div
-          onClick={() => setMobileMoreOpen(false)}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 60,
-            background: 'rgba(11, 19, 41, 0.55)',
-            backdropFilter: 'blur(3px)',
-            display: 'flex',
-            alignItems: 'flex-end',
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxHeight: '78vh',
-              overflowY: 'auto',
-              background: '#ffffff',
-              borderRadius: '20px 20px 0 0',
-              padding: '16px 16px calc(20px + env(safe-area-inset-bottom, 0px))',
-              boxShadow: '0 -12px 36px rgba(11, 19, 41, 0.25)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <strong style={{ fontSize: 15, color: '#0b1329' }}>
-                {workspaceMode === 'manager' ? 'All Manager Sections' : 'All Store Sections'}
-              </strong>
-              <button type="button" onClick={() => setMobileMoreOpen(false)} style={{ border: 'none', background: '#f1f5f9', borderRadius: 8, padding: 6, color: '#334155', cursor: 'pointer' }}>
-                <X size={16} />
-              </button>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
-              {workspaceMode === 'manager' ? (
-                <>
-                  {TABS.map((t) => {
-                    const Icon = t.icon;
-                    const active = tab === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => { setMobileMoreOpen(false); go(t.id); }}
-                        style={{
-                          display: 'flex', alignItems: 'center', gap: 8, padding: '11px 12px', borderRadius: 12,
-                          border: `1px solid ${active ? '#2563eb' : '#e2e8f0'}`,
-                          background: active ? '#eff6ff' : '#f8fafc',
-                          color: active ? '#1d4ed8' : '#0f172a',
-                          fontWeight: 800, fontSize: 12.5, cursor: 'pointer', textAlign: 'left',
-                        }}
-                      >
-                        <Icon size={15} /><span>{t.label}</span>
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => { setMobileMoreOpen(false); openStoreSection('bags'); }}
-                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '11px 12px', borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc', color: '#0f172a', fontWeight: 800, fontSize: 12.5, cursor: 'pointer' }}
-                  >
-                    <QrCode size={15} /><span>Jute Bags &amp; QR</span>
-                  </button>
-                </>
-              ) : (
-                STORE_SIDEBAR_SECTIONS.map((s) => {
-                  const Icon = s.icon;
-                  const active = svSection === s.id;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => { setMobileMoreOpen(false); setSvSection(s.id); }}
-                      style={{
-                        display: 'flex', alignItems: 'center', gap: 8, padding: '11px 12px', borderRadius: 12,
-                        border: `1px solid ${active ? '#2563eb' : '#e2e8f0'}`,
-                        background: active ? '#eff6ff' : '#f8fafc',
-                        color: active ? '#1d4ed8' : '#0f172a',
-                        fontWeight: 800, fontSize: 12.5, cursor: 'pointer', textAlign: 'left',
-                      }}
-                    >
-                      <Icon size={15} /><span>{s.label}</span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
-              <button
-                type="button"
-                onClick={() => { setMobileMoreOpen(false); setActiveDeletionReport(null); setDeletionModalOpen(true); }}
-                style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 12px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#ffffff', color: '#334155', fontWeight: 800, fontSize: 12, cursor: 'pointer' }}
-              >
-                <ShieldAlert size={14} /> Deletion Reports
-              </button>
-              <button
-                type="button"
-                onClick={() => { setMobileMoreOpen(false); setSettingsModalOpen(true); }}
-                style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '10px 12px', borderRadius: 10, border: '1px solid #2563eb', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800, fontSize: 12, cursor: 'pointer' }}
-              >
-                <Settings size={14} /> Settings
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Unified Global Search Modal (Ctrl+K / Search everything) */}
+      {/* Unified Global Search Modal (Cmd+K / Ctrl+K / /all) */}
       {globalSearchOpen && (
         <Suspense fallback={null}>
           <GlobalSearchModal
@@ -1547,41 +2241,54 @@ export default function App() {
             b2cRows={data.b2cRows}
             b2bEntries={data.b2bEntries}
             onSelectOrder={(o) => {
-              setWorkspaceMode('manager');
-              setTab('all_orders');
+              if (isOutlet) {
+                setTab('outlet_orders');
+              } else {
+                setTab('orders');
+                setOrdersSub('all');
+              }
               setFocusId(o.id);
             }}
             onSelectB2b={() => {
-              setWorkspaceMode('manager');
-              setTab('b2b');
+              if (!isOutlet) setTab('b2b');
             }}
             onSelectCustomer={(c) => {
-              setWorkspaceMode('manager');
-              setTab('b2c');
-              setB2cStage('placed');
+              if (isOutlet) {
+                setTab('outlet_orders');
+              } else {
+                setTab('orders');
+                setOrdersSub('placed');
+                setB2cStage('placed');
+              }
               setB2cSearch(c.phone || c.name || '');
             }}
             onSelectRider={(r) => {
-              setWorkspaceMode('manager');
-              setTab('riders');
+              if (!isOutlet) {
+                setTab('team_live');
+                setTeamSub('riders');
+              }
               setPendingRiderId(String(r?.id || r?.riderId || r?.uid || '').trim());
             }}
             onSelectBag={(b) => {
-              setWorkspaceMode('store');
-              setSvSection('bags');
+              if (isOutlet) {
+                setTab('outlet_shelf');
+              } else {
+                setTab('floor');
+                setSvSection('bags');
+              }
               setPendingBagSearch(String(b?.short_code || b?.bagCode || b?.id || '').trim());
             }}
           />
         </Suspense>
       )}
 
-      {/* Unified Settings Modal (Print Settings, Security & Password, Maps) */}
+      {/* Unified Settings Modal (Print: all staff | Security: Admin-only | Maps API: Dev-only) */}
       {settingsModalOpen && (
         <ManagerSettingsModal
           userUid={user?.uid || null}
           userEmail={user?.email || ''}
-          isAdmin={Boolean(accessState.isAdmin)}
-          isDeveloper={Boolean(accessState.isDeveloper)}
+          isAdmin={isAdmin}
+          isDeveloper={isDeveloper}
           onClose={() => setSettingsModalOpen(false)}
           onPasswordChanged={(msg) => {
             setSettingsModalOpen(false);
@@ -1589,7 +2296,6 @@ export default function App() {
           }}
         />
       )}
-
     </div>
   );
 }

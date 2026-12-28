@@ -65,9 +65,44 @@ import {
   db,
   fetchCustomerWalletSummary,
   fetchUserProfile,
+  maskPhone,
   subscribeRiderShifts,
   subscribeStoreConfig,
 } from '../../firebase';
+import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
+
+function playScanChime(kind = 'ok') {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    if (kind === 'ok') {
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1174, ctx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.17);
+    } else if (kind === 'warn') {
+      osc.frequency.setValueAtTime(520, ctx.currentTime);
+      gain.gain.setValueAtTime(0.07, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.19);
+    } else {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(260, ctx.currentTime);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.23);
+    }
+  } catch { /* ignore audio errors */ }
+}
 import { normalizeAreaKey } from '../../lib/puneAreas';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
@@ -201,6 +236,7 @@ function fmtWorkedMins(mins) {
 
 export default function StoreViewHub({
   isAdmin,
+  isDeveloper = false,
   isViewer = false,
   user = null,
   permissions = {},
@@ -215,6 +251,7 @@ export default function StoreViewHub({
   initialBagSearch = '',
   onBagSearchHandled = null,
 }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [localSection, setLocalSection] = useState('floor');
   const section = controlledSection || localSection;
   const setSection = (val) => {
@@ -224,8 +261,11 @@ export default function StoreViewHub({
   };
   const [toast, setToast] = useState('');
   const [overrideTarget, setOverrideTarget] = useState(null);
+  const [globalScanText, setGlobalScanText] = useState('');
+  const [scanFlash, setScanFlash] = useState(null); // { tone: 'ok'|'warn'|'error', text: string }
+  const globalScanRef = useRef(null);
 
-  const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
+  const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
   const canEditStoreConfig = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStore));
   const canEditFloorLayout = Boolean(!isViewer && (isAdmin || permissions?.canEditFloorLayout));
   const canEditOrdersBags = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStoreOrders));
@@ -1038,40 +1078,82 @@ export default function StoreViewHub({
     return () => { active = false; };
   }, [lookedUpBag?.current_order_id, lookedUpBag?.current_collection, orders]);
 
+  const triggerGlobalQrLookup = (raw) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    const upper = clean.toUpperCase();
+    const matched = bags.find((b) => {
+      const code = bagDisplayCode(b).toUpperCase();
+      return b.id.toUpperCase() === upper || code === upper || String(b.short_code || '').toUpperCase() === upper;
+    });
+    if (matched) {
+      const isConflict = Boolean(matched.conflict_flag);
+      const tone = isConflict ? 'warn' : 'ok';
+      playScanChime(tone);
+      setScanFlash({
+        tone,
+        text: isConflict
+          ? `Conflict bag ${bagDisplayCode(matched)} — review slot ${matched.slot_id || 'unassigned'}`
+          : `Found ${bagDisplayCode(matched)}${matched.slot_id ? ` · ${matched.slot_id}` : ''}${matched.current_customer_name ? ` · ${matched.current_customer_name}` : ''}`,
+      });
+      setLookedUpBagId(bagDisplayCode(matched));
+      setSection('scan');
+    } else {
+      playScanChime('error');
+      setScanFlash({ tone: 'error', text: `No bag found matching "${clean}"` });
+      setLookedUpBagId(clean);
+      setSection('scan');
+    }
+    setGlobalScanText('');
+    window.setTimeout(() => setScanFlash(null), 3200);
+  };
+
+  // Global "/" focus + rapid <60ms/char USB/BT HID scanner burst detection across Floor/Bags/Priority/Footwear
   useEffect(() => {
-    if (section !== 'scan') return undefined;
-    const t = setTimeout(() => scanInputRef.current?.focus(), 60);
-    let wedgeBuf = '';
-    let lastKeyAt = 0;
-    const onKeyDown = (e) => {
+    if (section === 'live_board' || section === 'live_map' || section === 'ops') return undefined;
+    let burstBuf = '';
+    let lastTs = 0;
+    let burstFastCount = 0;
+    const onGlobalKeyDown = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (pinResetModal || moveBagModal || pinBagModal || createBagsModal || overrideTarget || drawerRow) return;
       const tag = String(document.activeElement?.tagName || '').toLowerCase();
+      if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+        e.preventDefault();
+        globalScanRef.current?.focus();
+        return;
+      }
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       const now = Date.now();
-      if (now - lastKeyAt > 250) wedgeBuf = '';
-      lastKeyAt = now;
-      if (e.key === 'Enter' && wedgeBuf.trim().length >= 3) {
+      const delta = now - lastTs;
+      lastTs = now;
+      if (delta > 160) {
+        burstBuf = '';
+        burstFastCount = 0;
+      } else if (delta > 0 && delta < 60) {
+        burstFastCount += 1;
+      }
+      if (e.key === 'Enter' && burstBuf.trim().length >= 3 && (burstFastCount >= 2 || section === 'scan')) {
         e.preventDefault();
-        const code = wedgeBuf.trim();
-        wedgeBuf = '';
-        setLookedUpBagId(code);
-        setScanInput('');
-        scanInputRef.current?.focus();
+        const code = burstBuf.trim();
+        burstBuf = '';
+        burstFastCount = 0;
+        triggerGlobalQrLookup(code);
         return;
       }
       if (e.key.length === 1) {
-        wedgeBuf += e.key;
-        setScanInput(wedgeBuf);
-        scanInputRef.current?.focus();
+        burstBuf += e.key;
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [section, pinResetModal, moveBagModal, pinBagModal, createBagsModal, overrideTarget, drawerRow]);
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [section, bags, pinResetModal, moveBagModal, pinBagModal, createBagsModal, overrideTarget, drawerRow]);
+
+  useEffect(() => {
+    if (section !== 'scan') return undefined;
+    const t = setTimeout(() => scanInputRef.current?.focus(), 60);
+    return () => clearTimeout(t);
+  }, [section]);
 
   const submitScanLookup = (raw) => {
     const val = String(raw || '').trim();
@@ -2135,7 +2217,7 @@ export default function StoreViewHub({
       category: 'jute_bag_delete',
       actionLabel: `Deleted jute bag ${bagDisplayCode(bag)} (${bag.id})`,
       reason,
-      records: [bag],
+      records: [{ ...bag, restorePayload: { ...bag } }],
     });
     logBagStaffActivity('dark_store_bag_deleted', `Deleted jute bag ${bag.id}${reason ? ` · ${reason}` : ''}`);
     if (scannedBagRowId === bag.id) setScannedBagRowId('');
@@ -2533,25 +2615,91 @@ export default function StoreViewHub({
         </div>
       )}
 
-      {/* KPI summary banner (mirrors andes_now_store Dashboard cards, blue/indigo/slate) */}
+      {/* Persistent Top Hardware QR Scanner Bar (Floor / Priority / Bags / Scan / Footwear) */}
+      {(section === 'floor' || section === 'priority' || section === 'bags' || section === 'scan' || section === 'footwear') && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            triggerGlobalQrLookup(globalScanText);
+          }}
+          className="ck-surface"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '8px 12px',
+            borderColor: scanFlash?.tone === 'ok'
+              ? 'var(--ck-ok-border)'
+              : scanFlash?.tone === 'warn'
+                ? 'var(--ck-warn-border)'
+                : scanFlash?.tone === 'error'
+                  ? 'var(--ck-danger-border)'
+                  : 'var(--ck-border-strong)',
+            background: scanFlash?.tone === 'ok'
+              ? 'var(--ck-ok-soft)'
+              : scanFlash?.tone === 'warn'
+                ? 'var(--ck-warn-soft)'
+                : scanFlash?.tone === 'error'
+                  ? 'var(--ck-danger-soft)'
+                  : 'var(--ck-surface)',
+            transition: 'background 180ms var(--ck-ease), border-color 180ms var(--ck-ease)',
+          }}
+        >
+          <QrCode size={16} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
+          <input
+            ref={globalScanRef}
+            type="text"
+            className="ck-input"
+            value={globalScanText}
+            onChange={(e) => setGlobalScanText(e.target.value)}
+            placeholder="Scan QR / barcode gun (HID ready) or press / to jump to bag code…"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              padding: '6px 10px',
+              background: 'var(--ck-surface-2)',
+              fontFamily: 'ui-monospace, monospace',
+              fontSize: 12.5,
+            }}
+          />
+          <button type="submit" className="ck-btn-primary" style={{ padding: '6px 12px', fontSize: 12 }}>
+            Lookup
+          </button>
+          {scanFlash && (
+            <StatusPill
+              tone={scanFlash.tone === 'ok' ? 'ok' : scanFlash.tone === 'warn' ? 'warn' : 'danger'}
+              size="xs"
+              label={scanFlash.text}
+            />
+          )}
+        </form>
+      )}
+
+      {/* KPI summary banner (Midnight Ops Cockpit, RollingNumber, zero left stripes) */}
       <div className="sv-kpi-grid">
         {[
-          { label: 'Unprocessed B2C', val: unprocessedOrders.length, loaded: coreLoaded.orders, color: '#2563eb', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
-          { label: 'Ready for Delivery', val: readyOrders.length, loaded: coreLoaded.orders, color: '#1d4ed8', onClick: () => { setSection('orders'); setOrderView('ready'); } },
-          { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, loaded: coreLoaded.bags, color: '#d97706', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
-          { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, color: '#4f46e5', onClick: () => setSection('footwear') },
-          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, color: '#3b82f6', onClick: () => setSection('ops') },
-          { label: 'Normal Complaints', val: complaintsLoaded ? complaints.length : '—', loaded: section !== 'ops' || complaintsLoaded, color: '#dc2626', onClick: () => setSection('ops') },
+          { label: 'Unprocessed B2C', val: unprocessedOrders.length, loaded: coreLoaded.orders, color: 'var(--ck-accent-2)', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
+          { label: 'Ready for Delivery', val: readyOrders.length, loaded: coreLoaded.orders, color: 'var(--ck-ok)', onClick: () => { setSection('orders'); setOrderView('ready'); } },
+          { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, loaded: coreLoaded.bags, color: 'var(--ck-warn)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
+          { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, color: 'var(--ck-violet)', onClick: () => setSection('footwear') },
+          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, color: 'var(--ck-accent-2)', onClick: () => setSection('ops') },
+          { label: 'Complaints', val: complaintsLoaded ? complaints.length : 0, loaded: section !== 'ops' || complaintsLoaded, color: 'var(--ck-danger)', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}
             type="button"
-            className="sv-kpi-tile"
+            className="ck-card"
             onClick={k.onClick}
-            style={{ borderLeft: `4px solid ${k.color}` }}
+            style={{
+              textAlign: 'left',
+              padding: '12px 14px',
+              cursor: 'pointer',
+            }}
           >
             {k.loaded ? (
-              <div style={{ fontSize: 22, fontWeight: 900, color: '#0f172a', lineHeight: 1.1 }}>{k.val}</div>
+              <div style={{ fontSize: 22, fontWeight: 700, color: k.color, lineHeight: 1.15 }}>
+                <RollingNumber value={k.val} />
+              </div>
             ) : (
               <div className="sv-kpi-skeleton" aria-label="Loading" />
             )}
@@ -2714,6 +2862,30 @@ export default function StoreViewHub({
                   : rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 1)), 0);
                 const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
                 const active = activeRackObj?.code === r.code;
+                const hasOverdue = (isCrate
+                  ? (bagsBySlot.get(r.code) || [])
+                  : rSlots.flatMap((s) => bagsBySlot.get(s.slotId) || [])
+                ).some((b) => Boolean(b?.priority_pinned || evaluateStaleRackBag(b)?.isStale));
+                const tileBorder = active
+                  ? '#38bdf8'
+                  : r.excluded
+                    ? '#fb7185'
+                    : conflictCount > 0
+                      ? '#f43f5e'
+                      : hasOverdue
+                        ? '#fbbf24'
+                        : used > 0
+                          ? '#1a8cff'
+                          : 'rgba(148, 163, 184, 0.28)';
+                const tileBg = r.excluded
+                  ? 'rgba(244, 63, 94, 0.16)'
+                  : conflictCount > 0
+                    ? 'rgba(244, 63, 94, 0.18)'
+                    : hasOverdue
+                      ? 'rgba(251, 191, 36, 0.16)'
+                      : used > 0
+                        ? '#0f2544'
+                        : '#0c1526';
                 return (
                   <button
                     key={r.code}
@@ -2722,27 +2894,27 @@ export default function StoreViewHub({
                     onClick={() => { setSelectedRack(r.code); setSelectedSlotId(isCrate ? r.code : null); }}
                     style={{
                       position: 'absolute', left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`,
-                      borderRadius: 10, border: `2px ${isCrate ? 'dashed' : 'solid'} ${active ? '#2563eb' : r.excluded ? '#ef4444' : conflictCount > 0 ? '#c026d3' : pm.border}`,
-                      background: r.excluded ? '#fef2f2' : conflictCount > 0 ? '#fdf4ff' : pm.bg,
-                      boxShadow: active ? '0 0 0 3px rgba(37, 99, 235, 0.35)' : 'none',
+                      borderRadius: 10, border: `1.5px ${isCrate ? 'dashed' : 'solid'} ${tileBorder}`,
+                      background: tileBg,
+                      boxShadow: active ? '0 0 0 3px rgba(56, 189, 248, 0.35)' : 'none',
                       cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 3,
                     }}
                   >
-                    <strong style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? '#b91c1c' : conflictCount > 0 ? '#a21caf' : pm.color, lineHeight: 1.1, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <strong className="tabular" style={{ fontSize: isCrate ? 10 : 13, color: r.excluded || conflictCount > 0 ? '#fda4af' : hasOverdue ? '#fcd34d' : used > 0 ? '#7dd3fc' : '#cbd5e1', lineHeight: 1.1, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       {isCrate ? (r.code === 'CR2' ? 'Crate 2' : r.code === 'CR1' ? 'Crate 1' : r.code) : r.code}
                       {r.excluded ? ' · OFF' : ''}
                       {!r.excluded && conflictCount > 0 && (
-                        <span style={{ background: '#a21caf', color: '#fff', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
-                          {conflictCount} CF
+                        <span style={{ background: '#e11d48', color: '#fff', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
+                          {conflictCount}
                         </span>
                       )}
                     </strong>
-                    <span style={{ fontSize: 9, fontWeight: 700, color: '#334155' }}>
+                    <span className="tabular" style={{ fontSize: 9.5, fontWeight: 600, color: '#94a3b8' }}>
                       {isCrate ? `${r.code} · ${used}/${cap}` : `${used}/${cap} bags`}
                     </span>
                     {!r.excluded && cap > 0 && (
-                      <div className="sv-cap-bar" style={{ maxWidth: '88%' }}>
-                        <div className="sv-cap-fill" style={{ width: `${pct}%` }} />
+                      <div className="sv-cap-bar" style={{ maxWidth: '88%', background: 'rgba(148,163,184,0.2)' }}>
+                        <div className="sv-cap-fill" style={{ width: `${pct}%`, background: conflictCount > 0 ? '#f43f5e' : hasOverdue ? '#fbbf24' : '#1a8cff' }} />
                       </div>
                     )}
                   </button>
@@ -3333,63 +3505,25 @@ export default function StoreViewHub({
                       </span>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                          <strong style={{ fontFamily: 'monospace', fontSize: 14, color: '#0f172a' }}>{bagDisplayCode(b)}</strong>
-                          {b.slot_id && (
-                            <span style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 900, background: '#1e3a8a', color: '#dbeafe', padding: '2px 7px', borderRadius: 6 }}>
-                              {b.slot_id}
-                            </span>
-                          )}
-                          <span style={{ fontSize: 10, fontWeight: 800, background: lm.color, color: '#fff', padding: '2px 7px', borderRadius: 6 }}>{lm.label}</span>
-                          <span style={{ fontSize: 10, fontWeight: 700, background: '#fff', border: '1px solid #e2e8f0', color: '#475569', padding: '2px 7px', borderRadius: 6 }}>{sm.label}</span>
-                          {(b.assigned_worker_name || b.assigned_worker_id) && (
-                            <span style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '2px 7px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
-                            </span>
-                          )}
-                          {b.isAutoSla && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#9f1239', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              AUTO-SLA{b.priorityReason === 'sla_overdue' ? ' · OVERDUE' : b.priorityReason === 'sla_warning' ? ' · WARN' : ''}
-                            </span>
-                          )}
-                          {b.waSent && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#4338ca', color: '#eef2ff', padding: '2px 7px', borderRadius: 6 }}>
-                              WA SENT
-                            </span>
-                          )}
-                          {b.isOverdueStart && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#be123c', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              OVERDUE START
-                            </span>
-                          )}
-                          {b.isStartToday && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#0284c7', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              START TODAY{b.isShoes ? ' · SHOES' : ''}
-                            </span>
-                          )}
-                          {b.totalCount > 0 && (
-                            <span
-                              style={{
-                                fontSize: 10,
-                                fontWeight: 900,
-                                background: b.allReady ? '#1d4ed8' : '#eff6ff',
-                                color: b.allReady ? '#ffffff' : '#1e3a8a',
-                                border: `1px solid ${b.allReady ? '#1d4ed8' : '#93c5fd'}`,
-                                padding: '2px 7px',
-                                borderRadius: 6,
-                              }}
-                            >
-                              FULL DELIVERY ({b.readyCount}/{b.totalCount} READY)
-                            </span>
-                          )}
-                          {b.isDelayed && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#dc2626', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              DELAYED ({Math.round(b.ageHours)}h)
-                            </span>
-                          )}
-                          {b.priority_pinned && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#e11d48', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              PINNED{b.priority_pin_note ? ` · ${b.priority_pin_note}` : ''}
-                            </span>
+                          <strong className="tabular" style={{ fontFamily: 'monospace', fontSize: 14, color: '#0f172a' }}>{bagDisplayCode(b)}</strong>
+                          {/* Capped at max 2 semantic badges for fast floor scannability */}
+                          <StatusPill
+                            tone="blue"
+                            size="xs"
+                            label={b.slot_id ? `${b.slot_id} · ${lm.label}` : lm.label}
+                          />
+                          {b.priority_pinned ? (
+                            <StatusPill tone="danger" size="xs" label="Pinned" />
+                          ) : b.isDelayed ? (
+                            <StatusPill tone="danger" size="xs" label={`Delayed +${Math.round(b.ageHours)}h`} />
+                          ) : b.isAutoSla ? (
+                            <StatusPill tone="danger" size="xs" label="SLA Alert" />
+                          ) : b.isOverdueStart ? (
+                            <StatusPill tone="warn" size="xs" label="Overdue Start" />
+                          ) : b.allReady && b.totalCount > 0 ? (
+                            <StatusPill tone="ok" size="xs" label={`${b.readyCount}/${b.totalCount} Ready`} />
+                          ) : (
+                            <StatusPill tone="neutral" size="xs" label={sm.label} />
                           )}
                         </div>
                         <div style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
@@ -3506,7 +3640,7 @@ export default function StoreViewHub({
                       <span style={{ fontSize: 11, background: '#f1f5f9', color: '#334155', padding: '2px 7px', borderRadius: 6, fontWeight: 700 }}>{o.status}</span>
                     </div>
                     <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
-                      {o.phone || '—'} · {o.address || 'Pune'} · Created {fmtDate(o.createdAt)}
+                      {maskPhone(o.phone, showRawPhone) || '—'} · {o.address || 'Pune'} · Created {fmtDate(o.createdAt)}
                     </div>
                     {orderBags.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
@@ -3637,7 +3771,7 @@ export default function StoreViewHub({
                             <>
                               {(hoverPreview?.profile?.phone || lookedUpOrder?.phone) && (
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
-                                  <Phone size={11} color="#93c5fd" /> {hoverPreview?.profile?.phone || lookedUpOrder?.phone}
+                                  <Phone size={11} color="#93c5fd" /> {maskPhone(hoverPreview?.profile?.phone || lookedUpOrder?.phone, showRawPhone)}
                                 </div>
                               )}
                               {hoverPreview?.wallet && (
@@ -3797,7 +3931,7 @@ export default function StoreViewHub({
                   <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Customer &amp; Address</div>
                   <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
                     <div><strong>{lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || '—'}</strong></div>
-                    {(lookedUpOrder?.phone || lookedUpOrder?.customerPhone) && <div>Phone: {lookedUpOrder.phone || lookedUpOrder.customerPhone}</div>}
+                    {(lookedUpOrder?.phone || lookedUpOrder?.customerPhone) && <div>Phone: {maskPhone(lookedUpOrder.phone || lookedUpOrder.customerPhone, showRawPhone)}</div>}
                     <div style={{ color: '#475569' }}>{lookedUpOrder?.address || lookedUpOrder?.customerAddress || lookedUpBag.area_zone || 'No address on file'}</div>
                   </div>
                 </div>
@@ -5432,7 +5566,20 @@ export default function StoreViewHub({
         />
       )}
 
-      {confirmStoreAction && (
+      <ConfirmDeleteModal
+        open={Boolean(confirmStoreAction?.kind === 'delete_bag' && canDeleteBags)}
+        title="Delete Jute Bag"
+        itemLabel={confirmStoreAction?.target ? `${bagDisplayCode(confirmStoreAction.target)} (${confirmStoreAction.target.id})` : ''}
+        description="Permanently removes this jute bag from Firestore, clears its rack slot, and archives a full restorePayload snapshot in Deletion Reports."
+        onClose={() => setConfirmStoreAction(null)}
+        onConfirm={async ({ reason }) => {
+          if (!canDeleteBags || !confirmStoreAction?.target) return;
+          await executeDeleteBag(confirmStoreAction.target, reason);
+          setConfirmStoreAction(null);
+        }}
+      />
+
+      {confirmStoreAction && confirmStoreAction.kind !== 'delete_bag' && (
         <ConfirmDeleteSheet
           title={
             confirmStoreAction.kind === 'delete_bag'

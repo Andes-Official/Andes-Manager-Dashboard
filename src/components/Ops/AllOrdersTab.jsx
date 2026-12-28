@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
 import {
-  Search, Loader2, Radio, Database, Bike, MapPin, Package, Phone, Clock,
-  User, SlidersHorizontal, X, ChevronDown, Star, Sparkles, ArrowRight,
+  Search, Loader2, Radio, Bike, MapPin, Package, Phone, Clock,
+  User, SlidersHorizontal, X, ChevronDown, Star, ArrowRight, MoreHorizontal, Edit3, EyeOff,
 } from 'lucide-react';
 import {
   subscribeRecentB2cOrders,
@@ -15,7 +15,9 @@ import {
   fetchActiveRiders,
   saveB2cVerification,
   cancelOrderAsManager,
+  maskPhone,
 } from '../../firebase';
+import { RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 import {
   buildB2cRow,
   isSubscriptionRow,
@@ -269,7 +271,43 @@ function channelStyle(leadSource) {
   }
 }
 
-export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGlobalSearch, onOpenOrderEditor, onOpenDispatch }) {
+function isTestOrderLike(row) {
+  const o = row?.order || {};
+  if (o.isTestOrder || o.isTest || o.testOrder || o.isDemo) return true;
+  const name = String(row?.customer || o.userName || o.customerName || '').trim().toLowerCase();
+  const phone = String(row?.phone || o.userMobile || o.phone || '').replace(/\D/g, '');
+  const notes = String(o.customerNote || o.dark_store_note || o.notes || o.note || '').toLowerCase();
+  if (/^(test|qa|dummy|demo)\b|\b(test order|dummy order|qa test)\b/.test(name)) return true;
+  if (/\[test\]|#test|\btest order\b/.test(notes)) return true;
+  if (phone && (/^0{8,}$/.test(phone) || /^9{10}$/.test(phone) || /^123456789/.test(phone))) return true;
+  return false;
+}
+
+function getPaymentPill(row) {
+  const isSub = isSubscriptionRow(row);
+  const hasPass = Boolean(row?._hasPass || row?.order?.andesPassApplied || row?.order?.passApplied);
+  const amt = Math.round(Number(row?.payment?.amount ?? 0));
+  if (hasPass || (isSub && amt <= 0)) {
+    return { tone: 'violet', label: 'Andes Pass' };
+  }
+  if (row?.payment?.isPaid || row?.payment?.status === 'paid') {
+    const methodRaw = String(row?.payment?.method || '').toLowerCase();
+    const isCash = methodRaw.includes('cash') && !methodRaw.includes('upi');
+    return { tone: 'ok', label: isCash ? 'Cash Paid' : 'UPI Paid' };
+  }
+  return { tone: 'warn', label: `UPI Due ₹${amt.toLocaleString('en-IN')}` };
+}
+
+export default function AllOrdersTab({
+  focusId = null,
+  onManageBags,
+  onOpenGlobalSearch,
+  onOpenOrderEditor,
+  onOpenDispatch,
+  isAdmin = false,
+  isDeveloper = false,
+}) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const istToday = todayIstDay();
   const dispatchFeed = useDispatchData({ referenceDay: istToday, enabled: true });
   const [recentOrders, setRecentOrders] = useState([]);
@@ -300,6 +338,8 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
   const [dateFilter, setDateFilter] = useState('');
   const [passOnly, setPassOnly] = useState(false);
   const [hideCancelled, setHideCancelled] = useState(true);
+  const [hideTestOrders, setHideTestOrders] = useState(true);
+  const [openMenuRowId, setOpenMenuRowId] = useState(null);
   const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
   const dbLookupSeqRef = useRef(0);
@@ -729,6 +769,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         if (scheduleFilter === 'delivery_future' && d.deliveryBucket !== 'delivery_future' && d.deliveryBucket !== 'delivery_future_in_store') return false;
       }
       if (passOnly && !r._hasPass && !isSubscriptionRow(r)) return false;
+      if (hideTestOrders && isTestOrderLike(r)) return false;
 
       if (channelFilter === 'subscription') {
         if (!isSubscriptionRow(r)) return false;
@@ -766,7 +807,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
 
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, passOnly, hideCancelled]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, passOnly, hideCancelled, hideTestOrders]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -816,32 +857,30 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
   const liveEditingPayment = editingPayment && liveModalRow(editingPayment.id);
 
   return (
-    <div>
+    <div style={{ color: 'var(--ck-text)' }}>
       {/* Compact Clickable Today & Schedule Top Boxes */}
       <div
-        className="card"
+        className="ck-card"
         style={{
           marginBottom: 12,
-          padding: '10px 12px',
-          border: '1px solid #bfdbfe',
-          background: '#ffffff',
+          padding: '12px 14px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span className="sv-live-pill"><Radio size={11} /> LIVE</span>
-            <span style={{ fontSize: 12.5, fontWeight: 800, color: '#0b1329' }}>
+            <StatusPill tone="blue" size="xs" label="LIVE" />
+            <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ck-text)' }}>
               Today &amp; Schedule{riderFilter !== 'all' ? ` · ${riderFilter === 'unassigned' ? 'Unassigned' : riderFilter}` : ''}
             </span>
-            <span style={{ fontSize: 11.5, color: '#64748b', fontWeight: 600 }}>
-              Click a box to filter · {enrichedRows.length} loaded ({statusCounts.active} active · {statusCounts.unassigned} unassigned)
+            <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
+              {enrichedRows.length} loaded ({statusCounts.active} active · {statusCounts.unassigned} unassigned)
             </span>
           </div>
           {onOpenDispatch && (
             <button
               type="button"
-              className="btn-ghost"
-              style={{ fontSize: 11.5, padding: '4px 10px', minHeight: 28, borderColor: '#93c5fd', color: '#1d4ed8', background: '#eff6ff', fontWeight: 800 }}
+              className="ck-btn-secondary"
+              style={{ fontSize: 11.5, padding: '5px 10px' }}
               onClick={() => onOpenDispatch(scheduleFilter !== 'all' ? scheduleFilter : 'pickup_today', riderFilter === 'unassigned' ? UNASSIGNED_RIDER_KEY : (dispatchRiderIndex.byName.get(String(riderFilter).toLowerCase().trim())?.id || 'all'))}
             >
               Per-Rider Breakdown <ArrowRight size={12} />
@@ -850,12 +889,12 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8 }}>
           {[
-            { id: 'pickup_today', label: 'Pickups Today', val: dispatchKpis.pickupTodayTotal, sub: `${dispatchKpis.pickupTodayPending} left · ${dispatchKpis.pickupTodayDone} done`, accent: '#1d4ed8', bg: '#eff6ff', border: '#93c5fd' },
-            { id: 'delivery_today', label: 'Deliveries Today', val: dispatchKpis.deliveryTodayRiderTotal, sub: `${dispatchKpis.deliveryTodayPending} left · ${dispatchKpis.deliveryTodayDone} done`, accent: '#0284c7', bg: '#f0f9ff', border: '#7dd3fc' },
-            { id: 'pickup_delayed', label: 'Pickups Delayed', val: dispatchKpis.pickupDelayed, sub: 'Overdue pickups', accent: '#be123c', bg: '#fff1f2', border: '#fda4af' },
-            { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: dispatchKpis.processingDelayed > 0 ? `${dispatchKpis.processingDelayed} in store` : 'Overdue deliveries', accent: '#c2410c', bg: '#fff7ed', border: '#fdba74' },
-            { id: 'pickup_future', label: 'Upcoming Pickups', val: dispatchKpis.pickupFuture, sub: 'After today', accent: '#4338ca', bg: '#eef2ff', border: '#c7d2fe' },
-            { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} rdy · ${dispatchKpis.deliveryFutureInStore} store`, accent: '#1e3a8a', bg: '#eff6ff', border: '#bfdbfe' },
+            { id: 'pickup_today', label: 'Pickups Today', val: dispatchKpis.pickupTodayTotal, sub: `${dispatchKpis.pickupTodayPending} left · ${dispatchKpis.pickupTodayDone} done`, color: 'var(--ck-accent-2)' },
+            { id: 'delivery_today', label: 'Deliveries Today', val: dispatchKpis.deliveryTodayRiderTotal, sub: `${dispatchKpis.deliveryTodayPending} left · ${dispatchKpis.deliveryTodayDone} done`, color: 'var(--ck-accent-2)' },
+            { id: 'pickup_delayed', label: 'Pickups Delayed', val: dispatchKpis.pickupDelayed, sub: 'Overdue pickups', color: 'var(--ck-danger)' },
+            { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: dispatchKpis.processingDelayed > 0 ? `${dispatchKpis.processingDelayed} in store` : 'Overdue deliveries', color: 'var(--ck-warn)' },
+            { id: 'pickup_future', label: 'Upcoming Pickups', val: dispatchKpis.pickupFuture, sub: 'After today', color: 'var(--ck-violet)' },
+            { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} rdy · ${dispatchKpis.deliveryFutureInStore} store`, color: 'var(--ck-accent-2)' },
           ].map((b) => {
             const active = scheduleFilter === b.id;
             return (
@@ -865,20 +904,21 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                 onClick={() => setScheduleFilter(active ? 'all' : b.id)}
                 style={{
                   textAlign: 'left',
-                  padding: '8px 10px',
+                  padding: '9px 11px',
                   borderRadius: 11,
-                  border: `${active ? 2 : 1}px solid ${active ? b.accent : b.border}`,
-                  background: active ? b.accent : b.bg,
+                  border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border)'}`,
+                  background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
                   cursor: 'pointer',
+                  transition: 'border-color 140ms var(--ck-ease), background 140ms var(--ck-ease)',
                 }}
               >
-                <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.03em', color: active ? 'rgba(255,255,255,0.88)' : '#475569' }}>
+                <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)' }}>
                   {b.label}
                 </div>
-                <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: 21, fontWeight: 900, lineHeight: 1.15, color: active ? '#ffffff' : b.accent }}>
-                  {dispatchFeed.loading ? '…' : b.val}
+                <div style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.2, color: active ? 'var(--ck-accent-2)' : b.color, marginTop: 2 }}>
+                  {dispatchFeed.loading ? '…' : <RollingNumber value={b.val} />}
                 </div>
-                <div style={{ fontSize: 10.5, fontWeight: 700, color: active ? 'rgba(255,255,255,0.9)' : '#64748b' }}>
+                <div className="tabular" style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)', marginTop: 2 }}>
                   {b.sub}
                 </div>
               </button>
@@ -1079,16 +1119,18 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
           </button>
           <button
             type="button"
+            onClick={() => setHideTestOrders((v) => !v)}
+            className={hideTestOrders ? 'ck-btn-primary' : 'ck-btn-secondary'}
+            style={{ height: 40, padding: '0 13px', fontSize: 12 }}
+            title="Hide QA, demo, and test orders (ON by default)"
+          >
+            <EyeOff size={13} /> {hideTestOrders ? 'Hide Test Orders: ON' : 'Test Orders: Shown'}
+          </button>
+          <button
+            type="button"
             onClick={() => setHideCancelled((v) => !v)}
-            className={`chip ${hideCancelled ? 'chip-active' : ''}`}
-            style={{
-              height: 40,
-              boxSizing: 'border-box',
-              display: 'inline-flex',
-              alignItems: 'center',
-              padding: '0 14px',
-              ...(hideCancelled ? { background: '#1e3a8a', borderColor: '#1e3a8a', color: '#dbeafe', fontWeight: 800 } : {}),
-            }}
+            className={hideCancelled ? 'ck-btn-primary' : 'ck-btn-secondary'}
+            style={{ height: 40, padding: '0 13px', fontSize: 12 }}
           >
             {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
           </button>
@@ -1162,9 +1204,9 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
           }
         />
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: groupByRider ? 16 : 10 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {(groupByRider ? groupedByRider : [['', filteredRows]]).map(([groupLabelName, groupItems]) => (
-            <div key={groupLabelName || '__flat__'} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div key={groupLabelName || '__flat__'} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {groupByRider && (
                 <div
                   style={{
@@ -1172,404 +1214,228 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     padding: '9px 14px',
-                    borderRadius: 12,
-                    background: '#0b1329',
-                    color: '#f8fafc',
+                    borderRadius: 11,
+                    background: 'var(--ck-surface)',
+                    border: '1px solid var(--ck-border-strong)',
+                    color: 'var(--ck-text)',
                   }}
                 >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 13 }}>
-                    <Bike size={14} color="#93c5fd" /> {groupLabelName}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 13 }}>
+                    <Bike size={14} style={{ color: 'var(--ck-accent-2)' }} /> {groupLabelName}
                   </span>
-                  <span style={{ borderRadius: 999, background: 'rgba(147,197,253,0.2)', color: '#bfdbfe', padding: '2px 9px', fontSize: 11, fontWeight: 800 }}>
-                    {groupItems.length} order{groupItems.length === 1 ? '' : 's'}
-                  </span>
+                  <StatusPill tone="blue" size="xs" label={`${groupItems.length} order${groupItems.length === 1 ? '' : 's'}`} />
                 </div>
               )}
-              {groupItems.map((row) => {
-            const orderNum = row.globalOrderNumber
-              ? `#${row.globalOrderNumber}`
-              : `#${row.id.slice(-6).toUpperCase()}`;
-            const ch = channelStyle(row.leadSource);
-            const stStyle = statusBadgeStyle(row, row._bucket);
-            const isSub = isSubscriptionRow(row);
-            const isPriority = Boolean(row.order?.isPriority || row.order?.priority);
-            const isSelected = selectedOrderId === row.id;
 
-            return (
-              <div
-                key={row.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => setSelectedOrderId(row.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setSelectedOrderId(row.id);
-                  }
-                }}
-                className="card"
-                style={{
-                  padding: '14px 16px',
-                  cursor: 'pointer',
-                  border: isSelected
-                    ? '1.5px solid #2563eb'
-                    : row._isNew
-                      ? '1.5px solid #3b82f6'
-                      : '1px solid #e2e8f0',
-                  background: row._isNew ? '#f8fbff' : '#ffffff',
-                  transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                }}
-              >
-                {/* Row Top: Order # + Time + Where From + Status Badges + Controls Button */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span
-                      style={{
-                        fontFamily: 'Outfit, sans-serif',
-                        fontWeight: 800,
-                        fontSize: 15,
-                        color: '#0f172a',
-                      }}
-                    >
-                      {orderNum}
-                    </span>
+              <div className="ck-table-wrap">
+                <table className="ck-table" style={{ minWidth: 960 }}>
+                  <thead>
+                    <tr>
+                      <th>Order #</th>
+                      <th>Customer &amp; Area</th>
+                      <th style={{ textAlign: 'right' }}>Weight (kg)</th>
+                      <th style={{ textAlign: 'right' }}>Pieces</th>
+                      <th style={{ textAlign: 'right' }}>Amount (₹)</th>
+                      <th>UPI Status</th>
+                      <th>Stage</th>
+                      <th>Rider</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {groupItems.map((row) => {
+                      const orderNum = row.globalOrderNumber
+                        ? `#${row.globalOrderNumber}`
+                        : `#${row.id.slice(-6).toUpperCase()}`;
+                      const payPill = getPaymentPill(row);
+                      const isSelected = selectedOrderId === row.id;
+                      const isOverdue = Boolean(row._delayInfo?.isOperationalDelay || row.isDelayed);
+                      const isConflict = Boolean(row.order?.conflictFlag);
+                      const isPriority = Boolean(row.order?.isPriority || row.order?.priority);
+                      const stageRaw = row._dispatch?.isDelivered
+                        ? 'delivered'
+                        : (row._dispatch?.statusLabel || row.orderStatus || 'pending');
+                      const menuOpen = openMenuRowId === row.id;
 
-                    {row.order?.conflictFlag && (
-                      <span
-                        className="badge"
-                        title={row.order?.conflictReason || 'Bag conflict'}
-                        style={{
-                          background: '#a21caf',
-                          color: '#ffffff',
-                          border: '1px solid #c026d3',
-                        }}
-                      >
-                        CONFLICT
-                      </span>
-                    )}
-
-                    {row._isNew && (
-                      <span
-                        className="badge"
-                        style={{
-                          background: '#2563eb',
-                          color: '#ffffff',
-                          border: '1px solid #1d4ed8',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 3,
-                        }}
-                      >
-                        <Sparkles size={10} /> NEW
-                      </span>
-                    )}
-
-                    {isPriority && (
-                      <span
-                        className="badge"
-                        style={{
-                          background: '#fffbeb',
-                          color: '#b45309',
-                          border: '1px solid #fcd34d',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 3,
-                        }}
-                      >
-                        <Star size={10} fill="#f59e0b" color="#d97706" /> Priority
-                      </span>
-                    )}
-
-                    {row.order?.priorityAutoEscalated && (
-                      <span
-                        className="badge"
-                        style={{ background: '#9f1239', color: '#ffffff', border: '1px solid #be123c' }}
-                      >
-                        AUTO-SLA{row.order?.priorityReason === 'sla_overdue' ? ' · OVERDUE' : row.order?.priorityReason === 'sla_warning' ? ' · WARN' : ''}
-                      </span>
-                    )}
-
-                    {row.order?.slaApologyWhatsAppSent && (
-                      <span
-                        className="badge"
-                        style={{ background: '#4338ca', color: '#eef2ff', border: '1px solid #6366f1' }}
-                      >
-                        WA SENT
-                      </span>
-                    )}
-
-                    <span
-                      className="badge"
-                      style={{
-                        background: ch.bg,
-                        color: ch.color,
-                        border: `1px solid ${ch.border}`,
-                      }}
-                    >
-                      {ch.label}
-                    </span>
-
-                    {isPureStoreWalkIn(row.order) && (
-                      <span
-                        className="badge"
-                        style={{
-                          background: '#f1f5f9',
-                          color: '#0b1329',
-                          border: '1px solid #94a3b8',
-                          fontWeight: 800,
-                        }}
-                      >
-                        Store Walk-In
-                      </span>
-                    )}
-
-                    {row.order?.isEmployeeOrder && (
-                      <span
-                        className="badge"
-                        style={{
-                          background: '#eef2ff',
-                          color: '#3730a3',
-                          border: '1px solid #c7d2fe',
-                          fontWeight: 800,
-                        }}
-                      >
-                        Employee · Low Priority
-                      </span>
-                    )}
-
-                    {isSub && (
-                      <span
-                        className="badge"
-                        style={{
-                          background: '#eef2ff',
-                          color: '#4338ca',
-                          border: '1px solid #c7d2fe',
-                        }}
-                      >
-                        Subscription
-                      </span>
-                    )}
-
-                    {row.rewash?.isRewash && (
-                      <span className="badge badge-rewash">Rewash</span>
-                    )}
-
-                    {row._createdLabel && (
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          fontSize: 11.5,
-                          color: '#64748b',
-                          fontWeight: 600,
-                        }}
-                      >
-                        <Clock size={11} /> {row._createdLabel}
-                      </span>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <span
-                      className="badge"
-                      style={{
-                        background: stStyle.bg,
-                        color: stStyle.color,
-                        border: `1px solid ${stStyle.border}`,
-                        fontWeight: 700,
-                        textTransform: 'capitalize',
-                      }}
-                    >
-                      {row._dispatch?.isDelivered ? 'Delivered' : (row._dispatch?.statusLabel || row.orderStatus || 'pending')}
-                    </span>
-
-                    <StatusBadge status={row.status} locked={row.locked} />
-
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '4px 10px',
-                        borderRadius: 8,
-                        background: '#eff6ff',
-                        border: '1px solid #bfdbfe',
-                        color: '#1d4ed8',
-                        fontSize: 12,
-                        fontWeight: 700,
-                      }}
-                    >
-                      <SlidersHorizontal size={12} /> Controls <ArrowRight size={12} />
-                    </span>
-                  </div>
-                </div>
-
-                {/* Row Body: Who Placed + Area, What Stuff Is Inside, Which Rider Assigned */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                    gap: 10,
-                    paddingTop: 6,
-                    borderTop: '1px solid #f1f5f9',
-                  }}
-                >
-                  {/* 1. Customer & Where From */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      Customer &amp; Location
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <User size={13} style={{ color: '#2563eb', flexShrink: 0 }} />
-                      <span style={{ fontWeight: 700, fontSize: 13.5, color: '#0f172a' }}>{row.customer}</span>
-                      {row.phone && (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12, color: '#475569' }}>
-                          <Phone size={11} /> {row.phone}
-                        </span>
-                      )}
-                    </div>
-                    {(row._area || row.address) && (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'flex-start',
-                          gap: 6,
-                          flexWrap: 'wrap',
-                          fontSize: 12,
-                          color: '#475569',
-                          lineHeight: 1.35,
-                        }}
-                      >
-                        {row._area && (
-                          <span
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 3,
-                              borderRadius: 6,
-                              border: '1px solid #93c5fd',
-                              background: '#eff6ff',
-                              color: '#1e3a8a',
-                              padding: '1px 7px',
-                              fontSize: 10.5,
-                              fontWeight: 800,
-                              flexShrink: 0,
-                            }}
-                          >
-                            <MapPin size={10} /> {row._area}
-                          </span>
-                        )}
-                        <span style={{ color: '#475569' }}>
-                          {row.address || 'No address saved'}
-                        </span>
-                      </div>
-                    )}
-                    <div style={{ fontSize: 11.5, color: '#64748b' }}>
-                      Pickup: <strong>{fmtDay(row.pickupDay) || '—'}</strong>
-                      {row.pickupSlot ? ` (${formatSlot24h(row.pickupSlot)})` : ''}
-                      {' · '}
-                      Drop: <strong>{row.dropDay ? fmtDay(row.dropDay) : 'Standard'}</strong>
-                    </div>
-                  </div>
-
-                  {/* 2. What Stuff Is Inside */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      Items, Weight &amp; Bill
-                    </div>
-                    <div style={{ fontSize: 12.5, color: '#0f172a', fontWeight: 600, lineHeight: 1.4 }}>
-                      {row._lineSummaries.length > 0
-                        ? row._lineSummaries.join(' · ')
-                        : <span style={{ color: '#94a3b8' }}>No items entered yet</span>}
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
-                      {row.kg > 0 && <span style={{ color: '#334155', fontWeight: 700 }}>{fmtKg(row.kg)}</span>}
-                      {row.clothes > 0 && <span style={{ color: '#475569' }}>{row.clothes} pcs</span>}
-                      <span style={{ fontWeight: 800, color: '#0f172a' }}>₹{row.payment?.amount ?? 0}</span>
-                      <span
-                        className="badge"
-                        style={
-                          row.payment?.isPaid
-                            ? { background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }
-                            : { background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a' }
-                        }
-                      >
-                        {row.payment?.isPaid ? `Paid (${row.payment.methodLabel})` : `Unpaid (${row.payment?.methodLabel || 'COD'})`}
-                      </span>
-                    </div>
-                    {row._bagTags.length > 0 && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
-                        <Package size={12} style={{ color: '#1e3a8a' }} />
-                        {row._bagTags.map((tag) => (
-                          <span
-                            key={tag}
-                            style={{
-                              background: '#1e3a8a',
-                              color: '#dbeafe',
-                              borderRadius: 6,
-                              padding: '1px 6px',
-                              fontFamily: 'monospace',
-                              fontSize: 11,
-                              fontWeight: 800,
-                            }}
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 3. Assigned Rider */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                      Assigned Rider
-                    </div>
-                    {row._riderInfo?.isAssigned ? (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <Bike size={14} style={{ color: '#2563eb', flexShrink: 0 }} />
-                        <span style={{ fontWeight: 700, fontSize: 13.5, color: '#0f172a' }}>
-                          {row._riderInfo.label || row._riderInfo.name || 'Assigned Rider'}
-                        </span>
-                        {row._riderInfo.phone && (
-                          <span style={{ fontSize: 12, color: '#64748b' }}>({row._riderInfo.phone})</span>
-                        )}
-                      </div>
-                    ) : (
-                      <div>
-                        <span
-                          className="badge"
+                      return (
+                        <tr
+                          key={row.id}
+                          onClick={() => {
+                            setOpenMenuRowId(null);
+                            setSelectedOrderId(row.id);
+                          }}
                           style={{
-                            background: '#fffbeb',
-                            color: '#b45309',
-                            border: '1px solid #fde68a',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            fontWeight: 700,
+                            cursor: 'pointer',
+                            background: isSelected ? 'var(--ck-accent-soft)' : undefined,
                           }}
                         >
-                          <Bike size={12} /> Unassigned
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)' }}>
+                                {orderNum}
+                              </span>
+                              {isConflict && <StatusPill tone="danger" size="xs" label="Conflict" />}
+                              {isPriority && <Star size={12} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />}
+                              {row._isNew && <StatusPill tone="blue" size="xs" label="New" />}
+                            </div>
+                            <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+                              {row._createdLabel || fmtDay(row.pickupDay) || '—'}
+                              {row._bagTags.length > 0 ? ` · ${row._bagTags.slice(0, 2).join(', ')}` : ''}
+                            </div>
+                          </td>
+
+                          <td style={{ maxWidth: 260 }}>
+                            <div style={{ fontWeight: 600, color: 'var(--ck-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {row.customer || '—'}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+                              {row._area && (
+                                <span style={{ color: 'var(--ck-accent-2)', fontWeight: 600 }}>{row._area}</span>
+                              )}
+                              {row._area && row.phone && <span>·</span>}
+                              {row.phone && <span className="tabular">{maskPhone(row.phone, showRawPhone)}</span>}
+                              {isPureStoreWalkIn(row.order) && (
+                                <StatusPill tone="neutral" size="xs" label="Walk-In" />
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="tabular" style={{ textAlign: 'right', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                            {row.kg > 0 ? fmtKg(row.kg) : (row.weightPending ? <span style={{ color: 'var(--ck-warn)', fontSize: 11.5 }}>Pending</span> : '—')}
+                          </td>
+
+                          <td className="tabular" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            {row.clothes > 0 ? `${row.clothes}` : '—'}
+                          </td>
+
+                          <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ck-text)', whiteSpace: 'nowrap' }}>
+                            ₹{Math.round(Number(row.payment?.amount ?? 0)).toLocaleString('en-IN')}
+                          </td>
+
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <StatusPill tone={payPill.tone} size="xs" label={payPill.label} />
+                          </td>
+
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                              <StatusPill
+                                status={stageRaw}
+                                label={formatStatusLabel(stageRaw)}
+                                tone={isOverdue ? 'danger' : undefined}
+                                size="xs"
+                              />
+                            </div>
+                          </td>
+
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            {row._riderInfo?.isAssigned ? (
+                              <div>
+                                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+                                  {row._riderInfo.label || row._riderInfo.name || 'Assigned'}
+                                </div>
+                                {row._riderInfo.phone && (
+                                  <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
+                                    {maskPhone(row._riderInfo.phone, showRawPhone)}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>Unassigned</span>
+                            )}
+                          </td>
+
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              {onOpenOrderEditor && (
+                                <button
+                                  type="button"
+                                  className="ck-btn-secondary"
+                                  style={{ padding: '5px 9px', fontSize: 11.5 }}
+                                  onClick={() => onOpenOrderEditor(row.id)}
+                                  title="Open Order Editor slide-over"
+                                >
+                                  <Edit3 size={12} /> Edit
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ck-btn-ghost"
+                                style={{ padding: '5px 9px', fontSize: 11.5, color: 'var(--ck-accent-2)' }}
+                                onClick={() => setSelectedOrderId(row.id)}
+                                title="Open full controls"
+                              >
+                                <SlidersHorizontal size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="ck-icon-btn"
+                                style={{ width: 28, height: 28 }}
+                                onClick={() => setOpenMenuRowId(menuOpen ? null : row.id)}
+                                aria-label="More actions"
+                              >
+                                <MoreHorizontal size={14} />
+                              </button>
+                            </div>
+
+                            {menuOpen && (
+                              <div
+                                style={{
+                                  position: 'absolute',
+                                  right: 14,
+                                  top: 'calc(100% - 4px)',
+                                  zIndex: 30,
+                                  minWidth: 165,
+                                  background: 'var(--ck-surface-2)',
+                                  border: '1px solid var(--ck-border-strong)',
+                                  borderRadius: 10,
+                                  padding: 4,
+                                  boxShadow: 'var(--ck-shadow-md)',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 2,
+                                  textAlign: 'left',
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  className="ck-store-opt"
+                                  onClick={() => { setOpenMenuRowId(null); setAssigning(row); }}
+                                >
+                                  <span>Assign Rider</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ck-store-opt"
+                                  onClick={() => { setOpenMenuRowId(null); setEditingPayment(row); }}
+                                >
+                                  <span>Edit Payment</span>
+                                </button>
+                                {onManageBags && (
+                                  <button
+                                    type="button"
+                                    className="ck-store-opt"
+                                    onClick={() => { setOpenMenuRowId(null); onManageBags(row); }}
+                                  >
+                                    <span>Manage Bags ({row._bagTags.length})</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="ck-store-opt"
+                                  style={{ color: 'var(--ck-danger)' }}
+                                  onClick={() => { setOpenMenuRowId(null); setCancelling(row); }}
+                                >
+                                  <span>Cancel Order</span>
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            );
-          })}
             </div>
           ))}
         </div>
@@ -1577,12 +1443,10 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
 
       {/* Pagination Footer to Browse Older Historical Orders */}
       <div
+        className="ck-surface"
         style={{
-          marginTop: 16,
-          padding: '12px 14px',
-          borderRadius: 12,
-          background: '#ffffff',
-          border: '1px solid #e2e8f0',
+          marginTop: 14,
+          padding: '11px 14px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -1590,14 +1454,15 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
           gap: 10,
         }}
       >
-        <span style={{ fontSize: 12.5, color: '#475569', fontWeight: 600 }}>
+        <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
           Showing {filteredRows.length} of {enrichedRows.length} loaded orders
+          {hideTestOrders ? ' (test orders hidden)' : ''}
         </span>
         {hasMore ? (
           <button
             type="button"
-            className="btn-action-primary"
-            style={{ padding: '8px 14px', fontSize: 12.5 }}
+            className="ck-btn-primary"
+            style={{ padding: '7px 14px', fontSize: 12.5 }}
             disabled={loadingMore}
             onClick={handleLoadOlder}
           >
@@ -1605,7 +1470,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             <span>{loadingMore ? 'Loading older orders…' : `Load Older Orders (+${PAGE_SIZE})`}</span>
           </button>
         ) : (
-          <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>
+          <span style={{ fontSize: 12, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
             All loaded history reached
           </span>
         )}
@@ -1687,6 +1552,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
             <div style={{ padding: 16, overflowY: 'auto' }}>
               <OrderRow
                 row={selectedRow}
+                showRawPhone={showRawPhone}
                 highlight={selectedRow.id === focusId}
                 isJustEdited={selectedRow.id === lastEditedId}
                 searchMatch={null}

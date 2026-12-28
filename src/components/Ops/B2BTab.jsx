@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, CreditCard, Pencil, RotateCcw } from 'lucide-react';
-import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto } from '../../firebase';
+import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto, auth, db } from '../../firebase';
+import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { ConfirmDeleteModal } from '../ui';
 import { num, round1, calculateB2bBatchRevenue, hasManualB2bAmount, calculateBatchWeight, isHostel99Client, isAalayClient, getAalayCycleRange } from '../../lib/orders';
 import {
   fmtKg, fmtDay, todayStr, rangeLabel, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, ConfirmDeleteSheet, HistoryList,
@@ -815,7 +817,8 @@ function BusinessTallySidebar({ range, items, grandTotal }) {
   );
 }
 
-export default function B2BTab({ range, entries, clients, properties = [], adding, onAddClose, canDelete = true }) {
+export default function B2BTab({ range, entries, clients, properties = [], adding, onAddClose, canDelete = false, permissions = {}, isAdmin = false }) {
+  const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
   const [pickedClient, setPickedClient] = useState(null);
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState(null);
@@ -913,13 +916,21 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
   }, [list, h99CountsByDate, range, aalayCycleRange]);
 
   return (
-    <div className="b2b-layout">
+    <div className="b2b-layout" style={{ color: 'var(--ck-text)' }}>
       <div className="b2b-main">
         <PropertiesForDay date={range.to} properties={properties} entries={entries} onPick={(p) => setPickedClient(p.name)} />
 
-        <div className="chip-row scroll">
+        <div className="chip-row scroll" style={{ gap: 6 }}>
           {B2B_STATUS_FILTERS.map((f) => (
-            <button key={f.id} className={`chip ${filter === f.id ? 'chip-active' : ''}`} onClick={() => setFilter(f.id)}>{f.label} ({counts[f.id]})</button>
+            <button
+              key={f.id}
+              type="button"
+              className={filter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
+              onClick={() => setFilter(f.id)}
+            >
+              {f.label} ({counts[f.id]})
+            </button>
           ))}
         </div>
         {entries.length === 0 ? (
@@ -936,7 +947,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
                 onEdit={setEditing}
                 onEditPayment={setEditingPayment}
                 onCancel={setCancelling}
-                onDelete={canDelete ? setDeleting : undefined}
+                onDelete={allowDelete ? setDeleting : undefined}
                 onZoomPhoto={(url, title) => setZoomPhoto({ url, title })}
               />
             ))}
@@ -959,7 +970,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
           clients={clientList}
           properties={properties}
           onClose={() => { setEditing(null); setPickedClient(null); onAddClose(); }}
-          onDelete={canDelete ? setDeleting : undefined}
+          onDelete={allowDelete ? setDeleting : undefined}
         />
       )}
       {editingPayment && (
@@ -974,22 +985,26 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
           onClose={() => setCancelling(null)}
           onConfirm={(reason) => updateB2bEntry(cancelling.id, 'cancel', { reason })} />
       )}
-      {deleting && (
-        <ConfirmDeleteSheet
-          title={`Delete ${displayB2bClientName(deleting.client)} Batch #${deleting.batchNo}`}
-          consequences={[
-            `Permanently removes this ${displayB2bClientName(deleting.client)} batch (${fmtDay(deleting.date)}) from managerB2bEntries.`,
-            'Daily B2B weight/revenue totals will exclude this batch immediately.',
-            'An audit record is logged in Deletion Reports.',
-          ]}
-          confirmLabel="Delete permanently"
-          requireKeyword="DELETE"
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            await deleteB2bEntry(deleting.id);
-          }}
-        />
-      )}
+      <ConfirmDeleteModal
+        open={Boolean(deleting && allowDelete)}
+        title={`Delete ${deleting ? displayB2bClientName(deleting.client) : ''} Batch #${deleting?.batchNo || ''}`}
+        itemLabel={deleting ? `${displayB2bClientName(deleting.client)} · ${fmtDay(deleting.date)}` : ''}
+        description="Permanently removes this B2B batch from managerB2bEntries and records a full restore snapshot in Deletion Reports."
+        onClose={() => setDeleting(null)}
+        onConfirm={async ({ reason }) => {
+          if (!allowDelete || !deleting) return;
+          const snapshot = { ...deleting, restorePayload: { ...deleting } };
+          await deleteB2bEntry(deleting.id);
+          await recordManagerDeletionReport(db, auth, {
+            category: 'b2b_entry_delete',
+            actionLabel: `Deleted ${displayB2bClientName(deleting.client)} batch #${deleting.batchNo}`,
+            reason,
+            totalAmount: Number(deleting.amount) || null,
+            records: [snapshot],
+          });
+          setDeleting(null);
+        }}
+      />
       {zoomPhoto && (
         <PhotoModal
           url={zoomPhoto.url}

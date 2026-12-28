@@ -26,7 +26,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { db } from '../../firebase';
+import { db, maskPhone } from '../../firebase';
 import { bagDisplayCode, bagIsInCirculation, effectiveOrderStatus } from '../../lib/darkStore';
 import {
   classifyOrderDelay,
@@ -36,6 +36,7 @@ import {
 } from '../../lib/delayClassification';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
+import { RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 
 const CLOSED_QUERY_STATUSES = [
   'delivered',
@@ -138,7 +139,22 @@ function holdActionLabel(action) {
   }
 }
 
-export default function DelayedOnHoldTab({ staffUser }) {
+function formatOverdueHours(order, delayInfo) {
+  const now = Date.now();
+  const dueStr = delayInfo?.category === 'pickup_delay' ? delayInfo?.pickupDay : (delayInfo?.dropDay || delayInfo?.pickupDay);
+  if (dueStr && /^\d{4}-\d{2}-\d{2}$/.test(dueStr)) {
+    const dueMs = Date.parse(`${dueStr}T23:59:59+05:30`);
+    if (Number.isFinite(dueMs) && now > dueMs) {
+      const hrs = Math.max(1, Math.round((now - dueMs) / 3600000));
+      return `+${hrs}h`;
+    }
+  }
+  const days = Number(delayInfo?.delayDays || 0);
+  return days >= 1 ? `+${days * 24}h` : '';
+}
+
+export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDeveloper = false }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [orders, setOrders] = useState([]);
   const [bagsByOrder, setBagsByOrder] = useState({});
   const [loading, setLoading] = useState(true);
@@ -429,24 +445,25 @@ export default function DelayedOnHoldTab({ staffUser }) {
   };
 
   const kpiCards = [
-    { label: 'Pickup Delayed (P0)', value: stats.pickup, bg: '#fff1f2', border: '#fda4af', color: '#be123c', onClick: () => { setTab('delayed'); setDelayCatFilter('pickup_delay'); } },
-    { label: 'Processing Delayed', value: stats.processing, bg: '#fffbeb', border: '#fcd34d', color: '#b45309', onClick: () => { setTab('delayed'); setDelayCatFilter('processing_delay'); } },
-    { label: 'Delivery Delayed', value: stats.delivery, bg: '#fff7ed', border: '#fdba74', color: '#c2410c', onClick: () => { setTab('delayed'); setDelayCatFilter('delivery_delay'); } },
-    { label: 'Customer / Ext. Hold', value: stats.customer, bg: '#eef2ff', border: '#c7d2fe', color: '#3730a3', onClick: () => { setTab('denied'); setHoldFilter('all'); } },
-    { label: 'Ops Delayed Total', value: stats.opsTotal, bg: '#eff6ff', border: '#93c5fd', color: '#1e3a8a', onClick: () => { setTab('delayed'); setDelayCatFilter('all'); } },
+    { label: 'Pickup Delayed (P0)', value: stats.pickup, color: 'var(--ck-danger)', onClick: () => { setTab('delayed'); setDelayCatFilter('pickup_delay'); } },
+    { label: 'Processing Delayed', value: stats.processing, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('processing_delay'); } },
+    { label: 'Delivery Delayed', value: stats.delivery, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('delivery_delay'); } },
+    { label: 'Customer / Ext. Hold', value: stats.customer, color: 'var(--ck-violet)', onClick: () => { setTab('denied'); setHoldFilter('all'); } },
+    { label: 'Ops Delayed Total', value: stats.opsTotal, color: 'var(--ck-accent-2)', onClick: () => { setTab('delayed'); setDelayCatFilter('all'); } },
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
       {toast && (
         <div
           style={{
-            background: '#0b1329',
-            color: '#f8fafc',
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-accent-border)',
+            color: 'var(--ck-text)',
             padding: '10px 14px',
             borderRadius: 12,
             fontSize: 13,
-            fontWeight: 700,
+            fontWeight: 600,
           }}
         >
           {toast}
@@ -460,45 +477,41 @@ export default function DelayedOnHoldTab({ staffUser }) {
             key={c.label}
             type="button"
             onClick={c.onClick}
+            className="ck-card"
             style={{
               textAlign: 'left',
-              background: c.bg,
-              border: `1px solid ${c.border}`,
-              borderRadius: 12,
-              padding: '11px 13px',
+              padding: '12px 14px',
               cursor: 'pointer',
             }}
           >
-            <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', color: '#475569' }}>{c.label}</div>
-            <div style={{ fontSize: 22, fontWeight: 900, color: c.color, marginTop: 2 }}>{c.value}</div>
+            <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)' }}>{c.label}</div>
+            <div style={{ fontSize: 24, fontWeight: 700, color: c.color, marginTop: 4 }}><RollingNumber value={c.value} /></div>
           </button>
         ))}
       </div>
 
       <div
+        className="ck-surface"
         style={{
           display: 'flex',
           flexWrap: 'wrap',
           gap: 10,
           alignItems: 'center',
           justifyContent: 'space-between',
-          background: '#fff',
-          border: '1px solid #bfdbfe',
-          borderRadius: 14,
           padding: 12,
         }}
       >
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
-            className={tab === 'delayed' ? 'btn-verify' : 'btn-ghost'}
+            className={tab === 'delayed' ? 'ck-btn-primary' : 'ck-btn-secondary'}
             onClick={() => setTab('delayed')}
           >
             <AlertTriangle size={14} /> Operational Delays ({opsDelayedList.length})
           </button>
           <button
             type="button"
-            className={tab === 'denied' ? 'btn-verify' : 'btn-ghost'}
+            className={tab === 'denied' ? 'ck-btn-primary' : 'ck-btn-secondary'}
             onClick={() => setTab('denied')}
           >
             <UserX size={14} /> Customer / External Holds ({deniedList.length})
@@ -507,22 +520,17 @@ export default function DelayedOnHoldTab({ staffUser }) {
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ position: 'relative' }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: '#64748b' }} />
+            <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--ck-text-muted)' }} />
             <input
               type="text"
+              className="ck-input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Order #, name, phone, bag, rack..."
-              style={{
-                padding: '8px 12px 8px 30px',
-                borderRadius: 10,
-                border: '1px solid #cbd5e1',
-                fontSize: 13,
-                minWidth: 220,
-              }}
+              style={{ paddingLeft: 30, minWidth: 220 }}
             />
           </div>
-          <button type="button" className="btn-ghost" onClick={() => setReloadTick((n) => n + 1)}>
+          <button type="button" className="ck-btn-secondary" onClick={() => setReloadTick((n) => n + 1)}>
             <RefreshCw size={14} /> Refresh
           </button>
         </div>
@@ -535,16 +543,8 @@ export default function DelayedOnHoldTab({ staffUser }) {
               key={f.id}
               type="button"
               onClick={() => setDelayCatFilter(f.id)}
-              style={{
-                padding: '6px 12px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 700,
-                border: `1px solid ${delayCatFilter === f.id ? '#1d4ed8' : '#cbd5e1'}`,
-                background: delayCatFilter === f.id ? '#1d4ed8' : '#fff',
-                color: delayCatFilter === f.id ? '#fff' : '#334155',
-                cursor: 'pointer',
-              }}
+              className={delayCatFilter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
             >
               {f.label}
             </button>
@@ -557,16 +557,8 @@ export default function DelayedOnHoldTab({ staffUser }) {
               key={f.id}
               type="button"
               onClick={() => setHoldFilter(f.id)}
-              style={{
-                padding: '6px 12px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 700,
-                border: `1px solid ${holdFilter === f.id ? '#1e3a8a' : '#cbd5e1'}`,
-                background: holdFilter === f.id ? '#1e3a8a' : '#fff',
-                color: holdFilter === f.id ? '#fff' : '#334155',
-                cursor: 'pointer',
-              }}
+              className={holdFilter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
             >
               {f.label}
             </button>
@@ -584,21 +576,20 @@ export default function DelayedOnHoldTab({ staffUser }) {
       )}
 
       {loading ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 32, justifyContent: 'center', color: '#475569' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 32, justifyContent: 'center', color: 'var(--ck-text-dim)' }}>
           <Loader2 size={18} className="spin" /> Loading delayed &amp; on-hold orders...
         </div>
       ) : visibleList.length === 0 ? (
         <div
+          className="ck-card"
           style={{
-            background: '#fff',
-            border: '1px dashed #cbd5e1',
-            borderRadius: 14,
+            borderStyle: 'dashed',
             padding: 36,
             textAlign: 'center',
-            color: '#64748b',
+            color: 'var(--ck-text-dim)',
           }}
         >
-          <CheckCircle2 size={22} style={{ margin: '0 auto 8px', color: '#1d4ed8' }} />
+          <CheckCircle2 size={22} style={{ margin: '0 auto 8px', color: 'var(--ck-accent-2)' }} />
           <div style={{ fontWeight: 700 }}>
             {tab === 'delayed' ? 'No operational delays match this filter.' : 'No orders match this hold filter.'}
           </div>
@@ -607,13 +598,14 @@ export default function DelayedOnHoldTab({ staffUser }) {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))',
             gap: 12,
           }}
         >
           {visibleList.map(({ order: o, bags, delayInfo }) => {
             const label = orderLabel(o);
             const phone = o.userMobile || o.phone || o.mobile || '';
+            const displayPhone = phone ? maskPhone(phone, showRawPhone) : '';
             const bagCodes = bags.map((b) => bagDisplayCode(b)).filter(Boolean);
             const racks = bags.map((b) => String(b.slot_id || '').trim()).filter(Boolean);
             const attempts = attemptCountOf(o);
@@ -621,144 +613,124 @@ export default function DelayedOnHoldTab({ staffUser }) {
             const nextCheck = toDate(o.nextWeeklyCheckAt);
             const readyWeekly = attempts >= 3 && (delayInfo.subReason === 'no_contact' || delayInfo.subReason === 'not_at_location');
             const isPinned = Boolean(o.priorityPinned || o.isPriority);
-
-            const accent = delayInfo.isCustomerHold
-              ? { border: '#c7d2fe', badgeBg: '#312e81', badgeFg: '#e0e7ff' }
+            const overdueHrs = delayInfo.isOperationalDelay ? formatOverdueHours(o, delayInfo) : '';
+            const tone = delayInfo.isCustomerHold
+              ? 'violet'
               : delayInfo.category === 'pickup_delay'
-                ? { border: '#fda4af', badgeBg: '#be123c', badgeFg: '#ffffff' }
-                : delayInfo.category === 'processing_delay'
-                  ? { border: '#fcd34d', badgeBg: '#b45309', badgeFg: '#ffffff' }
-                  : { border: '#fdba74', badgeBg: '#c2410c', badgeFg: '#ffffff' };
+                ? 'danger'
+                : 'warn';
 
             return (
               <div
                 key={o.id}
+                className="ck-card"
                 style={{
-                  background: '#fff',
-                  border: `1.5px solid ${accent.border}`,
-                  borderRadius: 14,
                   padding: 14,
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 9,
+                  gap: 10,
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontWeight: 900, fontSize: 15.5, color: '#0b1329' }}>Order {label}</span>
-                    <span style={{ fontSize: 10, fontWeight: 900, padding: '2px 6px', borderRadius: 5, background: '#0b1329', color: '#93c5fd' }}>
-                      {delayInfo.priorityTier}
-                    </span>
-                    {isPinned && (
-                      <span style={{ fontSize: 10, fontWeight: 900, padding: '2px 6px', borderRadius: 5, background: '#dbeafe', color: '#1e3a8a' }}>
-                        PINNED
-                      </span>
-                    )}
+                    <span className="tabular" style={{ fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>Order {label}</span>
+                    <StatusPill tone="blue" size="xs" label={delayInfo.priorityTier} />
+                    {overdueHrs && <StatusPill tone="danger" size="xs" label={overdueHrs} />}
+                    {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
                   </div>
-                  <span
-                    style={{
-                      padding: '3px 9px',
-                      borderRadius: 999,
-                      fontSize: 11,
-                      fontWeight: 800,
-                      background: accent.badgeBg,
-                      color: accent.badgeFg,
-                    }}
-                  >
-                    {delayInfo.delayText}
-                  </span>
+                  <StatusPill tone={tone} size="xs" label={delayInfo.delayText} />
                 </div>
 
                 {readyWeekly && (
-                  <div style={{ fontSize: 11.5, fontWeight: 800, color: '#92400e', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: 8, padding: '4px 8px' }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-warn)', background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', borderRadius: 8, padding: '5px 9px' }}>
                     3+ attempts · Ready for 7-day check
                   </div>
                 )}
 
-                <div style={{ fontSize: 13, color: '#334155', fontWeight: 600 }}>
-                  {[o.userName || 'Customer', phone, o.area].filter(Boolean).join(' · ')}
+                <div className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
+                  {[o.userName || 'Customer', displayPhone, o.area].filter(Boolean).join(' · ')}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, background: '#eff6ff', border: '1px solid #dbeafe', borderRadius: 8, padding: '5px 8px', fontSize: 11, color: '#1e3a8a' }}>
-                  <span>Booked: <strong>{formatShortIstDateTime(delayInfo.bookedMs)}</strong></span>
-                  <span>|</span>
-                  <span>Pickup: <strong>{formatShortIstDate(delayInfo.pickupDay)}</strong></span>
-                  <span>|</span>
-                  <span>Drop: <strong>{formatShortIstDate(delayInfo.dropDay)}</strong></span>
+                <div className="tabular" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 8, padding: '6px 9px', fontSize: 11, color: 'var(--ck-text-dim)' }}>
+                  <span>Booked: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDateTime(delayInfo.bookedMs)}</strong></span>
+                  <span>·</span>
+                  <span>Pickup: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDate(delayInfo.pickupDay)}</strong></span>
+                  <span>·</span>
+                  <span>Drop: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDate(delayInfo.dropDay)}</strong></span>
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5 }}>
-                  <span className="pill-soft">Stage: {effectiveOrderStatus(o) || 'Pending'}</span>
-                  <span className="pill-soft">Rider: {o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned'}</span>
-                  <span className="pill-soft">Bags: {bagCodes.length ? bagCodes.join(', ') : 'None'}</span>
-                  <span className="pill-soft">Rack: {racks.length ? racks.join(', ') : 'Not Assigned'}</span>
-                  <span className="pill-soft">Attempts: {attempts}</span>
-                  {lastContact && <span className="pill-soft">Last Contact: {fmtDateTime(lastContact)}</span>}
-                  {nextCheck && <span className="pill-soft">Next Check: {fmtDay(nextCheck)}</span>}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
+                  <StatusPill tone="neutral" size="xs" label={formatStatusLabel(effectiveOrderStatus(o) || 'pending')} />
+                  <span>Rider: <strong style={{ color: 'var(--ck-text)' }}>{o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned'}</strong></span>
+                  <span className="tabular">Bags: <strong style={{ color: 'var(--ck-text)' }}>{bagCodes.length ? bagCodes.join(', ') : 'None'}</strong></span>
+                  <span className="tabular">Rack: <strong style={{ color: 'var(--ck-text)' }}>{racks.length ? racks.join(', ') : '—'}</strong></span>
+                  <span className="tabular">Attempts: <strong style={{ color: 'var(--ck-text)' }}>{attempts}</strong></span>
+                  {lastContact && <span className="tabular">Last: {fmtDateTime(lastContact)}</span>}
+                  {nextCheck && <span className="tabular">Check: {fmtDay(nextCheck)}</span>}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2, paddingTop: 10, borderTop: '1px solid var(--ck-border)' }}>
                   {!isPinned && delayInfo.isOperationalDelay && (
                     <button
                       type="button"
-                      className="btn-ghost"
+                      className="ck-btn-primary"
                       disabled={busyId === o.id}
                       onClick={() => escalatePriority(o, bags, delayInfo)}
-                      style={{ fontSize: 11.5, padding: '5px 9px', borderColor: '#2563eb', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800 }}
+                      style={{ fontSize: 11.5, padding: '6px 10px' }}
                     >
                       <Flag size={12} /> Prioritize
                     </button>
                   )}
                   {phone && (
-                    <a href={`tel:${phone}`} className="btn-ghost" style={{ fontSize: 11.5, padding: '5px 9px', textDecoration: 'none' }}>
+                    <a href={`tel:${phone}`} className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '6px 10px', textDecoration: 'none' }}>
                       <Phone size={12} /> Call
                     </a>
                   )}
-                  <button type="button" className="btn-ghost" onClick={() => openContact(o)} style={{ fontSize: 11.5, padding: '5px 9px', color: '#1d4ed8', borderColor: '#93c5fd', background: '#eff6ff' }}>
+                  <button type="button" className="ck-btn-secondary" onClick={() => openContact(o)} style={{ fontSize: 11.5, padding: '6px 10px', color: 'var(--ck-accent-2)' }}>
                     <MessageCircle size={12} /> WhatsApp / Log
                   </button>
                   <button
                     type="button"
-                    className="btn-ghost"
+                    className="ck-btn-ghost"
                     disabled={busyId === o.id}
                     onClick={() => setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
+                    style={{ fontSize: 11.5, padding: '6px 9px' }}
                   >
                     <CalendarClock size={12} /> Reschedule
                   </button>
                   <button
                     type="button"
-                    className="btn-ghost"
+                    className="ck-btn-ghost"
                     disabled={busyId === o.id}
                     onClick={() => setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px', borderColor: readyWeekly ? '#f59e0b' : undefined, background: readyWeekly ? '#fffbeb' : undefined }}
+                    style={{ fontSize: 11.5, padding: '6px 9px' }}
                   >
                     <UserX size={12} /> Not at Location
                   </button>
                   <button
                     type="button"
-                    className="btn-ghost"
+                    className="ck-btn-ghost"
                     disabled={busyId === o.id}
                     onClick={() => setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
+                    style={{ fontSize: 11.5, padding: '6px 9px' }}
                   >
                     <PhoneOff size={12} /> No Contact
                   </button>
                   <button
                     type="button"
-                    className="btn-ghost"
+                    className="ck-btn-ghost"
                     disabled={busyId === o.id}
                     onClick={() => setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer / External Holds for review.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
+                    style={{ fontSize: 11.5, padding: '6px 9px' }}
                   >
                     <AlertTriangle size={12} /> Rider Denied
                   </button>
                   <button
                     type="button"
-                    className="btn-ghost"
+                    className="ck-btn-ghost"
                     disabled={busyId === o.id}
                     onClick={() => setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
+                    style={{ fontSize: 11.5, padding: '6px 9px' }}
                   >
                     <RotateCcw size={12} /> Rewash
                   </button>
@@ -770,30 +742,32 @@ export default function DelayedOnHoldTab({ staffUser }) {
       )}
 
       {confirmModal && (
-        <div className="modal-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(11,19,41,0.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <div style={{ background: '#fff', borderRadius: 16, maxWidth: 420, width: '100%', padding: 20 }}>
-            <div style={{ fontWeight: 800, fontSize: 16, color: '#0f172a' }}>{confirmModal.title}</div>
-            <p style={{ fontSize: 13.5, color: '#475569', marginTop: 8, lineHeight: 1.45 }}>{confirmModal.body}</p>
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setConfirmModal(null)} />
+          <div className="ck-modal-card" style={{ padding: 20 }}>
+            <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--ck-text)' }}>{confirmModal.title}</div>
+            <p style={{ fontSize: 13, color: 'var(--ck-text-dim)', marginTop: 8, lineHeight: 1.5 }}>{confirmModal.body}</p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button type="button" className="btn-ghost" onClick={() => setConfirmModal(null)}>Cancel</button>
-              <button type="button" className="btn-verify" onClick={() => applyDisposition(confirmModal.order, confirmModal.action)}>Confirm</button>
+              <button type="button" className="ck-btn-secondary" onClick={() => setConfirmModal(null)}>Cancel</button>
+              <button type="button" className="ck-btn-primary" onClick={() => applyDisposition(confirmModal.order, confirmModal.action)}>Confirm</button>
             </div>
           </div>
         </div>
       )}
 
       {contactModal && (
-        <div className="modal-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(11,19,41,0.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <div style={{ background: '#fff', borderRadius: 16, maxWidth: 480, width: '100%', padding: 20 }}>
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setContactModal(null)} />
+          <div className="ck-modal-card" style={{ maxWidth: 480, padding: 20 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontWeight: 800, fontSize: 16, color: '#0f172a' }}>
+              <div className="tabular" style={{ fontWeight: 700, fontSize: 15.5, color: 'var(--ck-text)' }}>
                 Contact {orderLabel(contactModal)} (Attempts: {attemptCountOf(contactModal)})
               </div>
-              <button type="button" onClick={() => setContactModal(null)} style={{ background: 'transparent', border: 'none', cursor: 'pointer' }}>
-                <X size={18} />
+              <button type="button" className="ck-icon-btn" onClick={() => setContactModal(null)}>
+                <X size={16} />
               </button>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
               {WA_TEMPLATES.map((t) => {
                 const first = String(contactModal.userName || 'there').trim().split(' ')[0] || 'there';
                 return (
@@ -804,16 +778,8 @@ export default function DelayedOnHoldTab({ staffUser }) {
                       setContactTemplate(t.key);
                       setContactText(t.body(first, orderLabel(contactModal)));
                     }}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: 999,
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      border: `1px solid ${contactTemplate === t.key ? '#1d4ed8' : '#cbd5e1'}`,
-                      background: contactTemplate === t.key ? '#1d4ed8' : '#fff',
-                      color: contactTemplate === t.key ? '#fff' : '#334155',
-                      cursor: 'pointer',
-                    }}
+                    className={contactTemplate === t.key ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                    style={{ borderRadius: 999, padding: '5px 11px', fontSize: 11.5 }}
                   >
                     {t.title}
                   </button>
@@ -822,25 +788,25 @@ export default function DelayedOnHoldTab({ staffUser }) {
             </div>
             <textarea
               rows={4}
+              className="ck-input"
               value={contactText}
               onChange={(e) => setContactText(e.target.value)}
-              style={{ width: '100%', marginTop: 10, padding: 10, borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 13 }}
+              style={{ marginTop: 10 }}
             />
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
               {(contactModal.userMobile || contactModal.phone || contactModal.mobile) && (
                 <button
                   type="button"
-                  className="btn-verify"
-                  style={{ background: '#1d4ed8', borderColor: '#1d4ed8' }}
+                  className="ck-btn-primary"
                   onClick={() => logContactAttempt(contactModal, 'whatsapp', contactText, true)}
                 >
                   <MessageCircle size={14} /> Send WhatsApp &amp; Log
                 </button>
               )}
-              <button type="button" className="btn-ghost" onClick={() => logContactAttempt(contactModal, 'call', contactText, false)}>
+              <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(contactModal, 'call', contactText, false)}>
                 <Phone size={14} /> Log Call Attempt
               </button>
-              <button type="button" className="btn-ghost" onClick={() => logContactAttempt(contactModal, 'no_answer', contactText || 'No answer', false)}>
+              <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(contactModal, 'no_answer', contactText || 'No answer', false)}>
                 <PhoneOff size={14} /> Log No Answer
               </button>
             </div>

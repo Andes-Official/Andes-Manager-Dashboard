@@ -40,6 +40,7 @@ import {
   subscribeStoreConfig,
   unassignRiderFromOrder,
   searchOrdersInDatabase,
+  maskPhone,
 } from '../../firebase';
 import { IN_STORE_STATUSES, resolveActiveLegAndRider } from '../../lib/orders';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
@@ -409,10 +410,15 @@ export default function RidersTab({
 
   const canEditRiders =
     !isViewer && Boolean(isAdmin || isDeveloper || permissions?.canManageRiders);
+  const canGlobalAutoAssign =
+    !isViewer && Boolean(isAdmin || permissions?.canGlobalAutoAssign);
+  const canMassReassign =
+    !isViewer && Boolean(isAdmin || permissions?.canMassReassign || permissions?.canGlobalAutoAssign);
   const canEditRiderDetails =
     !isViewer && Boolean(isAdmin || isDeveloper);
   const canDeleteOrders =
-    !isViewer && Boolean(isAdmin || isDeveloper || permissions?.canDelete);
+    !isViewer && Boolean(isAdmin || permissions?.canDelete);
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
 
   useEffect(
     () =>
@@ -670,7 +676,7 @@ export default function RidersTab({
   };
 
   const handleConfirmReAutoAssign = async () => {
-    if (!canEditRiders || reAutoBusy) return;
+    if (!canGlobalAutoAssign || reAutoBusy) return;
     setReAutoBusy(true);
     setError('');
     try {
@@ -685,6 +691,7 @@ export default function RidersTab({
   };
 
   const handleConfirmMassReassign = async () => {
+    if (!canMassReassign || massBusy) return;
     if (!canEditRiders || !massModal?.fromRiderId || massBusy) return;
     if (massMode === 'to_rider' && !massToRiderId) {
       setError('Pick a target rider to move orders to.');
@@ -842,9 +849,10 @@ export default function RidersTab({
         }
       } catch {}
 
+      const restorePayload = { ...o };
       await deleteDoc(doc(db, colName, String(o.id)));
       await recordManagerDeletionReport(db, auth, {
-        category: 'b2c_orders',
+        category: 'order_delete',
         actionLabel: `Deleted Order #${o.globalOrderNumber || o.id} from Rider Drawer`,
         reason,
         records: [
@@ -857,6 +865,7 @@ export default function RidersTab({
             status: o.status || '',
             riderId: drawerRider?.id || '',
             riderName: drawerRider?.name || '',
+            restorePayload,
           },
         ],
       }).catch(() => {});
@@ -1287,7 +1296,7 @@ export default function RidersTab({
               </div>
             </div>
           </div>
-          {canEditRiders && (
+          {canGlobalAutoAssign && (
             <button
               type="button"
               onClick={() => { setReAutoResult(null); setReAutoResetLocks(false); setReAutoModalOpen(true); }}
@@ -1350,7 +1359,7 @@ export default function RidersTab({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {canEditRiders && (
+          {canGlobalAutoAssign && (
             <>
               <button
                 type="button"
@@ -1372,27 +1381,6 @@ export default function RidersTab({
               >
                 <RefreshCw size={13} />
                 Re-Auto Assign All
-              </button>
-              <button
-                type="button"
-                disabled={globalBusy || dispatchRiders.length === 0}
-                onClick={() => handleOpenMassReassign('')}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  borderRadius: 10,
-                  border: '1px solid #c7d2fe',
-                  background: '#eef2ff',
-                  color: '#3730a3',
-                  padding: '8px 13px',
-                  fontSize: 12.5,
-                  fontWeight: 800,
-                  cursor: globalBusy ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <Route size={13} />
-                Mass Reassign
               </button>
               <button
                 type="button"
@@ -1433,6 +1421,29 @@ export default function RidersTab({
                 {autoAssignConfigOn ? 'Turn Auto-Assign OFF' : 'Turn Auto-Assign ON'}
               </button>
             </>
+          )}
+          {canMassReassign && (
+            <button
+              type="button"
+              disabled={globalBusy || dispatchRiders.length === 0}
+              onClick={() => handleOpenMassReassign('')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                borderRadius: 10,
+                border: '1px solid #c7d2fe',
+                background: '#eef2ff',
+                color: '#3730a3',
+                padding: '8px 13px',
+                fontSize: 12.5,
+                fontWeight: 800,
+                cursor: globalBusy ? 'not-allowed' : 'pointer',
+              }}
+            >
+              <Route size={13} />
+              Mass Reassign
+            </button>
           )}
         </div>
       </div>
@@ -1679,7 +1690,7 @@ export default function RidersTab({
                         )}
                       </div>
                       <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                        <span>{r.phone || r.email || '—'} · {activeAssigned.length} active</span>
+                        <span className="tabular">{maskPhone(r.phone, showRawPhone) || r.email || '—'} · {activeAssigned.length} active</span>
                         {upcomingCount > 0 && (
                           <span style={{ borderRadius: 999, background: '#e0f2fe', color: '#0369a1', padding: '1px 6px', fontSize: 10, fontWeight: 800 }}>
                             {upcomingCount} upcoming
@@ -2065,20 +2076,22 @@ export default function RidersTab({
                 />
               </div>
 
-              <div style={{ borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#92400e', lineHeight: 1.4 }}>
-                  Password Reset Warning: Entering a new password signs out all active Rider App sessions immediately. They must log in again with the new password.
+              {isAdmin && (
+                <div style={{ borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#92400e', lineHeight: 1.4 }}>
+                    Admin Password Reset: Entering a new password signs out all active Rider App sessions immediately.
+                  </div>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    className="form-input"
+                    maxLength={64}
+                    placeholder="New password (leave blank to keep current)"
+                    value={profileForm.password}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, password: e.target.value }))}
+                  />
                 </div>
-                <input
-                  type="text"
-                  autoComplete="off"
-                  className="form-input"
-                  maxLength={64}
-                  placeholder="New password (leave blank to keep current)"
-                  value={profileForm.password}
-                  onChange={(e) => setProfileForm((p) => ({ ...p, password: e.target.value }))}
-                />
-              </div>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
                 <button
@@ -2562,8 +2575,8 @@ export default function RidersTab({
                       </span>
                     )}
                   </div>
-                  <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
-                    {drawerRider.phone || 'No phone'} · {drawerRider.email || ''}
+                  <div className="tabular" style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                    {drawerRider.phone ? maskPhone(drawerRider.phone, showRawPhone) : 'No phone'} · {drawerRider.email || ''}
                   </div>
                   {dAreas.length > 0 && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
@@ -2600,7 +2613,7 @@ export default function RidersTab({
                       }}
                     />
                   </div>
-                  {canEditRiders && dOrders.length > 0 && (
+                  {(canMassReassign || onOpenRiderDispatch) && dOrders.length > 0 && (
                     <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
                       {onOpenRiderDispatch && (
                         <button
@@ -2611,13 +2624,15 @@ export default function RidersTab({
                           Open in Dispatch Board
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleOpenMassReassign(drawerRider.id)}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, borderRadius: 9, border: '1px solid #c7d2fe', background: '#eef2ff', color: '#3730a3', padding: '6px 12px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
-                      >
-                        <Route size={13} /> Mass Reassign All ({dOrders.length})
-                      </button>
+                      {canMassReassign && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenMassReassign(drawerRider.id)}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, borderRadius: 9, border: '1px solid #c7d2fe', background: '#eef2ff', color: '#3730a3', padding: '6px 12px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
+                        >
+                          <Route size={13} /> Mass Reassign All ({dOrders.length})
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

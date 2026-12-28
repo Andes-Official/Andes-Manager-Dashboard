@@ -291,9 +291,21 @@ export function isManagerUser(user) {
   return user && MANAGER_EMAILS.includes(user.email);
 }
 
+const HARD_LOCKED_ADMIN_KEYS = [
+  'canDelete',
+  'canResetWorkerPins',
+  'canGlobalAutoAssign',
+  'canMassReassign',
+  'canManageWallets',
+  'canManageStaff',
+  'canEditSecuritySettings',
+  'canViewRiderPasswords',
+];
+
 function buildDefaultPermissions(role, adminPermissions = false) {
-  const isFull = role === 'admin' || role === 'dashboardAdmin' || role === 'developer' || adminPermissions === true;
-  if (isFull) {
+  const isDeveloper = role === 'developer';
+  const isAdminRole = role === 'admin' || role === 'dashboardAdmin' || adminPermissions === true;
+  if (isAdminRole) {
     return {
       canDelete: true,
       canExportData: true,
@@ -307,6 +319,32 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canManageQueuePolicy: true,
       canManageRiders: true,
       canManageStaff: true,
+      canGlobalAutoAssign: true,
+      canMassReassign: true,
+      canViewRiderPasswords: true,
+      canEditSecuritySettings: true,
+      canEditApiKeys: isDeveloper,
+    };
+  }
+  if (isDeveloper) {
+    return {
+      canDelete: false,
+      canExportData: true,
+      canEditDarkStore: true,
+      canEditDarkStoreOrders: true,
+      canManageWallets: false,
+      canEditFloorLayout: true,
+      canManageBagQrs: true,
+      canEditWorkerPolicies: false,
+      canResetWorkerPins: false,
+      canManageQueuePolicy: false,
+      canManageRiders: true,
+      canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: true,
     };
   }
   if (role === 'manager') {
@@ -319,10 +357,15 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditFloorLayout: true,
       canManageBagQrs: true,
       canEditWorkerPolicies: false,
-      canResetWorkerPins: true,
+      canResetWorkerPins: false,
       canManageQueuePolicy: false,
       canManageRiders: true,
       canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: false,
     };
   }
   if (role === 'ops') {
@@ -335,10 +378,15 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditFloorLayout: false,
       canManageBagQrs: true,
       canEditWorkerPolicies: false,
-      canResetWorkerPins: true,
+      canResetWorkerPins: false,
       canManageQueuePolicy: false,
       canManageRiders: false,
       canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: false,
     };
   }
   if (role === 'finance') {
@@ -355,6 +403,11 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canManageQueuePolicy: false,
       canManageRiders: false,
       canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: false,
     };
   }
   return {
@@ -370,12 +423,18 @@ function buildDefaultPermissions(role, adminPermissions = false) {
     canManageQueuePolicy: false,
     canManageRiders: false,
     canManageStaff: false,
+    canGlobalAutoAssign: false,
+    canMassReassign: false,
+    canViewRiderPasswords: false,
+    canEditSecuritySettings: false,
+    canEditApiKeys: false,
   };
 }
 
 function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
   const defaults = buildDefaultPermissions(role, adminPermissions);
-  if (role === 'admin' || role === 'dashboardAdmin' || adminPermissions) {
+  const isAdminRole = role === 'admin' || role === 'dashboardAdmin' || adminPermissions === true;
+  if (isAdminRole) {
     return defaults;
   }
   const src = rawPerms && typeof rawPerms === 'object' ? rawPerms : {};
@@ -390,20 +449,30 @@ function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
     if (typeof claims[key] === 'boolean') return claims[key];
     return Boolean(canEditDarkStore && defaults[key]);
   };
-  return {
-    canDelete: pick('canDelete'),
+  const merged = {
+    canDelete: false,
     canExportData: pick('canExportData'),
     canEditDarkStore,
     canEditDarkStoreOrders: pick('canEditDarkStoreOrders'),
-    canManageWallets: pick('canManageWallets'),
+    canManageWallets: false,
     canEditFloorLayout: darkStoreSubFallback('canEditFloorLayout'),
     canManageBagQrs: darkStoreSubFallback('canManageBagQrs'),
     canEditWorkerPolicies: darkStoreSubFallback('canEditWorkerPolicies'),
-    canResetWorkerPins: darkStoreSubFallback('canResetWorkerPins'),
+    canResetWorkerPins: false,
     canManageQueuePolicy: pick('canManageQueuePolicy'),
     canManageRiders: pick('canManageRiders'),
-    canManageStaff: pick('canManageStaff'),
+    canManageStaff: false,
+    canGlobalAutoAssign: false,
+    canMassReassign: false,
+    canViewRiderPasswords: false,
+    canEditSecuritySettings: false,
+    canEditApiKeys: role === 'developer',
   };
+  // Explicitly strip all hard-locked admin keys for non-admin accounts even if stale Firestore perms exist.
+  for (const k of HARD_LOCKED_ADMIN_KEYS) {
+    merged[k] = false;
+  }
+  return merged;
 }
 
 /**
@@ -416,6 +485,8 @@ export async function resolveManagerAccess(user) {
     isAdmin: false,
     isDeveloper: false,
     role,
+    storeId: 'kothrud-dark-store',
+    storeType: 'dark_store',
     portals: [],
     allowedTabs: [],
     permissions: buildDefaultPermissions('client', false),
@@ -429,6 +500,8 @@ export async function resolveManagerAccess(user) {
       isAdmin: true,
       isDeveloper: false,
       role: 'admin',
+      storeId: 'kothrud-dark-store',
+      storeType: 'dark_store',
       portals: ['b2b', 'manager'],
       allowedTabs: null,
       permissions: buildDefaultPermissions('admin', true),
@@ -441,6 +514,8 @@ export async function resolveManagerAccess(user) {
       isAdmin: false,
       isDeveloper: false,
       role: 'manager',
+      storeId: 'kothrud-dark-store',
+      storeType: 'dark_store',
       portals: ['manager'],
       allowedTabs: null,
       permissions: buildDefaultPermissions('manager', false),
@@ -495,6 +570,8 @@ export async function resolveManagerAccess(user) {
         isAdmin: adminPermissions,
         isDeveloper,
         role: role || 'manager',
+        storeId: d.storeId || claims.storeId || 'kothrud-dark-store',
+        storeType: d.storeType || claims.storeType || 'dark_store',
         portals,
         allowedTabs: Array.isArray(d.allowedTabs) ? d.allowedTabs : null,
         permissions: mergePermissions(role, adminPermissions, d.permissions, claims),
@@ -521,6 +598,8 @@ export async function resolveManagerAccess(user) {
       isAdmin: adminPerm,
       isDeveloper: staffRole === 'developer' || claimRole === 'developer',
       role: staffRole,
+      storeId: claims.storeId || 'kothrud-dark-store',
+      storeType: claims.storeType || 'dark_store',
       portals: claimPortals.length ? claimPortals : ['manager'],
       allowedTabs: null,
       permissions: mergePermissions(staffRole, adminPerm, null, claims),
@@ -3672,4 +3751,246 @@ export async function fetchCustomerWalletTransactions(userId, max = 100) {
       };
     }
   }
+}
+
+/* ============================================================================
+   Multi-Store Facility Layer (`store_locations`, `store_transfers`, `outlet_shelf_slots`)
+   NOTE: Never use `stores` for physical facilities — that collection is used by
+   the Store Mobile App for login accounts & FCM tokens.
+   ============================================================================ */
+
+export const DEFAULT_STORES = [
+  {
+    id: 'kothrud-dark-store',
+    name: 'Kothrud',
+    label: 'Kothrud · Dark Store',
+    shortLabel: 'Kothrud',
+    storeType: 'dark_store',
+    area: 'Kothrud',
+    address: 'Kothrud, Pune',
+    active: true,
+  },
+  {
+    id: 'bhugaon-outlet',
+    name: 'Bhugaon',
+    label: 'Bhugaon · Outlet',
+    shortLabel: 'Bhugaon',
+    storeType: 'outlet',
+    area: 'Bhugaon',
+    address: 'Bhugaon, Pune',
+    shelfCount: 20,
+    active: true,
+  },
+];
+
+function mergeStoresList(docs = []) {
+  const byId = new Map();
+  DEFAULT_STORES.forEach((s) => byId.set(s.id, { ...s }));
+  docs.forEach((raw) => {
+    const id = String(raw?.id || '').trim();
+    if (!id) return;
+    const base = byId.get(id) || {};
+    const storeType = raw.storeType || base.storeType || 'dark_store';
+    const name = raw.name || base.name || id;
+    const typeLabel = storeType === 'outlet' ? 'Outlet' : 'Dark Store';
+    byId.set(id, {
+      ...base,
+      ...raw,
+      id,
+      name,
+      storeType,
+      shortLabel: raw.shortLabel || base.shortLabel || name,
+      label: raw.label || base.label || `${name} · ${typeLabel}`,
+      active: raw.active !== false,
+    });
+  });
+  return [...byId.values()].filter((s) => s.active !== false);
+}
+
+/** Subscribes to physical store facility documents in `store_locations`. */
+export function subscribeStores(cb) {
+  const safeCb = typeof cb === 'function' ? cb : () => {};
+  try {
+    return onSnapshot(
+      collection(db, 'store_locations'),
+      (snap) => {
+        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        safeCb(mergeStoresList(docs));
+      },
+      () => {
+        safeCb(DEFAULT_STORES.map((s) => ({ ...s })));
+      },
+    );
+  } catch {
+    safeCb(DEFAULT_STORES.map((s) => ({ ...s })));
+    return () => {};
+  }
+}
+
+function docMs(value) {
+  if (!value) return 0;
+  if (typeof value.toMillis === 'function') {
+    try { return value.toMillis(); } catch { return 0; }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const parsed = Date.parse(String(value));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** Subscribes to inter-store transfer batches (`store_transfers`), sorted client-side (no composite index). */
+export function subscribeStoreTransfers(storeId, cb) {
+  const safeCb = typeof cb === 'function' ? cb : () => {};
+  const target = String(storeId || '').trim();
+  try {
+    return onSnapshot(
+      collection(db, 'store_transfers'),
+      (snap) => {
+        let rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (target && target !== 'all') {
+          rows = rows.filter((r) => (
+            r.fromStoreId === target
+            || r.toStoreId === target
+            || r.storeId === target
+          ));
+        }
+        rows.sort((a, b) => {
+          const bMs = Math.max(docMs(b.updatedAt), docMs(b.createdAt), Number(b.createdAtMs) || 0);
+          const aMs = Math.max(docMs(a.updatedAt), docMs(a.createdAt), Number(a.createdAtMs) || 0);
+          return bMs - aMs;
+        });
+        safeCb(rows);
+      },
+      () => {
+        safeCb([]);
+      },
+    );
+  } catch {
+    safeCb([]);
+    return () => {};
+  }
+}
+
+export async function createStoreTransferBatch(payload = {}) {
+  const nowMs = Date.now();
+  const data = {
+    fromStoreId: payload.fromStoreId || 'bhugaon-outlet',
+    toStoreId: payload.toStoreId || 'kothrud-dark-store',
+    direction: payload.direction || 'outbound_to_kothrud',
+    status: payload.status || 'draft',
+    bagCodes: Array.isArray(payload.bagCodes) ? payload.bagCodes : [],
+    orderIds: Array.isArray(payload.orderIds) ? payload.orderIds : [],
+    notes: String(payload.notes || '').trim(),
+    ...payload,
+    createdAt: serverTimestamp(),
+    createdAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+    createdBy: actor(),
+  };
+  const refDoc = await addDoc(collection(db, 'store_transfers'), data);
+  logMgrStaffActivity('store_transfer_created', `Created transfer batch ${refDoc.id}`, '', {
+    fromStoreId: data.fromStoreId,
+    toStoreId: data.toStoreId,
+    status: data.status,
+  });
+  return { id: refDoc.id, ...data };
+}
+
+export async function updateStoreTransferBatch(id, patch = {}) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) throw new Error('Transfer batch ID is required.');
+  await setDoc(
+    doc(db, 'store_transfers', cleanId),
+    {
+      ...patch,
+      updatedAt: serverTimestamp(),
+      updatedBy: actor(),
+    },
+    { merge: true },
+  );
+  logMgrStaffActivity('store_transfer_updated', `Updated transfer batch ${cleanId}`, '', {
+    status: patch.status,
+  });
+  return { id: cleanId, ...patch };
+}
+
+export const OUTLET_SHELF_SLOTS = Array.from({ length: 20 }, (_, i) => `S-${String(i + 1).padStart(2, '0')}`);
+
+function buildDefaultOutletShelf(storeId) {
+  return OUTLET_SHELF_SLOTS.map((slotId, idx) => ({
+    id: `${storeId}__${slotId}`,
+    storeId,
+    slotId,
+    index: idx + 1,
+    occupied: false,
+    orderId: '',
+    orderNumber: '',
+    bagCode: '',
+    customerName: '',
+    status: 'empty',
+  }));
+}
+
+/** Subscribes to `outlet_shelf_slots` for an outlet, always returning S-01..S-20 merged with live docs. */
+export function subscribeOutletShelf(storeId, cb) {
+  const safeCb = typeof cb === 'function' ? cb : () => {};
+  const target = String(storeId || 'bhugaon-outlet').trim() || 'bhugaon-outlet';
+  const mergeShelf = (docs = []) => {
+    const bySlot = new Map();
+    buildDefaultOutletShelf(target).forEach((s) => bySlot.set(s.slotId, s));
+    docs.forEach((raw) => {
+      if (raw.storeId && raw.storeId !== target) return;
+      const slotId = String(raw.slotId || raw.id?.split('__')[1] || '').trim().toUpperCase();
+      if (!slotId) return;
+      const base = bySlot.get(slotId) || { id: `${target}__${slotId}`, storeId: target, slotId };
+      bySlot.set(slotId, {
+        ...base,
+        ...raw,
+        storeId: target,
+        slotId,
+      });
+    });
+    return [...bySlot.values()].sort((a, b) => a.slotId.localeCompare(b.slotId, undefined, { numeric: true }));
+  };
+  try {
+    return onSnapshot(
+      collection(db, 'outlet_shelf_slots'),
+      (snap) => {
+        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        safeCb(mergeShelf(docs));
+      },
+      () => {
+        safeCb(buildDefaultOutletShelf(target));
+      },
+    );
+  } catch {
+    safeCb(buildDefaultOutletShelf(target));
+    return () => {};
+  }
+}
+
+export async function upsertOutletShelfSlot(storeId, slotId, patch = {}) {
+  const cleanStore = String(storeId || 'bhugaon-outlet').trim();
+  const cleanSlot = String(slotId || '').trim().toUpperCase();
+  if (!cleanSlot) throw new Error('Shelf slot ID is required.');
+  const docId = `${cleanStore}__${cleanSlot}`;
+  const payload = {
+    ...patch,
+    storeId: cleanStore,
+    slotId: cleanSlot,
+    updatedAt: serverTimestamp(),
+    updatedBy: actor(),
+  };
+  await setDoc(doc(db, 'outlet_shelf_slots', docId), payload, { merge: true });
+  return { id: docId, ...payload };
+}
+
+/** Masks personal phone numbers for non-admin staff (e.g. "+91 •••• ••1234"). */
+export function maskPhone(raw, showRaw = false) {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  if (showRaw) return str;
+  const digits = str.replace(/\D/g, '');
+  if (digits.length < 4) return '+91 •••• ••••';
+  const last4 = digits.slice(-4);
+  return `+91 •••• ••${last4}`;
 }

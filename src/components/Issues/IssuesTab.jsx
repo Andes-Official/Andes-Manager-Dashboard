@@ -4,9 +4,11 @@ import {
   Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2
 } from 'lucide-react';
 import {
-  subscribeManagerIssues, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto
+  subscribeManagerIssues, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, auth, db,
 } from '../../firebase';
-import { Sheet, Tile, EmptyState, ConfirmDeleteSheet } from '../Ops/shared';
+import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { Sheet, EmptyState } from '../Ops/shared';
+import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
 
 const B2B_ISSUE_TYPES = [
   'Missing Clothes',
@@ -32,7 +34,8 @@ const B2C_ISSUE_TYPES = [
   'Other',
 ];
 
-export default function IssuesTab({ clients = [], canDelete = true }) {
+export default function IssuesTab({ clients = [], canDelete = false, permissions = {}, isAdmin = false }) {
+  const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'resolved'
@@ -337,28 +340,38 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
   }, [issues, filter]);
 
   return (
-    <div className="issues-container" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="issues-container" style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
       {/* 1. TOP KPI METRICS */}
-      <div className="ops-tiles" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
-        <Tile tone="blue" label="Total Issues Logged" value={metrics.total} icon={<AlertCircle size={20} />} sub="B2B & B2C operations" />
-        <Tile tone="amber" label="Pending Action" value={metrics.pending} icon={<Clock size={20} />} sub="Awaiting resolution" />
-        <Tile tone="red" label="Critical / High" value={metrics.critical} icon={<AlertTriangle size={20} />} sub="Requires immediate review" />
-        <Tile tone="sky" label="Resolved" value={metrics.resolved} icon={<CheckCircle2 size={20} />} sub="Closed & settled" />
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+        {[
+          { label: 'Total Issues', value: metrics.total, sub: 'B2B & B2C ops', color: 'var(--ck-accent-2)' },
+          { label: 'Pending Action', value: metrics.pending, sub: 'Awaiting resolution', color: 'var(--ck-warn)' },
+          { label: 'Critical / High', value: metrics.critical, sub: 'Immediate review', color: 'var(--ck-danger)' },
+          { label: 'Resolved', value: metrics.resolved, sub: 'Closed & settled', color: 'var(--ck-ok)' },
+        ].map((k) => (
+          <div key={k.label} className="ck-card" style={{ padding: '14px 16px' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)' }}>{k.label}</div>
+            <div style={{ fontSize: 24, fontWeight: 700, color: k.color, marginTop: 4 }}><RollingNumber value={k.value} /></div>
+            <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>{k.sub}</div>
+          </div>
+        ))}
       </div>
 
       {/* 2. CONTROLS BAR: FILTERS & REPORT BUTTON */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, background: '#fff', padding: '12px 16px', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-        <div className="chip-row scroll" style={{ display: 'flex', gap: 6 }}>
+      <div className="ck-surface" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '11px 14px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {[
             { id: 'all', label: `All (${metrics.total})` },
-            { id: 'b2b', label: `B2B Issues (${issues.filter((i) => i.scope === 'b2b').length})` },
-            { id: 'b2c', label: `B2C Issues (${issues.filter((i) => i.scope === 'b2c').length})` },
+            { id: 'b2b', label: `B2B (${issues.filter((i) => i.scope === 'b2b').length})` },
+            { id: 'b2c', label: `B2C (${issues.filter((i) => i.scope === 'b2c').length})` },
             { id: 'pending', label: `Pending (${metrics.pending})` },
             { id: 'resolved', label: `Resolved (${metrics.resolved})` },
           ].map((f) => (
             <button
               key={f.id}
-              className={`chip ${filter === f.id ? 'chip-active' : ''}`}
+              type="button"
+              className={filter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
               onClick={() => setFilter(f.id)}
             >
               {f.label}
@@ -367,19 +380,19 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
         </div>
 
         <button
-          className="btn-action-primary"
+          type="button"
+          className="ck-btn-primary"
           onClick={() => { setReporting(true); setError(''); }}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
         >
-          <Plus size={16} /> <span>Report New Issue</span>
+          <Plus size={15} /> <span>Report New Issue</span>
         </button>
       </div>
 
       {/* 3. ISSUES LIST */}
       {loading ? (
-        <div className="loading-state" style={{ padding: 40, textAlign: 'center' }}>
-          <Loader2 size={24} className="spin" />
-          <span style={{ marginLeft: 8 }}>Loading logged issues…</span>
+        <div style={{ padding: 40, textAlign: 'center', color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+          <Loader2 size={20} className="spin" />
+          <span>Loading logged issues…</span>
         </div>
       ) : filteredIssues.length === 0 ? (
         <EmptyState
@@ -387,7 +400,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
           sub={filter === 'all' ? 'No issues have been reported by the managers yet.' : `No issues match the "${filter}" filter.`}
         />
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: 12 }}>
           {filteredIssues.map((item) => {
             const isResolved = item.status === 'resolved';
             const isCritical = item.severity === 'critical';
@@ -396,86 +409,44 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
             return (
               <div
                 key={item.id}
+                className="ck-card"
                 style={{
-                  background: '#fff',
-                  borderRadius: 14,
-                  border: isCritical ? '1px solid #fca5a5' : isResolved ? '1px solid #bae6fd' : '1px solid #e2e8f0',
-                  boxShadow: '0 2px 8px rgba(15,23,42,0.04)',
                   padding: 16,
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 12,
+                  gap: 11,
                   position: 'relative',
                 }}
               >
                 {/* Header: Scope, Severity, Status */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.04em',
-                        background: item.scope === 'b2b' ? '#eff6ff' : '#faf5ff',
-                        color: item.scope === 'b2b' ? '#1d4ed8' : '#7e22ce',
-                        border: item.scope === 'b2b' ? '1px solid #bfdbfe' : '1px solid #e9d5ff',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                      }}
-                    >
-                      {item.scope === 'b2b' ? <Building2 size={12} /> : <Users size={12} />}
-                      {item.scope === 'b2b' ? 'B2B' : 'B2C'}
-                    </span>
-
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        background: isCritical ? '#fee2e2' : isHigh ? '#fef3c7' : '#f1f5f9',
-                        color: isCritical ? '#dc2626' : isHigh ? '#b45309' : '#475569',
-                      }}
-                    >
-                      {item.severity ? item.severity.toUpperCase() : 'NORMAL'}
-                    </span>
+                    <StatusPill tone={item.scope === 'b2b' ? 'blue' : 'violet'} size="xs" label={item.scope === 'b2b' ? 'B2B' : 'B2C'} />
+                    <StatusPill tone={isCritical ? 'danger' : isHigh ? 'warn' : 'neutral'} size="xs" label={(item.severity || 'normal').toUpperCase()} />
                   </div>
-
-                  <span
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 700,
-                      padding: '3px 9px',
-                      borderRadius: 12,
-                      background: isResolved ? '#e0f2fe' : item.status === 'checking' ? '#eff6ff' : '#fffbeb',
-                      color: isResolved ? '#0369a1' : item.status === 'checking' ? '#2563eb' : '#d97706',
-                      border: isResolved ? '1px solid #bae6fd' : item.status === 'checking' ? '1px solid #bfdbfe' : '1px solid #fde68a',
-                    }}
-                  >
-                    {isResolved ? 'Resolved' : item.status === 'checking' ? 'Checking' : 'Pending'}
-                  </span>
+                  <StatusPill
+                    tone={isResolved ? 'ok' : item.status === 'checking' ? 'blue' : 'warn'}
+                    size="xs"
+                    label={isResolved ? 'Resolved' : item.status === 'checking' ? 'Checking' : 'Pending'}
+                  />
                 </div>
 
                 {/* Linked Entity & Date */}
                 <div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', marginBottom: 2 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 2 }}>
                     {item.linkedEntity || 'Unassigned'}
                   </div>
-                  <div style={{ fontSize: 11, color: '#64748b' }}>
+                  <div className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
                     Reported on {item.date || 'Today'} {item.reportedBy ? `by ${item.reportedBy}` : ''}
                   </div>
                 </div>
 
                 {/* Issue Type & Description */}
-                <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 8, border: '1px solid #f1f5f9' }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 4 }}>
+                <div style={{ background: 'var(--ck-surface)', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--ck-border)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 4 }}>
                     {item.issueType || 'General Issue'}
                   </div>
-                  <p style={{ fontSize: 12.5, color: '#475569', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
+                  <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ck-text-dim)', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
                     {item.description}
                   </p>
                 </div>
@@ -486,13 +457,13 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                     <img
                       src={item.photoUrl || item.photoUrls[0]}
                       alt="Proof"
-                      style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1', cursor: 'pointer' }}
+                      style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--ck-border-strong)', cursor: 'pointer' }}
                       onClick={() => setViewingPhoto(item.photoUrl || item.photoUrls[0])}
                     />
                     <button
                       type="button"
-                      className="btn-ghost"
-                      style={{ fontSize: 11, padding: '4px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      className="ck-btn-ghost"
+                      style={{ fontSize: 11.5, padding: '4px 8px' }}
                       onClick={() => setViewingPhoto(item.photoUrl || item.photoUrls[0])}
                     >
                       <ExternalLink size={12} /> View proof photo
@@ -502,77 +473,47 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
 
                 {/* Admin Solution Notes (if any) */}
                 {item.solution && (
-                  <div style={{ background: '#e0f2fe', padding: '10px 12px', borderRadius: 8, border: '1px solid #bae6fd' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#0369a1', marginBottom: 3 }}>
+                  <div style={{ background: 'var(--ck-accent-soft)', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--ck-accent-border)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: 'var(--ck-accent-2)', marginBottom: 3 }}>
                       <CheckCircle2 size={13} /> Admin Resolution Notes:
                     </div>
-                    <div style={{ fontSize: 12, color: '#1e3a8a', lineHeight: 1.4 }}>
+                    <div style={{ fontSize: 12, color: 'var(--ck-text)', lineHeight: 1.4 }}>
                       {item.solution}
                     </div>
                   </div>
                 )}
 
                 {/* Footer Action */}
-                <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--ck-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <button
                       type="button"
-                      className="btn-ghost"
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 600,
-                        color: '#2563eb',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        padding: '4px 8px',
-                        borderRadius: 6,
-                        background: '#eff6ff',
-                        border: '1px solid #bfdbfe',
-                        cursor: 'pointer',
-                      }}
+                      className="ck-btn-secondary"
+                      style={{ fontSize: 11.5, padding: '5px 10px' }}
                       onClick={() => openEditModal(item)}
                     >
-                      <Edit2 size={13} /> Edit
+                      <Edit2 size={12} /> Edit
                     </button>
-                    {canDelete && (
+                    {allowDelete && (
                       <button
                         type="button"
-                        className="btn-ghost"
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: '#dc2626',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
-                          padding: '4px 8px',
-                          borderRadius: 6,
-                          cursor: 'pointer',
-                        }}
+                        className="ck-btn-ghost"
+                        style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-danger)' }}
                         onClick={() => setDeleteConfirmIssue(item)}
                       >
-                        <Trash2 size={13} /> Delete
+                        <Trash2 size={12} /> Delete
                       </button>
                     )}
                   </div>
 
                   <button
                     type="button"
-                    className="btn-ghost"
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 600,
-                      color: isResolved ? '#64748b' : '#0284c7',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      cursor: 'pointer',
-                    }}
+                    className="ck-btn-ghost"
+                    style={{ fontSize: 12, color: isResolved ? 'var(--ck-text-dim)' : 'var(--ck-accent-2)' }}
                     onClick={() => handleToggleResolve(item)}
                   >
                     <CheckCircle2 size={14} />
-                    {isResolved ? 'Re-open issue' : 'Mark as Resolved'}
+                    {isResolved ? 'Re-open issue' : 'Mark Resolved'}
                   </button>
                 </div>
               </div>
@@ -989,27 +930,26 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
         </Sheet>
       )}
 
-      {/* 6. DELETE CONFIRMATION SHEET */}
-      {deleteConfirmIssue && (
-        <ConfirmDeleteSheet
-          title="Delete Issue"
-          consequences={[
-            `Permanently removes issue for "${deleteConfirmIssue.linkedEntity || 'this entry'}" from manager_issues.`,
-            'Managers and ops staff will no longer see this issue ticket.',
-            'Archived in Deletion Reports.',
-          ]}
-          requireKeyword="DELETE"
-          onConfirm={async () => {
-            try {
-              await deleteManagerIssue(deleteConfirmIssue.id);
-              setDeleteConfirmIssue(null);
-            } catch (err) {
-              alert('Could not delete issue: ' + err.message);
-            }
-          }}
-          onClose={() => setDeleteConfirmIssue(null)}
-        />
-      )}
+      {/* 6. DELETE CONFIRMATION MODAL (Admin / canDelete only) */}
+      <ConfirmDeleteModal
+        open={Boolean(deleteConfirmIssue && allowDelete)}
+        title="Delete Operations Issue"
+        itemLabel={deleteConfirmIssue?.linkedEntity || deleteConfirmIssue?.id || ''}
+        description="Permanently removes this issue from manager_issues and saves a full restore snapshot in Deletion Reports."
+        onClose={() => setDeleteConfirmIssue(null)}
+        onConfirm={async ({ reason }) => {
+          if (!allowDelete || !deleteConfirmIssue) return;
+          const snapshot = { ...deleteConfirmIssue, restorePayload: { ...deleteConfirmIssue } };
+          await deleteManagerIssue(deleteConfirmIssue.id);
+          await recordManagerDeletionReport(db, auth, {
+            category: 'manager_issue_delete',
+            actionLabel: `Deleted issue for ${deleteConfirmIssue.linkedEntity || deleteConfirmIssue.id}`,
+            reason,
+            records: [snapshot],
+          });
+          setDeleteConfirmIssue(null);
+        }}
+      />
 
       {/* 7. FULL PHOTO VIEWER LIGHTBOX */}
       {viewingPhoto && (

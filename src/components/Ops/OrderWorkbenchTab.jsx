@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -41,7 +42,10 @@ import {
   db,
   fetchActiveRiders,
   unassignRiderFromOrder,
+  maskPhone,
 } from '../../firebase';
+import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { ConfirmDeleteModal, StatusPill, formatStatusLabel } from '../ui';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { ALL_AREA_NAMES, extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
 import {
@@ -119,13 +123,21 @@ const PAYMENT_STATUSES = [
   { id: 'failed', label: 'Failed' },
 ];
 
+const CANCEL_REASONS = [
+  'Outside Service Area',
+  'Duplicate Order',
+  'Customer Unavailable',
+  'SLA / Delay',
+  'Test / Internal',
+  'Other',
+];
+
 const PAYMENT_METHODS = [
-  { id: 'Doorstep Payment', label: 'Doorstep Payment' },
-  { id: 'Cash', label: 'Cash' },
+  { id: 'UPI', label: 'UPI (Default)' },
   { id: 'Online', label: 'Online' },
-  { id: 'UPI', label: 'UPI' },
   { id: 'PhonePe', label: 'PhonePe' },
   { id: 'Wallet', label: 'Wallet' },
+  { id: 'Doorstep Payment', label: 'Doorstep Payment (UPI)' },
 ];
 
 const SLOT_OPTIONS = [
@@ -378,30 +390,30 @@ function extractLinesFromOrder(order, ver, catalogByKey) {
 }
 
 const cardStyle = {
-  background: '#ffffff',
-  border: '1px solid #cbd5e1',
-  borderRadius: 16,
-  padding: 18,
-  boxShadow: '0 2px 10px rgba(11, 19, 41, 0.04)',
+  background: 'var(--ck-surface-2)',
+  border: '1px solid var(--ck-border)',
+  borderRadius: 14,
+  padding: 16,
+  color: 'var(--ck-text)',
 };
 const lblStyle = {
   display: 'block',
-  fontSize: 10,
-  fontWeight: 800,
+  fontSize: 10.5,
+  fontWeight: 700,
   textTransform: 'uppercase',
   letterSpacing: '0.05em',
-  color: '#475569',
+  color: 'var(--ck-text-dim)',
   marginBottom: 4,
 };
 const inputStyle = {
   width: '100%',
-  border: '1px solid #cbd5e1',
+  border: '1px solid var(--ck-border-strong)',
   borderRadius: 10,
   padding: '8px 10px',
   fontSize: 12.5,
   fontWeight: 600,
-  color: '#0b1329',
-  background: '#ffffff',
+  color: 'var(--ck-text)',
+  background: 'var(--ck-surface)',
   boxSizing: 'border-box',
 };
 const navyBtn = {
@@ -409,13 +421,13 @@ const navyBtn = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  background: '#1e3a8a',
-  color: '#eff6ff',
-  border: 'none',
+  background: 'var(--ck-accent)',
+  color: '#ffffff',
+  border: '1px solid transparent',
   borderRadius: 10,
   padding: '8px 14px',
   fontSize: 12,
-  fontWeight: 800,
+  fontWeight: 700,
   cursor: 'pointer',
 };
 const blueBtn = {
@@ -423,13 +435,13 @@ const blueBtn = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  background: '#2563eb',
+  background: 'var(--ck-accent)',
   color: '#ffffff',
-  border: 'none',
+  border: '1px solid transparent',
   borderRadius: 10,
   padding: '8px 14px',
   fontSize: 12,
-  fontWeight: 800,
+  fontWeight: 700,
   cursor: 'pointer',
 };
 const outlineBtn = {
@@ -437,22 +449,32 @@ const outlineBtn = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  background: '#eff6ff',
-  color: '#1d4ed8',
-  border: '1px solid #bfdbfe',
+  background: 'var(--ck-surface)',
+  color: 'var(--ck-accent-2)',
+  border: '1px solid var(--ck-accent-border)',
   borderRadius: 10,
   padding: '7px 12px',
   fontSize: 11.5,
-  fontWeight: 800,
+  fontWeight: 700,
   cursor: 'pointer',
 };
 
 export default function OrderWorkbenchTab({
   initialOrderId = '',
+  deepLinkOrderId = '',
   onOrderLoaded = null,
   isViewer = false,
   user = null,
+  permissions = {},
+  isAdmin = false,
+  isDeveloper = false,
 }) {
+  const canDeleteOrder = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
+  const [showCashFallback, setShowCashFallback] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [cancelReasonChoice, setCancelReasonChoice] = useState(CANCEL_REASONS[0]);
+  const effectiveInitialOrderId = initialOrderId || deepLinkOrderId || '';
   const [lookupText, setLookupText] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupError, setLookupError] = useState('');
@@ -461,7 +483,7 @@ export default function OrderWorkbenchTab({
   const [showRecent, setShowRecent] = useState(true);
 
   const [activeOrderRef, setActiveOrderRef] = useState(() =>
-    initialOrderId ? { id: String(initialOrderId), col: 'cartdetails' } : null
+    effectiveInitialOrderId ? { id: String(effectiveInitialOrderId), col: 'cartdetails' } : null
   );
   const [orderDoc, setOrderDoc] = useState(null);
   const [verDoc, setVerDoc] = useState(null);
@@ -1460,6 +1482,39 @@ export default function OrderWorkbenchTab({
     }
   };
 
+  const handlePermanentDeleteOrder = async ({ reason }) => {
+    if (!canDeleteOrder || !orderDoc?.id || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      const col = orderForm?.collection || 'cartdetails';
+      const restorePayload = { ...orderDoc };
+      await deleteDoc(doc(db, col, String(orderDoc.id)));
+      await recordManagerDeletionReport(db, auth, {
+        category: 'order_delete',
+        actionLabel: `Deleted Order #${orderDoc.globalOrderNumber || orderDoc.id} from Order Editor`,
+        reason,
+        totalAmount: Number(orderDoc.totalCost ?? orderDoc.totalAmount ?? 0) || null,
+        records: [{
+          id: orderDoc.id,
+          title: `Order #${orderDoc.globalOrderNumber || orderDoc.id.slice(-6)} · ${orderDoc.userName || orderDoc.customerName || 'Customer'}`,
+          collection: col,
+          amount: Number(orderDoc.totalCost ?? orderDoc.totalAmount ?? 0) || 0,
+          status: orderDoc.status || 'unknown',
+          reason,
+          restorePayload,
+        }],
+      });
+      setDeleteModalOpen(false);
+      setOrderDoc(null);
+      setOrderForm(null);
+      setPaymentForm(null);
+      setActiveOrderRef(null);
+      setToast(`Order deleted and snapshot archived to Deletion Reports.`);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const isOrderCancelled = String(orderDoc?.status || orderForm?.status || '').toLowerCase().includes('cancel');
   const pickupRiderName = orderDoc?.pickupRiderName || orderDoc?.riderName || '';
   const deliveryRiderName = orderDoc?.deliveryRiderName || (orderDoc?.deliveryRiderId ? orderDoc?.riderName : '') || '';
@@ -1570,6 +1625,16 @@ export default function OrderWorkbenchTab({
             <button type="button" onClick={() => hydrateFormsFromDocs(orderDoc, verDoc, linkedBagDocs, orderForm.collection)} style={outlineBtn}>
               <RefreshCw size={12} /> Reload Live DB
             </button>
+            {canDeleteOrder && (
+              <button
+                type="button"
+                className="ck-btn-danger"
+                style={{ padding: '7px 12px', fontSize: 11.5 }}
+                onClick={() => setDeleteModalOpen(true)}
+              >
+                <Trash2 size={12} /> Delete Order
+              </button>
+            )}
           </div>
 
           {/* Section 1: Customer, Address, Schedule & Rider */}
@@ -1652,9 +1717,34 @@ export default function OrderWorkbenchTab({
                 </div>
               )}
               {orderForm.status === 'cancelled' && !String(orderDoc.status || '').toLowerCase().includes('cancel') && (
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <label style={{ ...lblStyle, color: '#dc2626' }}>Cancellation Reason (required) *</label>
-                  <input value={orderForm.cancelReason} onChange={(e) => { setOrderForm({ ...orderForm, cancelReason: e.target.value }); markDirty(); }} placeholder="At least 3 characters…" style={{ ...inputStyle, borderColor: '#f87171' }} />
+                <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 10, background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)' }}>
+                  <label style={{ ...lblStyle, color: 'var(--ck-danger)', marginBottom: 0 }}>Canonical Cancellation Reason (required) *</label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {CANCEL_REASONS.map((r) => {
+                      const active = cancelReasonChoice === r;
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => {
+                            setCancelReasonChoice(r);
+                            setOrderForm({ ...orderForm, cancelReason: r === 'Other' ? '' : r });
+                            markDirty();
+                          }}
+                          className={active ? 'ck-btn-danger' : 'ck-btn-secondary'}
+                          style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 999 }}
+                        >
+                          {r}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    value={orderForm.cancelReason}
+                    onChange={(e) => { setOrderForm({ ...orderForm, cancelReason: e.target.value }); markDirty(); }}
+                    placeholder={cancelReasonChoice === 'Other' ? 'Describe cancellation reason (min 3 chars)…' : `Selected: ${cancelReasonChoice} (edit or add context)`}
+                    style={{ ...inputStyle, borderColor: 'var(--ck-danger-border)' }}
+                  />
                 </div>
               )}
               <div>
@@ -2017,7 +2107,50 @@ export default function OrderWorkbenchTab({
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div><label style={lblStyle}>Payment Status</label><select disabled={isViewer} value={paymentForm.status} onChange={(e) => { setPaymentForm({ ...paymentForm, status: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></div>
-                <div><label style={lblStyle}>Method</label><select disabled={isViewer} value={paymentForm.method} onChange={(e) => { setPaymentForm({ ...paymentForm, method: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></div>
+                <div>
+                  <label style={lblStyle}>Method (UPI Default)</label>
+                  <select
+                    disabled={isViewer || paymentForm.method === 'Cash'}
+                    value={paymentForm.method === 'Cash' ? 'UPI' : paymentForm.method}
+                    onChange={(e) => { setPaymentForm({ ...paymentForm, method: e.target.value }); markDirty(); }}
+                    style={inputStyle}
+                  >
+                    {PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  </select>
+                </div>
+                {!isViewer && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCashFallback((v) => {
+                          const next = !v;
+                          if (!next && paymentForm.method === 'Cash') {
+                            setPaymentForm({ ...paymentForm, method: 'UPI' });
+                            markDirty();
+                          }
+                          return next;
+                        });
+                      }}
+                      style={{ border: 'none', background: 'transparent', color: 'var(--ck-text-dim)', fontSize: 11.5, fontWeight: 600, padding: 0, cursor: 'pointer', textDecoration: 'underline' }}
+                    >
+                      {showCashFallback ? 'Hide last-resort Cash fallback' : 'Last-resort fallback: Record Cash'}
+                    </button>
+                    {showCashFallback && (
+                      <label style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 9, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={paymentForm.method === 'Cash'}
+                          onChange={(e) => {
+                            setPaymentForm({ ...paymentForm, method: e.target.checked ? 'Cash' : 'UPI' });
+                            markDirty();
+                          }}
+                        />
+                        Record as Cash (only when UPI cannot be completed)
+                      </label>
+                    )}
+                  </div>
+                )}
                 <div><label style={lblStyle}>Delivery Fee (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.deliveryFee} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div><label style={lblStyle}>Convenience Fee (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.convenienceFee} onChange={(e) => { setPaymentForm({ ...paymentForm, convenienceFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div><label style={lblStyle}>Discount / Cover (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.discount} onChange={(e) => { setPaymentForm({ ...paymentForm, discount: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
@@ -2070,13 +2203,13 @@ export default function OrderWorkbenchTab({
 
       {/* Sticky Save Bar */}
       {orderDoc && orderForm && !isViewer && (
-        <div style={{ position: 'sticky', bottom: 10, zIndex: 30, background: 'rgba(255,255,255,0.96)', border: '1px solid #93c5fd', borderRadius: 14, padding: '12px 16px', boxShadow: '0 10px 28px rgba(11,19,41,0.14)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ position: 'sticky', bottom: 10, zIndex: 30, background: 'var(--ck-surface-frosted)', backdropFilter: 'blur(12px)', border: '1px solid var(--ck-accent-border)', borderRadius: 14, padding: '12px 16px', boxShadow: 'var(--ck-shadow-md)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ fontSize: 12.5 }}>
             {saveErr ? (
-              <span style={{ color: '#dc2626', fontWeight: 800 }}>{saveErr}</span>
+              <span style={{ color: 'var(--ck-danger)', fontWeight: 700 }}>{saveErr}</span>
             ) : (
-              <span style={{ fontWeight: 700, color: '#334155' }}>
-                Bill: <strong style={{ color: '#0b1329' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</strong> · Paid: <strong style={{ color: '#1d4ed8' }}>₹{(billSummary.walletUsed + billSummary.alreadyPaid).toLocaleString('en-IN')}</strong> · {billSummary.remainingDue >= 0 ? 'Remaining' : 'Refund'}: <strong style={{ color: billSummary.remainingDue > 0 ? '#dc2626' : '#1d4ed8' }}>₹{Math.abs(billSummary.remainingDue).toLocaleString('en-IN')}</strong>
+              <span className="tabular" style={{ fontWeight: 600, color: 'var(--ck-text-dim)' }}>
+                Bill: <strong style={{ color: 'var(--ck-text)' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</strong> · Paid: <strong style={{ color: 'var(--ck-accent-2)' }}>₹{(billSummary.walletUsed + billSummary.alreadyPaid).toLocaleString('en-IN')}</strong> · {billSummary.remainingDue >= 0 ? 'Remaining' : 'Refund'}: <strong style={{ color: billSummary.remainingDue > 0 ? 'var(--ck-danger)' : 'var(--ck-ok)' }}>₹{Math.abs(billSummary.remainingDue).toLocaleString('en-IN')}</strong>
               </span>
             )}
           </div>
@@ -2088,6 +2221,17 @@ export default function OrderWorkbenchTab({
           </div>
         </div>
       )}
+
+      {/* Admin-Only Permanent Delete Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(deleteModalOpen && canDeleteOrder && orderDoc)}
+        title="Permanently Delete Order"
+        itemLabel={orderDoc ? `Order #${orderDoc.globalOrderNumber || orderDoc.id.slice(-6)} · ${orderDoc.userName || orderDoc.customerName || 'Customer'}` : ''}
+        description="Deletes this order document from Firestore and archives a full restorePayload snapshot in Deletion Reports. Cannot be undone."
+        busy={deleteBusy}
+        onClose={() => !deleteBusy && setDeleteModalOpen(false)}
+        onConfirm={handlePermanentDeleteOrder}
+      />
     </div>
   );
 }

@@ -14,7 +14,7 @@ import {
   Route,
   Search,
 } from 'lucide-react';
-import { db, subscribeRiderShifts, subscribeStoreConfig } from '../../firebase';
+import { db, maskPhone, subscribeRiderShifts, subscribeStoreConfig } from '../../firebase';
 import { loadGoogleMapsApi } from '../../lib/googleMapsLoader';
 import { directActivatedMatch, STORE_HQ } from '../../lib/puneAreas';
 import {
@@ -270,7 +270,8 @@ function buildMapsRouteUrl(item) {
   return `https://www.google.com/maps?q=${STORE_HQ.lat},${STORE_HQ.lng}`;
 }
 
-export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
+export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = false, isDeveloper = false }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [liveRows, setLiveRows] = useState([]);
   const [ridersMap, setRidersMap] = useState(() => new Map());
   const [workersList, setWorkersList] = useState([]);
@@ -1377,8 +1378,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all' }) {
                       <div style={{ marginTop: 2, fontSize: 11.5, color: '#64748b', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <span>{item.roleLabel}</span>
                         {item.phone && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <Phone size={10} /> {item.phone}
+                          <span className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <Phone size={10} /> {maskPhone(item.phone, showRawPhone)}
                           </span>
                         )}
                       </div>

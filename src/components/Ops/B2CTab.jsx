@@ -3,7 +3,8 @@ import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
   Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Package, Plus, ArrowUpCircle, Trash2, Zap
 } from 'lucide-react';
-import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase } from '../../firebase';
+import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase, maskPhone } from '../../firebase';
+import { formatStatusLabel, StatusPill } from '../ui';
 import { resolveOrderRiderDisplay } from '../../lib/orders';
 import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
@@ -95,11 +96,15 @@ function Highlight({ text, tokens }) {
 }
 
 export function EditPaymentSheet({ row, onClose }) {
-  const initialMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
+  const rawInit = String(row.payment?.method || '').toLowerCase();
+  const isInitCash = rawInit.includes('cash') || rawInit === 'cod';
+  const initialMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(rawInit)
     ? row.payment.method
-    : 'cod';
+    : 'upi';
   const [status, setStatus] = useState(row.payment?.status === 'paid' ? 'paid' : 'unpaid');
-  const [method, setMethod] = useState(initialMethod);
+  const [method, setMethod] = useState(isInitCash ? 'upi' : initialMethod);
+  const [showCashFallback, setShowCashFallback] = useState(false);
+  const [useCash, setUseCash] = useState(false);
   const [amount, setAmount] = useState(row.payment?.amount ?? 0);
   const [notes, setNotes] = useState(row.payment?.notes || '');
   const [saving, setSaving] = useState(false);
@@ -112,7 +117,7 @@ export function EditPaymentSheet({ row, onClose }) {
     try {
       await updateB2cPayment(row.id, {
         status,
-        method,
+        method: useCash ? 'cash' : method,
         amount: Number(amount) || 0,
         notes: notes.trim(),
       });
@@ -124,22 +129,20 @@ export function EditPaymentSheet({ row, onClose }) {
     }
   };
 
-  // Only two methods can be chosen. An old order that was paid another way
-  // (wallet, card...) keeps its own method in the list so saving doesn't relabel it.
-  // Placeholder values like "pending" are never shown as a payment method.
+  // UPI-first default; Cash is tucked inside the expandable last-resort fallback.
   const METHODS = [
-    { id: 'cod', label: 'Cash on Delivery' },
+    { id: 'upi', label: 'UPI (Default)' },
     { id: 'online', label: 'Pay Online' },
   ];
-  if (initialMethod && !METHODS.some((m) => m.id === initialMethod)) {
-    METHODS.push({ id: initialMethod, label: row.payment?.methodLabel || String(initialMethod) });
+  if (method && !METHODS.some((m) => m.id === method)) {
+    METHODS.push({ id: method, label: row.payment?.methodLabel || String(method) });
   }
 
   return (
     <Sheet title={`Edit Payment — ${row.customer}`} onClose={onClose}>
       <form onSubmit={submit}>
         <div style={{ marginBottom: 14 }}>
-          <div className="ops-muted">Order ID: #{row.id.slice(-6).toUpperCase()} · Current Status: {row.orderStatus || '—'}</div>
+          <div className="ops-muted">Order ID: #{row.id.slice(-6).toUpperCase()} · Current Status: {formatStatusLabel(row.orderStatus || 'pending')}</div>
         </div>
 
         <div className="form-row">
@@ -163,16 +166,61 @@ export function EditPaymentSheet({ row, onClose }) {
         </div>
 
         <div className="form-row">
-          <label className="form-label">Payment Method</label>
+          <label className="form-label">Payment Method (UPI Default)</label>
           <select
             className="form-input"
             value={method}
+            disabled={useCash}
             onChange={(e) => setMethod(e.target.value)}
           >
             {METHODS.map((m) => (
               <option key={m.id} value={m.id}>{m.label}</option>
             ))}
           </select>
+        </div>
+
+        <div className="form-row">
+          <button
+            type="button"
+            onClick={() => setShowCashFallback((v) => !v)}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: '#64748b',
+              fontSize: 12,
+              fontWeight: 600,
+              padding: 0,
+              cursor: 'pointer',
+              textDecoration: 'underline',
+            }}
+          >
+            {showCashFallback ? 'Hide last-resort Cash fallback' : 'Last-resort fallback: Record Cash'}
+          </button>
+          {showCashFallback && (
+            <label
+              style={{
+                marginTop: 8,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '9px 12px',
+                borderRadius: 10,
+                border: '1px solid #fde68a',
+                background: '#fffbeb',
+                color: '#92400e',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={useCash}
+                onChange={(e) => setUseCash(e.target.checked)}
+              />
+              Record as Cash (only when UPI cannot be completed)
+            </label>
+          )}
         </div>
 
         <div className="form-row">
@@ -1438,7 +1486,7 @@ function PriorityToggle({ row }) {
   );
 }
 
-export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor }) {
+export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor, showRawPhone = false }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
@@ -1574,9 +1622,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             </button>
           ))}
           {row.orderStatus && (
-            <span className="b2c-order-status-badge">
-              {row.orderStatus}
-            </span>
+            <StatusPill status={row.orderStatus} label={formatStatusLabel(row.orderStatus)} size="xs" />
           )}
           {row._fromFullDb && (
             <span
@@ -1798,8 +1844,8 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                 );
               })()}
               {typeof row.riderPhone === 'string' && row.riderPhone && (
-                <a href={`tel:${row.riderPhone}`} style={{ color: '#2563eb', marginLeft: 4 }} title={`Call rider (${row.riderPhone})`}>
-                  📞
+                <a href={`tel:${row.riderPhone}`} style={{ color: '#2563eb', marginLeft: 4 }} title={`Call rider (${maskPhone(row.riderPhone, showRawPhone)})`}>
+                  {maskPhone(row.riderPhone, showRawPhone)}
                 </a>
               )}
             </>
@@ -1957,13 +2003,27 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       {/* 6. Payment Status, Payment ID and Edit Action */}
       <div className="ops-payment-wrap">
         <div className="ops-payment-info" style={{ flexWrap: 'wrap', gap: 6 }}>
-          <span className={`badge ${
-            row.payment.status === 'paid' ? 'badge-sky' :
-            row.payment.status === 'failed' ? 'badge-red' : 'badge-amber'
-          }`}>
-            <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
-            {row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Unpaid'} · {row.payment.methodLabel}
-          </span>
+          <StatusPill
+            tone={
+              row.order?.andesPassApplied || row.order?.passApplied
+                ? 'violet'
+                : row.payment.status === 'paid'
+                  ? 'ok'
+                  : row.payment.status === 'failed'
+                    ? 'danger'
+                    : 'warn'
+            }
+            size="xs"
+            label={
+              row.order?.andesPassApplied || row.order?.passApplied
+                ? 'Andes Pass'
+                : row.payment.status === 'paid'
+                  ? `${String(row.payment.method || '').toLowerCase().includes('cash') ? 'Cash' : 'UPI'} Paid`
+                  : row.payment.status === 'failed'
+                    ? 'Payment Failed'
+                    : `UPI Due ₹${Math.round(Number(row.payment.amount || 0)).toLocaleString('en-IN')}`
+            }
+          />
           {row.payment.paymentId && (
             <button
               type="button"
@@ -2016,7 +2076,8 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   );
 }
 
-export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor }) {
+export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor, isAdmin = false, isDeveloper = false }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
   const [riderFilter, setRiderFilter] = useState('all');
@@ -2511,6 +2572,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                   <OrderRow
                     key={r.id}
                     row={r}
+                    showRawPhone={showRawPhone}
                     highlight={r.id === focusId}
                     isJustEdited={r.id === lastEditedId}
                     searchMatch={isSearching ? matchMap.get(r.id) : null}
@@ -2539,6 +2601,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
             <OrderRow
               key={r.id}
               row={r}
+              showRawPhone={showRawPhone}
               highlight={r.id === focusId}
               isJustEdited={r.id === lastEditedId}
               searchMatch={isSearching ? matchMap.get(r.id) : null}
