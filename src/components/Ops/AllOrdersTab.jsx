@@ -30,6 +30,7 @@ import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
 import {
   buildCanonicalRiderIndex,
   classifyOrderForDispatch,
+  isPureStoreWalkIn,
   summarizeDispatch,
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
@@ -446,7 +447,11 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
     const idx = buildCanonicalRiderIndex(dispatchFeed.riders.length ? dispatchFeed.riders : riders);
     const classified = [];
     for (const o of dispatchFeed.orders) {
-      const c = classifyOrderForDispatch(o, { referenceDay: istToday, riderIndex: idx });
+      const c = classifyOrderForDispatch(o, {
+        referenceDay: istToday,
+        riderIndex: idx,
+        liveBagsByOrderId: dispatchFeed.liveBagsByOrderId,
+      });
       if (c) classified.push(c);
     }
     let rf = 'all';
@@ -534,6 +539,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
         _dispatch: classifyOrderForDispatch(order, {
           referenceDay: todayIstDay(),
           riderIndex: dispatchRiderIndex,
+          liveBagsByOrderId: dispatchFeed.liveBagsByOrderId,
         }),
         _isReady: String(row.orderStatus || '').toLowerCase().includes('ready for delivery'),
         _hasPass: Boolean(order.passApplied || order.andesPassApplied || order.passPlanId),
@@ -1314,6 +1320,34 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                       {ch.label}
                     </span>
 
+                    {isPureStoreWalkIn(row.order) && (
+                      <span
+                        className="badge"
+                        style={{
+                          background: '#f1f5f9',
+                          color: '#0b1329',
+                          border: '1px solid #94a3b8',
+                          fontWeight: 800,
+                        }}
+                      >
+                        Store Walk-In
+                      </span>
+                    )}
+
+                    {row.order?.isEmployeeOrder && (
+                      <span
+                        className="badge"
+                        style={{
+                          background: '#eef2ff',
+                          color: '#3730a3',
+                          border: '1px solid #c7d2fe',
+                          fontWeight: 800,
+                        }}
+                      >
+                        Employee · Low Priority
+                      </span>
+                    )}
+
                     {isSub && (
                       <span
                         className="badge"
@@ -1358,7 +1392,7 @@ export default function AllOrdersTab({ focusId = null, onManageBags, onOpenGloba
                         textTransform: 'capitalize',
                       }}
                     >
-                      {row.orderStatus || 'pending'}
+                      {row._dispatch?.isDelivered ? 'Delivered' : (row._dispatch?.statusLabel || row.orderStatus || 'pending')}
                     </span>
 
                     <StatusBadge status={row.status} locked={row.locked} />

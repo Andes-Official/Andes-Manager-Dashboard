@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  doc,
+  getDoc,
+  serverTimestamp,
+  writeBatch,
+} from 'firebase/firestore';
+import {
   AlertTriangle,
   ArrowRight,
   Bike,
@@ -15,11 +21,14 @@ import {
   Package,
   Phone,
   Search,
+  Store,
   Table2,
   Truck,
   User,
   X,
 } from 'lucide-react';
+import { auth, db } from '../../firebase';
+import { logManagerActivity } from '../../lib/staffActivityLog';
 import useDispatchData from '../../hooks/useDispatchData';
 import {
   buildCanonicalRiderIndex,
@@ -55,31 +64,47 @@ function formatServicesInline(order) {
   return out;
 }
 
-function getBucketPill(item, activeBucket) {
+function getBucketPill(item, activeBucket, referenceDay = '', istToday = '') {
+  const isTodayRef = !referenceDay || !istToday || referenceDay === istToday;
+  const dayTag = isTodayRef ? 'TODAY' : formatShortIstDate(referenceDay).toUpperCase();
   const targetPickup = item.pickupBucket;
   const targetDelivery = item.deliveryBucket;
+  const targetWalkIn = item.walkInBucket;
+
+  if (item.isPureStoreWalkIn || activeBucket === 'store_walkins') {
+    if (targetWalkIn === 'walkin_collected_today' || item.isDelivered) {
+      return { label: `WALK-IN · COLLECTED ${dayTag}`, bg: '#e0f2fe', fg: '#075985', border: '#7dd3fc' };
+    }
+    if (targetWalkIn === 'walkin_ready') {
+      return { label: 'WALK-IN · READY AT STORE', bg: '#1d4ed8', fg: '#ffffff', border: '#1e40af' };
+    }
+    return { label: 'WALK-IN · IN STORE', bg: '#dbeafe', fg: '#1e3a8a', border: '#93c5fd' };
+  }
 
   if (activeBucket === 'pickup_today' || (!targetDelivery && targetPickup?.startsWith('pickup_today'))) {
     if (targetPickup === 'pickup_today_done') {
-      return { label: 'PICKED UP TODAY', bg: '#dbeafe', fg: '#1e3a8a', border: '#93c5fd' };
+      return { label: `PICKED UP ${dayTag}`, bg: '#dbeafe', fg: '#1e3a8a', border: '#93c5fd' };
     }
     if (item.isCustomerHold) {
       return { label: `HOLD · ${item.holdSubReasonLabel || 'Customer'}`, bg: '#eef2ff', fg: '#3730a3', border: '#c7d2fe' };
     }
-    return { label: 'PICKUP TODAY', bg: '#1d4ed8', fg: '#ffffff', border: '#1e40af' };
+    return { label: `PICKUP ${dayTag}`, bg: '#1d4ed8', fg: '#ffffff', border: '#1e40af' };
   }
 
   if (activeBucket === 'delivery_today' || (!targetPickup && targetDelivery?.startsWith('delivery_today'))) {
+    if (targetDelivery === 'delivery_today_cleanup') {
+      return { label: 'CLEANUP · OLD ORDER', bg: '#f1f5f9', fg: '#334155', border: '#94a3b8' };
+    }
     if (targetDelivery === 'delivery_today_done') {
-      return { label: 'DELIVERED TODAY', bg: '#e0f2fe', fg: '#075985', border: '#7dd3fc' };
+      return { label: `DELIVERED ${dayTag}`, bg: '#e0f2fe', fg: '#075985', border: '#7dd3fc' };
     }
     if (targetDelivery === 'delivery_today_in_store') {
-      return { label: 'IN STORE · DUE TODAY', bg: '#f1f5f9', fg: '#334155', border: '#cbd5e1' };
+      return { label: `IN STORE · DUE ${dayTag}`, bg: '#f1f5f9', fg: '#334155', border: '#cbd5e1' };
     }
     if (item.isCustomerHold) {
       return { label: `HOLD · ${item.holdSubReasonLabel || 'Customer'}`, bg: '#eef2ff', fg: '#3730a3', border: '#c7d2fe' };
     }
-    return { label: 'DELIVERY TODAY', bg: '#0284c7', fg: '#ffffff', border: '#0369a1' };
+    return { label: `DELIVERY ${dayTag}`, bg: '#0284c7', fg: '#ffffff', border: '#0369a1' };
   }
 
   if (activeBucket === 'pickup_delayed' || targetPickup === 'pickup_delayed') {
@@ -132,6 +157,13 @@ function getBucketPill(item, activeBucket) {
   return { label: item.statusLabel.toUpperCase(), bg: '#f1f5f9', fg: '#334155', border: '#cbd5e1' };
 }
 
+function defaultSubFilterFor(bucketId) {
+  if (bucketId === 'delivery_today') return 'rider';
+  if (bucketId === 'delivery_delayed') return 'delivery_only';
+  if (bucketId === 'store_walkins') return 'active';
+  return 'all';
+}
+
 export default function DispatchBoardTab({
   initialBucket = 'pickup_today',
   initialRiderId = 'all',
@@ -143,7 +175,7 @@ export default function DispatchBoardTab({
   const istToday = todayIstDay();
   const [referenceDay, setReferenceDay] = useState(istToday);
   const [activeBucket, setActiveBucket] = useState(initialBucket || 'pickup_today');
-  const [subFilter, setSubFilter] = useState('all');
+  const [subFilter, setSubFilter] = useState(() => defaultSubFilterFor(initialBucket || 'pickup_today'));
   const [riderFilter, setRiderFilter] = useState(initialRiderId || 'all');
   const [areaFilter, setAreaFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -151,12 +183,14 @@ export default function DispatchBoardTab({
   const [groupByRider, setGroupByRider] = useState(false);
   const [showRiderTable, setShowRiderTable] = useState(true);
   const [assigningItem, setAssigningItem] = useState(null);
+  const [busyActionId, setBusyActionId] = useState('');
+  const [actionToast, setActionToast] = useState('');
 
   useEffect(() => {
     if (initialBucket || initialRiderId) {
       if (initialBucket) {
         setActiveBucket(initialBucket);
-        setSubFilter('all');
+        setSubFilter(defaultSubFilterFor(initialBucket));
       }
       if (initialRiderId) {
         setRiderFilter(initialRiderId);
@@ -165,7 +199,7 @@ export default function DispatchBoardTab({
     }
   }, [initialBucket, initialRiderId, onInitialHandled]);
 
-  const { orders, riders, loading, error } = useDispatchData({
+  const { orders, riders, liveBagsByOrderId, loading, error } = useDispatchData({
     referenceDay,
     enabled: true,
   });
@@ -178,11 +212,12 @@ export default function DispatchBoardTab({
       const c = classifyOrderForDispatch(o, {
         referenceDay,
         riderIndex,
+        liveBagsByOrderId,
       });
       if (c) out.push(c);
     }
     return out;
-  }, [orders, referenceDay, riderIndex]);
+  }, [orders, referenceDay, riderIndex, liveBagsByOrderId]);
 
   const summary = useMemo(
     () =>
@@ -257,16 +292,186 @@ export default function DispatchBoardTab({
     });
   }, [groupByRider, visibleItems, activeBucket]);
 
-  const selectBucket = (bucketId, nextSub = 'all') => {
+  const selectBucket = (bucketId, nextSub = null) => {
     setActiveBucket(bucketId);
-    setSubFilter(nextSub);
+    setSubFilter(nextSub ?? defaultSubFilterFor(bucketId));
   };
 
-  const selectRiderAndBucket = (rId, bucketId, nextSub = 'all') => {
+  const selectRiderAndBucket = (rId, bucketId, nextSub = null) => {
     setRiderFilter(rId);
     if (bucketId) {
       setActiveBucket(bucketId);
-      setSubFilter(nextSub);
+      setSubFilter(nextSub ?? defaultSubFilterFor(bucketId));
+    }
+  };
+
+  const showQuickToast = (msg) => {
+    setActionToast(msg);
+    setTimeout(() => setActionToast((cur) => (cur === msg ? '' : cur)), 4000);
+  };
+
+  const handleMarkWalkInCollected = async (item) => {
+    if (!item?.id || busyActionId) return;
+    if (!window.confirm(`Mark Store Walk-In ${item.orderNumber} (${item.customerName}) as Collected and free any linked jute bags?`)) return;
+    setBusyActionId(item.id);
+    try {
+      const actorEmail = auth.currentUser?.email || 'manager';
+      const boundBags = liveBagsByOrderId instanceof Map ? (liveBagsByOrderId.get(item.id) || []) : [];
+      const deliveredIds = Array.from(new Set([
+        ...(Array.isArray(item.order?.deliveredJuteBagIds) ? item.order.deliveredJuteBagIds : []),
+        ...boundBags.map((b) => b.id),
+      ]));
+      const batch = writeBatch(db);
+      const affectedSlots = new Map();
+      for (const bag of boundBags) {
+        batch.set(doc(db, 'jute_bags', bag.id), {
+          status: 'unassigned',
+          bag_stage: '',
+          service_lane: null,
+          slot_id: null,
+          current_order_id: null,
+          current_collection: null,
+          current_customer_name: null,
+          current_service: null,
+          order_global_number: null,
+          cloth_count: null,
+          cloth_count_verified: null,
+          verified_cloth_count: null,
+          weight_kg: null,
+          order_total_kg: null,
+          order_total_pieces: null,
+          service_breakdown: null,
+          split_note: '',
+          conflict_flag: false,
+          conflict_reason: null,
+          conflict_slot_id: null,
+          conflict_order_id: null,
+          awaiting_crate_return: true,
+          updated_at: serverTimestamp(),
+          updated_by: actorEmail,
+        }, { merge: true });
+        const slotId = String(bag.slot_id || '').trim().toUpperCase();
+        if (slotId) {
+          if (!affectedSlots.has(slotId)) affectedSlots.set(slotId, new Set());
+          affectedSlots.get(slotId).add(bag.id);
+        }
+      }
+      for (const [slotId, removeIds] of affectedSlots.entries()) {
+        const sSnap = await getDoc(doc(db, 'dark_store_slots', slotId)).catch(() => null);
+        if (sSnap?.exists()) {
+          const cur = Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : [];
+          const next = cur.filter((id) => !removeIds.has(id));
+          batch.set(doc(db, 'dark_store_slots', slotId), { bagIds: next, usedUnits: next.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      batch.set(doc(db, 'cartdetails', item.id), {
+        status: 'delivered',
+        zoneStatus: 'delivered',
+        deliveredAt: serverTimestamp(),
+        deliveryCompletedAt: serverTimestamp(),
+        deliveredMarkedAt: serverTimestamp(),
+        completedAt: serverTimestamp(),
+        deliverySource: 'store_walkin_pickup',
+        juteBagsDelivered: true,
+        juteBagsDeliveredAt: serverTimestamp(),
+        deliveredJuteBagIds: deliveredIds,
+        juteBagIds: [],
+        deliveryJuteBagIds: [],
+        readyBagIds: [],
+        bags: [],
+        lastUpdatedByManager: actorEmail,
+        updatedAt: serverTimestamp(),
+        updatedBy: actorEmail,
+      }, { merge: true });
+      await batch.commit();
+      logManagerActivity(db, auth, {
+        action: 'walkin_marked_collected',
+        details: `Marked store walk-in ${item.orderNumber} (${item.customerName}) collected; freed ${boundBags.length} bag(s)`,
+        metadata: { orderId: item.id, freedBags: boundBags.map((b) => b.id) },
+      });
+      showQuickToast(`${item.orderNumber} marked collected${boundBags.length > 0 ? ` · freed ${boundBags.length} bag(s)` : ''}.`);
+    } catch (err) {
+      window.alert(err?.message || 'Could not mark walk-in collected.');
+    } finally {
+      setBusyActionId('');
+    }
+  };
+
+  const handleFreeStuckBags = async (item) => {
+    const stuck = item?.stillBoundBags || [];
+    if (!item?.id || stuck.length === 0 || busyActionId) return;
+    if (!window.confirm(`Free ${stuck.length} still-bound bag(s) (${item.stillBoundBagCodes.join(', ')}) from delivered order ${item.orderNumber}?`)) return;
+    setBusyActionId(item.id);
+    try {
+      const actorEmail = auth.currentUser?.email || 'manager';
+      const deliveredIds = Array.from(new Set([
+        ...(Array.isArray(item.order?.deliveredJuteBagIds) ? item.order.deliveredJuteBagIds : []),
+        ...stuck.map((b) => b.id),
+      ]));
+      const batch = writeBatch(db);
+      const affectedSlots = new Map();
+      for (const bag of stuck) {
+        batch.set(doc(db, 'jute_bags', bag.id), {
+          status: 'unassigned',
+          bag_stage: '',
+          service_lane: null,
+          slot_id: null,
+          current_order_id: null,
+          current_collection: null,
+          current_customer_name: null,
+          current_service: null,
+          order_global_number: null,
+          cloth_count: null,
+          cloth_count_verified: null,
+          verified_cloth_count: null,
+          weight_kg: null,
+          order_total_kg: null,
+          order_total_pieces: null,
+          service_breakdown: null,
+          split_note: '',
+          conflict_flag: false,
+          conflict_reason: null,
+          conflict_slot_id: null,
+          conflict_order_id: null,
+          awaiting_crate_return: true,
+          updated_at: serverTimestamp(),
+          updated_by: actorEmail,
+        }, { merge: true });
+        const slotId = String(bag.slot_id || '').trim().toUpperCase();
+        if (slotId) {
+          if (!affectedSlots.has(slotId)) affectedSlots.set(slotId, new Set());
+          affectedSlots.get(slotId).add(bag.id);
+        }
+      }
+      for (const [slotId, removeIds] of affectedSlots.entries()) {
+        const sSnap = await getDoc(doc(db, 'dark_store_slots', slotId)).catch(() => null);
+        if (sSnap?.exists()) {
+          const cur = Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : [];
+          const next = cur.filter((id) => !removeIds.has(id));
+          batch.set(doc(db, 'dark_store_slots', slotId), { bagIds: next, usedUnits: next.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      batch.set(doc(db, 'cartdetails', item.id), {
+        deliveredJuteBagIds: deliveredIds,
+        juteBagIds: [],
+        deliveryJuteBagIds: [],
+        readyBagIds: [],
+        juteBagsDelivered: true,
+        juteBagsDeliveredAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: actorEmail,
+      }, { merge: true });
+      await batch.commit();
+      logManagerActivity(db, auth, {
+        action: 'delivered_order_bags_freed',
+        details: `Freed ${stuck.length} stuck bag(s) (${item.stillBoundBagCodes.join(', ')}) from delivered ${item.orderNumber}`,
+        metadata: { orderId: item.id, freedBags: stuck.map((b) => b.id) },
+      });
+      showQuickToast(`Freed ${item.stillBoundBagCodes.join(', ')} from ${item.orderNumber}.`);
+    } catch (err) {
+      window.alert(err?.message || 'Could not free stuck bag(s).');
+    } finally {
+      setBusyActionId('');
     }
   };
 
@@ -294,7 +499,7 @@ export default function DispatchBoardTab({
       id: 'delivery_today',
       label: referenceDay === istToday ? 'Deliveries Today' : `Deliveries (${formatShortIstDate(referenceDay)})`,
       value: counts.deliveryTodayRiderTotal,
-      sub: `${counts.deliveryTodayPending} active · ${counts.deliveryTodayDone} done${counts.deliveryTodayInStore > 0 ? ` · +${counts.deliveryTodayInStore} in store` : ''}`,
+      sub: `${counts.deliveryTodayActiveNonHold} active · ${counts.deliveryTodayDone} done${counts.deliveryTodayHolds > 0 ? ` · ${counts.deliveryTodayHolds} hold` : ''}${counts.deliveryTodayInStore > 0 ? ` · +${counts.deliveryTodayInStore} in store` : ''}${counts.deliveryTodayCleanup > 0 ? ` · ${counts.deliveryTodayCleanup} cleanup` : ''}`,
       accent: '#0284c7',
       bg: '#f0f9ff',
       border: '#7dd3fc',
@@ -313,7 +518,7 @@ export default function DispatchBoardTab({
       label: 'Deliveries Delayed',
       value: counts.deliveryDelayed,
       sub: counts.processingDelayed > 0
-        ? `Overdue · ${counts.processingDelayed} in store`
+        ? `Delivery leg · +${counts.processingDelayed} in store`
         : 'Overdue delivery leg',
       accent: '#c2410c',
       bg: '#fff7ed',
@@ -336,6 +541,15 @@ export default function DispatchBoardTab({
       accent: '#1e3a8a',
       bg: '#eff6ff',
       border: '#bfdbfe',
+    },
+    {
+      id: 'store_walkins',
+      label: 'Store Walk-Ins',
+      value: counts.walkInActiveTotal,
+      sub: `${counts.walkInReady} ready · ${counts.walkInInStore} in store · ${counts.walkInCollectedToday} collected`,
+      accent: '#0b1329',
+      bg: '#f8fafc',
+      border: '#94a3b8',
     },
   ];
 
@@ -514,12 +728,17 @@ export default function DispatchBoardTab({
       </div>
 
       {error && <div className="form-error">{error}</div>}
+      {actionToast && (
+        <div style={{ background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e3a8a', borderRadius: 12, padding: '9px 14px', fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <CheckCircle2 size={15} /> {actionToast}
+        </div>
+      )}
 
-      {/* 6-Card Interactive Scoreboard */}
+      {/* 7-Card Interactive Scoreboard */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))',
           gap: 10,
         }}
       >
@@ -918,10 +1137,11 @@ export default function DispatchBoardTab({
 
               <div className="ops-cards">
                 {grp.items.map((item) => {
-                  const pill = getBucketPill(item, activeBucket);
+                  const pill = getBucketPill(item, activeBucket, referenceDay, istToday);
                   const services = formatServicesInline(item.order);
                   const pSlot = formatSlot24h(item.pickupSlot);
                   const dSlot = formatSlot24h(item.dropSlot);
+                  const isBusy = busyActionId === item.id;
 
                   return (
                     <div
@@ -953,6 +1173,21 @@ export default function DispatchBoardTab({
                           >
                             {pill.label}
                           </span>
+                          {item.isEmployeeOrder && (
+                            <span
+                              style={{
+                                padding: '2px 8px',
+                                borderRadius: 999,
+                                fontSize: 10,
+                                fontWeight: 800,
+                                background: '#eef2ff',
+                                color: '#3730a3',
+                                border: '1px solid #c7d2fe',
+                              }}
+                            >
+                              EMPLOYEE · LOW PRIORITY{item.employeeName ? ` · ${item.employeeName}` : ''}
+                            </span>
+                          )}
                         </div>
                         <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', background: '#f1f5f9', padding: '2px 8px', borderRadius: 6, textTransform: 'capitalize' }}>
                           {item.statusLabel}
@@ -1018,41 +1253,66 @@ export default function DispatchBoardTab({
                         </span>
                       </div>
 
-                      {/* Rider attribution pills */}
+                      {/* Rider attribution pills / Store Walk-In pill */}
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5 }}>
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            padding: '3px 8px',
-                            borderRadius: 999,
-                            background: item.pickupRiderAssigned ? '#eff6ff' : '#fff1f2',
-                            border: `1px solid ${item.pickupRiderAssigned ? '#93c5fd' : '#fda4af'}`,
-                            color: item.pickupRiderAssigned ? '#1e40af' : '#be123c',
-                            fontWeight: 700,
-                          }}
-                        >
-                          <Bike size={11} /> Pickup: {item.pickupRiderName}
-                        </span>
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            padding: '3px 8px',
-                            borderRadius: 999,
-                            background: item.deliveryRiderAssigned ? '#f0f9ff' : '#f8fafc',
-                            border: `1px solid ${item.deliveryRiderAssigned ? '#7dd3fc' : '#cbd5e1'}`,
-                            color: item.deliveryRiderAssigned ? '#0369a1' : '#475569',
-                            fontWeight: 700,
-                          }}
-                        >
-                          <CalendarClock size={11} /> Delivery: {item.deliveryRiderAssigned ? item.deliveryRiderName : (item.phase === 'processing' ? 'Pending Ready' : 'Unassigned')}
-                        </span>
+                        {item.isPureStoreWalkIn ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '3px 9px',
+                              borderRadius: 999,
+                              background: '#f1f5f9',
+                              border: '1px solid #94a3b8',
+                              color: '#0b1329',
+                              fontWeight: 800,
+                            }}
+                          >
+                            <Store size={11} /> Store Counter Pickup · No Rider Needed
+                          </span>
+                        ) : (
+                          <>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                padding: '3px 8px',
+                                borderRadius: 999,
+                                background: item.pickupRiderAssigned ? '#eff6ff' : '#fff1f2',
+                                border: `1px solid ${item.pickupRiderAssigned ? '#93c5fd' : '#fda4af'}`,
+                                color: item.pickupRiderAssigned ? '#1e40af' : '#be123c',
+                                fontWeight: 700,
+                              }}
+                            >
+                              <Bike size={11} /> Pickup: {item.pickupRiderName}
+                            </span>
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                padding: '3px 8px',
+                                borderRadius: 999,
+                                background: item.deliveryRiderAssigned ? '#f0f9ff' : '#f8fafc',
+                                border: `1px solid ${item.deliveryRiderAssigned ? '#7dd3fc' : '#cbd5e1'}`,
+                                color: item.deliveryRiderAssigned ? '#0369a1' : '#475569',
+                                fontWeight: 700,
+                              }}
+                            >
+                              <CalendarClock size={11} /> Delivery: {item.deliveryRiderAssigned ? item.deliveryRiderName : (item.phase === 'processing' ? 'Pending Ready' : 'Unassigned')}
+                            </span>
+                          </>
+                        )}
                         {item.bagCodes.length > 0 && (
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 8px', borderRadius: 999, background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace', fontSize: 10.5, fontWeight: 800 }}>
                             <Package size={10} /> {item.bagCodes.join(', ')}
+                          </span>
+                        )}
+                        {item.stillBoundBagCodes?.length > 0 && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 8px', borderRadius: 999, background: '#fffbeb', border: '1px solid #f59e0b', color: '#92400e', fontSize: 10.5, fontWeight: 800 }}>
+                            <AlertTriangle size={11} /> Bag still bound: {item.stillBoundBagCodes.join(', ')}
                           </span>
                         )}
                       </div>
@@ -1078,7 +1338,18 @@ export default function DispatchBoardTab({
 
                       {/* Actions */}
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 6, borderTop: '1px solid #f1f5f9' }}>
-                        {!item.isDelivered && (
+                        {item.isPureStoreWalkIn && !item.isDelivered && (
+                          <button
+                            type="button"
+                            className="btn-verify"
+                            disabled={isBusy}
+                            style={{ fontSize: 11.5, padding: '5px 10px', minHeight: 30, background: '#0b1329', borderColor: '#0b1329' }}
+                            onClick={() => handleMarkWalkInCollected(item)}
+                          >
+                            {isBusy ? <Loader2 size={12} className="spin" /> : <CheckCircle2 size={12} />} Mark Collected
+                          </button>
+                        )}
+                        {!item.isPureStoreWalkIn && !item.isDelivered && (
                           <button
                             type="button"
                             className="btn-verify"
@@ -1086,6 +1357,29 @@ export default function DispatchBoardTab({
                             onClick={() => setAssigningItem(item)}
                           >
                             <Bike size={12} /> {item.phase === 'delivery' ? (item.deliveryRiderAssigned ? 'Reassign Rider' : 'Assign Delivery Rider') : (item.pickupRiderAssigned ? 'Reassign Rider' : 'Assign Rider')}
+                          </button>
+                        )}
+                        {item.isDelivered && item.stillBoundBags?.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              fontSize: 11.5,
+                              fontWeight: 800,
+                              padding: '5px 10px',
+                              minHeight: 30,
+                              borderRadius: 8,
+                              border: '1px solid #f59e0b',
+                              background: '#fffbeb',
+                              color: '#92400e',
+                              cursor: 'pointer',
+                            }}
+                            onClick={() => handleFreeStuckBags(item)}
+                          >
+                            {isBusy ? <Loader2 size={12} className="spin" /> : <Package size={12} />} Free Bag{item.stillBoundBags.length > 1 ? 's' : ''}
                           </button>
                         )}
                         {onOpenOrderEditor && (
