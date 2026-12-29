@@ -585,15 +585,22 @@ html.ck-theme-switching *::after {
   --ck-rail-w: 64px;
 }
 .ck-shell.is-rail-collapsed .ck-sidebar {
-  padding: 14px 8px;
+  padding: 12px 8px;
   align-items: center;
+}
+.ck-shell.is-rail-collapsed .ck-brand-row {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 2px 0 4px;
+  width: 100%;
 }
 .ck-shell.is-rail-collapsed .ck-brand-text,
 .ck-shell.is-rail-collapsed .ck-store-text,
 .ck-shell.is-rail-collapsed .ck-store-chevron,
 .ck-shell.is-rail-collapsed .ck-nav-label,
 .ck-shell.is-rail-collapsed .ck-nav-text,
-.ck-shell.is-rail-collapsed .ck-nav-badge,
 .ck-shell.is-rail-collapsed .ck-user-chip,
 .ck-shell.is-rail-collapsed .ck-store-soon {
   display: none;
@@ -601,18 +608,57 @@ html.ck-theme-switching *::after {
 .ck-shell.is-rail-collapsed .ck-brand {
   justify-content: center;
   padding: 0;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+.ck-shell.is-rail-collapsed .ck-rail-toggle {
+  width: 32px;
+  height: 28px;
+  border-radius: 8px;
+}
+.ck-shell.is-rail-collapsed .ck-store-box {
+  display: flex;
+  justify-content: center;
+  width: 100%;
 }
 .ck-shell.is-rail-collapsed .ck-store-btn,
 .ck-shell.is-rail-collapsed .ck-store-locked {
   justify-content: center;
-  padding: 7px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin: 0 auto;
+}
+.ck-shell.is-rail-collapsed .ck-nav {
+  align-items: center;
+  width: 100%;
 }
 .ck-shell.is-rail-collapsed .ck-nav-item {
+  position: relative;
   justify-content: center;
-  padding: 9px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  margin: 0 auto;
 }
 .ck-shell.is-rail-collapsed .ck-nav-item-left {
   gap: 0;
+  justify-content: center;
+}
+.ck-shell.is-rail-collapsed .ck-nav-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  min-width: 7px;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 0;
+  line-height: 0;
+  overflow: hidden;
+  border: 1.5px solid var(--ck-rail);
 }
 .ck-shell.is-rail-collapsed .ck-sidebar-footer {
   width: 100%;
@@ -642,6 +688,7 @@ html.ck-theme-switching *::after {
   align-items: center;
   gap: 9px;
   min-width: 0;
+  flex-shrink: 0;
 }
 .ck-brand-title {
   font-weight: 700;
@@ -679,6 +726,14 @@ html.ck-theme-switching *::after {
   background: var(--ck-surface-hover);
   color: var(--ck-text);
   border-color: var(--ck-border-strong);
+}
+.ck-rail-toggle:focus:not(:focus-visible) {
+  outline: none;
+}
+.ck-rail-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ck-accent-border);
+  border-color: var(--ck-accent-2);
 }
 
 /* Store Switcher / Locked Store Badge */
@@ -1056,20 +1111,43 @@ html.ck-theme-switching *::after {
   .ck-rail-toggle {
     display: none;
   }
+  .ck-brand-row {
+    justify-content: center;
+    padding: 2px 0;
+    width: 100%;
+  }
   .ck-brand {
     justify-content: center;
     padding: 0;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
   }
   .ck-store-btn,
   .ck-store-locked {
     justify-content: center;
-    padding: 7px;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    margin: 0 auto;
+  }
+  .ck-nav {
+    align-items: center;
+    width: 100%;
   }
   .ck-nav-item {
+    position: relative;
     justify-content: center;
-    padding: 10px;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    margin: 0 auto;
   }
-  .ck-nav-item-left { gap: 0; }
+  .ck-nav-item-left { gap: 0; justify-content: center; }
+  .ck-sidebar-footer {
+    width: 100%;
+    align-items: center;
+  }
   .ck-main {
     padding: 0 18px 28px;
   }

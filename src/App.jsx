@@ -1751,7 +1751,7 @@ export default function App() {
       <aside className="ck-sidebar">
         <div className="ck-brand-row" style={{ flexShrink: 0, width: '100%' }}>
           <div className="ck-brand">
-            <AndesLogo size={32} />
+            <AndesLogo size={railCollapsed ? 28 : 32} />
             <div className="ck-brand-text">
               <div className="ck-brand-title">Andes Ops</div>
               <div className="ck-brand-sub">Store Operations</div>
