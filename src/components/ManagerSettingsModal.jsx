@@ -4,6 +4,7 @@ import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -12,8 +13,10 @@ import {
   Moon,
   RotateCcw,
   Settings,
+  Share,
   Shield,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   X,
 } from 'lucide-react';
@@ -33,6 +36,7 @@ import {
 } from '../lib/qrPrintSettings';
 import { SlidingTabs } from './ui';
 import { useOverlayEscape } from '../lib/overlayStack';
+import { getPwaSnapshot, promptPwaInstall, subscribePwa } from '../lib/pwa';
 
 export default function ManagerSettingsModal({
   userUid = null,
@@ -110,6 +114,9 @@ export default function ManagerSettingsModal({
   const [mapBusy, setMapBusy] = useState(false);
   const [mapNotice, setMapNotice] = useState('');
   const [mapError, setMapError] = useState('');
+  const [pwaSnap, setPwaSnap] = useState(() => getPwaSnapshot());
+
+  useEffect(() => subscribePwa(setPwaSnap), []);
 
   useEffect(() => {
     setPinTimeout(activeLockTimeout);
@@ -512,6 +519,58 @@ export default function ManagerSettingsModal({
                 </button>
               </div>
             )}
+
+            <div className="ck-bento" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--ck-text)' }}>
+                    <Smartphone size={14} style={{ color: 'var(--ck-accent-2)' }} />
+                    <span>Mobile App (PWA)</span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 2 }}>
+                    {pwaSnap.installed
+                      ? 'Installed and running in standalone app mode.'
+                      : pwaSnap.canInstall
+                        ? 'Install Andes Manager on your phone or tablet home screen.'
+                        : pwaSnap.ios
+                          ? 'In Safari, tap Share and choose Add to Home Screen.'
+                          : 'Use your browser menu and tap Install app or Add to Home screen.'}
+                  </div>
+                </div>
+                {pwaSnap.installed ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '4px 9px',
+                      borderRadius: 999,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      background: 'var(--ck-accent-soft)',
+                      border: '1px solid var(--ck-accent-border)',
+                      color: 'var(--ck-accent-2)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <CheckCircle2 size={12} /> Installed
+                  </span>
+                ) : pwaSnap.canInstall ? (
+                  <button
+                    type="button"
+                    className="ck-btn-primary"
+                    onClick={() => promptPwaInstall()}
+                    style={{ flexShrink: 0 }}
+                  >
+                    <Download size={13} /> Install
+                  </button>
+                ) : pwaSnap.ios ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--ck-text-dim)', flexShrink: 0 }}>
+                    <Share size={12} /> Share
+                  </span>
+                ) : null}
+              </div>
+            </div>
 
             <div className="ck-bento" style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <span style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>Global search shortcut</span>

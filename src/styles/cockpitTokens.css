@@ -1767,4 +1767,30 @@ html.ck-theme-switching *::after {
     right: 12px;
     max-width: none !important;
   }
+  html[data-pwa-banner="open"] .preview-env-badge,
+  html[data-pwa-banner="open"] .ck-fixed-bottom-center {
+    bottom: calc(146px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+}
+
+/* ---- Standalone PWA native polish ---- */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .ck-auth-screen,
+  .ck-shell {
+    min-height: 100dvh;
+  }
+  .ck-mobile-bnav,
+  .ck-mobile-topbar,
+  button {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+  .ck-drawer-head {
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  }
 }

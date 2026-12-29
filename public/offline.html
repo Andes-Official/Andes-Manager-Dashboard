@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101115" />
+    <title>Offline · Andes Manager</title>
+    <style>
+      :root {
+        --bg: #101115;
+        --card: #171920;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #f4f5f7;
+        --muted: #9ca3af;
+        --accent: #1390f1;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f7f9;
+          --card: #ffffff;
+          --border: rgba(9, 9, 11, 0.09);
+          --text: #0f172a;
+          --muted: #52525b;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        min-height: 100dvh;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: calc(20px + env(safe-area-inset-top, 0px)) 20px calc(20px + env(safe-area-inset-bottom, 0px));
+      }
+      .card {
+        width: 100%;
+        max-width: 380px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 20px;
+        padding: 28px 24px;
+        text-align: center;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+      }
+      img {
+        width: 64px;
+        height: 64px;
+        border-radius: 16px;
+        display: block;
+        margin: 0 auto 16px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      button {
+        width: 100%;
+        height: 44px;
+        border: none;
+        border-radius: 12px;
+        background: var(--accent);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:active { opacity: 0.9; transform: scale(0.99); }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img src="/pwa-192x192.png" alt="Andes Manager" />
+      <h1>You're offline</h1>
+      <p>Andes Manager needs an internet connection to sync live store orders and floor updates. We'll reconnect automatically once you're back online.</p>
+      <button type="button" id="retry-btn">Try again</button>
+    </main>
+    <script>
+      document.getElementById('retry-btn').addEventListener('click', function () {
+        window.location.reload();
+      });
+      window.addEventListener('online', function () {
+        window.location.reload();
+      });
+    </script>
+  </body>
+</html>
