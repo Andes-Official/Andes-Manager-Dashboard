@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
   Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Package, Plus, ArrowUpCircle, Trash2, Zap
@@ -6,6 +7,7 @@ import {
 import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase, maskPhone } from '../../firebase';
 import { formatStatusLabel, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { resolveOrderRiderDisplay } from '../../lib/orders';
 import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
@@ -70,7 +72,6 @@ import {
   fmtKg, fmtDay, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
 } from './shared';
-import CustomerDrawer from './CustomerDrawer';
 
 // The red "N Active Orders Delayed" banner is hidden for now. Set to true to show it again.
 const SHOW_DELAYED_BANNER = false;
@@ -1364,10 +1365,20 @@ function UpgradeList({ row, onUpgrade }) {
   };
 
   return (
-    <div className="ops-upgrades" style={{ margin: '10px 0', padding: '10px 12px', borderRadius: 12, background: 'var(--ck-violet-soft)', border: '1px solid var(--ck-violet-border)' }}>
+    <div
+      className="ops-upgrades"
+      style={{
+        margin: '8px 0',
+        padding: '10px 12px',
+        borderRadius: 10,
+        background: 'var(--ck-surface-2)',
+        border: '1px solid var(--ck-border)',
+      }}
+    >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <strong style={{ color: 'var(--ck-violet)', display: 'flex', alignItems: 'center', gap: 6 }}>
-          <ArrowUpCircle size={15} /> Upgrades {upgrades.length > 0 && `(${upgrades.length})`}
+        <strong style={{ color: 'var(--ck-text)', display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12.5 }}>
+          <span className="ck-dot ck-dot-violet" />
+          <ArrowUpCircle size={14} style={{ color: 'var(--ck-violet)' }} /> Upgrades {upgrades.length > 0 && `(${upgrades.length})`}
         </strong>
         {allowed ? (
           <button type="button" className="chip" onClick={() => onUpgrade(row, null)}>
@@ -1513,10 +1524,10 @@ function PriorityToggle({ row }) {
       >
         {busy ? <Loader2 size={12} className="spin" /> : <Zap size={12} />} {on ? 'Unmark priority' : 'Mark priority'}
       </button>
-      {confirmOpen && (
+      {confirmOpen && typeof document !== 'undefined' && createPortal(
         <div
           onClick={() => !busy && setConfirmOpen(false)}
-          style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'var(--ck-backdrop)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          style={{ position: 'fixed', inset: 0, zIndex: 9700, background: 'var(--ck-backdrop)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
         >
           <div onClick={(e) => e.stopPropagation()} className="ck-modal-card" style={{ maxWidth: 400 }}>
             <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', color: 'var(--ck-text)', fontWeight: 800, fontSize: 14.5 }}>
@@ -1537,7 +1548,8 @@ function PriorityToggle({ row }) {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );
@@ -1545,6 +1557,12 @@ function PriorityToggle({ row }) {
 
 export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor, showRawPhone = false }) {
   const { notify } = useConsoleNotice();
+  const {
+    openCustomer: navOpenCustomer,
+    openOrderEditor: navOpenOrderEditor,
+    openBag,
+    openRider,
+  } = useOpsNavigation();
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
@@ -1561,7 +1579,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       }
     };
     if (Array.isArray(row.order?.bags)) {
-      row.order.bags.forEach((b) => push(b?.bagId || b?.bag_id || (typeof b === 'string' ? b : '')));
+      row.order.bags.forEach((b) => push(b?.bagCode || b?.short_code || b?.bagId || b?.bag_id || (typeof b === 'string' ? b : '')));
     }
     if (Array.isArray(row.order?.juteBagIds)) {
       row.order.juteBagIds.forEach((b) => push(b));
@@ -1580,6 +1598,59 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   };
 
   const orderNumber = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
+  const riderDisplay = resolveOrderRiderDisplay(row.order);
+  const isWalkIn = Boolean(
+    row.order?.isWalkIn
+    || String(row.order?.source || row.order?.orderSource || '').toLowerCase() === 'walk_in'
+    || String(row.id || '').startsWith('walkin_'),
+  );
+  const hasAssignedRiderInfo = Boolean(riderDisplay.riderId || riderDisplay.name);
+  const canonicalArea = getOrderCanonicalArea(row.order);
+  const fullAddr = getOrderFullAddr(row);
+  const delayInfo = classifyOrderDelay(row.order || row);
+  const statusLower = String(row.orderStatus || '').toLowerCase();
+  const statusDotClass = statusLower.includes('cancel')
+    ? 'ck-dot-rose'
+    : statusLower.includes('deliver') || statusLower.includes('complete')
+      ? 'ck-dot-ok'
+      : statusLower.includes('ready') || statusLower.includes('out for delivery')
+        ? 'ck-dot-violet'
+        : statusLower.includes('pending')
+          ? 'ck-dot-amber'
+          : 'ck-dot-blue';
+  const payIsPass = Boolean(row.order?.andesPassApplied || row.order?.passApplied);
+  const payDotClass = payIsPass
+    ? 'ck-dot-violet'
+    : row.payment.status === 'paid'
+      ? 'ck-dot-ok'
+      : row.payment.status === 'failed'
+        ? 'ck-dot-rose'
+        : 'ck-dot-amber';
+  const payLabel = payIsPass
+    ? 'Andes Pass'
+    : row.payment.status === 'paid'
+      ? `${String(row.payment.method || '').toLowerCase().includes('cash') ? 'Cash' : 'UPI'} Paid`
+      : row.payment.status === 'failed'
+        ? 'Payment Failed'
+        : `UPI Due ₹${Math.round(Number(row.payment.amount || 0)).toLocaleString('en-IN')}`;
+
+  const handleOpenCustomer = () => {
+    const payload = {
+      userId: row.order?.userId || row.order?.uid || '',
+      name: row.customer,
+      phone: row.phone,
+      address: row.address || '',
+      orderId: row.id,
+      order: row.order,
+    };
+    if (onOpenCustomer) onOpenCustomer(payload);
+    else navOpenCustomer(payload);
+  };
+
+  const handleOpenEditor = () => {
+    if (onOpenOrderEditor) onOpenOrderEditor(row);
+    else navOpenOrderEditor(row.id);
+  };
 
   const copyId = (e) => {
     e.stopPropagation();
@@ -1596,8 +1667,36 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
     setTimeout(() => setCopiedPayId(false), 2000);
   };
 
+  const quietChipStyle = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
+    padding: '2px 8px',
+    borderRadius: 6,
+    border: '1px solid var(--ck-border)',
+    background: 'var(--ck-surface-2)',
+    color: 'var(--ck-text-dim)',
+    fontSize: 11,
+    fontWeight: 600,
+    lineHeight: 1.4,
+    whiteSpace: 'nowrap',
+  };
+
   return (
-    <div className={`card b2c-card ops-row ops-st-${row.status} ${row.isDelayed ? 'ops-row-delayed' : ''} ${highlight ? 'ops-row-hl' : ''} ${searchMatch ? 'b2c-card-matched' : ''}`} id={`b2c-${row.id}`}>
+    <div
+      className={`b2c-card ops-row ops-st-${row.status} ${highlight ? 'ops-row-hl' : ''} ${searchMatch ? 'b2c-card-matched' : ''}`}
+      id={`b2c-${row.id}`}
+      style={{
+        background: 'var(--ck-surface)',
+        border: `1px solid ${highlight ? 'var(--ck-accent)' : 'var(--ck-border)'}`,
+        borderRadius: 14,
+        padding: '14px 16px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        boxShadow: 'var(--ck-sheen)',
+      }}
+    >
       {searchMatch && (
         <div className="b2c-match-strip">
           <span className="b2c-match-section">{searchMatch.sectionLabel}</span>
@@ -1615,320 +1714,332 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         </div>
       )}
 
-      {/* 1. Header Zone: Order ID, Status Badge, Just-Edited Flag */}
-      <div className="b2c-card-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <button type="button" className="b2c-id-pill" onClick={copyId} title="Click to copy full Order ID">
+      {/* 1. Calm Utilitarian Header Bar */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', minWidth: 0 }}>
+          <button
+            type="button"
+            onClick={copyId}
+            title="Click to copy full Order ID"
+            className="tabular"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '3px 8px',
+              borderRadius: 6,
+              border: '1px solid var(--ck-border-strong)',
+              background: 'var(--ck-surface-2)',
+              color: 'var(--ck-text)',
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
             <Highlight text={orderNumber} tokens={searchTokens} />
-            {copied ? <Check size={12} color="var(--ck-accent-2)" /> : <Copy size={12} style={{ opacity: 0.6 }} />}
+            {copied ? <Check size={11} color="var(--ck-accent-2)" /> : <Copy size={11} style={{ opacity: 0.55 }} />}
           </button>
-          <PriorityToggle row={row} />
-          {rescheduleLegFor(row.orderStatus) && (
-            <button type="button" className="chip" onClick={() => onReschedule(row)} title="Move the pickup or delivery to another day">
-              <Calendar size={12} /> Reschedule
-            </button>
+
+          {row.orderStatus && (
+            <span style={{ ...quietChipStyle, color: 'var(--ck-text)', background: 'transparent', borderColor: 'var(--ck-border)' }}>
+              <span className={`ck-dot ${statusDotClass}`} />
+              {formatStatusLabel(row.orderStatus)}
+            </span>
           )}
-          {!isClosedOrder(row.orderStatus) && (
-            <button type="button" className="chip" onClick={() => onEditDetails(row)} title="Change the pickup / delivery dates and times">
-              <Pencil size={12} /> Edit dates
-            </button>
-          )}
-          <button type="button" className="chip" onClick={() => onChangeStatus(row)} title="Set the order's status by hand">
-            Edit status
-          </button>
-          {!isClosedOrder(row.orderStatus) && (
-            <button type="button" className="chip" onClick={() => onDelay(row)} title="Mark this order as delayed and enter the new delivery date">
-              <AlertTriangle size={12} /> Delayed
-            </button>
-          )}
-          {onOpenOrderEditor && (
-            <button
-              type="button"
-              className="chip"
-              onClick={() => onOpenOrderEditor(row)}
-              title="Open full order editor (services, bags, weights, payment balance)"
-              style={{ background: 'var(--ck-accent)', borderColor: 'var(--ck-accent)', color: '#ffffff', fontWeight: 800 }}
-            >
-              <Pencil size={12} /> Full Editor
-            </button>
-          )}
-          {onManageBags && (
-            <button
-              type="button"
-              className="chip"
-              onClick={() => onManageBags(row)}
-              title="Assign, swap, move or inspect jute bags for this order"
-              style={{ background: 'var(--ck-accent-soft)', borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontWeight: 800 }}
-            >
-              <Package size={12} /> {orderBagIds.length > 0 ? `Bags (${orderBagIds.length})` : 'Assign Bag'}
-            </button>
-          )}
+
           {orderBagIds.map((bid) => (
             <button
               key={bid}
               type="button"
-              onClick={() => onManageBags && onManageBags(row)}
-              title={`Manage bag ${bid}`}
+              onClick={() => openBag(bid)}
+              title={`Open bag ${bid} on Dark Store floor`}
               style={{
-                border: '1px solid var(--ck-accent-border)',
-                background: 'var(--ck-accent-soft)',
-                color: 'var(--ck-accent-2)',
+                border: '1px solid var(--ck-border-strong)',
+                background: 'var(--ck-surface-2)',
+                color: 'var(--ck-text-dim)',
                 borderRadius: 6,
                 padding: '2px 7px',
-                fontFamily: 'monospace',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                 fontSize: 11,
-                fontWeight: 800,
-                cursor: onManageBags ? 'pointer' : 'default',
+                fontWeight: 600,
+                cursor: 'pointer',
               }}
             >
               {bid}
             </button>
           ))}
-          {row.orderStatus && (
-            <StatusPill status={row.orderStatus} label={formatStatusLabel(row.orderStatus)} size="xs" />
+
+          {row.managerDelay && !isClosedOrder(row.orderStatus) && (
+            <span style={{ ...quietChipStyle, color: 'var(--ck-danger)', borderColor: 'var(--ck-danger-border)', background: 'var(--ck-danger-soft)' }} title={row.managerDelay.reason || 'Marked delayed by the team'}>
+              <span className="ck-dot ck-dot-rose" /> Delayed · {fmtDay(row.managerDelay.deliveryDate)}
+            </span>
           )}
-          {row._fromFullDb && (
-            <span
-              className="badge"
-              style={{ background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
-              title="Loaded automatically from outside the selected date range"
-            >
-              <Database size={10} /> Full DB
+          {!row.managerDelay && delayInfo.isCustomerHold && (
+            <span style={{ ...quietChipStyle, color: 'var(--ck-text-dim)' }} title={delayInfo.delayText}>
+              <span className="ck-dot ck-dot-violet" /> {delayInfo.delayText}
+            </span>
+          )}
+          {!row.managerDelay && !delayInfo.isCustomerHold && delayInfo.isOperationalDelay && (
+            <span style={{ ...quietChipStyle, color: delayInfo.category === 'pickup_delay' ? 'var(--ck-danger)' : 'var(--ck-warn)' }} title={`Scheduled: ${fmtDay(row.dropDay || row.pickupDay)}`}>
+              <span className={`ck-dot ${delayInfo.category === 'pickup_delay' ? 'ck-dot-rose' : 'ck-dot-amber'}`} /> {delayInfo.delayText}
+            </span>
+          )}
+          {row.order?.conflictFlag && !row.isDelivered && !isClosedOrder(row.orderStatus) && (
+            <span style={{ ...quietChipStyle, color: 'var(--ck-danger)' }} title={row.order?.conflictReason || 'Bag conflict'}>
+              <span className="ck-dot ck-dot-rose" /> Conflict
             </span>
           )}
           {row.rewash?.isRewash && (
-            <span className="badge badge-rewash">
-              REWASH{row.rewash.parent ? ` · of #${row.rewash.parent}` : ''}
+            <span style={quietChipStyle}>
+              <span className="ck-dot ck-dot-violet" /> Rewash{row.rewash.parent ? ` · #${row.rewash.parent}` : ''}
             </span>
           )}
           {row.removedServices.length > 0 && (
-            <span className="badge badge-amber" title="Booked but not handed over; skipped at pickup and left out of the bill">
-              Skipped at pickup: {row.removedServices.join(', ')}
+            <span style={quietChipStyle} title="Booked but not handed over; skipped at pickup and left out of the bill">
+              <span className="ck-dot ck-dot-amber" /> Skipped: {row.removedServices.join(', ')}
             </span>
           )}
           {row.rewash?.requestedFor && (
-            <span className="badge badge-rewash-outline" title={`Rewash order ${row.rewash.requestedFor}`}>
-              Rewash requested
+            <span style={quietChipStyle} title={`Rewash order ${row.rewash.requestedFor}`}>
+              <span className="ck-dot ck-dot-violet" /> Rewash req.
             </span>
           )}
-          {isJustEdited && (
-            <span className="badge badge-sky" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-              <Sparkles size={11} /> Saved & Verified
-            </span>
-          )}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          {row.managerDelay && !isClosedOrder(row.orderStatus) && (
-            <span className="badge badge-delayed" title={row.managerDelay.reason || 'Marked delayed by the team'}>
-              <AlertTriangle size={12} /> Delayed · delivery {fmtDay(row.managerDelay.deliveryDate)}
-            </span>
-          )}
-          {!row.managerDelay && (() => {
-            const dInfo = classifyOrderDelay(row.order || row);
-            if (dInfo.isCustomerHold) {
-              return (
-                <span className="badge" style={{ background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', border: '1px solid var(--ck-violet-border)' }} title={dInfo.delayText}>
-                  <AlertTriangle size={12} /> {dInfo.delayText}
-                </span>
-              );
-            }
-            if (dInfo.isOperationalDelay) {
-              const isPickup = dInfo.category === 'pickup_delay';
-              return (
-                <span className="badge" style={{ background: isPickup ? 'var(--ck-danger-solid)' : 'var(--ck-warn-soft)', border: `1px solid ${isPickup ? 'transparent' : 'var(--ck-warn-border)'}`, color: isPickup ? '#ffffff' : 'var(--ck-warn)' }} title={`Scheduled: ${fmtDay(row.dropDay || row.pickupDay)}`}>
-                  <AlertTriangle size={12} /> {dInfo.delayText}
-                </span>
-              );
-            }
-            return null;
-          })()}
-          {row.order?.conflictFlag && !row.isDelivered && !isClosedOrder(row.orderStatus) && (
-            <span
-              className="badge"
-              title={row.order?.conflictReason || 'Bag conflict'}
-              style={{ background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', border: '1px solid var(--ck-violet-border)' }}
-            >
-              <AlertTriangle size={12} /> CONFLICT
+          {row._fromFullDb && (
+            <span style={quietChipStyle} title="Loaded automatically from outside the selected date range">
+              <Database size={10} /> Full DB
             </span>
           )}
           {row.order?.priorityAutoEscalated && (
-            <span
-              className="badge"
-              style={{ background: 'var(--ck-danger-solid)', color: '#ffffff', border: '1px solid transparent' }}
-            >
-              AUTO-SLA{row.order?.priorityReason === 'sla_overdue' ? ' · OVERDUE' : row.order?.priorityReason === 'sla_warning' ? ' · WARN' : ''}
+            <span style={{ ...quietChipStyle, color: 'var(--ck-danger)' }}>
+              <span className="ck-dot ck-dot-rose" /> Auto-SLA
             </span>
           )}
           {row.order?.slaApologyWhatsAppSent && (
-            <span
-              className="badge"
-              style={{ background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)' }}
-            >
-              WA SENT
+            <span style={quietChipStyle}>
+              <span className="ck-dot ck-dot-blue" /> WA sent
             </span>
           )}
-          <StatusBadge status={row.status} locked={row.locked} />
+          {isJustEdited && (
+            <span style={{ ...quietChipStyle, color: 'var(--ck-ok)' }}>
+              <span className="ck-dot ck-dot-ok" /> Saved
+            </span>
+          )}
         </div>
-      </div>
 
-      {/* 2. Customer & Contact Info */}
-      <div className="b2c-customer-row">
-        <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <StatusBadge status={row.status} locked={row.locked} />
           <button
             type="button"
-            className="b2c-cust-name b2c-cust-name-btn"
-            onClick={() => onOpenCustomer && onOpenCustomer({
-              userId: row.order?.userId || row.order?.uid || '',
-              name: row.customer,
-              phone: row.phone,
-              address: row.address || '',
-              orderId: row.id,
-              order: row.order,
-            })}
-            title="View all orders & wallet for this customer"
+            className="ck-btn-secondary"
+            style={{ padding: '4px 9px', fontSize: 11.5, borderRadius: 7 }}
+            onClick={handleOpenEditor}
+            title="Open full order editor (services, bags, weights, payment balance)"
           >
-            <Highlight text={row.customer} tokens={searchTokens} />
+            <Pencil size={11} /> Edit Order
           </button>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {row.phone && (
-            <a href={`tel:${row.phone}`} className="b2c-cust-phone" title="Call customer">
-              <Phone size={12} /> <Highlight text={row.phone} tokens={searchTokens} />
-            </a>
-          )}
-          {row.leadSource && (
-            <select
-              className={`badge channel-select ${
-                row.leadSource === 'whatsapp' ? 'badge-sky' :
-                row.leadSource === 'website' ? 'badge-blue' :
-                row.leadSource === 'user_app' ? 'badge-purple' :
-                row.leadSource === 'walk_in' ? 'badge-amber' : 'badge-gray'
-              }`}
-              value={row.leadSource}
-              disabled={busy}
-              title="Change the channel this order came through"
-              onChange={(e) => {
-                const next = e.target.value;
-                if (next === row.leadSource) return;
-                const label = LEAD_SOURCE_TYPES.find((l) => l.id === next)?.label || next;
-                setPendingChannel({ next, label });
-              }}
+          {onManageBags && (
+            <button
+              type="button"
+              className="ck-btn-ghost"
+              style={{ padding: '4px 8px', fontSize: 11.5, borderRadius: 7, border: '1px solid var(--ck-border)' }}
+              onClick={() => onManageBags(row)}
+              title="Assign, swap, move or inspect jute bags for this order"
             >
-              {LEAD_SOURCE_TYPES.filter((l) => l.id !== 'all').map((l) => (
-                <option key={l.id} value={l.id}>{l.label}</option>
-              ))}
-            </select>
+              <Package size={12} /> {orderBagIds.length > 0 ? `Bags (${orderBagIds.length})` : 'Assign Bag'}
+            </button>
           )}
         </div>
       </div>
 
-      {(() => {
-        const canonicalArea = getOrderCanonicalArea(row.order);
-        const fullAddr = getOrderFullAddr(row);
-        if (!canonicalArea && !fullAddr) return null;
-        return (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 6,
-              flexWrap: 'wrap',
-              fontSize: 12,
-              color: 'var(--ck-text-dim)',
-              marginTop: 4,
-              marginBottom: 4,
-              lineHeight: 1.35,
-            }}
-          >
-            {canonicalArea && (
-              <span
+      {/* 2. Clean 2-Column Info Strip (Customer & Location | Schedule & Rider) */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+          gap: 12,
+          padding: '10px 12px',
+          borderRadius: 10,
+          background: 'var(--ck-surface-2)',
+          border: '1px solid var(--ck-border)',
+        }}
+      >
+        {/* Left: Customer, Phone, Channel & Address */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="ck-link-btn"
+              style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}
+              onClick={handleOpenCustomer}
+              title="View all orders & wallet for this customer"
+            >
+              <Highlight text={row.customer} tokens={searchTokens} />
+            </button>
+            {row.leadSource && (
+              <select
+                value={row.leadSource}
+                disabled={busy}
+                title="Change the channel this order came through"
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 3,
+                  background: 'var(--ck-surface)',
+                  border: '1px solid var(--ck-border-strong)',
+                  color: 'var(--ck-text-dim)',
                   borderRadius: 6,
-                  border: '1px solid var(--ck-accent-border)',
-                  background: 'var(--ck-accent-soft)',
-                  color: 'var(--ck-accent-2)',
-                  padding: '1px 7px',
+                  padding: '2px 7px',
                   fontSize: 11,
-                  fontWeight: 800,
-                  flexShrink: 0,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  outline: 'none',
+                }}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (next === row.leadSource) return;
+                  const label = LEAD_SOURCE_TYPES.find((l) => l.id === next)?.label || next;
+                  setPendingChannel({ next, label });
                 }}
               >
-                <MapPin size={10} /> <Highlight text={canonicalArea} tokens={searchTokens} />
-              </span>
+                {LEAD_SOURCE_TYPES.filter((l) => l.id !== 'all').map((l) => (
+                  <option key={l.id} value={l.id}>{l.label}</option>
+                ))}
+              </select>
             )}
-            {fullAddr && (
-              <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 4, color: 'var(--ck-text-dim)' }}>
-                <Highlight text={fullAddr} tokens={searchTokens} />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, color: 'var(--ck-text-dim)' }}>
+            {row.phone && (
+              <a href={`tel:${row.phone}`} className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ck-text-dim)', textDecoration: 'none' }} title="Call customer">
+                <Phone size={11} /> <Highlight text={row.phone} tokens={searchTokens} />
+              </a>
+            )}
+            {canonicalArea && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ck-text)', fontWeight: 600, fontSize: 11.5 }}>
+                <MapPin size={11} style={{ color: 'var(--ck-accent-2)' }} /> <Highlight text={canonicalArea} tokens={searchTokens} />
               </span>
             )}
           </div>
-        );
-      })()}
+          {fullAddr && (
+            <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', lineHeight: 1.35 }}>
+              <Highlight text={fullAddr} tokens={searchTokens} />
+            </div>
+          )}
+        </div>
 
-      {/* 3. Schedule & Slots */}
-      <div className="b2c-schedule-strip">
-        <span className="b2c-schedule-item">
-          <Calendar size={12} style={{ color: 'var(--ck-accent-2)' }} />
-          <span>Pickup: <strong>{fmtDay(row.pickupDay)}</strong></span>
-          {typeof row.pickupSlot === 'string' && row.pickupSlot && <span className="ops-muted">({formatSlot24h(row.pickupSlot)})</span>}
-        </span>
-        <span className="b2c-schedule-item">
-          <Clock size={12} style={{ color: 'var(--ck-accent-2)' }} />
-          <span>Drop: <strong>{row.dropDay ? fmtDay(row.dropDay) : 'Standard'}</strong></span>
-          {typeof row.dropSlot === 'string' && row.dropSlot && <span className="ops-muted">({formatSlot24h(row.dropSlot)})</span>}
-        </span>
-        <span className="b2c-schedule-item" title="Assigned rider for current leg">
-          <Bike size={13} style={{ color: 'var(--ck-accent-2)' }} />
-          {row.order?.isWalkIn || String(row.order?.source || row.order?.orderSource || '').toLowerCase() === 'walk_in' || String(row.id || '').startsWith('walkin_') ? (
-            <strong style={{ color: 'var(--ck-accent-2)' }}>Walk-in · Store Only</strong>
-          ) : (
-            <>
-              <span><strong style={{ color: 'var(--ck-text)' }}><Highlight text={resolveOrderRiderDisplay(row.order).label} tokens={searchTokens} /></strong></span>
-              {!isClosedOrder(row.orderStatus) && (() => {
-                const stNorm = String(row.order?.status || row.orderStatus || '').toLowerCase().trim();
-                const blockedNotReady = ['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || row.order?.readyOnRack === false;
-                return (
+        {/* Right: Pickup / Drop Schedule & Rider */}
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 5,
+            minWidth: 0,
+            fontSize: 12,
+            color: 'var(--ck-text-dim)',
+            borderLeft: '1px solid var(--ck-border)',
+            paddingLeft: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <Calendar size={12} style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }} />
+            <span>Pickup: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{fmtDay(row.pickupDay)}</strong></span>
+            {typeof row.pickupSlot === 'string' && row.pickupSlot && <span className="tabular" style={{ color: 'var(--ck-text-muted)' }}>({formatSlot24h(row.pickupSlot)})</span>}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <Clock size={12} style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }} />
+            <span>Drop: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{row.dropDay ? fmtDay(row.dropDay) : 'Standard'}</strong></span>
+            {typeof row.dropSlot === 'string' && row.dropSlot && <span className="tabular" style={{ color: 'var(--ck-text-muted)' }}>({formatSlot24h(row.dropSlot)})</span>}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }} title="Assigned rider for current leg">
+            <Bike size={12} style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }} />
+            {isWalkIn ? (
+              <span style={{ color: 'var(--ck-text)', fontWeight: 600 }}>Walk-in · Store Only</span>
+            ) : (
+              <>
+                {hasAssignedRiderInfo ? (
                   <button
                     type="button"
-                    className="chip"
-                    disabled={blockedNotReady}
-                    style={{ marginLeft: 6, ...(blockedNotReady ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
-                    onClick={() => onAssign(row)}
-                    title={blockedNotReady ? 'Bags must be Ready on Rack before assigning a delivery rider' : 'Assign or reassign the rider'}
+                    className="ck-link-btn"
+                    style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                    title="Open rider profile"
+                    onClick={() => openRider(riderDisplay.riderId || riderDisplay.name)}
                   >
-                    {row.order?.riderId ? 'Reassign' : 'Assign rider'}
+                    <Highlight text={riderDisplay.label} tokens={searchTokens} />
                   </button>
-                );
-              })()}
-              {typeof row.riderPhone === 'string' && row.riderPhone && (
-                <a href={`tel:${row.riderPhone}`} style={{ color: 'var(--ck-accent-2)', marginLeft: 4 }} title={`Call rider (${maskPhone(row.riderPhone, showRawPhone)})`}>
-                  {maskPhone(row.riderPhone, showRawPhone)}
-                </a>
-              )}
-            </>
-          )}
-        </span>
+                ) : (
+                  <span style={{ color: 'var(--ck-text-muted)' }}>Unassigned</span>
+                )}
+                {!isClosedOrder(row.orderStatus) && (() => {
+                  const stNorm = String(row.order?.status || row.orderStatus || '').toLowerCase().trim();
+                  const blockedNotReady = ['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || row.order?.readyOnRack === false;
+                  return (
+                    <button
+                      type="button"
+                      className="ck-btn-ghost"
+                      disabled={blockedNotReady}
+                      style={{ padding: '2px 7px', fontSize: 11, border: '1px solid var(--ck-border)', borderRadius: 6, ...(blockedNotReady ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
+                      onClick={() => onAssign(row)}
+                      title={blockedNotReady ? 'Bags must be Ready on Rack before assigning a delivery rider' : 'Assign or reassign the rider'}
+                    >
+                      {row.order?.riderId ? 'Reassign' : 'Assign'}
+                    </button>
+                  );
+                })()}
+                {typeof row.riderPhone === 'string' && row.riderPhone && (
+                  <a href={`tel:${row.riderPhone}`} className="tabular" style={{ color: 'var(--ck-text-muted)', fontSize: 11.5, textDecoration: 'none' }} title={`Call rider (${maskPhone(row.riderPhone, showRawPhone)})`}>
+                    {maskPhone(row.riderPhone, showRawPhone)}
+                  </a>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Compact Control Strip */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+        <PriorityToggle row={row} />
+        {rescheduleLegFor(row.orderStatus) && (
+          <button type="button" className="chip" onClick={() => onReschedule(row)} title="Move the pickup or delivery to another day">
+            <Calendar size={11} /> Reschedule
+          </button>
+        )}
+        {!isClosedOrder(row.orderStatus) && (
+          <button type="button" className="chip" onClick={() => onEditDetails(row)} title="Change the pickup / delivery dates and times">
+            <Pencil size={11} /> Edit dates
+          </button>
+        )}
+        <button type="button" className="chip" onClick={() => onChangeStatus(row)} title="Set the order's status by hand">
+          Edit status
+        </button>
+        {!isClosedOrder(row.orderStatus) && (
+          <button type="button" className="chip" onClick={() => onDelay(row)} title="Mark this order as delayed and enter the new delivery date">
+            <AlertTriangle size={11} /> Delayed
+          </button>
+        )}
       </div>
 
       {row.rewash?.isRewash && <RewashStrip rewash={row.rewash} />}
 
-      {/* 4. Key Metrics Grid: Total Weight, Total Clothes, Total Amount */}
-      <div className="b2c-metrics-grid">
+      {/* 3. Calm Hairline Metrics Strip */}
+      <div
+        className="b2c-metrics-grid"
+        style={{
+          margin: 0,
+          background: 'var(--ck-surface-2)',
+          border: '1px solid var(--ck-border)',
+          borderRadius: 10,
+          padding: '8px 0',
+        }}
+      >
         <div className="b2c-metric-cell">
-          <span className="b2c-metric-val" style={row.weightPending ? { color: 'var(--ck-warn)' } : undefined}>
+          <span className="b2c-metric-val tabular" style={{ fontSize: 15, color: row.weightPending ? 'var(--ck-warn)' : 'var(--ck-text)' }}>
             {row.kg > 0 ? fmtKg(row.kg) : (row.weightPending ? 'Pending' : '—')}
           </span>
           <span className="b2c-metric-lbl">Total Weight</span>
         </div>
         <div className="b2c-metric-cell">
-          <span className="b2c-metric-val">{row.clothes} pcs</span>
+          <span className="b2c-metric-val tabular" style={{ fontSize: 15, color: 'var(--ck-text)' }}>{row.clothes} pcs</span>
           <span className="b2c-metric-lbl">Clothes Count</span>
         </div>
         <div className="b2c-metric-cell" title={row.feeOnlyExplanation || undefined}>
-          <span className="b2c-metric-val b2c-price-highlight">₹{row.payment.amount}</span>
+          <span className="b2c-metric-val tabular" style={{ fontSize: 15, color: 'var(--ck-text)' }}>₹{row.payment.amount}</span>
           <span className="b2c-metric-lbl">
             {row.weightPending ? 'Fees only · unweighed' : 'Order Amount'}
           </span>
@@ -1938,27 +2049,25 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       {row.weightPending && row.feeOnlyExplanation && (
         <div
           style={{
-            margin: '6px 0',
             padding: '7px 10px',
             borderRadius: 8,
-            border: '1px solid var(--ck-accent-border)',
-            background: 'var(--ck-accent-soft)',
-            color: 'var(--ck-accent-2)',
+            border: '1px solid var(--ck-border-strong)',
+            background: 'var(--ck-surface-2)',
+            color: 'var(--ck-text-dim)',
             fontSize: 12,
-            fontWeight: 600,
+            fontWeight: 500,
           }}
         >
           {row.feeOnlyExplanation}
         </div>
       )}
 
-      {/* 4b. Compulsory 4-Category Segregation Pills */}
+      {/* 4. Utilitarian 4-Category Segregation Strip */}
       <div
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
           gap: 6,
-          margin: '4px 0 6px',
         }}
       >
         {SERVICE_BUCKETS.map((bucket) => {
@@ -1968,34 +2077,38 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             <div
               key={bucket.key}
               style={{
-                padding: '5px 8px',
+                padding: '6px 8px',
                 borderRadius: 8,
-                border: `1px solid ${active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
-                background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                border: `1px solid ${active ? 'var(--ck-border-strong)' : 'var(--ck-border)'}`,
+                background: active ? 'var(--ck-surface-2)' : 'transparent',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 1,
+                gap: 2,
                 minWidth: 0,
               }}
             >
               <span
                 style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
                   fontSize: 10,
-                  fontWeight: 700,
+                  fontWeight: 600,
                   letterSpacing: '0.02em',
-                  color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)',
+                  color: active ? 'var(--ck-text-dim)' : 'var(--ck-text-muted)',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 }}
               >
+                {active && <span className="ck-dot ck-dot-blue" />}
                 {bucket.label}
               </span>
               <span
                 className="tabular"
                 style={{
                   fontSize: 11.5,
-                  fontWeight: 800,
+                  fontWeight: 600,
                   color: active ? 'var(--ck-text)' : 'var(--ck-text-muted)',
                 }}
               >
@@ -2006,21 +2119,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         })}
       </div>
       {(row.serviceBreakdown?.other?.qty > 0 || row.serviceBreakdown?.other?.kg > 0) && (
-        <div style={{ marginBottom: 6 }}>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '3px 9px',
-              borderRadius: 999,
-              border: '1px solid var(--ck-violet-border)',
-              background: 'var(--ck-violet-soft)',
-              color: 'var(--ck-violet)',
-              fontSize: 11,
-              fontWeight: 700,
-            }}
-          >
+        <div>
+          <span style={quietChipStyle}>
+            <span className="ck-dot ck-dot-violet" />
             Other: {row.serviceBreakdown.other.qty || 0} pcs
             {row.serviceBreakdown.other.kg > 0 ? ` · ${fmtKg(row.serviceBreakdown.other.kg)}` : ''}
           </span>
@@ -2028,7 +2129,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       )}
 
       {/* 5. Services Line Items Breakdown */}
-      <table className="ops-lines" style={{ margin: '4px 0' }}>
+      <table className="ops-lines" style={{ margin: 0 }}>
         <tbody>
           {row.lines.map((l) => {
             const r = row.rider.find((x) => x.name === l.name);
@@ -2036,12 +2137,12 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             return (
               <tr key={l.name}>
                 <td>
-                  <strong><Highlight text={l.name} tokens={searchTokens} /></strong>
+                  <strong style={{ color: 'var(--ck-text)' }}><Highlight text={l.name} tokens={searchTokens} /></strong>
                   <span className="ops-muted"> · <Highlight text={groupLabel[l.group] || l.group} tokens={searchTokens} /></span>
                 </td>
-                <td className="ops-num">
+                <td className="ops-num tabular">
                   {isKgLine(l) && (
-                    <span style={{ fontWeight: 700, color: num(l.kg) <= 0 ? 'var(--ck-warn)' : undefined }}>
+                    <span style={{ fontWeight: 600, color: num(l.kg) <= 0 ? 'var(--ck-warn)' : 'var(--ck-text)' }}>
                       {num(l.kg) > 0 ? fmtKg(l.kg) : 'Weight pending'} ·{' '}
                     </span>
                   )}
@@ -2064,27 +2165,10 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       {/* 6. Payment Status, Payment ID and Edit Action */}
       <div className="ops-payment-wrap">
         <div className="ops-payment-info" style={{ flexWrap: 'wrap', gap: 6 }}>
-          <StatusPill
-            tone={
-              row.order?.andesPassApplied || row.order?.passApplied
-                ? 'violet'
-                : row.payment.status === 'paid'
-                  ? 'ok'
-                  : row.payment.status === 'failed'
-                    ? 'danger'
-                    : 'warn'
-            }
-            size="xs"
-            label={
-              row.order?.andesPassApplied || row.order?.passApplied
-                ? 'Andes Pass'
-                : row.payment.status === 'paid'
-                  ? `${String(row.payment.method || '').toLowerCase().includes('cash') ? 'Cash' : 'UPI'} Paid`
-                  : row.payment.status === 'failed'
-                    ? 'Payment Failed'
-                    : `UPI Due ₹${Math.round(Number(row.payment.amount || 0)).toLocaleString('en-IN')}`
-            }
-          />
+          <span style={{ ...quietChipStyle, color: 'var(--ck-text)', borderColor: 'var(--ck-border-strong)' }}>
+            <span className={`ck-dot ${payDotClass}`} />
+            {payLabel}
+          </span>
           {row.payment.paymentId && (
             <button
               type="button"
@@ -2098,24 +2182,25 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             </button>
           )}
           {row.payment.walletUsed > 0 && (
-            <span className="badge badge-purple" title="Amount deducted from customer wallet">
-              Wallet: ₹{row.payment.walletUsed}
+            <span style={quietChipStyle} title="Amount deducted from customer wallet">
+              <span className="ck-dot ck-dot-violet" /> Wallet: ₹{row.payment.walletUsed}
             </span>
           )}
           {row.payment.notes && <span className="ops-muted" title={row.payment.notes}>(<Highlight text={row.payment.notes} tokens={searchTokens} />)</span>}
           {Number(row.order?.cashback?.amount) > 0 && (
-            <span className="badge badge-amber" title="5% wallet cashback credited to the customer on delivery">
-              🎉 Cashback ₹{row.order.cashback.amount} credited
+            <span style={quietChipStyle} title="5% wallet cashback credited to the customer on delivery">
+              <span className="ck-dot ck-dot-ok" /> Cashback ₹{row.order.cashback.amount}
             </span>
           )}
         </div>
         <button
           type="button"
-          className="btn-payment-edit"
+          className="ck-btn-secondary"
+          style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 7 }}
           onClick={() => onEditPayment(row)}
           title="Edit payment status, method, or amount"
         >
-          <Pencil size={12} />
+          <Pencil size={11} />
           <span>Edit Payment</span>
         </button>
       </div>
@@ -2173,6 +2258,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
 }
 
 export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor, isAdmin = false, isDeveloper = false }) {
+  const { openCustomer } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
@@ -2190,7 +2276,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   const [assigning, setAssigning] = useState(null); // order row
   const [changingStatus, setChangingStatus] = useState(null); // order row
   const [editingDetails, setEditingDetails] = useState(null); // order row
-  const [selectedCustomer, setSelectedCustomer] = useState(null); // { userId, name, phone }
   // The tab (Order placed / Picked up / Delivered) is chosen in the sidebar and passed in.
   // Cancelled orders live under the Cancelled chip, whichever tab is open.
   const setStage = (s) => onStageChange && onStageChange(s);
@@ -2674,7 +2759,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                     isJustEdited={r.id === lastEditedId}
                     searchMatch={isSearching ? matchMap.get(r.id) : null}
                     searchTokens={isSearching ? searchTokens : null}
-                    onOpenCustomer={setSelectedCustomer}
+                    onOpenCustomer={openCustomer}
                     onEdit={setEditing}
                     onCancel={setCancelling}
                     onEditPayment={setEditingPayment}
@@ -2703,7 +2788,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               isJustEdited={r.id === lastEditedId}
               searchMatch={isSearching ? matchMap.get(r.id) : null}
               searchTokens={isSearching ? searchTokens : null}
-              onOpenCustomer={setSelectedCustomer}
+              onOpenCustomer={openCustomer}
               onEdit={setEditing}
               onCancel={setCancelling}
               onEditPayment={setEditingPayment}
@@ -2758,13 +2843,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
           confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
           onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails')}
-        />
-      )}
-      {selectedCustomer && (
-        <CustomerDrawer
-          customer={selectedCustomer}
-          categories={categoriesMap}
-          onClose={() => setSelectedCustomer(null)}
         />
       )}
     </div>

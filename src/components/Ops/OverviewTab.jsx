@@ -4,20 +4,15 @@ import * as echarts from 'echarts';
 import {
   AlertTriangle,
   ArrowRight,
-  Bike,
   Building2,
-  CheckCircle2,
-  ClipboardCheck,
   Footprints,
   Grid3X3,
   IndianRupee,
   Package,
   Radio,
-  Sparkles,
   Store,
   Truck,
   Users,
-  WashingMachine,
 } from 'lucide-react';
 import { db } from '../../firebase';
 import { fmtKg } from './shared';
@@ -81,6 +76,15 @@ function classifyPipelineStage(r) {
   return 'placed';
 }
 
+const DOT_CLASS = {
+  blue: 'ck-dot-blue',
+  rose: 'ck-dot-rose',
+  amber: 'ck-dot-amber',
+  ok: 'ck-dot-ok',
+  violet: 'ck-dot-violet',
+  neutral: 'ck-dot-neutral',
+};
+
 function KpiCard({
   icon: Icon,
   label,
@@ -90,7 +94,7 @@ function KpiCard({
   formatINR = false,
   sub,
   subTone = 'neutral',
-  railClass = 'ck-urgency-rail-blue',
+  dotTone = 'blue',
   formula,
   source,
   note,
@@ -103,18 +107,7 @@ function KpiCard({
         ? 'var(--ck-warn)'
         : subTone === 'ok'
           ? 'var(--ck-ok)'
-          : 'var(--ck-text-dim)';
-
-  const iconColors =
-    railClass === 'ck-urgency-rail-rose'
-      ? { bg: 'var(--ck-danger-soft)', border: 'var(--ck-danger-border)', fg: 'var(--ck-danger)' }
-      : railClass === 'ck-urgency-rail-amber'
-        ? { bg: 'var(--ck-warn-soft)', border: 'var(--ck-warn-border)', fg: 'var(--ck-warn)' }
-        : railClass === 'ck-urgency-rail-emerald'
-          ? { bg: 'var(--ck-ok-soft)', border: 'var(--ck-ok-border)', fg: 'var(--ck-ok)' }
-          : railClass === 'ck-urgency-rail-violet'
-            ? { bg: 'var(--ck-violet-soft)', border: 'var(--ck-violet-border)', fg: 'var(--ck-violet)' }
-            : { bg: 'var(--ck-accent-soft)', border: 'var(--ck-accent-border)', fg: 'var(--ck-accent-2)' };
+          : 'var(--ck-text-muted)';
 
   return (
     <div
@@ -127,24 +120,28 @@ function KpiCard({
           onClick?.();
         }
       }}
-      className={`ck-bento ck-bento-interactive ${railClass}`}
+      className="ck-bento ck-bento-interactive"
       style={{
         textAlign: 'left',
-        padding: '16px 18px',
+        padding: '15px 16px',
+        borderRadius: 12,
         cursor: 'pointer',
         display: 'flex',
         flexDirection: 'column',
-        gap: 9,
+        gap: 7,
         width: '100%',
         minWidth: 0,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <span className={`ck-dot ${DOT_CLASS[dotTone] || 'ck-dot-neutral'}`} />
           <span
             style={{
-              fontSize: 11.5,
+              fontSize: 10.5,
               fontWeight: 600,
+              textTransform: 'uppercase',
+              letterSpacing: '0.045em',
               color: 'var(--ck-text-dim)',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
@@ -155,25 +152,11 @@ function KpiCard({
           </span>
           <MetricFormulaEye title={label} formula={formula} source={source} note={note} />
         </div>
-        <span
-          style={{
-            width: 30,
-            height: 30,
-            borderRadius: 9,
-            background: iconColors.bg,
-            border: `1px solid ${iconColors.border}`,
-            color: iconColors.fg,
-            display: 'grid',
-            placeItems: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <Icon size={15} />
-        </span>
+        <Icon size={14} style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }} />
       </div>
       <div
         style={{
-          fontSize: 28,
+          fontSize: 27,
           fontWeight: 700,
           letterSpacing: '-0.025em',
           color: 'var(--ck-text)',
@@ -182,7 +165,7 @@ function KpiCard({
       >
         <RollingNumber value={value} prefix={prefix} suffix={suffix} formatINR={formatINR} />
       </div>
-      <div className="tabular" style={{ fontSize: 12, fontWeight: 500, color: subColor }}>
+      <div className="tabular" style={{ fontSize: 11.5, fontWeight: 500, color: subColor }}>
         {sub}
       </div>
     </div>
@@ -223,12 +206,12 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
     if (!chart) return;
 
     const isLight = theme === 'light';
-    const textPrimary = isLight ? '#09090b' : '#fafafa';
-    const textMuted = isLight ? '#52525b' : '#a1a1aa';
-    const splitLine = isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.07)';
-    const trackBg = isLight ? 'rgba(15, 23, 42, 0.04)' : 'rgba(255, 255, 255, 0.04)';
-    const tooltipBg = isLight ? '#ffffff' : '#18181b';
-    const tooltipBorder = isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.16)';
+    const textPrimary = isLight ? '#111318' : '#f0f1f4';
+    const textMuted = isLight ? '#525866' : '#9ba1ad';
+    const splitLine = isLight ? 'rgba(17, 19, 24, 0.07)' : 'rgba(255, 255, 255, 0.06)';
+    const trackBg = isLight ? 'rgba(17, 19, 24, 0.04)' : 'rgba(255, 255, 255, 0.035)';
+    const tooltipBg = isLight ? '#ffffff' : '#14161a';
+    const tooltipBorder = isLight ? 'rgba(17, 19, 24, 0.14)' : 'rgba(255, 255, 255, 0.14)';
 
     const isRevenue = metric === 'revenue';
     const categories = isRevenue
@@ -236,13 +219,13 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
       : ['B2B Batches', 'B2C Retail'];
     const values = isRevenue
       ? [
-        { value: Math.max(0, subVal), itemStyle: { color: '#8b5cf6' }, target: 'orders' },
-        { value: Math.max(0, b2bVal), itemStyle: { color: '#38bdf8' }, target: 'b2b' },
-        { value: Math.max(0, b2cVal), itemStyle: { color: '#1390f1' }, target: 'all_orders' },
+        { value: Math.max(0, subVal), itemStyle: { color: '#a78bfa' }, target: 'orders' },
+        { value: Math.max(0, b2bVal), itemStyle: { color: '#58a6ff' }, target: 'b2b' },
+        { value: Math.max(0, b2cVal), itemStyle: { color: '#2589f5' }, target: 'all_orders' },
       ]
       : [
-        { value: Math.max(0, b2bVal), itemStyle: { color: '#38bdf8' }, target: 'b2b' },
-        { value: Math.max(0, b2cVal), itemStyle: { color: '#1390f1' }, target: 'all_orders' },
+        { value: Math.max(0, b2bVal), itemStyle: { color: '#58a6ff' }, target: 'b2b' },
+        { value: Math.max(0, b2cVal), itemStyle: { color: '#2589f5' }, target: 'all_orders' },
       ];
 
     const fmtVal = (v) => (
@@ -252,7 +235,7 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
     );
 
     chart.setOption({
-      animationDuration: 360,
+      animationDuration: 320,
       animationEasing: 'cubicOut',
       backgroundColor: 'transparent',
       grid: {
@@ -268,11 +251,11 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
         backgroundColor: tooltipBg,
         borderColor: tooltipBorder,
         borderWidth: 1,
-        textStyle: { color: textPrimary, fontSize: 12, fontWeight: 600 },
+        textStyle: { color: textPrimary, fontSize: 12, fontWeight: 500 },
         formatter: (params) => {
           const item = Array.isArray(params) ? params[0] : params;
           if (!item) return '';
-          return `${item.name}: <strong>${fmtVal(item.value)}</strong>`;
+          return `<span style="color:${textMuted}">${item.name}</span><br/><strong>${fmtVal(item.value)}</strong>`;
         },
       },
       xAxis: {
@@ -300,8 +283,8 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: {
-          color: textPrimary,
-          fontSize: 12,
+          color: textMuted,
+          fontSize: 11.5,
           fontWeight: 600,
           margin: 12,
         },
@@ -309,22 +292,22 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
       series: [
         {
           type: 'bar',
-          barMaxWidth: 22,
+          barMaxWidth: 20,
           showBackground: true,
           backgroundStyle: {
             color: trackBg,
             borderRadius: 999,
           },
           itemStyle: {
-            borderRadius: [4, 999, 999, 4],
+            borderRadius: [3, 999, 999, 3],
           },
           label: {
             show: true,
             position: 'right',
             distance: 10,
             color: textPrimary,
-            fontSize: 12,
-            fontWeight: 700,
+            fontSize: 11.5,
+            fontWeight: 600,
             formatter: (params) => fmtVal(params.value),
           },
           data: values,
@@ -338,7 +321,7 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
       ref={hostRef}
       style={{
         width: '100%',
-        height: metric === 'revenue' ? 176 : 138,
+        height: metric === 'revenue' ? 170 : 134,
         minWidth: 0,
       }}
       aria-label={`Channel ${metric} horizontal bar chart`}
@@ -559,54 +542,42 @@ export default function OverviewTab({
       id: 'placed',
       label: 'Placed',
       count: pipeline.counts.placed,
-      icon: ClipboardCheck,
-      rail: 'ck-urgency-rail-blue',
-      accent: 'var(--ck-accent-2)',
+      dotClass: 'ck-dot-blue',
       action: () => onGo('b2c', null, 'all'),
     },
     {
       id: 'picked_up',
       label: 'Picked Up',
       count: pipeline.counts.picked_up,
-      icon: Truck,
-      rail: 'ck-urgency-rail-sky',
-      accent: 'var(--ck-accent-2)',
+      dotClass: 'ck-dot-blue',
       action: () => onGo('b2c', null, 'pickedup'),
     },
     {
       id: 'at_store',
       label: 'At Store',
       count: pipeline.counts.at_store,
-      icon: WashingMachine,
-      rail: 'ck-urgency-rail-violet',
-      accent: 'var(--ck-violet)',
+      dotClass: 'ck-dot-violet',
       action: () => onGo('b2c', null, 'pickedup'),
     },
     {
       id: 'ready',
       label: 'Ready',
       count: pipeline.counts.ready,
-      icon: Sparkles,
-      rail: 'ck-urgency-rail-amber',
-      accent: 'var(--ck-warn)',
+      dotClass: 'ck-dot-amber',
       action: () => onGo('all_orders'),
     },
     {
       id: 'out_for_delivery',
       label: 'Out for Delivery',
       count: pipeline.counts.out_for_delivery,
-      icon: Bike,
-      rail: 'ck-urgency-rail-sky',
-      accent: 'var(--ck-accent-2)',
+      dotClass: 'ck-dot-blue',
       action: () => onGo('all_orders'),
     },
     {
       id: 'delivered',
       label: 'Delivered',
       count: pipeline.counts.delivered,
-      icon: CheckCircle2,
-      rail: 'ck-urgency-rail-emerald',
-      accent: 'var(--ck-ok)',
+      dotClass: 'ck-dot-ok',
       action: () => onGo('b2c', null, 'delivered'),
     },
   ];
@@ -614,12 +585,22 @@ export default function OverviewTab({
   const showAlertBar = delayCounts.opsTotal > 0 || delayCounts.customer > 0 || t.mismatched > 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--ck-text)' }}>
-      {/* 1. Interactive Shift Pipeline Strip (zero extra Firestore reads) */}
-      <section className="ck-bento" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <h2 style={{ margin: 0, fontSize: 13.5, fontWeight: 700, letterSpacing: '-0.01em', color: 'var(--ck-text)' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
+      {/* 1. Compact Utilitarian Shift Pipeline Strip */}
+      <section className="ck-bento" style={{ borderRadius: 12, overflow: 'hidden' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '10px 14px',
+            borderBottom: '1px solid var(--ck-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <h2 style={{ margin: 0, fontSize: 12.5, fontWeight: 600, letterSpacing: '-0.01em', color: 'var(--ck-text)' }}>
               Shift Pipeline
             </h2>
             <MetricFormulaEye
@@ -629,14 +610,14 @@ export default function OverviewTab({
               note="Computed strictly in-memory from non-cancelled, non-rewash orders (zero extra Firestore reads). Click any stage to jump to Orders."
             />
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
             <span className="tabular">
-              <strong style={{ color: 'var(--ck-text)' }}>{pipeline.total}</strong> active &amp; completed in range
+              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{pipeline.total}</strong> in range
             </span>
-            <span style={{ color: 'var(--ck-border-strong)' }}>|</span>
+            <span style={{ color: 'var(--ck-border-strong)' }}>·</span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Store size={12.5} style={{ color: 'var(--ck-accent-2)' }} />
-              <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{walkInCount}</strong> walk-in{walkInCount === 1 ? '' : 's'}
+              <Store size={12} style={{ color: 'var(--ck-text-dim)' }} />
+              <strong className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{walkInCount}</strong> walk-in{walkInCount === 1 ? '' : 's'}
             </span>
           </div>
         </div>
@@ -649,90 +630,83 @@ export default function OverviewTab({
               : isMediumPipeline
                 ? 'repeat(3, minmax(0, 1fr))'
                 : 'repeat(2, minmax(0, 1fr))',
-            gap: 8,
           }}
         >
           {pipelineStages.map((stage, idx) => {
-            const Icon = stage.icon;
             const sharePct = pipeline.total > 0 ? Math.round((stage.count / pipeline.total) * 100) : 0;
+            const cols = isWidePipeline ? 6 : isMediumPipeline ? 3 : 2;
+            const hasRightBorder = (idx + 1) % cols !== 0;
+            const hasBottomBorder = idx < pipelineStages.length - cols;
+
             return (
               <button
                 key={stage.id}
                 type="button"
                 onClick={stage.action}
-                className={stage.rail}
                 style={{
                   position: 'relative',
                   textAlign: 'left',
-                  padding: '10px 12px',
-                  borderRadius: 11,
-                  border: '1px solid var(--ck-border)',
-                  background: 'var(--ck-surface-2)',
+                  padding: '11px 14px',
+                  border: 'none',
+                  borderRight: hasRightBorder ? '1px solid var(--ck-border)' : 'none',
+                  borderBottom: hasBottomBorder ? '1px solid var(--ck-border)' : 'none',
+                  background: 'transparent',
                   color: 'var(--ck-text)',
                   cursor: 'pointer',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 6,
+                  gap: 5,
                   minWidth: 0,
-                  transition: 'border-color 140ms var(--ck-ease), background 140ms var(--ck-ease)',
+                  fontFamily: 'var(--ck-font)',
+                  transition: 'background 130ms var(--ck-ease)',
                 }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = 'var(--ck-surface-2)'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                  <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <span className={`ck-dot ${stage.dotClass}`} />
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 600,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.05em',
+                      color: 'var(--ck-text-dim)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
                     {stage.label}
                   </span>
-                  <Icon size={13} style={{ color: stage.accent, flexShrink: 0 }} />
                 </div>
                 <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 }}>
                   <span className="tabular" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.05, color: 'var(--ck-text)' }}>
                     <RollingNumber value={stage.count} />
                   </span>
-                  <span className="tabular" style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+                  <span className="tabular" style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)' }}>
                     {sharePct}%
                   </span>
                 </div>
-                {isWidePipeline && idx < pipelineStages.length - 1 && (
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      position: 'absolute',
-                      right: -8,
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      zIndex: 2,
-                      width: 14,
-                      height: 14,
-                      borderRadius: 999,
-                      background: 'var(--ck-surface)',
-                      border: '1px solid var(--ck-border-strong)',
-                      display: 'grid',
-                      placeItems: 'center',
-                      color: 'var(--ck-text-muted)',
-                      pointerEvents: 'none',
-                    }}
-                  >
-                    <ArrowRight size={8.5} />
-                  </span>
-                )}
               </button>
             );
           })}
         </div>
       </section>
 
-      {/* 2. Primary 4 KPI Cards (Sculpted Bento + Urgency Rails + Formula Eyes) */}
+      {/* 2. Primary 4 KPI Cards (Refined Hairline Bento + Quiet Status Dots) */}
       <section
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-          gap: 12,
+          gap: 10,
         }}
       >
         <KpiCard
           icon={Truck}
           label="Pickups Completed"
           value={t.pickedUp}
-          railClass={t.awaiting > 0 ? 'ck-urgency-rail-amber' : 'ck-urgency-rail-blue'}
+          dotTone={t.awaiting > 0 ? 'amber' : 'blue'}
           sub={t.awaiting > 0 ? `${t.awaiting} awaiting store receipt` : 'All confirmed at store'}
           subTone={t.awaiting > 0 ? 'warn' : 'ok'}
           formula="count(live orders where pickedUp && pickupDay in range)"
@@ -744,7 +718,7 @@ export default function OverviewTab({
           icon={Package}
           label="Received at Store"
           value={t.received}
-          railClass={t.mismatched > 0 ? 'ck-urgency-rail-rose' : t.awaiting > 0 ? 'ck-urgency-rail-amber' : 'ck-urgency-rail-emerald'}
+          dotTone={t.mismatched > 0 ? 'rose' : t.awaiting > 0 ? 'amber' : 'ok'}
           sub={
             t.mismatched > 0
               ? `${t.mismatched} bag mismatch${t.mismatched === 1 ? '' : 'es'}${bagText}`
@@ -762,7 +736,7 @@ export default function OverviewTab({
           icon={Users}
           label="Deliveries Completed"
           value={t.delivered}
-          railClass="ck-urgency-rail-sky"
+          dotTone="blue"
           sub={walkInCount > 0 ? `Plus ${walkInCount} store walk-in${walkInCount === 1 ? '' : 's'}` : 'Completed in range'}
           subTone="neutral"
           formula="count(live orders where isDelivered && (dropDay || pickupDay) in range)"
@@ -776,7 +750,7 @@ export default function OverviewTab({
           value={t.collected}
           prefix="₹"
           formatINR
-          railClass={t.due > 0 ? 'ck-urgency-rail-amber' : 'ck-urgency-rail-emerald'}
+          dotTone={t.due > 0 ? 'amber' : 'ok'}
           sub={t.due > 0 ? `₹${t.due.toLocaleString('en-IN')} UPI due` : 'All orders settled'}
           subTone={t.due > 0 ? 'warn' : 'ok'}
           formula="sum(payment.amount for live in-scope orders where payment.isPaid)"
@@ -789,47 +763,55 @@ export default function OverviewTab({
       {/* 3. High-Signal Delay & Bag-Mismatch Alert Bar */}
       {showAlertBar && (
         <div
+          className="ck-bento"
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             flexWrap: 'wrap',
             gap: 12,
-            padding: '13px 16px',
-            borderRadius: 14,
-            background: 'var(--ck-danger-soft)',
+            padding: '11px 15px',
+            borderRadius: 12,
+            background: 'var(--ck-surface)',
             border: '1px solid var(--ck-danger-border)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <span
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                background: 'var(--ck-surface)',
-                border: '1px solid var(--ck-danger-border)',
-                display: 'grid',
-                placeItems: 'center',
-                flexShrink: 0,
-              }}
-            >
-              <AlertTriangle size={17} style={{ color: 'var(--ck-danger)' }} />
-            </span>
-            <div>
-              <div className="tabular" style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <AlertTriangle size={16} style={{ color: 'var(--ck-danger)', flexShrink: 0 }} />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div className="tabular" style={{ fontSize: 13, fontWeight: 600, color: 'var(--ck-text)' }}>
                 {delayCounts.opsTotal > 0
                   ? `${delayCounts.opsTotal} Operational Delay${delayCounts.opsTotal === 1 ? '' : 's'}`
                   : 'Action Required'}
                 {delayCounts.customer > 0 ? ` · ${delayCounts.customer} Customer Hold${delayCounts.customer === 1 ? '' : 's'}` : ''}
                 {t.mismatched > 0 ? ` · ${t.mismatched} Bag Mismatch${t.mismatched === 1 ? '' : 'es'}` : ''}
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                {delayCounts.pickup > 0 && <StatusPill tone="danger" size="xs" label={`Pickup: ${delayCounts.pickup}`} />}
-                {delayCounts.processing > 0 && <StatusPill tone="warn" size="xs" label={`Processing: ${delayCounts.processing}`} />}
-                {delayCounts.delivery > 0 && <StatusPill tone="warn" size="xs" label={`Delivery: ${delayCounts.delivery}`} />}
-                {t.mismatched > 0 && <StatusPill tone="danger" size="xs" label={`Bag Diff: ${t.mismatched}${bagText}`} />}
-                {delayCounts.customer > 0 && <StatusPill tone="violet" size="xs" label={`Hold: ${delayCounts.customer}`} />}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
+                {delayCounts.pickup > 0 && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="ck-dot ck-dot-rose" /> Pickup: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.pickup}</strong>
+                  </span>
+                )}
+                {delayCounts.processing > 0 && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="ck-dot ck-dot-amber" /> Processing: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.processing}</strong>
+                  </span>
+                )}
+                {delayCounts.delivery > 0 && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="ck-dot ck-dot-amber" /> Delivery: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.delivery}</strong>
+                  </span>
+                )}
+                {t.mismatched > 0 && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="ck-dot ck-dot-rose" /> Bag Diff: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{t.mismatched}</strong>{bagText}
+                  </span>
+                )}
+                {delayCounts.customer > 0 && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span className="ck-dot ck-dot-violet" /> Hold: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.customer}</strong>
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -839,6 +821,7 @@ export default function OverviewTab({
               <button
                 type="button"
                 className="ck-btn-secondary"
+                style={{ padding: '6px 11px', fontSize: 12, borderRadius: 8 }}
                 onClick={() => onGo('b2c', null, 'bagdiff')}
               >
                 Review Bags
@@ -847,6 +830,7 @@ export default function OverviewTab({
             <button
               type="button"
               className="ck-btn-danger"
+              style={{ padding: '6px 12px', fontSize: 12, borderRadius: 8, boxShadow: 'none' }}
               onClick={() => onGo('delays_issues')}
             >
               Open Delays &amp; Issues <ArrowRight size={13} />
@@ -860,15 +844,15 @@ export default function OverviewTab({
         style={{
           display: 'grid',
           gridTemplateColumns: isDesktopDeck ? 'minmax(0, 1.38fr) minmax(0, 1fr)' : 'minmax(0, 1fr)',
-          gap: 14,
+          gap: 12,
           alignItems: 'start',
         }}
       >
         {/* Left Column: Channel & Throughput Visual Card + Unified Table */}
-        <section className="ck-bento" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+        <section className="ck-bento" style={{ padding: '15px 16px', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <h2 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <h2 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: 'var(--ck-text)', letterSpacing: '-0.01em' }}>
                 Channel &amp; Throughput
               </h2>
               <MetricFormulaEye
@@ -883,31 +867,42 @@ export default function OverviewTab({
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 3,
-                padding: 3,
-                borderRadius: 10,
+                gap: 2,
+                padding: 2,
+                borderRadius: 8,
                 background: 'var(--ck-surface-2)',
                 border: '1px solid var(--ck-border)',
               }}
               role="group"
               aria-label="Chart metric toggle"
             >
-              <button
-                type="button"
-                className={chartMetric === 'revenue' ? 'ck-btn-primary' : 'ck-btn-ghost'}
-                style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 7 }}
-                onClick={() => setChartMetric('revenue')}
-              >
-                Revenue (₹)
-              </button>
-              <button
-                type="button"
-                className={chartMetric === 'kg' ? 'ck-btn-primary' : 'ck-btn-ghost'}
-                style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 7 }}
-                onClick={() => setChartMetric('kg')}
-              >
-                Weight (kg)
-              </button>
+              {[
+                { id: 'revenue', label: 'Revenue (₹)' },
+                { id: 'kg', label: 'Weight (kg)' },
+              ].map((m) => {
+                const active = chartMetric === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setChartMetric(m.id)}
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: 11.5,
+                      fontWeight: active ? 600 : 500,
+                      borderRadius: 6,
+                      border: `1px solid ${active ? 'var(--ck-border-strong)' : 'transparent'}`,
+                      background: active ? 'var(--ck-surface)' : 'transparent',
+                      color: active ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                      cursor: 'pointer',
+                      fontFamily: 'var(--ck-font)',
+                      boxShadow: active ? 'var(--ck-sheen)' : 'none',
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -920,7 +915,7 @@ export default function OverviewTab({
             onBarClick={(target) => onGo(target)}
           />
 
-          <div className="ck-table-wrap" style={{ boxShadow: 'none' }}>
+          <div className="ck-table-wrap" style={{ boxShadow: 'none', borderRadius: 10 }}>
             <table className="ck-table">
               <thead>
                 <tr>
@@ -934,39 +929,39 @@ export default function OverviewTab({
                 <tr onClick={() => onGo('all_orders')} style={{ cursor: 'pointer' }}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Users size={14} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
+                      <Users size={13.5} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
                       <div>
                         <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>B2C Retail Orders</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>Delivered regular orders</div>
                       </div>
                     </div>
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{fmtKg(b2cKg)}</td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(b2cKg)}</td>
                   <td className="tabular" style={{ textAlign: 'right' }}>{b2cClothes.toLocaleString('en-IN')}</td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700 }}>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
                     ₹{b2cOrderRevenue.toLocaleString('en-IN')}
                   </td>
                 </tr>
                 <tr onClick={() => onGo('b2b')} style={{ cursor: 'pointer' }}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Building2 size={14} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
+                      <Building2 size={13.5} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
                       <div>
                         <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>B2B Batches</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>Hostels &amp; commercial</div>
                       </div>
                     </div>
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{fmtKg(b2bKg)}</td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(b2bKg)}</td>
                   <td className="tabular" style={{ textAlign: 'right' }}>{b2bClothes.toLocaleString('en-IN')}</td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700 }}>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
                     ₹{b2bRevenue.toLocaleString('en-IN')}
                   </td>
                 </tr>
                 <tr onClick={() => onGo('orders')} style={{ cursor: 'pointer' }}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <IndianRupee size={14} style={{ color: 'var(--ck-violet)', flexShrink: 0 }} />
+                      <IndianRupee size={13.5} style={{ color: 'var(--ck-violet)', flexShrink: 0 }} />
                       <div>
                         <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Andes Pass / Subscriptions</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
@@ -981,19 +976,19 @@ export default function OverviewTab({
                   <td className="tabular" style={{ textAlign: 'right', color: 'var(--ck-text-muted)' }}>
                     {subscriptions.loaded ? subscriptions.count : '…'}
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700 }}>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
                     {subscriptions.loaded ? `₹${subRevenue.toLocaleString('en-IN')}` : '…'}
                   </td>
                 </tr>
                 <tr style={{ background: 'var(--ck-surface-2)' }}>
                   <td style={{ fontWeight: 700, color: 'var(--ck-text)' }}>Combined Total</td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ck-accent-2)' }}>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ck-text)' }}>
                     {fmtKg(overallKg)}
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ck-accent-2)' }}>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ck-text)' }}>
                     {overallClothes.toLocaleString('en-IN')}
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, fontSize: 14, color: 'var(--ck-accent-2)' }}>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, fontSize: 13.5, color: 'var(--ck-accent-2)' }}>
                     ₹{overallRevenue.toLocaleString('en-IN')}
                   </td>
                 </tr>
@@ -1002,12 +997,12 @@ export default function OverviewTab({
           </div>
         </section>
 
-        {/* Right Column: Upgraded Live Floor & Fleet Telemetry */}
-        <section className="ck-bento" style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 15, minWidth: 0 }}>
+        {/* Right Column: Live Floor & Fleet Telemetry */}
+        <section className="ck-bento" style={{ padding: '15px 16px', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Grid3X3 size={16} style={{ color: 'var(--ck-accent-2)' }} />
-              <h2 style={{ margin: 0, fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Grid3X3 size={14.5} style={{ color: 'var(--ck-text-muted)' }} />
+              <h2 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: 'var(--ck-text)', letterSpacing: '-0.01em' }}>
                 Live Floor &amp; Fleet Telemetry
               </h2>
             </div>
@@ -1016,18 +1011,17 @@ export default function OverviewTab({
 
           {/* Rack Occupancy Bar */}
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 7 }}>
-              <span style={{ color: 'var(--ck-text-dim)', fontWeight: 600 }}>Racks A–J Occupancy</span>
-              <span className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 700 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 6 }}>
+              <span style={{ color: 'var(--ck-text-dim)', fontWeight: 500 }}>Racks A–J Occupancy</span>
+              <span className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 600 }}>
                 {pulse.occupiedSlots}/{pulse.totalSlots || '—'} slots ({rackPct}%)
               </span>
             </div>
             <div
               style={{
-                height: 8,
+                height: 6,
                 borderRadius: 999,
                 background: 'var(--ck-surface-2)',
-                border: '1px solid var(--ck-border)',
                 overflow: 'hidden',
               }}
             >
@@ -1037,24 +1031,30 @@ export default function OverviewTab({
                   height: '100%',
                   background: rackPct >= 90 ? 'var(--ck-danger-solid)' : rackPct >= 70 ? 'var(--ck-warn)' : 'var(--ck-accent)',
                   borderRadius: 999,
-                  transition: 'width 300ms var(--ck-ease)',
+                  transition: 'width 280ms var(--ck-ease)',
                 }}
               />
             </div>
           </div>
 
-          {/* Bag Circulation Chips */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)' }}>
+          {/* Bag Circulation Indicators */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.055em', color: 'var(--ck-text-muted)' }}>
               Bag Circulation
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              <span className="ck-pill ck-pill-sm ck-pill-blue">Racks: {pulse.rackBags}</span>
-              <span className="ck-pill ck-pill-sm ck-pill-sky">Crates: {pulse.crateBags}</span>
-              <span className="ck-pill ck-pill-sm ck-pill-neutral">Free: {pulse.freeBags}</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12, color: 'var(--ck-text-dim)' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span className="ck-dot ck-dot-blue" /> Racks: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.rackBags}</strong>
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span className="ck-dot ck-dot-violet" /> Crates: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.crateBags}</strong>
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span className="ck-dot ck-dot-neutral" /> Free: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.freeBags}</strong>
+              </span>
               {pulse.conflictBags > 0 && (
-                <span className="ck-pill ck-pill-sm ck-pill-danger">
-                  Conflicts: {pulse.conflictBags}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--ck-danger)' }}>
+                  <span className="ck-dot ck-dot-rose" /> Conflicts: <strong className="tabular">{pulse.conflictBags}</strong>
                 </span>
               )}
             </div>
@@ -1071,34 +1071,34 @@ export default function OverviewTab({
             }}
           >
             <div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Workers on Floor</div>
-              <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 3 }}>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Workers on Floor</div>
+              <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
                 <RollingNumber value={pulse.workersActive} />
               </div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 1 }}>
                 of {pulse.workersTotal} active staff
               </div>
             </div>
 
             <div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Riders on Duty</div>
-              <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 3 }}>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Riders on Duty</div>
+              <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
                 <RollingNumber value={pulse.ridersOnDuty} />
               </div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 1 }}>
                 of {pulse.ridersTotal} fleet riders
               </div>
             </div>
 
             <div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Footwear &amp; Bags 48h SLA</div>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Footwear &amp; Bags 48h SLA</div>
               <div
                 className="tabular"
                 style={{
                   fontSize: 19,
                   fontWeight: 700,
                   color: footwearInRows.overdue > 0 ? 'var(--ck-danger)' : 'var(--ck-text)',
-                  marginTop: 3,
+                  marginTop: 2,
                 }}
               >
                 <RollingNumber value={footwearInRows.count} suffix=" active" />
@@ -1108,7 +1108,7 @@ export default function OverviewTab({
                   fontSize: 11,
                   fontWeight: footwearInRows.overdue > 0 ? 600 : 500,
                   color: footwearInRows.overdue > 0 ? 'var(--ck-danger)' : 'var(--ck-ok)',
-                  marginTop: 2,
+                  marginTop: 1,
                 }}
               >
                 {footwearInRows.overdue > 0 ? `${footwearInRows.overdue} past 48h SLA` : 'Within 2-day SLA'}
@@ -1116,22 +1116,22 @@ export default function OverviewTab({
             </div>
 
             <div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Store Walk-Ins</div>
-              <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 3 }}>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Store Walk-Ins</div>
+              <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
                 <RollingNumber value={walkInCount} />
               </div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 1 }}>
                 Counter &amp; self-pickup
               </div>
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 8, paddingTop: 6, borderTop: '1px solid var(--ck-border)', flexWrap: 'wrap' }}>
-            <button type="button" className="ck-btn-secondary" style={{ flex: 1 }} onClick={() => onGo('floor')}>
-              <Footprints size={14} /> Open Floor Map
+          <div style={{ display: 'flex', gap: 8, paddingTop: 10, borderTop: '1px solid var(--ck-border)', flexWrap: 'wrap' }}>
+            <button type="button" className="ck-btn-secondary" style={{ flex: 1, borderRadius: 8, padding: '7px 12px' }} onClick={() => onGo('floor')}>
+              <Footprints size={13.5} /> Open Floor Map
             </button>
-            <button type="button" className="ck-btn-ghost" onClick={() => onGo('team_live')}>
-              <Radio size={14} /> Live Team
+            <button type="button" className="ck-btn-ghost" style={{ borderRadius: 8, padding: '7px 12px' }} onClick={() => onGo('team_live')}>
+              <Radio size={13.5} /> Live Team
             </button>
           </div>
         </section>

@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowDown, ArrowUp, X } from 'lucide-react';
 
@@ -29,6 +30,7 @@ export default function SlideOverDrawer({
   subtitle,
   headerActions,
   widthClass = 'max-w-[540px]',
+  zIndex = 9300,
   children,
   footer,
   onPrev,
@@ -57,15 +59,18 @@ export default function SlideOverDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose, onPrev, onNext]);
 
+  if (typeof document === 'undefined') return null;
+
   const maxWidth = resolveMaxWidth(widthClass);
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
         <>
           <motion.div
             key="ck-drawer-backdrop"
             className="ck-overlay"
+            style={{ zIndex: zIndex - 1 }}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -78,7 +83,7 @@ export default function SlideOverDrawer({
             aria-modal="true"
             aria-label={typeof title === 'string' ? title : 'Details drawer'}
             className="ck-drawer"
-            style={{ maxWidth }}
+            style={{ maxWidth, zIndex }}
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
@@ -98,7 +103,7 @@ export default function SlideOverDrawer({
                       className="ck-icon-btn"
                       onClick={onPrev}
                       disabled={!onPrev}
-                      title="Previous (↑)"
+                      title="Previous"
                       aria-label="Previous item"
                     >
                       <ArrowUp size={15} />
@@ -108,7 +113,7 @@ export default function SlideOverDrawer({
                       className="ck-icon-btn"
                       onClick={onNext}
                       disabled={!onNext}
-                      title="Next (↓)"
+                      title="Next"
                       aria-label="Next item"
                     >
                       <ArrowDown size={15} />
@@ -131,6 +136,7 @@ export default function SlideOverDrawer({
           </motion.aside>
         </>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

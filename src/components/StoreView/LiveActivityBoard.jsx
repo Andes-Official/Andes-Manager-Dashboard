@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { collection, getDocs, query, where } from 'firebase/firestore';
@@ -25,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../../firebase';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { bagDisplayCode, effectiveOrderStatus, isTerminalOrderStatus, stageMeta } from '../../lib/darkStore';
 import {
   MAP_THEME_OPTIONS,
@@ -376,7 +378,7 @@ function WorkerGpsLeafletTrailMap({ trail = [], activePt = null, onSelectPin, se
 
     const hqIcon = L.divIcon({
       className: 'ck-gps-hq-pin',
-      html: `<div style="width:22px;height:22px;border-radius:999px;background:#18181b;border:2px solid #38bdf8;color:#38bdf8;font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.45);">HQ</div>`,
+      html: `<div style="width:22px;height:22px;border-radius:999px;background:#14161a;border:2px solid #58a6ff;color:#58a6ff;font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.45);">HQ</div>`,
       iconSize: [22, 22],
       iconAnchor: [11, 11],
     });
@@ -388,7 +390,7 @@ function WorkerGpsLeafletTrailMap({ trail = [], activePt = null, onSelectPin, se
     const latLngs = trail.map((p) => [p.lat, p.lng]);
     if (latLngs.length >= 2) {
       const polyline = L.polyline(latLngs, {
-        color: '#1390f1',
+        color: '#2589f5',
         weight: 3.5,
         opacity: 0.9,
         lineJoin: 'round',
@@ -399,13 +401,13 @@ function WorkerGpsLeafletTrailMap({ trail = [], activePt = null, onSelectPin, se
 
     trail.forEach((p, idx) => {
       const isSelected = activePt === p;
-      const bg = isSelected ? '#1390f1' : '#121214';
-      const border = isSelected ? '#fafafa' : '#38bdf8';
-      const text = isSelected ? '#fafafa' : '#38bdf8';
+      const bg = isSelected ? '#2589f5' : '#14161a';
+      const border = isSelected ? '#fafafa' : '#58a6ff';
+      const text = isSelected ? '#fafafa' : '#58a6ff';
       const size = isSelected ? 28 : 22;
       const pinIcon = L.divIcon({
         className: 'ck-gps-trail-pin',
-        html: `<div style="width:${size}px;height:${size}px;border-radius:999px;background:${bg};border:2px solid ${border};color:${text};font-size:${isSelected ? 12 : 10}px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:${isSelected ? '0 0 0 4px rgba(19,144,241,0.38),' : ''}0 2px 8px rgba(0,0,0,0.5);">${idx + 1}</div>`,
+        html: `<div style="width:${size}px;height:${size}px;border-radius:999px;background:${bg};border:2px solid ${border};color:${text};font-size:${isSelected ? 12 : 10}px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:${isSelected ? '0 0 0 4px rgba(37,137,245,0.36),' : ''}0 2px 8px rgba(0,0,0,0.5);">${idx + 1}</div>`,
         iconSize: [size, size],
         iconAnchor: [size / 2, size / 2],
       });
@@ -496,7 +498,7 @@ function WorkerGpsLeafletTrailMap({ trail = [], activePt = null, onSelectPin, se
       <div
         ref={containerRef}
         aria-label="Worker GPS trail interactive map"
-        style={{ width: '100%', height: 260, background: isDark ? '#09090b' : '#f4f4f6' }}
+        style={{ width: '100%', height: 260, background: isDark ? '#0b0c0f' : '#f4f4f6' }}
       />
     </div>
   );
@@ -554,6 +556,7 @@ export default function LiveActivityBoard({
   onDismissSignOutWarning,
   onInspectBag,
 }) {
+  const { openCustomer, openOrderEditor } = useOpsNavigation();
   const [boardType, setBoardType] = useState('both');
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
@@ -753,11 +756,17 @@ export default function LiveActivityBoard({
           const titlePrefix = LOG_LABELS[evKey] || stageMeta(ev.event).label || evKey || 'Bag Action';
           const moveDesc = ev.previous_slot_id && ev.slot_id ? `${ev.previous_slot_id} -> ${ev.slot_id}` : ev.slot_id ? `Rack ${ev.slot_id}` : '';
           const occCount = Array.isArray(ev.slot_occupancy_before) ? ev.slot_occupancy_before.length : 0;
+          const evOrdId = String(ev.order_id || '').trim();
+          const evOrd = evOrdId ? orderById.get(evOrdId) || null : null;
           return {
             id: `bag_${ev.id}`,
             kind: 'bag',
             time: ev.timestamp || ev.at,
             title: `${titlePrefix} · ${ev.bag_code || ev.bag_id || ''}`,
+            orderId: evOrdId,
+            orderNumber: ev.order_number || evOrd?.globalOrderNumber || '',
+            customerName: ev.customer_name || ev.current_customer_name || evOrd?.userName || evOrd?.customerName || '',
+            order: evOrd,
             detail: [
               ev.order_number ? `Order #${ev.order_number}` : '',
               moveDesc,
@@ -948,6 +957,11 @@ export default function LiveActivityBoard({
             kind: 'order',
             time: o.deliveredAt || o.pickedUpAt || o.updatedAt,
             title: `Order #${o.globalOrderNumber || o.id} · ${o.status}`,
+            orderId: o.id,
+            orderNumber: o.globalOrderNumber || o.id.slice(-6).toUpperCase(),
+            customerName: o.userName || o.customerName || 'Customer',
+            customerPhone: o.userMobile || o.phoneNumber || '',
+            order: o,
             detail: `${o.userName || o.customerName || 'Customer'}${bagByOrder.get(o.id)?.length ? ` · ${bagByOrder.get(o.id).map(bagDisplayCode).join(', ')}` : ''}`,
             location: null,
           })),
@@ -956,6 +970,9 @@ export default function LiveActivityBoard({
             kind: 'bag',
             time: ev.timestamp || ev.at,
             title: `Bag ${ev.bag_code || ev.bag_id || ''} · ${ev.event || ev.action || 'Scan'}`,
+            orderId: String(ev.order_id || '').trim(),
+            orderNumber: ev.order_number || '',
+            customerName: ev.customer_name || ev.current_customer_name || '',
             detail: ev.order_id ? `Order #${ev.order_id}` : '',
             location: null,
           })),
@@ -1342,11 +1359,18 @@ export default function LiveActivityBoard({
                       colCards.map((c) => {
                         const lastEv = c.timeline[0];
                         return (
-                          <button
+                          <div
                             key={c.id}
-                            type="button"
+                            role="button"
+                            tabIndex={0}
                             className="ck-card ck-bento-interactive"
                             onClick={() => setSelectedEntity({ type: 'worker', id: c.id })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedEntity({ type: 'worker', id: c.id });
+                              }
+                            }}
                             style={{
                               position: 'relative',
                               overflow: 'hidden',
@@ -1415,8 +1439,45 @@ export default function LiveActivityBoard({
                             )}
 
                             <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--ck-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10, color: 'var(--ck-text-muted)' }}>
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {lastEv ? `${fmtTime(lastEv.time)} · ${lastEv.title}` : c.subStatus}
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                                {lastEv?.orderId ? (
+                                  <>
+                                    {fmtTime(lastEv.time)} ·{' '}
+                                    <button
+                                      type="button"
+                                      className="ck-link-btn tabular"
+                                      style={{ color: 'var(--ck-accent-2)', fontWeight: 700, fontSize: 10 }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openOrderEditor(lastEv.orderId);
+                                      }}
+                                    >
+                                      #{lastEv.orderNumber || lastEv.orderId.slice(-6).toUpperCase()}
+                                    </button>
+                                    {lastEv.customerName ? (
+                                      <>
+                                        {' · '}
+                                        <button
+                                          type="button"
+                                          className="ck-link-btn"
+                                          style={{ color: 'var(--ck-text-dim)', fontSize: 10 }}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openCustomer({
+                                              name: lastEv.customerName,
+                                              orderId: lastEv.orderId,
+                                              order: lastEv.order || null,
+                                            });
+                                          }}
+                                        >
+                                          {lastEv.customerName}
+                                        </button>
+                                      </>
+                                    ) : null}
+                                  </>
+                                ) : (
+                                  lastEv ? `${fmtTime(lastEv.time)} · ${lastEv.title}` : c.subStatus
+                                )}
                               </span>
                               {c.gpsTrail?.length > 0 && (
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--ck-accent-2)', fontWeight: 700, flexShrink: 0 }}>
@@ -1424,7 +1485,7 @@ export default function LiveActivityBoard({
                                 </span>
                               )}
                             </div>
-                          </button>
+                          </div>
                         );
                       })
                     )}
@@ -1474,11 +1535,18 @@ export default function LiveActivityBoard({
                       </div>
                     ) : (
                       colCards.map((r) => (
-                        <button
+                        <div
                           key={r.id}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           className="ck-card ck-bento-interactive"
                           onClick={() => setSelectedEntity({ type: 'rider', id: r.id })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedEntity({ type: 'rider', id: r.id });
+                            }
+                          }}
                           style={{
                             position: 'relative',
                             overflow: 'hidden',
@@ -1525,9 +1593,81 @@ export default function LiveActivityBoard({
                           </div>
 
                           <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--ck-border)', fontSize: 10, color: 'var(--ck-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {r.timeline[0] ? `${fmtTime(r.timeline[0].time)} · ${r.timeline[0].title}` : r.subStatus}
+                            {r.assignedOpenOrders?.[0] ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ck-link-btn tabular"
+                                  style={{ color: 'var(--ck-accent-2)', fontWeight: 700, fontSize: 10 }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openOrderEditor(r.assignedOpenOrders[0].order.id);
+                                  }}
+                                >
+                                  #{r.assignedOpenOrders[0].order.globalOrderNumber || r.assignedOpenOrders[0].order.id.slice(-6).toUpperCase()}
+                                </button>
+                                {' · '}
+                                <button
+                                  type="button"
+                                  className="ck-link-btn"
+                                  style={{ color: 'var(--ck-text-dim)', fontSize: 10 }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const ord = r.assignedOpenOrders[0].order;
+                                    openCustomer({
+                                      userId: ord.userId || ord.uid || '',
+                                      name: ord.userName || ord.customerName || 'Customer',
+                                      phone: ord.userMobile || ord.phoneNumber || '',
+                                      address: r.assignedOpenOrders[0].fullAddress || '',
+                                      orderId: ord.id,
+                                      order: ord,
+                                    });
+                                  }}
+                                >
+                                  {r.assignedOpenOrders[0].order.userName || r.assignedOpenOrders[0].order.customerName || 'Customer'}
+                                </button>
+                              </>
+                            ) : r.timeline[0]?.orderId ? (
+                              <>
+                                {fmtTime(r.timeline[0].time)} ·{' '}
+                                <button
+                                  type="button"
+                                  className="ck-link-btn tabular"
+                                  style={{ color: 'var(--ck-accent-2)', fontWeight: 700, fontSize: 10 }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openOrderEditor(r.timeline[0].orderId);
+                                  }}
+                                >
+                                  #{r.timeline[0].orderNumber || r.timeline[0].orderId.slice(-6).toUpperCase()}
+                                </button>
+                                {r.timeline[0].customerName ? (
+                                  <>
+                                    {' · '}
+                                    <button
+                                      type="button"
+                                      className="ck-link-btn"
+                                      style={{ color: 'var(--ck-text-dim)', fontSize: 10 }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openCustomer({
+                                          name: r.timeline[0].customerName,
+                                          phone: r.timeline[0].customerPhone || '',
+                                          orderId: r.timeline[0].orderId,
+                                          order: r.timeline[0].order || null,
+                                        });
+                                      }}
+                                    >
+                                      {r.timeline[0].customerName}
+                                    </button>
+                                  </>
+                                ) : null}
+                              </>
+                            ) : (
+                              r.timeline[0] ? `${fmtTime(r.timeline[0].time)} · ${r.timeline[0].title}` : r.subStatus
+                            )}
                           </div>
-                        </button>
+                        </div>
                       ))
                     )}
                   </div>
@@ -1615,7 +1755,19 @@ export default function LiveActivityBoard({
                       <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
                         By <strong style={{ color: 'var(--ck-text)' }}>{ev.worker_name || ev.actor_id || ev.by || 'Staff'}</strong>
                         {ev.actor_app ? ` (${ev.actor_app})` : ev.portal ? ` (${ev.portal})` : ''}
-                        {ev.order_id ? ` · Order #${ev.order_id}` : ''}
+                        {ev.order_id ? (
+                          <>
+                            {' · '}
+                            <button
+                              type="button"
+                              className="ck-link-btn tabular"
+                              style={{ color: 'var(--ck-accent-2)', fontWeight: 700, fontSize: 11 }}
+                              onClick={() => openOrderEditor(ev.order_id)}
+                            >
+                              Order #{ev.order_number || ev.order_id}
+                            </button>
+                          </>
+                        ) : null}
                         {ev.replaced_bag_id ? ` · Replaced ${ev.replaced_bag_id}` : ''}
                       </div>
                     </div>
@@ -1630,10 +1782,11 @@ export default function LiveActivityBoard({
         </div>
       )}
 
-      {/* Detail Slide-over Drawer */}
-      {activeEntity && (
+      {/* Detail Slide-over Drawer (portaled cleanly below CustomerDrawer 9250 & OrderEditor 9300) */}
+      {activeEntity && (() => {
+        const drawerNode = (
         <div
-          style={{ position: 'fixed', inset: 0, zIndex: 9800, background: 'var(--ck-backdrop)', backdropFilter: 'blur(4px)', display: 'flex', justifyContent: 'flex-end' }}
+          style={{ position: 'fixed', inset: 0, zIndex: 9100, background: 'var(--ck-backdrop)', backdropFilter: 'blur(4px)', display: 'flex', justifyContent: 'flex-end' }}
           onClick={() => setSelectedEntity(null)}
         >
           <div
@@ -1952,10 +2105,17 @@ export default function LiveActivityBoard({
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
                     {activeEntity.activeQueueEntries.map(({ bag: qb, order: qo, explicit, fullAddress, area }) => (
-                      <button
+                      <div
                         key={qb.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => onInspectBag?.(qb)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            onInspectBag?.(qb);
+                          }
+                        }}
                         style={{
                           textAlign: 'left',
                           width: '100%',
@@ -1978,9 +2138,38 @@ export default function LiveActivityBoard({
                           </div>
                           <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)' }}>{stageMeta(qb.bag_stage).label}</span>
                         </div>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text)' }}>
-                          {qb.current_customer_name || qo?.userName || qo?.customerName || 'Customer'}
-                          {qo?.globalOrderNumber ? ` · Order #${qo.globalOrderNumber}` : qb.current_order_id ? ` · ${qb.current_order_id.slice(0, 8)}` : ''}
+                        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCustomer({
+                                userId: qo?.userId || qo?.uid || qb.user_id || '',
+                                name: qb.current_customer_name || qo?.userName || qo?.customerName || 'Customer',
+                                phone: qo?.userMobile || qo?.phoneNumber || qb.current_customer_phone || '',
+                                address: fullAddress,
+                                orderId: qo?.id || qb.current_order_id || '',
+                                order: qo || null,
+                              });
+                            }}
+                          >
+                            {qb.current_customer_name || qo?.userName || qo?.customerName || 'Customer'}
+                          </button>
+                          {(qo?.id || qb.current_order_id) && (
+                            <button
+                              type="button"
+                              className="ck-link-btn tabular"
+                              style={{ fontFamily: 'monospace', color: 'var(--ck-accent-2)', fontWeight: 700 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openOrderEditor(qo?.id || qb.current_order_id);
+                              }}
+                            >
+                              · Order #{qo?.globalOrderNumber || String(qb.current_order_id).slice(0, 8)}
+                            </button>
+                          )}
                         </div>
                         {fullAddress && (
                           <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
@@ -1988,7 +2177,7 @@ export default function LiveActivityBoard({
                             <span>{fullAddress}</span>
                           </div>
                         )}
-                      </button>
+                      </div>
                     ))}
                   </div>
                 </div>
@@ -2018,15 +2207,37 @@ export default function LiveActivityBoard({
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                              <strong style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>#{o.globalOrderNumber || o.id.slice(0, 8)}</strong>
+                              <button
+                                type="button"
+                                className="ck-link-btn tabular"
+                                style={{ fontFamily: 'monospace', fontWeight: 800, color: 'var(--ck-accent-2)' }}
+                                onClick={() => openOrderEditor(o.id)}
+                              >
+                                #{o.globalOrderNumber || o.id.slice(0, 8)}
+                              </button>
                               <span className={`ck-pill ck-pill-xs ${leg === 'delivery' ? 'ck-pill-violet' : 'ck-pill-sky'}`} style={{ textTransform: 'uppercase' }}>{leg}</span>
                               {area && <span className="ck-pill ck-pill-xs ck-pill-blue">{area}</span>}
                               {isOverdue && <span className="ck-pill ck-pill-xs ck-pill-danger">OVERDUE</span>}
                             </div>
                             <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)' }}>{o.status}</span>
                           </div>
-                          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text)' }}>
-                            {o.userName || o.customerName || 'Customer'}{o.userMobile || o.phoneNumber ? ` · ${o.userMobile || o.phoneNumber}` : ''}
+                          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                              onClick={() => openCustomer({
+                                userId: o.userId || o.uid || '',
+                                name: o.userName || o.customerName || 'Customer',
+                                phone: o.userMobile || o.phoneNumber || '',
+                                address: fullAddress,
+                                orderId: o.id,
+                                order: o,
+                              })}
+                            >
+                              {o.userName || o.customerName || 'Customer'}
+                            </button>
+                            {o.userMobile || o.phoneNumber ? <span style={{ color: 'var(--ck-text-dim)' }}>· {o.userMobile || o.phoneNumber}</span> : null}
                           </div>
                           {fullAddress && (
                             <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
@@ -2120,6 +2331,36 @@ export default function LiveActivityBoard({
                               <strong style={{ color: 'var(--ck-text)' }}>{ev.title}</strong>
                             </div>
                             {ev.detail && <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>{ev.detail}</div>}
+                            {(ev.orderId || ev.customerName) && (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, fontSize: 10.5 }}>
+                                {ev.orderId && (
+                                  <button
+                                    type="button"
+                                    className="ck-link-btn tabular"
+                                    style={{ color: 'var(--ck-accent-2)', fontWeight: 700 }}
+                                    onClick={() => openOrderEditor(ev.orderId)}
+                                  >
+                                    Order #{ev.orderNumber || ev.orderId.slice(-6).toUpperCase()}
+                                  </button>
+                                )}
+                                {ev.customerName && (
+                                  <button
+                                    type="button"
+                                    className="ck-link-btn"
+                                    style={{ color: 'var(--ck-text)', fontWeight: 600 }}
+                                    onClick={() => openCustomer({
+                                      userId: ev.order?.userId || ev.order?.uid || '',
+                                      name: ev.customerName,
+                                      phone: ev.customerPhone || ev.order?.userMobile || '',
+                                      orderId: ev.orderId || '',
+                                      order: ev.order || null,
+                                    })}
+                                  >
+                                    {ev.customerName}
+                                  </button>
+                                )}
+                              </div>
+                            )}
                             {mapUrl && (
                               <a href={mapUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 4, fontSize: 10.5, fontWeight: 700, color: 'var(--ck-accent-2)', textDecoration: 'none' }}>
                                 <ExternalLink size={10} /> GPS ({Number(loc.lat).toFixed(4)}, {Number(loc.lng).toFixed(4)})
@@ -2138,7 +2379,9 @@ export default function LiveActivityBoard({
             </div>
           </div>
         </div>
-      )}
+        );
+        return typeof document !== 'undefined' ? createPortal(drawerNode, document.body) : drawerNode;
+      })()}
     </div>
   );
 }

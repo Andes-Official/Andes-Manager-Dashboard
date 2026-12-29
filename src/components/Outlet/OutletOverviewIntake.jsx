@@ -24,6 +24,7 @@ import {
   validateCustomerName,
 } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { parseBagCode } from '../../lib/darkStore';
 import { formatIstTime24h } from '../../lib/timeFormat';
 import { RollingNumber, StatusPill } from '../ui';
@@ -101,6 +102,7 @@ export default function OutletOverviewIntake({
   onOpenOrderEditor,
 }) {
   const { notify } = useConsoleNotice();
+  const { openCustomer, openOrderEditor } = useOpsNavigation();
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
   const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
@@ -671,8 +673,28 @@ export default function OutletOverviewIntake({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
                 <CheckCircle2 size={16} style={{ color: 'var(--ck-ok)', flexShrink: 0 }} />
                 <span>
-                  <strong className="tabular">{successBanner.orderNumber}</strong> saved for{' '}
-                  <strong>{successBanner.customerName}</strong> ({formatRupees(successBanner.amount)} · {successBanner.paymentLabel})
+                  <button
+                    type="button"
+                    className="ck-link-btn tabular"
+                    style={{ fontWeight: 800, color: 'var(--ck-accent-2)' }}
+                    onClick={() => openOrderEditor(successBanner.orderId)}
+                  >
+                    {successBanner.orderNumber}
+                  </button>{' '}
+                  saved for{' '}
+                  <button
+                    type="button"
+                    className="ck-link-btn"
+                    style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                    onClick={() => openCustomer({
+                      userId: linkedUserId || '',
+                      name: successBanner.customerName,
+                      orderId: successBanner.orderId,
+                    })}
+                  >
+                    {successBanner.customerName}
+                  </button>{' '}
+                  ({formatRupees(successBanner.amount)} · {successBanner.paymentLabel})
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
@@ -1025,7 +1047,7 @@ export default function OutletOverviewIntake({
                     }}
                   >
                     {upiQrLoading ? (
-                      <Loader2 size={24} className="spin" style={{ color: '#09090b' }} />
+                      <Loader2 size={24} className="spin" style={{ color: '#111318' }} />
                     ) : upiQrUrl ? (
                       <img src={upiQrUrl} alt={`UPI QR for ${formatRupees(effectiveAmount)}`} style={{ width: '100%', height: '100%', display: 'block' }} />
                     ) : (
@@ -1298,17 +1320,44 @@ export default function OutletOverviewIntake({
                       return (
                         <tr
                           key={o.id}
-                          onClick={() => onOpenOrderEditor?.(o.id)}
-                          style={{ cursor: onOpenOrderEditor ? 'pointer' : 'default' }}
+                          onClick={() => (onOpenOrderEditor ? onOpenOrderEditor(o.id) : openOrderEditor(o.id))}
+                          style={{ cursor: 'pointer' }}
                         >
                           <td className="tabular" style={{ fontWeight: 700, color: 'var(--ck-accent-2)', whiteSpace: 'nowrap' }}>
-                            <div>{getOrderNumberLabel(o)}</div>
+                            <button
+                              type="button"
+                              className="ck-link-btn tabular"
+                              style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openOrderEditor(o.id);
+                              }}
+                            >
+                              {getOrderNumberLabel(o)}
+                            </button>
                             <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
                               {formatIstTime24h(getOrderCreatedMs(o))}
                             </div>
                           </td>
                           <td style={{ minWidth: 110 }}>
-                            <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>{getOrderCustomerName(o)}</div>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openCustomer({
+                                  userId: o.userId || o.uid || '',
+                                  name: getOrderCustomerName(o),
+                                  phone: rawPhone,
+                                  address: o.address || '',
+                                  orderId: o.id,
+                                  order: o,
+                                });
+                              }}
+                            >
+                              {getOrderCustomerName(o)}
+                            </button>
                             <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
                               {bags[0] ? `Bag ${bags[0]}` : (rawPhone ? maskPhone(rawPhone, isAdmin) : '—')}
                             </div>

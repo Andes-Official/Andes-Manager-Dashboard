@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   AlertTriangle,
@@ -315,8 +316,10 @@ export default function ManagerSettingsModal({
     textTransform: 'uppercase',
   };
 
-  return (
-    <div className="ck-modal-wrap" onClick={() => !busy && onClose?.()}>
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div className="ck-modal-wrap" style={{ zIndex: 9650 }} onClick={() => !busy && onClose?.()}>
       <div className="ck-overlay" />
       <div
         className="ck-modal-card"
@@ -768,6 +771,7 @@ export default function ManagerSettingsModal({
           </form>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

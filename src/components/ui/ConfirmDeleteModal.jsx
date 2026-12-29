@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Loader2, ShieldAlert, X } from 'lucide-react';
 
@@ -59,11 +60,12 @@ export default function ConfirmDeleteModal({
   };
 
   const displayError = error || localError;
+  if (typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <AnimatePresence>
       {open && (
-        <div className="ck-modal-wrap">
+        <div className="ck-modal-wrap" style={{ zIndex: 9920 }}>
           <motion.div
             key="ck-del-overlay"
             className="ck-overlay"
@@ -210,6 +212,7 @@ export default function ConfirmDeleteModal({
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

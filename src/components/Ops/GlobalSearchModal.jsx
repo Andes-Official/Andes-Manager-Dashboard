@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  Search, X, Loader2, ClipboardList, Building2, Users, Bike, Package, Clock, ArrowRight,
+  Search, X, Loader2, ClipboardList, Building2, Users, Bike, Package, Clock, ArrowRight, Edit3,
 } from 'lucide-react';
 import { searchEverythingInManager } from '../../firebase';
 import { getShortcutLabels } from '../../lib/platformShortcuts';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 const GLOBAL_HISTORY_KEY = 'andes_mgr_global_search_history_v1';
 const MAX_HISTORY = 8;
@@ -47,6 +49,7 @@ export default function GlobalSearchModal({
   onSelectRider,
   onSelectBag,
 }) {
+  const opsNav = useOpsNavigation();
   const [query, setQuery] = useState(() => String(initialQuery || ''));
   const [activeCat, setActiveCat] = useState('all');
   const [loading, setLoading] = useState(false);
@@ -119,15 +122,31 @@ export default function GlobalSearchModal({
     all: results.orders.length + results.b2b.length + results.customers.length + results.riders.length + results.bags.length,
   }), [results]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const shortcuts = getShortcutLabels();
   const showSection = (id) => activeCat === 'all' || activeCat === id;
-  const pickOrder = (o) => { onSelectOrder?.(o); onClose?.(); };
+  const pickOrder = (o) => {
+    if (onSelectOrder) onSelectOrder(o);
+    else opsNav.openOrderInAllOrders(o?.id || o);
+    onClose?.();
+  };
   const pickB2b = (e) => { onSelectB2b?.(e); onClose?.(); };
-  const pickCustomer = (c) => { onSelectCustomer?.(c); onClose?.(); };
-  const pickRider = (r) => { onSelectRider?.(r); onClose?.(); };
-  const pickBag = (b) => { onSelectBag?.(b); onClose?.(); };
+  const pickCustomer = (c) => {
+    if (onSelectCustomer) onSelectCustomer(c);
+    else opsNav.openCustomer(c);
+    onClose?.();
+  };
+  const pickRider = (r) => {
+    if (onSelectRider) onSelectRider(r);
+    else opsNav.openRider(r);
+    onClose?.();
+  };
+  const pickBag = (b) => {
+    if (onSelectBag) onSelectBag(b);
+    else opsNav.openBag(b);
+    onClose?.();
+  };
 
   const rowBtnStyle = {
     display: 'flex',
@@ -143,7 +162,7 @@ export default function GlobalSearchModal({
     textAlign: 'left',
   };
 
-  return (
+  return createPortal(
     <div
       onClick={onClose}
       style={{
@@ -322,9 +341,43 @@ export default function GlobalSearchModal({
                               {[o.status, o.area || o.areaZone, o.pickupDate || ''].filter(Boolean).join(' · ')}
                             </div>
                           </div>
-                          <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                            <div className="tabular" style={{ fontWeight: 800, fontSize: 13, color: 'var(--ck-accent-2)' }}>₹{Math.round(amt)}</div>
-                            <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Open controls</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                            <div style={{ textAlign: 'right' }}>
+                              <div className="tabular" style={{ fontWeight: 800, fontSize: 13, color: 'var(--ck-accent-2)' }}>₹{Math.round(amt)}</div>
+                              <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Open controls</div>
+                            </div>
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              title="Open in Order Editor"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                opsNav.openOrderEditor(o.id);
+                                onClose?.();
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  opsNav.openOrderEditor(o.id);
+                                  onClose?.();
+                                }
+                              }}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 7,
+                                border: '1px solid var(--ck-border-strong)',
+                                background: 'var(--ck-surface)',
+                                color: 'var(--ck-text-dim)',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Edit3 size={13} />
+                            </span>
                           </div>
                         </button>
                       );
@@ -456,6 +509,7 @@ export default function GlobalSearchModal({
           <span>Shortcut: <strong style={{ color: 'var(--ck-text)' }}>{shortcuts.searchText}</strong> · <strong style={{ color: 'var(--ck-text)' }}>Esc</strong> to close</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

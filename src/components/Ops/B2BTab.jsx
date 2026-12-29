@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, CreditCard, Pencil, RotateCcw } from 'lucide-react';
 import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto, auth, db } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
@@ -335,7 +336,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
                   <ImageIcon size={14} /> Gallery
                   <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                 </label>
-                <button type="button" className="btn-ghost" style={{ color: 'var(--red)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
+                <button type="button" className="btn-ghost" style={{ color: 'var(--ck-danger)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
                   <Trash2 size={14} /> Remove photo
                 </button>
               </div>
@@ -500,19 +501,48 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
 }
 
 function PhotoModal({ url, title, onClose }) {
-  if (!url) return null;
-  return (
-    <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 100 }}>
-      <div className="modal-sheet photo-modal-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="modal-title">{title || 'Challan Photo'}</div>
-          <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
+  if (!url || typeof document === 'undefined') return null;
+  return createPortal(
+    <div
+      className="modal-backdrop"
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9750,
+        background: 'var(--ck-backdrop)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16,
+      }}
+    >
+      <div
+        className="ck-modal-card photo-modal-sheet"
+        style={{ maxWidth: 820, width: '100%', overflow: 'hidden' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '13px 18px',
+            background: 'var(--ck-surface-2)',
+            borderBottom: '1px solid var(--ck-border)',
+          }}
+        >
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}>{title || 'Challan Photo'}</div>
+          <button type="button" className="ck-icon-btn" style={{ width: 30, height: 30 }} onClick={onClose} aria-label="Close photo"><X size={16} /></button>
         </div>
-        <div className="modal-body" style={{ textAlign: 'center', padding: 16 }}>
-          <img src={url} alt={title || 'Challan'} className="b2b-lightbox-img" />
+        <div style={{ textAlign: 'center', padding: 16, background: 'var(--ck-canvas)' }}>
+          <img src={url} alt={title || 'Challan'} className="b2b-lightbox-img" style={{ maxHeight: '72vh', borderRadius: 10 }} />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

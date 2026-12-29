@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft, Clock, Cloud, Download, FileJson, FileText, HardDrive, Printer, RefreshCw, Search, ShieldAlert, Trash2, X,
 } from 'lucide-react';
@@ -75,7 +76,7 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
   const overlayStyle = {
     position: 'fixed',
     inset: 0,
-    zIndex: 9999,
+    zIndex: 9700,
     background: 'var(--ck-backdrop)',
     backdropFilter: 'blur(6px)',
     WebkitBackdropFilter: 'blur(6px)',
@@ -119,7 +120,9 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
     }
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div style={overlayStyle} onClick={onClose}>
       <div style={cardStyle} onClick={(e) => e.stopPropagation()}>
         {/* Header */}
@@ -399,6 +402,7 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

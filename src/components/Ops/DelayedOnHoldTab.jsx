@@ -37,6 +37,7 @@ import {
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
 import { RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 const CLOSED_QUERY_STATUSES = [
   'delivered',
@@ -154,6 +155,7 @@ function formatOverdueHours(order, delayInfo) {
 }
 
 export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDeveloper = false }) {
+  const { openCustomer, openOrderEditor, openBag, openRider } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [orders, setOrders] = useState([]);
   const [bagsByOrder, setBagsByOrder] = useState({});
@@ -633,7 +635,15 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span className="tabular" style={{ fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>Order {label}</span>
+                    <button
+                      type="button"
+                      className="ck-link-btn tabular"
+                      style={{ fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}
+                      title="Open in Order Editor"
+                      onClick={() => openOrderEditor(o.id)}
+                    >
+                      Order {label}
+                    </button>
                     <StatusPill tone="blue" size="xs" label={delayInfo.priorityTier} />
                     {overdueHrs && <StatusPill tone="danger" size="xs" label={overdueHrs} />}
                     {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
@@ -647,8 +657,25 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                   </div>
                 )}
 
-                <div className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
-                  {[o.userName || 'Customer', displayPhone, o.area].filter(Boolean).join(' · ')}
+                <div className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                  <button
+                    type="button"
+                    className="ck-link-btn"
+                    style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                    title="Open customer dossier"
+                    onClick={() => openCustomer({
+                      userId: o.userId || o.uid || '',
+                      name: o.userName || 'Customer',
+                      phone,
+                      address: o.address || '',
+                      orderId: o.id,
+                      order: o,
+                    })}
+                  >
+                    {o.userName || 'Customer'}
+                  </button>
+                  {displayPhone && <><span>·</span><span>{displayPhone}</span></>}
+                  {o.area && <><span>·</span><span>{o.area}</span></>}
                 </div>
 
                 <div className="tabular" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 8, padding: '6px 9px', fontSize: 11, color: 'var(--ck-text-dim)' }}>
@@ -659,10 +686,48 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                   <span>Drop: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDate(delayInfo.dropDay)}</strong></span>
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
                   <StatusPill tone="neutral" size="xs" label={formatStatusLabel(effectiveOrderStatus(o) || 'pending')} />
-                  <span>Rider: <strong style={{ color: 'var(--ck-text)' }}>{o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned'}</strong></span>
-                  <span className="tabular">Bags: <strong style={{ color: 'var(--ck-text)' }}>{bagCodes.length ? bagCodes.join(', ') : 'None'}</strong></span>
+                  <span>
+                    Rider:{' '}
+                    {(o.deliveryRiderName || o.pickupRiderName || o.riderName) ? (
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                        title="Open rider profile"
+                        onClick={() => openRider(o.deliveryRiderId || o.pickupRiderId || o.riderId || o.deliveryRiderName || o.pickupRiderName || o.riderName)}
+                      >
+                        {o.deliveryRiderName || o.pickupRiderName || o.riderName}
+                      </button>
+                    ) : (
+                      <strong style={{ color: 'var(--ck-text)' }}>Unassigned</strong>
+                    )}
+                  </span>
+                  <span className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                    Bags:{' '}
+                    {bagCodes.length ? bagCodes.map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => openBag(code)}
+                        title={`Open bag ${code} on Dark Store floor`}
+                        style={{
+                          border: '1px solid var(--ck-border-strong)',
+                          background: 'var(--ck-surface-2)',
+                          color: 'var(--ck-text)',
+                          borderRadius: 5,
+                          padding: '1px 5px',
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {code}
+                      </button>
+                    )) : <strong style={{ color: 'var(--ck-text)' }}>None</strong>}
+                  </span>
                   <span className="tabular">Rack: <strong style={{ color: 'var(--ck-text)' }}>{racks.length ? racks.join(', ') : '—'}</strong></span>
                   <span className="tabular">Attempts: <strong style={{ color: 'var(--ck-text)' }}>{attempts}</strong></span>
                   {lastContact && <span className="tabular">Last: {fmtDateTime(lastContact)}</span>}

@@ -12,6 +12,7 @@ import ConsoleNoticeHost from './components/ConsoleNoticeHost';
 import ScreenLockOverlay from './components/ScreenLockOverlay';
 import { ConsoleNoticeProvider } from './context/ConsoleNoticeContext';
 import { ConsolePreferencesProvider, useConsolePreferences } from './context/ConsolePreferencesContext';
+import { OpsNavigationProvider } from './context/OpsNavigationContext';
 import { ScreenLockProvider, useScreenLock } from './context/ScreenLockContext';
 import { getShortcutLabels } from './lib/platformShortcuts';
 import OverviewTab from './components/Ops/OverviewTab';
@@ -62,6 +63,7 @@ const RidersTab = lazyWithRetry(() => import('./components/Ops/RidersTab'));
 const LiveTeamMapTab = lazyWithRetry(() => import('./components/Ops/LiveTeamMapTab'));
 const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 const GlobalSearchModal = lazyWithRetry(() => import('./components/Ops/GlobalSearchModal'));
+const CustomerDrawer = lazyWithRetry(() => import('./components/Ops/CustomerDrawer'));
 
 // Outlet modules (Wave 2 Subagent B3 replaces stubs with full screens)
 const OutletOverviewIntake = lazyWithRetry(() => import('./components/Outlet/OutletOverviewIntake'));
@@ -688,6 +690,7 @@ export default function App() {
   const [focusId, setFocusId] = useState(null);
   const [workbenchOrderId, setWorkbenchOrderId] = useState(initialUrl.orderId);
   const [orderEditorOpen, setOrderEditorOpen] = useState(Boolean(initialUrl.orderId));
+  const [globalCustomer, setGlobalCustomer] = useState(null);
   const [b2cFilter, setB2cFilter] = useState(initialUrl.filter);
   const [b2cStage, setB2cStage] = useState(initialUrl.stage);
   const [b2cSearch, setB2cSearch] = useState('');
@@ -1098,6 +1101,70 @@ export default function App() {
     setTab('dispatch');
   };
 
+  const openGlobalCustomer = useCallback((cust) => {
+    if (!cust) return;
+    if (typeof cust === 'string') {
+      setGlobalCustomer({ name: cust });
+      return;
+    }
+    setGlobalCustomer({
+      userId: cust.userId || cust.uid || cust.order?.userId || cust.order?.uid || '',
+      name: cust.name || cust.customer || cust.customerName || cust.order?.userName || cust.order?.customerName || 'Customer',
+      phone: cust.phone || cust.mobile || cust.order?.userMobile || cust.order?.phoneNumber || '',
+      address: cust.address || cust.order?.address || '',
+      orderId: cust.orderId || cust.order?.id || '',
+      order: cust.order || null,
+      subscription: cust.subscription || null,
+    });
+  }, []);
+
+  const openGlobalBag = useCallback((target) => {
+    if (!target) return;
+    setGlobalCustomer(null);
+    setOrderEditorOpen(false);
+    if (typeof target === 'string') {
+      setPendingBagSearch(target.trim().toUpperCase());
+      if (isOutlet) {
+        setTab('outlet_shelf');
+      } else {
+        setSvSection('bags');
+        setTab('floor');
+      }
+      return;
+    }
+    if (target.id || target.order) {
+      setPendingBagOrder({ order: { id: target.id || target.order?.id, ...(target.order || {}) }, nonce: Date.now() });
+      setSvSection('bags');
+      setTab(isOutlet ? 'outlet_shelf' : 'floor');
+    }
+  }, [isOutlet]);
+
+  const openGlobalRider = useCallback((riderTarget) => {
+    const id = String(riderTarget?.id || riderTarget?.riderId || riderTarget?.uid || riderTarget || '').trim();
+    if (!id) return;
+    setGlobalCustomer(null);
+    setOrderEditorOpen(false);
+    if (!isOutlet) {
+      setTab('team_live');
+      setTeamSub('riders');
+    }
+    setPendingRiderId(id);
+  }, [isOutlet]);
+
+  const openGlobalOrderInAllOrders = useCallback((orderId) => {
+    const id = String(orderId?.id || orderId || '').trim();
+    if (!id) return;
+    setGlobalCustomer(null);
+    setOrderEditorOpen(false);
+    if (isOutlet) {
+      setTab('outlet_orders');
+    } else {
+      setTab('orders');
+      setOrdersSub('all');
+    }
+    setFocusId(id);
+  }, [isOutlet]);
+
   const openQrScanner = () => {
     if (isOutlet) {
       setTab('outlet_shelf');
@@ -1398,6 +1465,14 @@ export default function App() {
     <ConsolePreferencesProvider>
       <ConsoleNoticeProvider actorRole={isAdmin ? 'admin' : accessState.role || 'manager'} actorEmail={user?.email || ''}>
         <ScreenLockProvider user={user} isDeveloper={isDeveloper} firebaseConfig={firebaseConfig}>
+          <OpsNavigationProvider
+            openCustomer={openGlobalCustomer}
+            openOrderEditor={openOrderEditor}
+            openBag={openGlobalBag}
+            openRider={openGlobalRider}
+            openOrderInAllOrders={openGlobalOrderInAllOrders}
+            openDispatch={openDispatch}
+          >
           <div className={`ck-shell ${railCollapsed ? 'is-rail-collapsed' : ''}`}>
             <ConsoleNoticeHost />
             <ScreenLockOverlay userEmail={user?.email || ''} />
@@ -2385,14 +2460,7 @@ export default function App() {
               if (!isOutlet) setTab('b2b');
             }}
             onSelectCustomer={(c) => {
-              if (isOutlet) {
-                setTab('outlet_orders');
-              } else {
-                setTab('orders');
-                setOrdersSub('placed');
-                setB2cStage('placed');
-              }
-              setB2cSearch(c.phone || c.name || '');
+              openGlobalCustomer(c);
             }}
             onSelectRider={(r) => {
               if (!isOutlet) {
@@ -2430,7 +2498,18 @@ export default function App() {
           }}
         />
       )}
+      {/* Global Interconnected Customer Dossier Drawer (portaled at z-index 9250) */}
+      {globalCustomer && (
+        <Suspense fallback={null}>
+          <CustomerDrawer
+            customer={globalCustomer}
+            onClose={() => setGlobalCustomer(null)}
+          />
+        </Suspense>
+      )}
+
           </div>
+          </OpsNavigationProvider>
         </ScreenLockProvider>
       </ConsoleNoticeProvider>
     </ConsolePreferencesProvider>

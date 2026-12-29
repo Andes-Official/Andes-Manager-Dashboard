@@ -20,6 +20,7 @@ import {
   upsertOutletShelfSlot,
 } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { parseBagCode } from '../../lib/darkStore';
 import { formatIst24h } from '../../lib/timeFormat';
 import { SlideOverDrawer, StatusPill } from '../ui';
@@ -141,6 +142,7 @@ export default function OutletPickupShelfTab({
   user,
 }) {
   const { notify } = useConsoleNotice();
+  const { openCustomer, openOrderEditor, openBag } = useOpsNavigation();
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
   const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
@@ -671,10 +673,17 @@ export default function OutletPickupShelfTab({
               const isHl = slot.slotId === highlightedSlot;
               const age = slot.state !== 'free' && slot.shelvedMs ? formatAgeHours(slot.shelvedMs) : '';
               return (
-                <button
+                <div
                   key={slot.slotId}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedSlotId(slot.slotId)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedSlotId(slot.slotId);
+                    }
+                  }}
                   className={isHl ? 'ol-sh-highlight' : undefined}
                   style={{
                     minHeight: 96,
@@ -718,27 +727,59 @@ export default function OutletPickupShelfTab({
                     </div>
                   ) : (
                     <div style={{ width: '100%', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                      <div
+                      <button
+                        type="button"
+                        className="ck-link-btn"
                         style={{
                           fontSize: 12,
                           fontWeight: 700,
                           color: 'var(--ck-text)',
+                          maxWidth: '100%',
                           whiteSpace: 'nowrap',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
+                          display: 'block',
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCustomer({
+                            userId: slot.linkedOrder?.userId || slot.linkedOrder?.uid || '',
+                            name: slot.customerName || 'Customer',
+                            phone: slot.rawPhone,
+                            address: slot.linkedOrder?.address || '',
+                            orderId: slot.orderId || '',
+                            order: slot.linkedOrder || null,
+                          });
                         }}
                       >
                         {slot.customerName || 'Customer'}
-                      </div>
+                      </button>
                       <div
                         className="tabular"
                         style={{
                           fontSize: 10.5,
                           color: 'var(--ck-text-dim)',
                           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
                         }}
                       >
-                        {slot.bagCode || slot.orderNumber || 'Bag'}
+                        {slot.orderId ? (
+                          <button
+                            type="button"
+                            className="ck-link-btn tabular"
+                            style={{ fontSize: 10.5, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: 'var(--ck-accent-2)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openOrderEditor(slot.orderId);
+                            }}
+                          >
+                            {slot.orderNumber || slot.bagCode || 'Order'}
+                          </button>
+                        ) : (
+                          <span>{slot.bagCode || slot.orderNumber || 'Bag'}</span>
+                        )}
                       </div>
                     </div>
                   )}
@@ -753,7 +794,7 @@ export default function OutletPickupShelfTab({
                       </span>
                     )}
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -778,10 +819,17 @@ export default function OutletPickupShelfTab({
               {handoffQueue.map((s) => {
                 const st = slotStyleVars(s.state);
                 return (
-                  <button
+                  <div
                     key={s.slotId}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedSlotId(s.slotId)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedSlotId(s.slotId);
+                      }
+                    }}
                     style={{
                       padding: '10px 11px',
                       borderRadius: 10,
@@ -801,12 +849,42 @@ export default function OutletPickupShelfTab({
                         <span className="tabular" style={{ fontSize: 12, fontWeight: 800, color: st.accent, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                           {s.slotId}
                         </span>
-                        <span style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--ck-text)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCustomer({
+                              userId: s.linkedOrder?.userId || s.linkedOrder?.uid || '',
+                              name: s.customerName || 'Customer',
+                              phone: s.rawPhone,
+                              address: s.linkedOrder?.address || '',
+                              orderId: s.orderId || '',
+                              order: s.linkedOrder || null,
+                            });
+                          }}
+                        >
                           {s.customerName || 'Customer'}
-                        </span>
+                        </button>
                       </div>
-                      <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
-                        {s.bagCode || s.orderNumber || '—'} · {s.shelvedMs ? formatAgeHours(s.shelvedMs) : 'now'}
+                      <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                        {s.orderId ? (
+                          <button
+                            type="button"
+                            className="ck-link-btn tabular"
+                            style={{ fontSize: 11, color: 'var(--ck-accent-2)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openOrderEditor(s.orderId);
+                            }}
+                          >
+                            {s.orderNumber || s.bagCode || 'Order'}
+                          </button>
+                        ) : (
+                          <span>{s.bagCode || s.orderNumber || '—'}</span>
+                        )}
+                        <span>· {s.shelvedMs ? formatAgeHours(s.shelvedMs) : 'now'}</span>
                       </div>
                     </div>
                     <div style={{ textAlign: 'right', flexShrink: 0 }}>
@@ -817,7 +895,7 @@ export default function OutletPickupShelfTab({
                         {s.isPaid ? 'Ready' : 'UPI Due'}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -983,9 +1061,21 @@ export default function OutletPickupShelfTab({
             {/* Info card */}
             <div style={{ padding: 14, borderRadius: 12, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--ck-text)' }}>
+                <button
+                  type="button"
+                  className="ck-link-btn"
+                  style={{ fontSize: 16, fontWeight: 800, color: 'var(--ck-text)' }}
+                  onClick={() => openCustomer({
+                    userId: selectedSlot.linkedOrder?.userId || selectedSlot.linkedOrder?.uid || '',
+                    name: selectedSlot.customerName || 'Walk-in Customer',
+                    phone: selectedSlot.rawPhone,
+                    address: selectedSlot.linkedOrder?.address || '',
+                    orderId: selectedSlot.orderId || '',
+                    order: selectedSlot.linkedOrder || null,
+                  })}
+                >
                   {selectedSlot.customerName || 'Walk-in Customer'}
-                </div>
+                </button>
                 <StatusPill
                   tone={slotStyleVars(selectedSlot.state).pillTone}
                   label={slotStyleVars(selectedSlot.state).label}
@@ -999,13 +1089,31 @@ export default function OutletPickupShelfTab({
                 <div>
                   <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Bag QR</div>
                   <div className="tabular" style={{ fontWeight: 800, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                    {selectedSlot.bagCode || '—'}
+                    {selectedSlot.bagCode ? (
+                      <button
+                        type="button"
+                        className="ck-link-btn tabular"
+                        style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontWeight: 800, color: 'var(--ck-text)' }}
+                        onClick={() => openBag(selectedSlot.bagCode)}
+                      >
+                        {selectedSlot.bagCode}
+                      </button>
+                    ) : '—'}
                   </div>
                 </div>
                 <div>
                   <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Order #</div>
                   <div className="tabular" style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }}>
-                    {selectedSlot.orderNumber || '—'}
+                    {selectedSlot.orderId ? (
+                      <button
+                        type="button"
+                        className="ck-link-btn tabular"
+                        style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                        onClick={() => openOrderEditor(selectedSlot.orderId)}
+                      >
+                        {selectedSlot.orderNumber || `#${selectedSlot.orderId.slice(-6).toUpperCase()}`}
+                      </button>
+                    ) : (selectedSlot.orderNumber || '—')}
                   </div>
                 </div>
                 <div>
@@ -1092,7 +1200,7 @@ export default function OutletPickupShelfTab({
                     }}
                   >
                     {upiQrLoading ? (
-                      <Loader2 size={24} className="spin" style={{ color: '#09090b' }} />
+                      <Loader2 size={24} className="spin" style={{ color: '#111318' }} />
                     ) : upiQrUrl ? (
                       <img src={upiQrUrl} alt="Dynamic UPI QR" style={{ width: '100%', height: '100%', display: 'block' }} />
                     ) : (

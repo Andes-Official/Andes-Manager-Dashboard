@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle, Plus, Camera, Image as ImageIcon, Trash2, CheckCircle2,
   Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2
@@ -10,6 +11,7 @@ import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { Sheet, EmptyState } from '../Ops/shared';
 import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 const B2B_ISSUE_TYPES = [
   'Missing Clothes',
@@ -37,6 +39,7 @@ const B2C_ISSUE_TYPES = [
 
 export default function IssuesTab({ clients = [], canDelete = false, permissions = {}, isAdmin = false }) {
   const { notify } = useConsoleNotice();
+  const { openCustomer, openOrderEditor, openOrderInAllOrders } = useOpsNavigation();
   const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -435,8 +438,46 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
 
                 {/* Linked Entity & Date */}
                 <div>
-                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 2 }}>
-                    {item.linkedEntity || 'Unassigned'}
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    {item.scope === 'b2c' && item.linkedEntity ? (() => {
+                      const raw = String(item.linkedEntity);
+                      const ordMatch = raw.match(/^(.*?)\s*\(Order #([^)]+)\)$/);
+                      const custPart = (ordMatch ? ordMatch[1] : raw).trim();
+                      const orderNo = ordMatch ? ordMatch[2].trim() : '';
+                      const phoneMatch = custPart.match(/(\+?\d{10,13})/);
+                      const cleanName = phoneMatch ? custPart.replace(/\(?\+?\d{10,13}\)?/, '').trim() : custPart;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                            title="Open customer dossier"
+                            onClick={() => openCustomer({
+                              userId: item.userId || '',
+                              name: cleanName || custPart,
+                              phone: item.phone || phoneMatch?.[1] || '',
+                              orderId: item.orderId || '',
+                            })}
+                          >
+                            {custPart || 'Customer'}
+                          </button>
+                          {(item.orderId || orderNo) && (
+                            <button
+                              type="button"
+                              className="ck-link-btn tabular"
+                              style={{ fontSize: 12, fontWeight: 600, color: 'var(--ck-accent-2)' }}
+                              title={item.orderId ? 'Open in Order Editor' : 'Find order in All Orders'}
+                              onClick={() => (item.orderId ? openOrderEditor(item.orderId) : openOrderInAllOrders(orderNo))}
+                            >
+                              Order #{orderNo || String(item.orderId).slice(-6).toUpperCase()}
+                            </button>
+                          )}
+                        </>
+                      );
+                    })() : (
+                      <span>{item.linkedEntity || 'Unassigned'}</span>
+                    )}
                   </div>
                   <div className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
                     Reported on {item.date || 'Today'} {item.reportedBy ? `by ${item.reportedBy}` : ''}
@@ -677,7 +718,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                     </label>
-                    <button type="button" className="btn-ghost" style={{ color: 'var(--red)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
+                    <button type="button" className="btn-ghost" style={{ color: 'var(--ck-danger)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
                       <Trash2 size={14} /> Remove
                     </button>
                   </div>
@@ -891,7 +932,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handleEditPhotoSelect} />
                     </label>
-                    <button type="button" className="btn-ghost" style={{ color: 'var(--red)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removeEditPhoto}>
+                    <button type="button" className="btn-ghost" style={{ color: 'var(--ck-danger)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removeEditPhoto}>
                       <Trash2 size={14} /> Remove Photo
                     </button>
                   </div>
@@ -954,17 +995,29 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
       />
 
       {/* 7. FULL PHOTO VIEWER LIGHTBOX */}
-      {viewingPhoto && (
+      {viewingPhoto && typeof document !== 'undefined' && createPortal(
         <div
           className="modal-backdrop"
           onClick={() => setViewingPhoto(null)}
-          style={{ zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9700,
+            background: 'var(--ck-backdrop)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
         >
           <div
             style={{ position: 'relative', maxWidth: '90vw', maxHeight: '90vh' }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
+              type="button"
               onClick={() => setViewingPhoto(null)}
               aria-label="Close photo"
               style={{
@@ -992,7 +1045,8 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
               style={{ maxWidth: '100%', maxHeight: '85vh', borderRadius: 12, objectFit: 'contain', boxShadow: '0 10px 40px rgba(0,0,0,0.5)' }}
             />
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

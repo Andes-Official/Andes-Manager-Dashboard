@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Search, Loader2, Phone, MapPin, RefreshCw, Users, IndianRupee, ShoppingBag } from 'lucide-react';
 import { fetchSubscribers } from '../../firebase';
 import { EmptyState, Tile } from './shared';
-import CustomerDrawer from './CustomerDrawer';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 const fmtDate = (ms) => (ms
   ? new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
@@ -23,15 +23,19 @@ function SubscriberCard({ s, onOpenCustomer }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
-            className="b2c-cust-name b2c-cust-name-btn"
+            className="ck-link-btn"
+            style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)' }}
             onClick={() => onOpenCustomer?.(s)}
             title="View full subscription, orders & wallet"
           >
             {s.name || 'Customer'}
           </button>
-          <span className={`badge ${s.active ? 'badge-sky' : 'badge-gray'}`}>{s.active ? 'Active' : 'Expired'}</span>
+          <span className={`ck-pill ck-pill-xs ${s.active ? 'ck-pill-ok' : 'ck-pill-neutral'}`}>
+            <span className={`ck-dot ${s.active ? 'ck-dot-ok' : 'ck-dot-neutral'}`} />
+            {s.active ? 'Active' : 'Expired'}
+          </span>
         </div>
-        <span className="badge badge-purple">{planText(s)} · {rupees(s.amount)}</span>
+        <span className="ck-pill ck-pill-xs ck-pill-violet tabular">{planText(s)} · {rupees(s.amount)}</span>
       </div>
 
       <div className="b2c-customer-row">
@@ -115,12 +119,12 @@ function writeCachedSubs(list) {
 
 /** Subscription section: everyone who bought a plan, with contact, society, room and orders placed. */
 export default function SubscribersTab() {
+  const { openCustomer } = useOpsNavigation();
   const [subs, setSubs] = useState(() => readCachedSubs());
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [show, setShow] = useState('all'); // all | active | expired
-  const [selectedCustomer, setSelectedCustomer] = useState(null);
 
   const load = (force = false) => {
     if (!force && subs !== null) return;
@@ -192,7 +196,7 @@ export default function SubscribersTab() {
               key={s.uid}
               s={s}
               onOpenCustomer={(sub) =>
-                setSelectedCustomer({
+                openCustomer({
                   userId: sub.uid,
                   name: sub.name,
                   phone: sub.phone,
@@ -203,13 +207,6 @@ export default function SubscribersTab() {
             />
           ))}
         </div>
-      )}
-
-      {selectedCustomer && (
-        <CustomerDrawer
-          customer={selectedCustomer}
-          onClose={() => setSelectedCustomer(null)}
-        />
       )}
     </div>
   );

@@ -12,6 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import { db } from '../../firebase';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { bagDisplayCode, extractHistoryOrderId, formatHistoryOrderBadge, laneMeta, resolveBagHistoryOrderLabels, stageMeta } from '../../lib/darkStore';
 
 const orderMetaCache = new Map();
@@ -116,6 +117,7 @@ export default function BagTimelinePanel({
   slotCoOccupants = [],
   onSelectBag = null,
 }) {
+  const { openCustomer, openOrderEditor } = useOpsNavigation();
   const [events, setEvents] = useState([]);
   const [fetchedOrderMeta, setFetchedOrderMeta] = useState(() => new Map());
   const [loading, setLoading] = useState(false);
@@ -345,6 +347,55 @@ export default function BagTimelinePanel({
 
       {expanded && (
         <>
+          {(bag.current_customer_name || order?.userName || order?.customerName || bag.current_order_id || order?.id) && (
+            <div
+              className="ck-surface"
+              style={{
+                background: 'var(--ck-surface)',
+                border: '1px solid var(--ck-border)',
+                borderRadius: 10,
+                padding: '8px 10px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 11.5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <User size={12} style={{ color: 'var(--ck-accent-2)' }} />
+                {(bag.current_customer_name || order?.userName || order?.customerName) && (
+                  <button
+                    type="button"
+                    className="ck-link-btn"
+                    style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                    onClick={() => openCustomer({
+                      userId: order?.userId || order?.uid || bag.user_id || '',
+                      name: order?.userName || order?.customerName || bag.current_customer_name || 'Customer',
+                      phone: order?.userMobile || order?.customerNumber || order?.phoneNumber || bag.current_customer_phone || '',
+                      address: order?.address || bag.area_zone || '',
+                      orderId: order?.id || bag.current_order_id || '',
+                      order: order || null,
+                    })}
+                  >
+                    {order?.userName || order?.customerName || bag.current_customer_name}
+                  </button>
+                )}
+              </div>
+              {(order?.id || bag.current_order_id) && (
+                <button
+                  type="button"
+                  className="ck-link-btn tabular"
+                  style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                  onClick={() => openOrderEditor(order?.id || bag.current_order_id)}
+                >
+                  Order #{order?.globalOrderNumber || bag.order_global_number || bag.order_number || String(order?.id || bag.current_order_id).slice(-6).toUpperCase()}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Contents, Services & Cloth Counts */}
           <div
             className="ck-surface"
@@ -493,11 +544,8 @@ export default function BagTimelinePanel({
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                     {slotCoOccupants.map((cb) => (
-                      <button
+                      <span
                         key={cb.id}
-                        type="button"
-                        disabled={!onSelectBag}
-                        onClick={() => onSelectBag?.(cb)}
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -509,15 +557,44 @@ export default function BagTimelinePanel({
                           padding: '3px 8px',
                           fontSize: 10.5,
                           fontWeight: 800,
-                          fontFamily: 'monospace',
-                          cursor: onSelectBag ? 'pointer' : 'default',
                         }}
                       >
-                        {bagDisplayCode(cb)}
+                        <button
+                          type="button"
+                          disabled={!onSelectBag}
+                          onClick={() => onSelectBag?.(cb)}
+                          style={{
+                            border: 'none',
+                            background: 'none',
+                            padding: 0,
+                            color: 'inherit',
+                            font: 'inherit',
+                            fontFamily: 'monospace',
+                            cursor: onSelectBag ? 'pointer' : 'default',
+                          }}
+                        >
+                          {bagDisplayCode(cb)}
+                        </button>
                         {cb.current_customer_name ? (
-                          <span style={{ fontFamily: 'sans-serif', fontWeight: 700, fontSize: 9.5 }}>· {cb.current_customer_name}</span>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontFamily: 'sans-serif', fontWeight: 700, fontSize: 9.5, color: 'var(--ck-text)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCustomer({
+                                userId: cb.user_id || '',
+                                name: cb.current_customer_name,
+                                phone: cb.current_customer_phone || '',
+                                address: cb.area_zone || '',
+                                orderId: cb.current_order_id || '',
+                              });
+                            }}
+                          >
+                            · {cb.current_customer_name}
+                          </button>
                         ) : null}
-                      </button>
+                      </span>
                     ))}
                   </div>
                 </div>
@@ -575,10 +652,14 @@ export default function BagTimelinePanel({
                   const actorName = ev.actor_name || ev.worker_name || ev.by || ev.actor_id || 'System';
                   const appTag = ev.portal || ev.actor_app || '';
                   const isWarn = key.includes('conflict') || key.includes('rack_full') || key.includes('override');
+                  const evOrderId = extractHistoryOrderId(ev);
+                  const evMeta = evOrderId ? combinedOrderMeta.get(evOrderId) : null;
+                  const evOrderNumber = ev.order_number ?? ev.order_global_number ?? evMeta?.orderNumber ?? '';
+                  const evCustomerName = ev.customer_name ?? ev.current_customer_name ?? evMeta?.customerName ?? '';
                   const orderBadge = eventOrderLabels[idx] || formatHistoryOrderBadge({
-                    orderNumber: ev.order_number ?? ev.order_global_number,
-                    customerName: ev.customer_name ?? ev.current_customer_name,
-                    fallbackOrderId: extractHistoryOrderId(ev),
+                    orderNumber: evOrderNumber,
+                    customerName: evCustomerName,
+                    fallbackOrderId: evOrderId,
                   });
                   return (
                     <div
@@ -600,7 +681,7 @@ export default function BagTimelinePanel({
                           height: 20,
                           borderRadius: 999,
                           background: isWarn ? 'var(--ck-warn)' : 'var(--ck-accent)',
-                          color: isWarn ? '#09090b' : '#fafafa',
+                          color: isWarn ? '#0b0c0f' : '#fafafa',
                           fontSize: 9.5,
                           fontWeight: 900,
                           display: 'inline-flex',
@@ -635,11 +716,39 @@ export default function BagTimelinePanel({
                               @{nextSlot}
                             </span>
                           )}
-                          {orderBadge && (
+                          {orderBadge && (evOrderId || evCustomerName) ? (
+                            <span className="ck-pill ck-pill-xs ck-pill-blue" style={{ gap: 4 }}>
+                              {evOrderId ? (
+                                <button
+                                  type="button"
+                                  className="ck-link-btn tabular"
+                                  style={{ color: 'var(--ck-accent-2)', fontWeight: 700, fontSize: 10 }}
+                                  onClick={() => openOrderEditor(evOrderId)}
+                                >
+                                  {evOrderNumber ? `#${String(evOrderNumber).replace(/^#/, '')}` : `Order ${evOrderId.slice(-6).toUpperCase()}`}
+                                </button>
+                              ) : null}
+                              {evCustomerName ? (
+                                <button
+                                  type="button"
+                                  className="ck-link-btn"
+                                  style={{ color: 'var(--ck-text)', fontWeight: 600, fontSize: 10 }}
+                                  onClick={() => openCustomer({
+                                    userId: ev.user_id || '',
+                                    name: evCustomerName,
+                                    orderId: evOrderId || '',
+                                    order: evOrderId && order?.id === evOrderId ? order : null,
+                                  })}
+                                >
+                                  {evOrderId ? `· ${evCustomerName}` : evCustomerName}
+                                </button>
+                              ) : null}
+                            </span>
+                          ) : orderBadge ? (
                             <span className="ck-pill ck-pill-xs ck-pill-blue">
                               {orderBadge}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                         <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', marginTop: 3 }}>
                           By <strong style={{ color: 'var(--ck-text)' }}>{actorName}</strong>

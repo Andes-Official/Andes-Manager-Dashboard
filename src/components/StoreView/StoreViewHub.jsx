@@ -71,6 +71,7 @@ import {
 } from '../../firebase';
 import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 function playScanChime(kind = 'ok') {
   try {
@@ -261,6 +262,7 @@ export default function StoreViewHub({
     if (onSectionChange) onSectionChange(next);
   };
   const { notify: consoleNotify } = useConsoleNotice();
+  const { openCustomer, openOrderEditor, openRider } = useOpsNavigation();
   const [actionModal, setActionModal] = useState(null);
   const [overrideTarget, setOverrideTarget] = useState(null);
   const [globalScanText, setGlobalScanText] = useState('');
@@ -1205,7 +1207,7 @@ export default function StoreViewHub({
       order: ord,
     };
     setShowCustomerHover(false);
-    setDrawerRow(cust);
+    openCustomer(cust);
   };
 
   // Actions
@@ -2676,7 +2678,7 @@ export default function StoreViewHub({
                 type="button"
                 onClick={() => setOverrideTarget({ bag: cb })}
                 style={{
-                  background: '#fafafa',
+                  background: 'rgba(255, 255, 255, 0.92)',
                   color: '#9f1239',
                   border: '1px solid var(--ck-danger-border)',
                   borderRadius: 8,
@@ -2810,7 +2812,7 @@ export default function StoreViewHub({
       {section === 'floor' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {conflictBags.length > 0 && (
-            <div style={{ border: '1.5px solid #c026d3', background: 'rgba(192,38,211,0.12)', borderRadius: 12, padding: 12 }}>
+            <div style={{ border: '1px solid rgba(217, 70, 239, 0.42)', background: 'rgba(192, 38, 211, 0.09)', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#e879f9' }}>
                   <AlertTriangle size={14} />
@@ -2933,7 +2935,7 @@ export default function StoreViewHub({
                   : r.excluded
                     ? 'var(--ck-danger-border)'
                     : conflictCount > 0
-                      ? '#c026d3'
+                      ? 'rgba(217, 70, 239, 0.5)'
                       : hasOverdue
                         ? 'var(--ck-warn-border)'
                         : used > 0
@@ -2942,7 +2944,7 @@ export default function StoreViewHub({
                 const tileBg = r.excluded
                   ? 'var(--ck-danger-soft)'
                   : conflictCount > 0
-                    ? 'rgba(192, 38, 211, 0.16)'
+                    ? 'rgba(192, 38, 211, 0.11)'
                     : hasOverdue
                       ? 'var(--ck-warn-soft)'
                       : used > 0
@@ -3157,7 +3159,7 @@ export default function StoreViewHub({
                                   border: sel
                                     ? '2px solid var(--ck-accent)'
                                     : hasConflict
-                                      ? '1.5px solid #c026d3'
+                                      ? '1px solid rgba(217, 70, 239, 0.45)'
                                       : blocked
                                         ? '1px solid var(--ck-danger-border)'
                                         : isMaxed
@@ -3170,7 +3172,7 @@ export default function StoreViewHub({
                                   background: sel
                                     ? 'var(--ck-accent)'
                                     : hasConflict
-                                      ? 'rgba(192,38,211,0.14)'
+                                      ? 'rgba(192, 38, 211, 0.10)'
                                       : blocked
                                         ? 'var(--ck-danger-soft)'
                                         : isMaxed
@@ -3279,7 +3281,7 @@ export default function StoreViewHub({
                         key={b.id}
                         onClick={() => setOverrideTarget({ bag: b })}
                         {...bindBagHover(b)}
-                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '1.5px solid #c026d3' : staleInfo.isStale ? '1.5px solid var(--ck-warn-border)' : '1px solid var(--ck-border)', background: b.conflict_flag ? 'rgba(192,38,211,0.12)' : staleInfo.isStale ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)', marginBottom: 6, cursor: 'pointer' }}
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '1px solid rgba(217, 70, 239, 0.45)' : staleInfo.isStale ? '1.5px solid var(--ck-warn-border)' : '1px solid var(--ck-border)', background: b.conflict_flag ? 'rgba(192, 38, 211, 0.09)' : staleInfo.isStale ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)', marginBottom: 6, cursor: 'pointer' }}
                       >
                         <div style={{ minWidth: 0 }}>
                           <strong style={{ fontFamily: 'monospace', fontSize: 13, color: 'var(--ck-text)' }}>{bagDisplayCode(b)}</strong>{' '}
@@ -3301,12 +3303,30 @@ export default function StoreViewHub({
                             </span>
                           )}
                           <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                            <span>{b.current_customer_name || 'Customer'}</span>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openCustomer({
+                                  userId: linkedOrd?.userId || linkedOrd?.uid || b.user_id || '',
+                                  name: b.current_customer_name || linkedOrd?.userName || linkedOrd?.customerName || 'Customer',
+                                  phone: linkedOrd?.userMobile || linkedOrd?.phoneNumber || b.current_customer_phone || '',
+                                  address: linkedOrd?.address || b.area_zone || '',
+                                  orderId: oid,
+                                  order: linkedOrd,
+                                });
+                              }}
+                            >
+                              {b.current_customer_name || 'Customer'}
+                            </button>
                             {b.current_order_id && (
                               <button
                                 type="button"
-                                onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
+                                onClick={(e) => { e.stopPropagation(); openOrderEditor(b.current_order_id); }}
                                 className="ck-pill ck-pill-xs ck-pill-blue"
+                                title="Open Order Workbench"
                                 style={{ fontFamily: 'monospace', cursor: 'pointer' }}
                               >
                                 {bagOrderTag(b) || 'Order'}
@@ -3590,10 +3610,42 @@ export default function StoreViewHub({
                             <StatusPill tone="neutral" size="xs" label={sm.label} />
                           )}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 3 }}>
-                          <strong style={{ color: 'var(--ck-text)' }}>{b.current_customer_name || 'Customer'}</strong>
-                          {bagOrderTag(b) ? <> · Order <span style={{ fontFamily: 'monospace' }}>{bagOrderTag(b)}</span></> : null}
-                          {' '}· Age {Math.round(b.ageHours)}h
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 3, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCustomer({
+                                userId: b._order?.userId || b._order?.uid || b.user_id || '',
+                                name: b.current_customer_name || b._order?.userName || 'Customer',
+                                phone: b._order?.userMobile || b._order?.phoneNumber || b.current_customer_phone || '',
+                                address: b._order?.address || b.area_zone || '',
+                                orderId: b.current_order_id || '',
+                                order: b._order || null,
+                              });
+                            }}
+                          >
+                            {b.current_customer_name || 'Customer'}
+                          </button>
+                          {b.current_order_id ? (
+                            <>
+                              <span>·</span>
+                              <button
+                                type="button"
+                                className="ck-link-btn tabular"
+                                style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openOrderEditor(b.current_order_id);
+                                }}
+                              >
+                                Order {bagOrderTag(b) || `#${String(b.current_order_id).slice(-6).toUpperCase()}`}
+                              </button>
+                            </>
+                          ) : null}
+                          <span>· Age {Math.round(b.ageHours)}h</span>
                         </div>
                       </div>
                     </div>
@@ -3698,8 +3750,35 @@ export default function StoreViewHub({
                 >
                   <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong className="tabular" style={{ fontSize: 14, color: 'var(--ck-text)' }}>#{o.globalOrderNumber || o.id.slice(0, 8)}</strong>
-                      <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--ck-text)' }}>{o.userName || 'Customer'}</span>
+                      <button
+                        type="button"
+                        className="ck-link-btn tabular"
+                        style={{ fontSize: 14, fontWeight: 800, color: 'var(--ck-accent-2)' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openOrderEditor(o.id);
+                        }}
+                      >
+                        #{o.globalOrderNumber || o.id.slice(0, 8)}
+                      </button>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 700, fontSize: 13, color: 'var(--ck-text)' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCustomer({
+                            userId: o.userId || o.uid || '',
+                            name: o.userName || o.customerName || 'Customer',
+                            phone: o.userMobile || o.phone || o.phoneNumber || '',
+                            address: o.address || '',
+                            orderId: o.id,
+                            order: o,
+                          });
+                        }}
+                      >
+                        {o.userName || 'Customer'}
+                      </button>
                       <StatusPill status={o.status} size="xs" />
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 3 }}>
@@ -3834,7 +3913,7 @@ export default function StoreViewHub({
                             position: 'absolute',
                             left: 0,
                             top: 'calc(100% + 6px)',
-                            zIndex: 60,
+                            zIndex: 9680,
                             width: 280,
                             background: 'var(--ck-surface)',
                             color: 'var(--ck-text)',
@@ -3881,21 +3960,28 @@ export default function StoreViewHub({
                       )}
                     </div>
                     {lookedUpBag.current_order_id && (
-                      <button
-                        type="button"
-                        onClick={() => setScanOrderExpanded((v) => !v)}
-                        className="ck-btn-secondary"
-                        style={{ borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', padding: '5px 10px', fontSize: 12, fontFamily: 'monospace' }}
-                        title="Click to toggle Order Contents & All Linked Bags"
-                      >
-                        <Layers size={12} />
-                        Order {lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number ? `#${lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number}` : 'Details'}
-                        {lookedUpLinkedBags.length > 0 && (
-                          <span style={{ fontFamily: 'sans-serif', fontSize: 10, background: 'var(--ck-accent)', color: '#fafafa', borderRadius: 99, padding: '1px 6px' }}>
-                            {lookedUpLinkedBags.length} bag{lookedUpLinkedBags.length === 1 ? '' : 's'}
-                          </span>
-                        )}
-                      </button>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <button
+                          type="button"
+                          onClick={() => openOrderEditor(lookedUpOrder?.id || lookedUpBag.current_order_id)}
+                          className="ck-btn-secondary"
+                          style={{ borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', padding: '5px 10px', fontSize: 12, fontFamily: 'monospace' }}
+                          title="Open Order Workbench"
+                        >
+                          <ExternalLink size={12} />
+                          Order {lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number ? `#${lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number}` : 'Details'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setScanOrderExpanded((v) => !v)}
+                          className="ck-btn-secondary"
+                          style={{ padding: '5px 9px', fontSize: 11.5 }}
+                          title="Click to toggle Order Contents & All Linked Bags"
+                        >
+                          <Layers size={12} />
+                          {lookedUpLinkedBags.length > 0 ? `${lookedUpLinkedBags.length} bag${lookedUpLinkedBags.length === 1 ? '' : 's'}` : 'Contents'}
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -4015,7 +4101,16 @@ export default function StoreViewHub({
                 <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '12px 14px' }}>
                   <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Customer &amp; Address</div>
                   <div style={{ fontSize: 12, color: 'var(--ck-text)', marginTop: 6, lineHeight: 1.55 }}>
-                    <div><strong>{lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || '—'}</strong></div>
+                    <div>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                        onClick={openBagCustomerDrawer}
+                      >
+                        {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || '—'}
+                      </button>
+                    </div>
                     {(lookedUpOrder?.phone || lookedUpOrder?.customerPhone) && <div>Phone: {maskPhone(lookedUpOrder.phone || lookedUpOrder.customerPhone, showRawPhone)}</div>}
                     <div style={{ color: 'var(--ck-text-dim)' }}>{lookedUpOrder?.address || lookedUpOrder?.customerAddress || lookedUpBag.area_zone || 'No address on file'}</div>
                   </div>
@@ -4024,8 +4119,22 @@ export default function StoreViewHub({
                 <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '12px 14px' }}>
                   <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Riders &amp; Bag State</div>
                   <div style={{ fontSize: 12, color: 'var(--ck-text)', marginTop: 6, lineHeight: 1.55 }}>
-                    <div>Pickup Rider: <strong>{lookedUpOrder?.riderName || lookedUpOrder?.riderId || '—'}</strong></div>
-                    <div>Delivery Rider: <strong>{lookedUpOrder?.deliveryRiderName || lookedUpOrder?.deliveryRiderId || '—'}</strong></div>
+                    <div>
+                      Pickup Rider:{' '}
+                      {lookedUpOrder?.riderId ? (
+                        <button type="button" className="ck-link-btn" style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }} onClick={() => openRider(lookedUpOrder.riderId)}>
+                          {lookedUpOrder.riderName || lookedUpOrder.riderId}
+                        </button>
+                      ) : <strong>—</strong>}
+                    </div>
+                    <div>
+                      Delivery Rider:{' '}
+                      {lookedUpOrder?.deliveryRiderId ? (
+                        <button type="button" className="ck-link-btn" style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }} onClick={() => openRider(lookedUpOrder.deliveryRiderId)}>
+                          {lookedUpOrder.deliveryRiderName || lookedUpOrder.deliveryRiderId}
+                        </button>
+                      ) : <strong>—</strong>}
+                    </div>
                     <div>Assigned Worker: <strong>{lookedUpBag.assigned_worker_name || lookedUpBag.assigned_worker_id || 'Unassigned'}</strong></div>
                     <div>
                       Bag Pieces / Status:{' '}
@@ -4427,10 +4536,41 @@ export default function StoreViewHub({
                     {bagDisplayCode(scannedBag)}
                   </span>
                   <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--ck-text)' }}>
-                      {scInCirc
-                        ? `${scannedBag.current_customer_name || 'Customer'} · Order ${bagOrderTag(scannedBag) || `#${scannedBag.current_order_id}`}`
-                        : 'Free / Unassigned Bag — Keep in Crate 1 (CR1) or Crate 2 (CR2)'}
+                    <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--ck-text)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                      {scInCirc ? (() => {
+                        const scOrdId = String(scannedBag.current_order_id || '').trim();
+                        const scOrd = scOrdId ? ordersByIdMap.get(scOrdId) || null : null;
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              style={{ fontWeight: 800, color: 'var(--ck-text)' }}
+                              onClick={() => openCustomer({
+                                userId: scOrd?.userId || scOrd?.uid || scannedBag.user_id || '',
+                                name: scannedBag.current_customer_name || scOrd?.userName || 'Customer',
+                                phone: scOrd?.userMobile || scannedBag.current_customer_phone || '',
+                                address: scOrd?.address || scannedBag.area_zone || '',
+                                orderId: scOrdId,
+                                order: scOrd,
+                              })}
+                            >
+                              {scannedBag.current_customer_name || 'Customer'}
+                            </button>
+                            <span>·</span>
+                            {scOrdId ? (
+                              <button
+                                type="button"
+                                className="ck-link-btn tabular"
+                                style={{ fontWeight: 800, color: 'var(--ck-accent-2)', fontFamily: 'monospace' }}
+                                onClick={() => openOrderEditor(scOrdId)}
+                              >
+                                Order {bagOrderTag(scannedBag) || `#${scOrdId.slice(-6).toUpperCase()}`}
+                              </button>
+                            ) : <span>Unlinked Order</span>}
+                          </>
+                        );
+                      })() : 'Free / Unassigned Bag — Keep in Crate 1 (CR1) or Crate 2 (CR2)'}
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', marginTop: 2 }}>
                       {scannedBag.slot_id
@@ -4718,14 +4858,35 @@ export default function StoreViewHub({
                     {b.slot_id && <span className="ck-pill ck-pill-xs ck-pill-blue" style={{ fontFamily: 'monospace' }}>{b.slot_id}</span>}
                   </div>
                   <em style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', color: 'var(--ck-text-dim)' }}>
-                    {inCirc ? (
+                    {inCirc ? (() => {
+                      const bOrdId = String(b.current_order_id || '').trim();
+                      const bOrd = bOrdId ? ordersByIdMap.get(bOrdId) || null : null;
+                      return (
                       <>
-                        <span>{b.current_customer_name || 'Customer'}</span>
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ fontStyle: 'normal', color: 'var(--ck-text)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCustomer({
+                              userId: bOrd?.userId || bOrd?.uid || b.user_id || '',
+                              name: b.current_customer_name || bOrd?.userName || 'Customer',
+                              phone: bOrd?.userMobile || b.current_customer_phone || '',
+                              address: bOrd?.address || b.area_zone || '',
+                              orderId: bOrdId,
+                              order: bOrd,
+                            });
+                          }}
+                        >
+                          {b.current_customer_name || 'Customer'}
+                        </button>
                         {b.current_order_id && (
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
+                            onClick={(e) => { e.stopPropagation(); openOrderEditor(b.current_order_id); }}
                             className="ck-pill ck-pill-xs ck-pill-blue"
+                            title="Open Order Workbench"
                             style={{ fontFamily: 'monospace', fontStyle: 'normal', cursor: 'pointer' }}
                           >
                             {bagOrderTag(b) || 'Order'}
@@ -4737,7 +4898,8 @@ export default function StoreViewHub({
                           </button>
                         )}
                       </>
-                    ) : 'Ready for pickup'}
+                      );
+                    })() : 'Ready for pickup'}
                   </em>
                   <span className="jb-actions" style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
                     <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }} onClick={() => setOverrideTarget({ bag: b })}>
@@ -4789,7 +4951,7 @@ export default function StoreViewHub({
                               right: 0,
                               top: '100%',
                               marginTop: 4,
-                              zIndex: 50,
+                              zIndex: 9680,
                               width: 192,
                               background: 'var(--ck-surface)',
                               border: '1px solid var(--ck-border-strong)',
@@ -4937,7 +5099,38 @@ export default function StoreViewHub({
                     style={{ border: `1px solid ${overdue ? 'var(--ck-danger-border)' : 'var(--ck-border)'}`, background: overdue ? 'var(--ck-danger-soft)' : 'var(--ck-surface-2)', borderRadius: 12, padding: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, cursor: 'pointer', alignItems: 'center' }}
                   >
                     <div>
-                      <strong style={{ color: 'var(--ck-text)' }}>#{o.globalOrderNumber || o.id.slice(0, 8)} · {o.userName || 'Customer'}</strong>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="ck-link-btn tabular"
+                          style={{ fontWeight: 800, color: 'var(--ck-accent-2)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openOrderEditor(o.id);
+                          }}
+                        >
+                          #{o.globalOrderNumber || o.id.slice(0, 8)}
+                        </button>
+                        <span>·</span>
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCustomer({
+                              userId: o.userId || o.uid || '',
+                              name: o.userName || o.customerName || 'Customer',
+                              phone: o.userMobile || o.phone || o.phoneNumber || '',
+                              address: o.address || '',
+                              orderId: o.id,
+                              order: o,
+                            });
+                          }}
+                        >
+                          {o.userName || 'Customer'}
+                        </button>
+                      </div>
                       <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
                         Stage: <strong style={{ color: 'var(--ck-text)' }}>{o.shoeStage || o.status}</strong> · Age: {ageHrs}h {overdue ? '(OVERDUE > 48h)' : '(2-day SLA)'}
                       </div>
@@ -5175,7 +5368,19 @@ export default function StoreViewHub({
                 {complaints.slice(0, 15).map((c) => (
                   <div key={c.id} style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 10, padding: 8, fontSize: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <strong style={{ color: 'var(--ck-text)' }}>{c.userName || c.customerName || 'Customer'}</strong>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                        onClick={() => openCustomer({
+                          userId: c.userId || c.uid || '',
+                          name: c.userName || c.customerName || 'Customer',
+                          phone: c.userMobile || c.phone || c.phoneNumber || '',
+                          orderId: c.orderId || '',
+                        })}
+                      >
+                        {c.userName || c.customerName || 'Customer'}
+                      </button>
                       <span className="ck-pill ck-pill-xs ck-pill-danger">{c.status || 'open'}</span>
                     </div>
                     <div style={{ color: 'var(--ck-text-dim)', marginTop: 2 }}>{c.complaint || c.description || c.issue || '—'}</div>

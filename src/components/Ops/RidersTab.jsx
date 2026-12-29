@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
@@ -47,6 +48,7 @@ import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatShortIstDateTime } from '../../lib/delayClassification';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { RollingNumber } from '../ui';
 import LiveTeamMapTab from './LiveTeamMapTab';
 import TrackingStatusLegend from './TrackingStatusLegend';
@@ -334,6 +336,8 @@ export default function RidersTab({
   onOpenRiderDispatch = null,
 }) {
   const { notify } = useConsoleNotice();
+  const { openCustomer, openOrderEditor, openBag } = useOpsNavigation();
+  const portalNode = (node) => (typeof document !== 'undefined' ? createPortal(node, document.body) : node);
   const [riders, setRiders] = useState(null);
   const [liveLocationsMap, setLiveLocationsMap] = useState({});
   const [openOrders, setOpenOrders] = useState([]);
@@ -1821,9 +1825,10 @@ export default function RidersTab({
       )}
 
       {/* Admin / Dev Rider Profile Edit Modal */}
-      {editingProfileRider && (
+      {editingProfileRider && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !savingProfile && setEditingProfileRider(null)}
         >
           <div className="ck-overlay" />
@@ -1949,9 +1954,10 @@ export default function RidersTab({
       )}
 
       {/* Strict 19-System-Area Picker Modal */}
-      {editingAreasRider && (
+      {editingAreasRider && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !savingAreas && setEditingAreasRider(null)}
         >
           <div className="ck-overlay" />
@@ -2174,9 +2180,17 @@ export default function RidersTab({
                 style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', cursor: 'pointer' }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <strong className="tabular" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13.5, color: 'var(--ck-text)' }}>
+                  <button
+                    type="button"
+                    className="ck-link-btn tabular"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openOrderEditor(o.id);
+                    }}
+                    style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13.5, fontWeight: 800, color: 'var(--ck-accent-2)' }}
+                  >
                     #{o.globalOrderNumber || o.id.slice(-6).toUpperCase()}
-                  </strong>
+                  </button>
                   {area && (
                     <span className="ck-pill ck-pill-xs ck-pill-blue">
                       {area}
@@ -2210,7 +2224,24 @@ export default function RidersTab({
                 </button>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
-                <span>{o.userName || o.customerName || 'Customer'}</span>
+                <button
+                  type="button"
+                  className="ck-link-btn"
+                  style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openCustomer({
+                      userId: o.userId || o.uid || '',
+                      name: o.userName || o.customerName || 'Customer',
+                      phone,
+                      address,
+                      orderId: o.id,
+                      order: o,
+                    });
+                  }}
+                >
+                  {o.userName || o.customerName || 'Customer'}
+                </button>
                 {phone && (
                   <a
                     href={`tel:${phone}`}
@@ -2252,9 +2283,19 @@ export default function RidersTab({
               {oBags.length > 0 && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 2 }}>
                   {oBags.map((code) => (
-                    <span key={code} className="ck-pill ck-pill-xs ck-pill-blue" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                    <button
+                      key={code}
+                      type="button"
+                      className="ck-pill ck-pill-xs ck-pill-blue"
+                      title={`Inspect bag ${code}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openBag(code);
+                      }}
+                      style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', cursor: 'pointer' }}
+                    >
                       {code}
-                    </span>
+                    </button>
                   ))}
                 </div>
               )}
@@ -2382,9 +2423,9 @@ export default function RidersTab({
           );
         };
 
-        return (
+        return portalNode(
           <div
-            style={{ position: 'fixed', inset: 0, zIndex: 70, background: 'var(--ck-backdrop)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', justifyContent: 'flex-end' }}
+            style={{ position: 'fixed', inset: 0, zIndex: 9100, background: 'var(--ck-backdrop)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', justifyContent: 'flex-end' }}
             onClick={() => setDrawerRiderId('')}
           >
             <div
@@ -2649,9 +2690,10 @@ export default function RidersTab({
       })()}
 
       {/* Quick Reassign Single Order Modal */}
-      {quickReassignOrder && (
+      {quickReassignOrder && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !quickReassignBusy && setQuickReassignOrder(null)}
         >
           <div className="ck-overlay" />
@@ -2698,9 +2740,10 @@ export default function RidersTab({
       )}
 
       {/* Unassign Order Confirmation Modal */}
-      {unassignTarget && (
+      {unassignTarget && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !unassignBusy && setUnassignTarget(null)}
         >
           <div className="ck-overlay" />
@@ -2731,7 +2774,7 @@ export default function RidersTab({
                   disabled={unassignBusy}
                   onClick={handleConfirmUnassignOrder}
                   className="ck-btn-primary"
-                  style={{ background: '#d97706' }}
+                  style={{ background: 'var(--ck-warn)', color: '#0b0c0f' }}
                 >
                   {unassignBusy ? 'Unassigning…' : 'Confirm Unassign'}
                 </button>
@@ -2742,9 +2785,10 @@ export default function RidersTab({
       )}
 
       {/* Change Status Modal */}
-      {statusTarget && (
+      {statusTarget && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !statusBusy && setStatusTarget(null)}
         >
           <div className="ck-overlay" />
@@ -2786,9 +2830,10 @@ export default function RidersTab({
       )}
 
       {/* Restricted 2-Step Cancel Order Modal */}
-      {cancelTarget && (
+      {cancelTarget && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !cancelBusy && setCancelTarget(null)}
         >
           <div className="ck-overlay" />
@@ -2869,9 +2914,10 @@ export default function RidersTab({
       )}
 
       {/* Restricted 2-Step Permanent Delete Order Modal */}
-      {deleteTarget && (
+      {deleteTarget && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !deleteBusy && setDeleteTarget(null)}
         >
           <div className="ck-overlay" />
@@ -2948,9 +2994,10 @@ export default function RidersTab({
       )}
 
       {/* Re-Auto Assign All Modal */}
-      {reAutoModalOpen && (
+      {reAutoModalOpen && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9620 }}
           onClick={() => !reAutoBusy && setReAutoModalOpen(false)}
         >
           <div className="ck-overlay" />
@@ -3010,9 +3057,10 @@ export default function RidersTab({
       {/* Mass Reassign Rider Modal */}
       {massModal && (() => {
         const fromOrders = ordersByRiderId.get(massModal.fromRiderId) || [];
-        return (
+        return portalNode(
           <div
             className="ck-modal-wrap"
+            style={{ zIndex: 9620 }}
             onClick={() => !massBusy && setMassModal(null)}
           >
             <div className="ck-overlay" />
@@ -3140,9 +3188,10 @@ export default function RidersTab({
         );
       })()}
 
-      {pendingConfirm && (
+      {pendingConfirm && portalNode(
         <div
           className="ck-modal-wrap"
+          style={{ zIndex: 9650 }}
           onClick={() => setPendingConfirm(null)}
         >
           <div className="ck-overlay" />
@@ -3184,7 +3233,7 @@ export default function RidersTab({
                     fn?.();
                   }}
                   className="ck-btn-primary"
-                  style={pendingConfirm.tone === 'amber' ? { background: '#d97706' } : undefined}
+                  style={pendingConfirm.tone === 'amber' ? { background: 'var(--ck-warn)', color: '#0b0c0f' } : undefined}
                 >
                   {pendingConfirm.confirmLabel || 'Confirm'}
                 </button>

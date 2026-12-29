@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { db, maskPhone, subscribeRiderShifts, subscribeStoreConfig } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { loadGoogleMapsApi } from '../../lib/googleMapsLoader';
 import {
   GOOGLE_DARK_MAP_STYLES,
@@ -259,6 +260,7 @@ function buildMapsRouteUrl(item) {
 
 export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = false, isDeveloper = false }) {
   const { notify } = useConsoleNotice();
+  const { openRider, openOrderEditor, openCustomer } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [liveRows, setLiveRows] = useState([]);
   const [ridersMap, setRidersMap] = useState(() => new Map());
@@ -895,17 +897,17 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     // 200m Store HQ geofence ring
     L.circle([STORE_HQ.lat, STORE_HQ.lng], {
       radius: HQ_GEOFENCE_METERS,
-      color: '#1390f1',
+      color: '#2589f5',
       weight: 1.5,
       opacity: 0.72,
       dashArray: '6 5',
-      fillColor: '#38bdf8',
+      fillColor: '#58a6ff',
       fillOpacity: 0.1,
     }).addTo(layer);
 
     const hqIcon = L.divIcon({
       className: 'andes-mgr-hq',
-      html: `<div style="background:#18181b;color:#38bdf8;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(0,0,0,.42);">HQ Store</div>`,
+      html: `<div style="background:#14161a;color:#58a6ff;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(0,0,0,.42);">HQ Store</div>`,
       iconSize: [76, 24],
       iconAnchor: [38, 12],
     });
@@ -918,7 +920,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
 
     const pinColors = (item) => {
       if (item.statusBucket === 'in_transit') return { bg: '#7c3aed', badge: '#ede9fe' };
-      if (item.statusBucket === 'rider_live') return { bg: '#1390f1', badge: '#e0f2fe' };
+      if (item.statusBucket === 'rider_live') return { bg: '#2589f5', badge: '#e0f2fe' };
       if (item.statusBucket === 'worker_b2b') return { bg: '#6d28d9', badge: '#ede9fe' };
       if (item.statusBucket === 'worker_on_shift') return { bg: '#0284c7', badge: '#bae6fd' };
       if (item.statusBucket === 'on_break') return { bg: '#d97706', badge: '#fde68a' };
@@ -968,7 +970,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         : (Array.isArray(focusedItem?.trail) ? focusedItem.trail.map((p) => ({ ...p, pinKind: 'ping', title: String(p.kind || 'ping').replaceAll('_', ' ') })) : []);
 
     if (chronoPins.length > 0) {
-      const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#1390f1';
+      const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#2589f5';
       const coords = chronoPins.map((p) => [p.lat, p.lng]);
       if (coords.length >= 2) {
         L.polyline(coords, {
@@ -979,7 +981,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         }).addTo(layer);
       }
       chronoPins.forEach((p, idx) => {
-        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#7c3aed' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#18181b' : trailColor;
+        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#7c3aed' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#14161a' : trailColor;
         const sz = p.pinKind === 'ping' ? 18 : 22;
         const dotIcon = L.divIcon({
           className: 'andes-mgr-trail-dot',
@@ -1006,10 +1008,10 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       map,
       center: { lat: STORE_HQ.lat, lng: STORE_HQ.lng },
       radius: HQ_GEOFENCE_METERS,
-      strokeColor: '#1390f1',
+      strokeColor: '#2589f5',
       strokeOpacity: 0.72,
       strokeWeight: 1.5,
-      fillColor: '#38bdf8',
+      fillColor: '#58a6ff',
       fillOpacity: 0.1,
     });
     nextOverlays.push(hqCircle);
@@ -1022,9 +1024,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       icon: {
         path: gmaps.SymbolPath.CIRCLE,
         scale: 13,
-        fillColor: '#18181b',
+        fillColor: '#14161a',
         fillOpacity: 1,
-        strokeColor: '#38bdf8',
+        strokeColor: '#58a6ff',
         strokeWeight: 2,
       },
     });
@@ -1034,7 +1036,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     const coordsByKey = spiderfyPoints(plotList);
     const pinBg = (item) => {
       if (item.statusBucket === 'in_transit') return '#7c3aed';
-      if (item.statusBucket === 'rider_live') return '#1390f1';
+      if (item.statusBucket === 'rider_live') return '#2589f5';
       if (item.statusBucket === 'worker_b2b') return '#6d28d9';
       if (item.statusBucket === 'worker_on_shift') return '#0284c7';
       if (item.statusBucket === 'on_break') return '#d97706';
@@ -1088,14 +1090,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         const poly = new gmaps.Polyline({
           map,
           path: coords,
-          strokeColor: focusedItem.entityType === 'worker' ? '#0284c7' : '#1390f1',
+          strokeColor: focusedItem.entityType === 'worker' ? '#0284c7' : '#2589f5',
           strokeOpacity: 0.88,
           strokeWeight: 3.5,
         });
         nextOverlays.push(poly);
       }
       chronoPins.forEach((p, idx) => {
-        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#7c3aed' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#18181b' : '#1390f1';
+        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#7c3aed' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#14161a' : '#2589f5';
         nextOverlays.push(
           new gmaps.Marker({
             map,
@@ -1341,7 +1343,21 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                         >
                           {item.entityType === 'worker' ? 'Worker' : 'Rider'}
                         </span>
-                        <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>{item.name}</span>
+                        {item.entityType === 'rider' ? (
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openRider(item.id);
+                            }}
+                          >
+                            {item.name}
+                          </button>
+                        ) : (
+                          <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>{item.name}</span>
+                        )}
                         <span className={`ck-pill ck-pill-xs ${pillClassFor(item)}`}>
                           {item.statusLabel}
                         </span>
@@ -1416,8 +1432,34 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                         color: item.activeLeg === 'delivery' ? 'var(--ck-violet)' : 'var(--ck-accent-2)',
                       }}
                     >
-                      {item.activeLeg === 'delivery' ? 'LIVE DELIVERY' : 'LIVE PICKUP'} · #{item.activeOrderNumber}
-                      {item.activeCustomerName ? ` · ${item.activeCustomerName}` : ''}
+                      {item.activeLeg === 'delivery' ? 'LIVE DELIVERY' : 'LIVE PICKUP'} ·{' '}
+                      <button
+                        type="button"
+                        className="ck-link-btn tabular"
+                        style={{ color: 'inherit', fontWeight: 700 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openOrderEditor(item.activeOrderId);
+                        }}
+                      >
+                        #{item.activeOrderNumber}
+                      </button>
+                      {item.activeCustomerName ? (
+                        <>
+                          {' · '}
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ color: 'var(--ck-text)', fontWeight: 600 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCustomer({ name: item.activeCustomerName, orderId: item.activeOrderId });
+                            }}
+                          >
+                            {item.activeCustomerName}
+                          </button>
+                        </>
+                      ) : null}
                       {item.activeArea ? ` (${item.activeArea})` : ''}
                     </div>
                   )}
@@ -1449,8 +1491,30 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                                 <span className={`ck-pill ck-pill-xs ${t.leg === 'delivery' ? 'ck-pill-violet' : 'ck-pill-sky'}`} style={{ fontSize: 9, padding: '2px 5px' }}>
                                   {t.leg === 'delivery' ? 'DEL' : 'PKP'}
                                 </span>
-                                <strong style={{ color: 'var(--ck-text)' }}>#{t.orderNumber}</strong>
-                                {t.customerName && <span style={{ color: 'var(--ck-text-dim)' }}>{t.customerName}</span>}
+                                <button
+                                  type="button"
+                                  className="ck-link-btn tabular"
+                                  style={{ color: 'var(--ck-text)', fontWeight: 700 }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openOrderEditor(t.id);
+                                  }}
+                                >
+                                  #{t.orderNumber}
+                                </button>
+                                {t.customerName && (
+                                  <button
+                                    type="button"
+                                    className="ck-link-btn"
+                                    style={{ color: 'var(--ck-text-dim)' }}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openCustomer({ name: t.customerName, orderId: t.id });
+                                    }}
+                                  >
+                                    {t.customerName}
+                                  </button>
+                                )}
                               </span>
                               <span style={{ color: 'var(--ck-text-muted)', fontSize: 9.5, fontWeight: 600 }}>{t.area || t.status}</span>
                             </div>
@@ -1544,7 +1608,21 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <MapPin size={14} style={{ color: 'var(--ck-accent-2)' }} />
-                {focusedItem ? `${focusedItem.name} · ${focusedItem.roleLabel}` : 'Store Region Overview (Pune)'}
+                {focusedItem ? (
+                  focusedItem.entityType === 'rider' ? (
+                    <span>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}
+                        onClick={() => openRider(focusedItem.id)}
+                      >
+                        {focusedItem.name}
+                      </button>{' '}
+                      · {focusedItem.roleLabel}
+                    </span>
+                  ) : `${focusedItem.name} · ${focusedItem.roleLabel}`
+                ) : 'Store Region Overview (Pune)'}
               </div>
               <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
                 {focusedItem && focusedItem.lat != null && focusedItem.lng != null
@@ -1698,8 +1776,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#7c3aed', display: 'inline-block' }} />Delivery / Transit</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#0284c7', display: 'inline-block' }} />Pickup / Worker</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#1390f1', display: 'inline-block' }} />Rider Live</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#18181b', border: '1px solid rgba(255,255,255,0.35)', display: 'inline-block' }} />Shift / HQ</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#2589f5', display: 'inline-block' }} />Rider Live</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#14161a', border: '1px solid rgba(255,255,255,0.35)', display: 'inline-block' }} />Shift / HQ</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#d97706', display: 'inline-block' }} />On Break</span>
             </div>
           </div>
@@ -1736,7 +1814,13 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                 <div style={{ marginTop: 8, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
                   {(chronoNewestFirst ? [...focusedChronology.events].reverse() : focusedChronology.events).map((ev, idx, arr) => {
                     const stepNo = chronoNewestFirst ? arr.length - idx : idx + 1;
-                    const dotBg = ev.pinKind === 'pickup' ? '#0284c7' : ev.pinKind === 'delivery' ? '#7c3aed' : ev.pinKind === 'shift' || ev.pinKind === 'hq' ? '#18181b' : '#1390f1';
+                    const dotBg = ev.pinKind === 'pickup' ? '#0284c7' : ev.pinKind === 'delivery' ? '#7c3aed' : ev.pinKind === 'shift' || ev.pinKind === 'hq' ? '#14161a' : '#2589f5';
+                    const matchedOrder = ev.orderNumber
+                      ? (riderOrdersCache[focusedItem.id] || []).find((ord) => {
+                          const num = String(ord?.globalOrderNumber ?? ord?.orderNumber ?? '').trim().replace(/^#/, '');
+                          return num && num === String(ev.orderNumber).replace(/^#/, '');
+                        })
+                      : null;
                     return (
                       <div
                         key={`${ev.kind}-${ev.tsMs}-${idx}`}
@@ -1759,7 +1843,22 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                             {stepNo}
                           </span>
                           <div style={{ minWidth: 0 }}>
-                            <div className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)' }}>{fmtIstTime(ev.tsMs)} · {ev.title}</div>
+                            <div className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)' }}>
+                              {fmtIstTime(ev.tsMs)} ·{' '}
+                              {matchedOrder ? (
+                                <button
+                                  type="button"
+                                  className="ck-link-btn tabular"
+                                  style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openOrderEditor(matchedOrder.id);
+                                  }}
+                                >
+                                  {ev.title}
+                                </button>
+                              ) : ev.title}
+                            </div>
                             <div style={{ fontSize: 10, color: 'var(--ck-text-dim)' }}>{ev.subtitle}</div>
                           </div>
                         </div>

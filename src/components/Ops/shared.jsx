@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   CheckCircle2,
@@ -77,18 +78,19 @@ export function EmptyState({ title, sub }) {
       className="ck-bento"
       style={{
         textAlign: 'center',
-        padding: '48px 20px',
-        marginTop: 14,
+        padding: '44px 20px',
+        marginTop: 12,
         borderStyle: 'dashed',
         borderColor: 'var(--ck-border-strong)',
         background: 'var(--ck-surface)',
+        boxShadow: 'none',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         gap: 6,
       }}
     >
-      <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.01em' }}>
+      <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ck-text)', letterSpacing: '-0.01em' }}>
         {title}
       </div>
       {sub && (
@@ -102,24 +104,13 @@ export function EmptyState({ title, sub }) {
 
 export function Sheet({ title, onClose, preventBackdropClose = false, children }) {
   const startedOnBackdropRef = useRef(false);
-  return (
+
+  const modal = (
     <div
-      onMouseDown={(e) => {
-        startedOnBackdropRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        const startedOnBackdrop = startedOnBackdropRef.current;
-        startedOnBackdropRef.current = false;
-        if (preventBackdropClose) return;
-        if (startedOnBackdrop && e.target === e.currentTarget) onClose?.();
-      }}
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 9600,
-        background: 'var(--ck-backdrop)',
-        backdropFilter: 'blur(8px)',
-        WebkitBackdropFilter: 'blur(8px)',
+        zIndex: 9650,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -127,16 +118,38 @@ export function Sheet({ title, onClose, preventBackdropClose = false, children }
       }}
     >
       <div
+        aria-hidden="true"
+        onMouseDown={(e) => {
+          startedOnBackdropRef.current = e.target === e.currentTarget;
+        }}
+        onClick={(e) => {
+          const startedOnBackdrop = startedOnBackdropRef.current;
+          startedOnBackdropRef.current = false;
+          if (preventBackdropClose) return;
+          if (startedOnBackdrop && e.target === e.currentTarget) onClose?.();
+        }}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 0,
+          background: 'var(--ck-backdrop)',
+          backdropFilter: 'blur(6px)',
+          WebkitBackdropFilter: 'blur(6px)',
+        }}
+      />
+      <div
         role="dialog"
         aria-modal="true"
         aria-label={typeof title === 'string' ? title : 'Dialog'}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
         style={{
+          position: 'relative',
+          zIndex: 2,
           background: 'var(--ck-surface)',
           color: 'var(--ck-text)',
           border: '1px solid var(--ck-border-strong)',
-          borderRadius: 18,
+          borderRadius: 16,
           width: '100%',
           maxWidth: 600,
           maxHeight: '90vh',
@@ -153,13 +166,13 @@ export function Sheet({ title, onClose, preventBackdropClose = false, children }
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 12,
-            padding: '15px 18px',
+            padding: '14px 18px',
             borderBottom: '1px solid var(--ck-border)',
-            background: 'var(--ck-surface-2)',
+            background: 'var(--ck-surface)',
             flexShrink: 0,
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.01em' }}>
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.015em' }}>
             {title}
           </div>
           <button
@@ -167,14 +180,14 @@ export function Sheet({ title, onClose, preventBackdropClose = false, children }
             className="ck-icon-btn"
             onClick={onClose}
             aria-label="Close modal"
-            style={{ width: 30, height: 30 }}
+            style={{ width: 28, height: 28, borderRadius: 7 }}
           >
-            <X size={16} />
+            <X size={15} />
           </button>
         </div>
         <div
           style={{
-            padding: '18px 20px 22px',
+            padding: '18px 20px 20px',
             overflowY: 'auto',
             color: 'var(--ck-text)',
             background: 'var(--ck-surface)',
@@ -185,6 +198,8 @@ export function Sheet({ title, onClose, preventBackdropClose = false, children }
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : null;
 }
 
 const lastMonthRange = () => {
@@ -227,20 +242,24 @@ export function RangeBar({ range, onChange, hideDates = false }) {
         alignItems: 'center',
         gap: 10,
         flexWrap: 'wrap',
-        padding: '10px 14px',
-        marginBottom: 16,
+        padding: '8px 12px',
+        marginBottom: 14,
+        borderRadius: 12,
       }}
     >
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 6,
+          gap: 3,
           overflowX: 'auto',
           flexWrap: 'nowrap',
           maxWidth: '100%',
           scrollbarWidth: 'none',
-          paddingBottom: 1,
+          padding: 2,
+          borderRadius: 9,
+          background: 'var(--ck-surface-2)',
+          border: '1px solid var(--ck-border)',
         }}
       >
         {PRESETS.map((p) => {
@@ -249,12 +268,20 @@ export function RangeBar({ range, onChange, hideDates = false }) {
             <button
               key={p.id}
               type="button"
-              className={isActive ? 'ck-btn-primary' : 'ck-btn-secondary'}
               style={{
-                borderRadius: 999,
-                padding: '6px 12px',
+                border: `1px solid ${isActive ? 'var(--ck-border-strong)' : 'transparent'}`,
+                background: isActive ? 'var(--ck-surface)' : 'transparent',
+                color: isActive ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                borderRadius: 7,
+                padding: '5px 10px',
                 fontSize: 12,
+                fontWeight: isActive ? 600 : 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
                 flexShrink: 0,
+                fontFamily: 'var(--ck-font)',
+                boxShadow: isActive ? 'var(--ck-sheen)' : 'none',
+                transition: 'background 130ms var(--ck-ease), color 130ms var(--ck-ease), border-color 130ms var(--ck-ease)',
               }}
               onClick={() => {
                 setPickedId(p.id);
@@ -271,7 +298,7 @@ export function RangeBar({ range, onChange, hideDates = false }) {
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 8,
+            gap: 6,
             flexWrap: 'wrap',
           }}
         >
@@ -281,11 +308,11 @@ export function RangeBar({ range, onChange, hideDates = false }) {
               alignItems: 'center',
               gap: 6,
               fontSize: 11.5,
-              fontWeight: 600,
-              color: 'var(--ck-text-dim)',
+              fontWeight: 500,
+              color: 'var(--ck-text-muted)',
               background: 'var(--ck-surface-2)',
-              border: '1px solid var(--ck-border-strong)',
-              borderRadius: 10,
+              border: '1px solid var(--ck-border)',
+              borderRadius: 8,
               padding: '4px 9px',
             }}
           >
@@ -302,7 +329,7 @@ export function RangeBar({ range, onChange, hideDates = false }) {
                 fontWeight: 600,
                 fontFamily: 'var(--ck-font)',
                 outline: 'none',
-                padding: '2px 0',
+                padding: '1px 0',
               }}
             />
           </label>
@@ -312,11 +339,11 @@ export function RangeBar({ range, onChange, hideDates = false }) {
               alignItems: 'center',
               gap: 6,
               fontSize: 11.5,
-              fontWeight: 600,
-              color: 'var(--ck-text-dim)',
+              fontWeight: 500,
+              color: 'var(--ck-text-muted)',
               background: 'var(--ck-surface-2)',
-              border: '1px solid var(--ck-border-strong)',
-              borderRadius: 10,
+              border: '1px solid var(--ck-border)',
+              borderRadius: 8,
               padding: '4px 9px',
             }}
           >
@@ -333,7 +360,7 @@ export function RangeBar({ range, onChange, hideDates = false }) {
                 fontWeight: 600,
                 fontFamily: 'var(--ck-font)',
                 outline: 'none',
-                padding: '2px 0',
+                padding: '1px 0',
               }}
             />
           </label>
@@ -343,113 +370,72 @@ export function RangeBar({ range, onChange, hideDates = false }) {
   );
 }
 
-const TILE_TONE_STYLES = {
-  blue: {
-    rail: 'ck-urgency-rail-blue',
-    iconBg: 'var(--ck-accent-soft)',
-    iconBorder: 'var(--ck-accent-border)',
-    iconColor: 'var(--ck-accent-2)',
-  },
-  sky: {
-    rail: 'ck-urgency-rail-sky',
-    iconBg: 'var(--ck-accent-soft)',
-    iconBorder: 'var(--ck-accent-border)',
-    iconColor: 'var(--ck-accent-2)',
-  },
-  purple: {
-    rail: 'ck-urgency-rail-violet',
-    iconBg: 'var(--ck-violet-soft)',
-    iconBorder: 'var(--ck-violet-border)',
-    iconColor: 'var(--ck-violet)',
-  },
-  violet: {
-    rail: 'ck-urgency-rail-violet',
-    iconBg: 'var(--ck-violet-soft)',
-    iconBorder: 'var(--ck-violet-border)',
-    iconColor: 'var(--ck-violet)',
-  },
-  amber: {
-    rail: 'ck-urgency-rail-amber',
-    iconBg: 'var(--ck-warn-soft)',
-    iconBorder: 'var(--ck-warn-border)',
-    iconColor: 'var(--ck-warn)',
-  },
-  red: {
-    rail: 'ck-urgency-rail-rose',
-    iconBg: 'var(--ck-danger-soft)',
-    iconBorder: 'var(--ck-danger-border)',
-    iconColor: 'var(--ck-danger)',
-  },
-  rose: {
-    rail: 'ck-urgency-rail-rose',
-    iconBg: 'var(--ck-danger-soft)',
-    iconBorder: 'var(--ck-danger-border)',
-    iconColor: 'var(--ck-danger)',
-  },
-  ok: {
-    rail: 'ck-urgency-rail-emerald',
-    iconBg: 'var(--ck-ok-soft)',
-    iconBorder: 'var(--ck-ok-border)',
-    iconColor: 'var(--ck-ok)',
-  },
-  emerald: {
-    rail: 'ck-urgency-rail-emerald',
-    iconBg: 'var(--ck-ok-soft)',
-    iconBorder: 'var(--ck-ok-border)',
-    iconColor: 'var(--ck-ok)',
-  },
+const TILE_DOT_MAP = {
+  blue: 'ck-dot-blue',
+  sky: 'ck-dot-blue',
+  purple: 'ck-dot-violet',
+  violet: 'ck-dot-violet',
+  amber: 'ck-dot-amber',
+  red: 'ck-dot-rose',
+  rose: 'ck-dot-rose',
+  ok: 'ck-dot-ok',
+  emerald: 'ck-dot-ok',
+  gray: 'ck-dot-neutral',
+  neutral: 'ck-dot-neutral',
 };
 
-/** Sculpted stat tile aligned with cockpit dark/light tokens. */
+/** Utilitarian stat tile aligned with graphite-carbon / crisp light tokens. */
 export function Tile({ tone = 'blue', icon, label, value, sub }) {
-  const s = TILE_TONE_STYLES[tone] || TILE_TONE_STYLES.blue;
+  const dotClass = TILE_DOT_MAP[tone] || 'ck-dot-blue';
   return (
     <div
-      className={`ck-bento ${s.rail}`}
+      className="ck-bento"
       style={{
-        padding: '15px 16px',
+        padding: '14px 16px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 8,
+        gap: 6,
         minWidth: 0,
+        borderRadius: 12,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <span
           style={{
-            fontSize: 11,
-            fontWeight: 700,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 10.5,
+            fontWeight: 600,
             textTransform: 'uppercase',
-            letterSpacing: '0.045em',
+            letterSpacing: '0.05em',
             color: 'var(--ck-text-dim)',
+            minWidth: 0,
           }}
         >
-          {label}
+          <span className={`ck-dot ${dotClass}`} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
         </span>
         {icon && (
-          <div
+          <span
             style={{
-              width: 30,
-              height: 30,
-              borderRadius: 9,
-              display: 'grid',
-              placeItems: 'center',
-              background: s.iconBg,
-              border: `1px solid ${s.iconBorder}`,
-              color: s.iconColor,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--ck-text-muted)',
               flexShrink: 0,
             }}
           >
             {icon}
-          </div>
+          </span>
         )}
       </div>
       <div
         className="tabular"
         style={{
-          fontSize: 26,
+          fontSize: 25,
           fontWeight: 700,
-          lineHeight: 1.1,
+          lineHeight: 1.12,
           letterSpacing: '-0.025em',
           color: 'var(--ck-text)',
         }}
@@ -457,7 +443,7 @@ export function Tile({ tone = 'blue', icon, label, value, sub }) {
         {value}
       </div>
       {sub && (
-        <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+        <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)', lineHeight: 1.35 }}>
           {sub}
         </div>
       )}
@@ -559,54 +545,54 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCance
 export function RowActions({ status, locked, busy, onVerify, onEdit, onCancel, onRestore, onDelete, isB2b = false }) {
   if (status === 'cancelled') {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-        <button type="button" className="ck-btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} disabled={busy} onClick={onRestore}>
-          <RotateCcw size={13} /> Restore
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+        <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onRestore}>
+          <RotateCcw size={12.5} /> Restore
         </button>
         {onDelete && (
           <button
             type="button"
             className="ck-btn-ghost"
-            style={{ padding: '6px 10px', fontSize: 12, color: 'var(--ck-danger)' }}
+            style={{ padding: '5px 9px', fontSize: 12, borderRadius: 8, color: 'var(--ck-danger)' }}
             disabled={busy}
             onClick={onDelete}
           >
-            <Trash2 size={13} /> Delete
+            <Trash2 size={12.5} /> Delete
           </button>
         )}
       </div>
     );
   }
   return (
-    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
       {status !== 'verified' && (
-        <button type="button" className="ck-btn-primary" style={{ padding: '6px 10px', fontSize: 12 }} disabled={busy} onClick={onVerify}>
-          {busy ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={13} />} Verify
+        <button type="button" className="ck-btn-primary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8, boxShadow: 'none' }} disabled={busy} onClick={onVerify}>
+          {busy ? <Loader2 size={12.5} className="spin" /> : <CheckCircle2 size={12.5} />} Verify
         </button>
       )}
-      <button type="button" className="ck-btn-secondary" style={{ padding: '6px 10px', fontSize: 12 }} disabled={busy} onClick={onEdit}>
-        <Pencil size={13} /> Edit
+      <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onEdit}>
+        <Pencil size={12.5} /> Edit
       </button>
       {(!isB2b || status !== 'verified') && (
         <button
           type="button"
           className="ck-btn-ghost"
-          style={{ padding: '6px 10px', fontSize: 12, color: 'var(--ck-danger)' }}
+          style={{ padding: '5px 9px', fontSize: 12, borderRadius: 8, color: 'var(--ck-danger)' }}
           disabled={busy}
           onClick={onCancel}
         >
-          <Ban size={13} /> Cancel
+          <Ban size={12.5} /> Cancel
         </button>
       )}
       {onDelete && (
         <button
           type="button"
           className="ck-btn-ghost"
-          style={{ padding: '6px 10px', fontSize: 12, color: 'var(--ck-danger)' }}
+          style={{ padding: '5px 9px', fontSize: 12, borderRadius: 8, color: 'var(--ck-danger)' }}
           disabled={busy}
           onClick={onDelete}
         >
-          <Trash2 size={13} /> Delete
+          <Trash2 size={12.5} /> Delete
         </button>
       )}
     </div>
@@ -664,9 +650,9 @@ export function ConfirmDeleteSheet({
           <>
             <div
               style={{
-                background: 'var(--ck-danger-soft)',
+                background: 'var(--ck-surface-2)',
                 border: '1px solid var(--ck-danger-border)',
-                borderRadius: 12,
+                borderRadius: 10,
                 padding: '12px 14px',
                 color: 'var(--ck-danger)',
                 fontSize: 13,
@@ -678,13 +664,13 @@ export function ConfirmDeleteSheet({
                   alignItems: 'center',
                   gap: 6,
                   fontWeight: 700,
-                  fontSize: 11,
+                  fontSize: 10.5,
                   textTransform: 'uppercase',
                   letterSpacing: '0.055em',
                   marginBottom: 8,
                 }}
               >
-                <AlertTriangle size={14} /> What will happen
+                <AlertTriangle size={13.5} /> What will happen
               </div>
               <ul
                 style={{
@@ -706,12 +692,12 @@ export function ConfirmDeleteSheet({
                 display: 'flex',
                 alignItems: 'flex-start',
                 gap: 9,
-                padding: '11px 13px',
+                padding: '10px 12px',
                 background: 'var(--ck-surface-2)',
                 border: '1px solid var(--ck-border-strong)',
-                borderRadius: 10,
+                borderRadius: 9,
                 fontSize: 12.5,
-                fontWeight: 600,
+                fontWeight: 500,
                 color: 'var(--ck-text)',
                 cursor: 'pointer',
               }}
@@ -729,7 +715,7 @@ export function ConfirmDeleteSheet({
                 role="alert"
                 style={{
                   padding: '9px 11px',
-                  borderRadius: 10,
+                  borderRadius: 9,
                   background: 'var(--ck-danger-soft)',
                   border: '1px solid var(--ck-danger-border)',
                   color: 'var(--ck-danger)',
@@ -750,7 +736,7 @@ export function ConfirmDeleteSheet({
                   className="ck-btn-danger"
                   disabled={!acknowledged}
                   onClick={() => { setError(''); setStep(2); }}
-                  style={{ flex: 1 }}
+                  style={{ flex: 1, boxShadow: 'none' }}
                 >
                   Continue (1/2)
                 </button>
@@ -760,7 +746,7 @@ export function ConfirmDeleteSheet({
                   className="ck-btn-danger"
                   disabled={!acknowledged || saving}
                   onClick={handleConfirm}
-                  style={{ flex: 1 }}
+                  style={{ flex: 1, boxShadow: 'none' }}
                 >
                   {saving ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />} {confirmLabel}
                 </button>
@@ -771,7 +757,7 @@ export function ConfirmDeleteSheet({
           <>
             {requireReason && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
+                <label style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
                   Audit Reason *
                 </label>
                 <input
@@ -785,7 +771,7 @@ export function ConfirmDeleteSheet({
             )}
             {keyword && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-text-dim)' }}>
+                <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
                   Type{' '}
                   <strong style={{ color: 'var(--ck-danger)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
                     {keyword}
@@ -808,7 +794,7 @@ export function ConfirmDeleteSheet({
                 role="alert"
                 style={{
                   padding: '9px 11px',
-                  borderRadius: 10,
+                  borderRadius: 9,
                   background: 'var(--ck-danger-soft)',
                   border: '1px solid var(--ck-danger-border)',
                   color: 'var(--ck-danger)',
@@ -831,7 +817,7 @@ export function ConfirmDeleteSheet({
                 className="ck-btn-danger"
                 disabled={saving || !reasonOk || !keywordOk}
                 onClick={handleConfirm}
-                style={{ flex: 1 }}
+                style={{ flex: 1, boxShadow: 'none' }}
               >
                 {saving ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />} {confirmLabel} (2/2)
               </button>
@@ -859,7 +845,7 @@ export function ReasonSheet({ title, confirmLabel, onConfirm, onClose }) {
     <Sheet title={title} onClose={onClose}>
       <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <label style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
+          <label style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
             Reason
           </label>
           <input
@@ -875,7 +861,7 @@ export function ReasonSheet({ title, confirmLabel, onConfirm, onClose }) {
             role="alert"
             style={{
               padding: '9px 11px',
-              borderRadius: 10,
+              borderRadius: 9,
               background: 'var(--ck-danger-soft)',
               border: '1px solid var(--ck-danger-border)',
               color: 'var(--ck-danger)',
@@ -890,7 +876,7 @@ export function ReasonSheet({ title, confirmLabel, onConfirm, onClose }) {
           <button type="button" className="ck-btn-secondary" disabled={saving} onClick={onClose}>
             Cancel
           </button>
-          <button className="ck-btn-danger" type="submit" disabled={saving} style={{ flex: 1 }}>
+          <button className="ck-btn-danger" type="submit" disabled={saving} style={{ flex: 1, boxShadow: 'none' }}>
             {saving ? <Loader2 size={14} className="spin" /> : null} {confirmLabel}
           </button>
         </div>
@@ -938,7 +924,7 @@ export function HistoryList({ history }) {
             listStyle: 'none',
             padding: '10px 12px',
             margin: '6px 0 0',
-            borderRadius: 12,
+            borderRadius: 10,
             background: 'var(--ck-surface-2)',
             border: '1px solid var(--ck-border)',
             fontSize: 12,

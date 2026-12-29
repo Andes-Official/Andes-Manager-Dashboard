@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, MapPin, Plus, Search, X } from 'lucide-react';
 import { ALL_PUNE_AREAS, normalizeAreaKey } from '../../lib/puneAreas';
 
@@ -58,12 +59,12 @@ export default function ManagerAreaPickerModal({
 
   if (!open) return null;
 
-  return (
+  const modalContent = (
     <div
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 60,
+        zIndex: 9700,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -268,4 +269,6 @@ export default function ManagerAreaPickerModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

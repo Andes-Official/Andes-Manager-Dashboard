@@ -17,7 +17,8 @@ import {
   cancelOrderAsManager,
   maskPhone,
 } from '../../firebase';
-import { RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { RollingNumber, SlideOverDrawer, StatusPill, formatStatusLabel } from '../ui';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
   buildB2cRow,
   isSubscriptionRow,
@@ -43,7 +44,6 @@ import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActiv
 import { getShortcutLabels } from '../../lib/platformShortcuts';
 import { fmtDay, fmtKg, EmptyState, ReasonSheet, StatusBadge } from './shared';
 import CustomerAvatar from './CustomerAvatar';
-import CustomerDrawer from './CustomerDrawer';
 import {
   OrderRow,
   EditSheet,
@@ -308,6 +308,21 @@ export default function AllOrdersTab({
   isAdmin = false,
   isDeveloper = false,
 }) {
+  const {
+    openCustomer,
+    openOrderEditor: navOpenOrderEditor,
+    openBag,
+    openRider,
+    openDispatch: navOpenDispatch,
+  } = useOpsNavigation();
+  const triggerOrderEditor = (id) => {
+    if (onOpenOrderEditor) onOpenOrderEditor(id);
+    else navOpenOrderEditor(id);
+  };
+  const triggerDispatch = (bucket, riderId) => {
+    if (onOpenDispatch) onOpenDispatch(bucket, riderId);
+    else navOpenDispatch(bucket, riderId);
+  };
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const istToday = todayIstDay();
   const dispatchFeed = useDispatchData({ referenceDay: istToday, enabled: true });
@@ -340,6 +355,7 @@ export default function AllOrdersTab({
   const [passOnly, setPassOnly] = useState(false);
   const [hideCancelled, setHideCancelled] = useState(true);
   const [hideTestOrders, setHideTestOrders] = useState(true);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [openMenuRowId, setOpenMenuRowId] = useState(null);
   const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
@@ -369,7 +385,6 @@ export default function AllOrdersTab({
   const [editingDetails, setEditingDetails] = useState(null);
   const [changingStatus, setChangingStatus] = useState(null);
   const [cancelling, setCancelling] = useState(null);
-  const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [lastEditedId, setLastEditedId] = useState(null);
 
   useEffect(() => {
@@ -830,6 +845,26 @@ export default function AllOrdersTab({
     [selectedOrderId, enrichedRows],
   );
 
+  const activeExtraFilterCount = useMemo(() => (
+    (categoryFilter !== 'all' ? 1 : 0)
+    + (scheduleFilter !== 'all' ? 1 : 0)
+    + (dateFilter ? 1 : 0)
+    + (passOnly ? 1 : 0)
+    + (!hideTestOrders ? 1 : 0)
+    + (!hideCancelled ? 1 : 0)
+    + (groupByRider ? 1 : 0)
+  ), [categoryFilter, scheduleFilter, dateFilter, passOnly, hideTestOrders, hideCancelled, groupByRider]);
+
+  const resetExtraFilters = () => {
+    setCategoryFilter('all');
+    setScheduleFilter('all');
+    setDateFilter('');
+    setPassOnly(false);
+    setHideTestOrders(true);
+    setHideCancelled(true);
+    setGroupByRider(false);
+  };
+
   const hasChildOverlayOpen = Boolean(
     editing
       || editingPayment
@@ -839,19 +874,8 @@ export default function AllOrdersTab({
       || assigning
       || editingDetails
       || changingStatus
-      || cancelling
-      || selectedCustomer,
+      || cancelling,
   );
-
-  // Esc closes Order Controls modal ONLY when no sub-sheet or drawer is open above it
-  useEffect(() => {
-    if (!selectedOrderId || hasChildOverlayOpen) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') setSelectedOrderId(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [selectedOrderId, hasChildOverlayOpen]);
 
   const liveModalRow = (targetId) => enrichedRows.find((r) => r.id === targetId) || null;
   const liveEditing = editing && liveModalRow(editing.id);
@@ -877,12 +901,12 @@ export default function AllOrdersTab({
               {enrichedRows.length} loaded ({statusCounts.active} active · {statusCounts.unassigned} unassigned)
             </span>
           </div>
-          {onOpenDispatch && (
+          {(onOpenDispatch || navOpenDispatch) && (
             <button
               type="button"
               className="ck-btn-secondary"
               style={{ fontSize: 11.5, padding: '5px 10px' }}
-              onClick={() => onOpenDispatch(scheduleFilter !== 'all' ? scheduleFilter : 'pickup_today', riderFilter === 'unassigned' ? UNASSIGNED_RIDER_KEY : (dispatchRiderIndex.byName.get(String(riderFilter).toLowerCase().trim())?.id || 'all'))}
+              onClick={() => triggerDispatch(scheduleFilter !== 'all' ? scheduleFilter : 'pickup_today', riderFilter === 'unassigned' ? UNASSIGNED_RIDER_KEY : (dispatchRiderIndex.byName.get(String(riderFilter).toLowerCase().trim())?.id || 'all'))}
             >
               Per-Rider Breakdown <ArrowRight size={12} />
             </button>
@@ -928,128 +952,128 @@ export default function AllOrdersTab({
         </div>
       </div>
 
-      {/* Search Bar + Rider Dropdown */}
-      <div
-        style={{
-          display: 'flex',
-          gap: 10,
-          alignItems: 'stretch',
-          flexWrap: 'wrap',
-          marginBottom: 12,
-        }}
-      >
-        <div style={{ flex: '1 1 320px', position: 'relative' }}>
-          <div className={`b2c-search-bar ${search ? 'has-query' : ''}`} style={{ marginBottom: 0 }}>
-            <Search size={17} className="b2c-search-icon" />
-            <input
-              type="text"
-              className="b2c-search-input"
-              placeholder="Search #order, customer, phone, area, rider, bag… or type /all for everything"
-              value={search}
-              onChange={(e) => {
-                const nextVal = e.target.value;
-                const slashAuto = String(nextVal || '').match(/^\/(all|everything|search|global)\s+(.*)$/i);
-                if (slashAuto && onOpenGlobalSearch) {
-                  setSearch('');
-                  onOpenGlobalSearch(slashAuto[2].trim());
-                  return;
-                }
-                setSearch(nextVal);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && search.trim().startsWith('/') && onOpenGlobalSearch) {
-                  e.preventDefault();
+      {/* Primary Single-Row Filter Bar + Collapsible Secondary Filters Tray */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            alignItems: 'center',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ flex: '1 1 300px', position: 'relative' }}>
+            <div className={`b2c-search-bar ${search ? 'has-query' : ''}`} style={{ marginBottom: 0 }}>
+              <Search size={17} className="b2c-search-icon" />
+              <input
+                type="text"
+                className="b2c-search-input"
+                placeholder="Search #order, customer, phone, area, rider, bag… or type /all for everything"
+                value={search}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  const slashAuto = String(nextVal || '').match(/^\/(all|everything|search|global)\s+(.*)$/i);
+                  if (slashAuto && onOpenGlobalSearch) {
+                    setSearch('');
+                    onOpenGlobalSearch(slashAuto[2].trim());
+                    return;
+                  }
+                  setSearch(nextVal);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && search.trim().startsWith('/') && onOpenGlobalSearch) {
+                    e.preventDefault();
+                    const rest = search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim();
+                    setSearch('');
+                    onOpenGlobalSearch(rest);
+                    return;
+                  }
+                  if (e.key === 'Escape' && search) {
+                    setSearch('');
+                  }
+                }}
+              />
+              <div className="b2c-search-right">
+                {dbLookup.loading ? (
+                  <span className="b2c-search-pill">
+                    <Loader2 size={12} className="spin" /> Searching DB…
+                  </span>
+                ) : (
+                  !search && onOpenGlobalSearch && (
+                    <button
+                      type="button"
+                      className="b2c-search-kbd"
+                      style={{ cursor: 'pointer', border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)', padding: '2px 7px' }}
+                      title={`Type /all or press ${getShortcutLabels().searchText} to search everything`}
+                      onClick={() => onOpenGlobalSearch('')}
+                    >
+                      /all
+                    </button>
+                  )
+                )}
+                {search && (
+                  <button
+                    type="button"
+                    className="b2c-search-clear"
+                    onClick={() => {
+                      setSearch('');
+                      setDbLookup({ loading: false, query: '', error: '', count: 0 });
+                    }}
+                  >
+                    <X size={14} /> Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            {search.trim().startsWith('/') && onOpenGlobalSearch && (
+              <button
+                type="button"
+                onClick={() => {
                   const rest = search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim();
                   setSearch('');
                   onOpenGlobalSearch(rest);
-                  return;
-                }
-                if (e.key === 'Escape' && search) {
-                  setSearch('');
-                }
-              }}
-            />
-            <div className="b2c-search-right">
-              {dbLookup.loading ? (
-                <span className="b2c-search-pill">
-                  <Loader2 size={12} className="spin" /> Searching DB…
+                }}
+                style={{
+                  position: 'absolute', left: 0, right: 0, top: 'calc(100% + 4px)', zIndex: 35,
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
+                  padding: '9px 12px', borderRadius: 10, border: '1px solid var(--ck-accent-border)', background: 'var(--ck-surface-2)',
+                  color: 'var(--ck-text)', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', textAlign: 'left',
+                  boxShadow: 'var(--ck-shadow-md)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 800, fontSize: 11.5, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', padding: '1px 6px', borderRadius: 5 }}>/all</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    Search everything{search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()
+                      ? ` for “${search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()}”`
+                      : ' (Orders, B2B, Customers, Riders & Bags)'}
+                  </span>
                 </span>
-              ) : (
-                !search && onOpenGlobalSearch && (
-                  <button
-                    type="button"
-                    className="b2c-search-kbd"
-                    style={{ cursor: 'pointer', border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)', padding: '2px 7px' }}
-                    title={`Type /all or press ${getShortcutLabels().searchText} to search everything`}
-                    onClick={() => onOpenGlobalSearch('')}
-                  >
-                    /all
-                  </button>
-                )
-              )}
-              {search && (
-                <button
-                  type="button"
-                  className="b2c-search-clear"
-                  onClick={() => {
-                    setSearch('');
-                    setDbLookup({ loading: false, query: '', error: '', count: 0 });
-                  }}
-                >
-                  <X size={14} /> Clear
-                </button>
-              )}
-            </div>
+                <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', flexShrink: 0 }}>Enter</span>
+              </button>
+            )}
           </div>
-          {search.trim().startsWith('/') && onOpenGlobalSearch && (
-            <button
-              type="button"
-              onClick={() => {
-                const rest = search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim();
-                setSearch('');
-                onOpenGlobalSearch(rest);
-              }}
-              style={{
-                position: 'absolute', left: 0, right: 0, top: 'calc(100% + 4px)', zIndex: 35,
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-                padding: '9px 12px', borderRadius: 10, border: '1px solid var(--ck-accent-border)', background: 'var(--ck-surface-2)',
-                color: 'var(--ck-text)', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', textAlign: 'left',
-                boxShadow: 'var(--ck-shadow-md)',
-              }}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 800, fontSize: 11.5, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', padding: '1px 6px', borderRadius: 5 }}>/all</span>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  Search everything{search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()
-                    ? ` for “${search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()}”`
-                    : ' (Orders, B2B, Customers, Riders & Bags)'}
-                </span>
-              </span>
-              <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', flexShrink: 0 }}>Enter</span>
-            </button>
-          )}
-        </div>
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <select
-            className="form-input"
+            className="ck-input"
             value={riderFilter}
             onChange={(e) => setRiderFilter(e.target.value)}
             aria-label="Filter by rider"
-            style={{ width: 'auto', minWidth: 180, margin: 0, height: 40, boxSizing: 'border-box' }}
+            style={{ width: 'auto', minWidth: 168, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
           >
             <option value="all">All Riders ({enrichedRows.length})</option>
-            <option value="unassigned">Unassigned Rider ({statusCounts.unassigned})</option>
+            <option value="unassigned">Unassigned ({statusCounts.unassigned})</option>
             {riderFilterOptions.map((name) => (
-              <option key={name} value={name}>Rider: {name}</option>
+              <option key={name} value={name}>{name}</option>
             ))}
           </select>
+
           <select
-            className="form-input"
+            className="ck-input"
             value={areaFilter}
             onChange={(e) => setAreaFilter(e.target.value)}
             aria-label="Filter by canonical area"
-            style={{ width: 'auto', minWidth: 165, margin: 0, height: 40, boxSizing: 'border-box' }}
+            style={{ width: 'auto', minWidth: 150, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
           >
             <option value="all">All Areas (19)</option>
             <option value="no_area">Unknown Area</option>
@@ -1057,85 +1081,134 @@ export default function AllOrdersTab({
               <option key={areaName} value={areaName}>{areaName}</option>
             ))}
           </select>
+
           <button
             type="button"
-            onClick={() => setGroupByRider((v) => !v)}
-            className={`chip ${groupByRider ? 'chip-active' : ''}`}
-            style={{
-              height: 40,
-              boxSizing: 'border-box',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '0 14px',
-              ...(groupByRider ? { background: 'var(--ck-accent-soft)', borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontWeight: 800 } : {}),
-            }}
+            onClick={() => setFiltersExpanded((v) => !v)}
+            className={filtersExpanded || activeExtraFilterCount > 0 ? 'ck-btn-primary' : 'ck-btn-secondary'}
+            style={{ height: 40, padding: '0 13px', fontSize: 12.5, boxSizing: 'border-box' }}
+            aria-expanded={filtersExpanded}
           >
-            <Bike size={14} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
-          </button>
-          <select
-            className="form-input"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            aria-label="Filter by category"
-            style={{ width: 'auto', minWidth: 145, margin: 0, height: 40, boxSizing: 'border-box' }}
-          >
-            <option value="all">All Categories</option>
-            <option value="wash_fold">Wash &amp; Fold</option>
-            <option value="wash_iron">Wash &amp; Iron</option>
-            <option value="dry_clean">Dry Clean</option>
-            <option value="iron">Iron Only</option>
-            <option value="shoes">Shoes &amp; Bags</option>
-          </select>
-          <select
-            className="form-input"
-            value={scheduleFilter}
-            onChange={(e) => setScheduleFilter(e.target.value)}
-            aria-label="Filter by pickup or delivery schedule"
-            style={{ width: 'auto', minWidth: 170, margin: 0, height: 40, boxSizing: 'border-box' }}
-          >
-            <option value="all">All Schedule</option>
-            <option value="pickup_today">Pickups Today</option>
-            <option value="delivery_today">Deliveries Today</option>
-            <option value="pickup_delayed">Pickups Delayed</option>
-            <option value="delivery_delayed">Deliveries Delayed</option>
-            <option value="pickup_future">Upcoming Pickups</option>
-            <option value="delivery_future">Upcoming Deliveries</option>
-          </select>
-          <input
-            type="date"
-            className="form-input"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-            aria-label="Filter by date"
-            style={{ width: 'auto', margin: 0, height: 40, boxSizing: 'border-box' }}
-          />
-          <button
-            type="button"
-            onClick={() => setPassOnly((v) => !v)}
-            className={`chip ${passOnly ? 'chip-active' : ''}`}
-            style={{ height: 40, boxSizing: 'border-box', padding: '0 12px', display: 'inline-flex', alignItems: 'center' }}
-          >
-            Sub / Pass
-          </button>
-          <button
-            type="button"
-            onClick={() => setHideTestOrders((v) => !v)}
-            className={hideTestOrders ? 'ck-btn-primary' : 'ck-btn-secondary'}
-            style={{ height: 40, padding: '0 13px', fontSize: 12 }}
-            title="Hide QA, demo, and test orders (ON by default)"
-          >
-            <EyeOff size={13} /> {hideTestOrders ? 'Hide Test Orders: ON' : 'Test Orders: Shown'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setHideCancelled((v) => !v)}
-            className={hideCancelled ? 'ck-btn-primary' : 'ck-btn-secondary'}
-            style={{ height: 40, padding: '0 13px', fontSize: 12 }}
-          >
-            {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
+            <SlidersHorizontal size={14} />
+            <span>Filters</span>
+            {activeExtraFilterCount > 0 && (
+              <span
+                className="tabular"
+                style={{
+                  minWidth: 18,
+                  height: 18,
+                  padding: '0 5px',
+                  borderRadius: 999,
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: filtersExpanded || activeExtraFilterCount > 0 ? 'rgba(255,255,255,0.22)' : 'var(--ck-accent-soft)',
+                  color: filtersExpanded || activeExtraFilterCount > 0 ? '#ffffff' : 'var(--ck-accent-2)',
+                }}
+              >
+                {activeExtraFilterCount}
+              </span>
+            )}
           </button>
         </div>
+
+        {filtersExpanded && (
+          <div
+            className="ck-surface"
+            style={{
+              padding: '10px 12px',
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 8,
+              alignItems: 'center',
+              background: 'var(--ck-surface-2)',
+              borderColor: 'var(--ck-border-strong)',
+            }}
+          >
+            <select
+              className="ck-input"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              aria-label="Filter by category"
+              style={{ width: 'auto', minWidth: 140, height: 34, padding: '0 10px', fontSize: 12, background: 'var(--ck-surface)' }}
+            >
+              <option value="all">All Categories</option>
+              <option value="wash_fold">Wash &amp; Fold</option>
+              <option value="wash_iron">Wash &amp; Iron</option>
+              <option value="dry_clean">Dry Clean</option>
+              <option value="iron">Iron Only</option>
+              <option value="shoes">Shoes &amp; Bags</option>
+            </select>
+            <select
+              className="ck-input"
+              value={scheduleFilter}
+              onChange={(e) => setScheduleFilter(e.target.value)}
+              aria-label="Filter by pickup or delivery schedule"
+              style={{ width: 'auto', minWidth: 162, height: 34, padding: '0 10px', fontSize: 12, background: 'var(--ck-surface)' }}
+            >
+              <option value="all">All Schedule</option>
+              <option value="pickup_today">Pickups Today</option>
+              <option value="delivery_today">Deliveries Today</option>
+              <option value="pickup_delayed">Pickups Delayed</option>
+              <option value="delivery_delayed">Deliveries Delayed</option>
+              <option value="pickup_future">Upcoming Pickups</option>
+              <option value="delivery_future">Upcoming Deliveries</option>
+            </select>
+            <input
+              type="date"
+              className="ck-input"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              aria-label="Filter by date"
+              style={{ width: 'auto', height: 34, padding: '0 10px', fontSize: 12, background: 'var(--ck-surface)' }}
+            />
+            <button
+              type="button"
+              onClick={() => setPassOnly((v) => !v)}
+              className={passOnly ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
+            >
+              Sub / Pass
+            </button>
+            <button
+              type="button"
+              onClick={() => setGroupByRider((v) => !v)}
+              className={groupByRider ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
+            >
+              <Bike size={13} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setHideTestOrders((v) => !v)}
+              className={hideTestOrders ? 'ck-btn-secondary' : 'ck-btn-primary'}
+              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
+              title="Hide QA, demo, and test orders (ON by default)"
+            >
+              <EyeOff size={13} /> {hideTestOrders ? 'Test: Hidden' : 'Test: Shown'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setHideCancelled((v) => !v)}
+              className={hideCancelled ? 'ck-btn-secondary' : 'ck-btn-primary'}
+              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
+            >
+              {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
+            </button>
+            {activeExtraFilterCount > 0 && (
+              <button
+                type="button"
+                className="ck-btn-ghost"
+                onClick={resetExtraFilters}
+                style={{ height: 34, padding: '0 10px', fontSize: 12, marginLeft: 'auto' }}
+              >
+                <X size={13} /> Reset filters
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {dbLookup.error && <div className="form-error" style={{ marginBottom: 10 }}>{dbLookup.error}</div>}
@@ -1272,22 +1345,78 @@ export default function AllOrdersTab({
                         >
                           <td style={{ whiteSpace: 'nowrap' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <span className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)' }}>
+                              <button
+                                type="button"
+                                className="ck-link-btn tabular"
+                                style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                                title="Open in Order Editor"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  triggerOrderEditor(row.id);
+                                }}
+                              >
                                 {orderNum}
-                              </span>
+                              </button>
                               {isConflict && <StatusPill tone="danger" size="xs" label="Conflict" />}
                               {isPriority && <Star size={12} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />}
                               {row._isNew && <StatusPill tone="blue" size="xs" label="New" />}
                             </div>
-                            <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
-                              {row._createdLabel || fmtDay(row.pickupDay) || '—'}
-                              {row._bagTags.length > 0 ? ` · ${row._bagTags.slice(0, 2).join(', ')}` : ''}
+                            <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                              <span>{row._createdLabel || fmtDay(row.pickupDay) || '—'}</span>
+                              {row._bagTags.slice(0, 3).map((code) => (
+                                <button
+                                  key={code}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openBag(code);
+                                  }}
+                                  title={`Open bag ${code} on Dark Store floor`}
+                                  style={{
+                                    border: '1px solid var(--ck-border-strong)',
+                                    background: 'var(--ck-surface-2)',
+                                    color: 'var(--ck-text-dim)',
+                                    borderRadius: 5,
+                                    padding: '1px 5px',
+                                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    lineHeight: 1.25,
+                                  }}
+                                >
+                                  {code}
+                                </button>
+                              ))}
+                              {row._bagTags.length > 3 && (
+                                <span style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>+{row._bagTags.length - 3}</span>
+                              )}
                             </div>
                           </td>
 
                           <td style={{ maxWidth: 260 }}>
-                            <div style={{ fontWeight: 600, color: 'var(--ck-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {row.customer || '—'}
+                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <button
+                                type="button"
+                                className="ck-link-btn"
+                                style={{ fontWeight: 600, color: 'var(--ck-text)', maxWidth: '100%' }}
+                                title="Open customer dossier"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openCustomer({
+                                    userId: row.order?.userId || row.order?.uid || '',
+                                    name: row.customer,
+                                    phone: row.phone,
+                                    address: row.address || '',
+                                    orderId: row.id,
+                                    order: row.order,
+                                  });
+                                }}
+                              >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {row.customer || '—'}
+                                </span>
+                              </button>
                             </div>
                             <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
                               {row._area && (
@@ -1331,9 +1460,18 @@ export default function AllOrdersTab({
                           <td style={{ whiteSpace: 'nowrap' }}>
                             {row._riderInfo?.isAssigned ? (
                               <div>
-                                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+                                <button
+                                  type="button"
+                                  className="ck-link-btn"
+                                  style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}
+                                  title="Open rider profile"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openRider(row._riderInfo.riderId || row._riderInfo.name);
+                                  }}
+                                >
                                   {row._riderInfo.label || row._riderInfo.name || 'Assigned'}
-                                </div>
+                                </button>
                                 {row._riderInfo.phone && (
                                   <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
                                     {maskPhone(row._riderInfo.phone, showRawPhone)}
@@ -1347,17 +1485,15 @@ export default function AllOrdersTab({
 
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                              {onOpenOrderEditor && (
-                                <button
-                                  type="button"
-                                  className="ck-btn-secondary"
-                                  style={{ padding: '5px 9px', fontSize: 11.5 }}
-                                  onClick={() => onOpenOrderEditor(row.id)}
-                                  title="Open Order Editor slide-over"
-                                >
-                                  <Edit3 size={12} /> Edit
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                className="ck-btn-secondary"
+                                style={{ padding: '5px 9px', fontSize: 11.5 }}
+                                onClick={() => triggerOrderEditor(row.id)}
+                                title="Open Order Editor slide-over"
+                              >
+                                <Edit3 size={12} /> Edit
+                              </button>
                               <button
                                 type="button"
                                 className="ck-btn-ghost"
@@ -1477,111 +1613,79 @@ export default function AllOrdersTab({
         )}
       </div>
 
-      {/* Click-to-Open Full Order Controls Modal (stacked below Sheet z=20 and CustomerDrawer z=40) */}
-      {selectedRow && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Order controls"
-          onClick={() => {
-            if (!hasChildOverlayOpen) setSelectedOrderId(null);
-          }}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 15,
-            background: 'var(--ck-backdrop)',
-            backdropFilter: 'blur(6px)',
-            WebkitBackdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 18,
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              width: '100%',
-              maxWidth: 920,
-              maxHeight: '90vh',
-              background: 'var(--ck-canvas)',
-              color: 'var(--ck-text)',
-              borderRadius: 20,
-              border: '1px solid var(--ck-border-strong)',
-              boxShadow: 'var(--ck-shadow-lg)',
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-            }}
+      {/* Portaled Order Controls SlideOverDrawer (zIndex 9150, below global CustomerDrawer 9250 & Sheets 9600) */}
+      <SlideOverDrawer
+        open={Boolean(selectedRow)}
+        onClose={() => {
+          if (!hasChildOverlayOpen) setSelectedOrderId(null);
+        }}
+        zIndex={9150}
+        widthClass="max-w-[780px]"
+        title={selectedRow ? (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <CustomerAvatar
+              userId={selectedRow.order?.userId || selectedRow.order?.uid || ''}
+              phone={selectedRow.phone}
+              name={selectedRow.customer}
+              size={30}
+            />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Order {selectedRow.globalOrderNumber ? `#${selectedRow.globalOrderNumber}` : `#${selectedRow.id.slice(-6).toUpperCase()}`} · {selectedRow.customer}
+            </span>
+          </span>
+        ) : ''}
+        subtitle={selectedRow ? [
+          formatStatusLabel(selectedRow._dispatch?.isDelivered ? 'delivered' : (selectedRow._dispatch?.statusLabel || selectedRow.orderStatus || 'pending')),
+          selectedRow._area,
+          selectedRow.phone ? maskPhone(selectedRow.phone, showRawPhone) : '',
+        ].filter(Boolean).join(' · ') : undefined}
+        headerActions={selectedRow ? (
+          <button
+            type="button"
+            className="ck-btn-secondary"
+            style={{ padding: '5px 10px', fontSize: 11.5 }}
+            onClick={() => openCustomer({
+              userId: selectedRow.order?.userId || selectedRow.order?.uid || '',
+              name: selectedRow.customer,
+              phone: selectedRow.phone,
+              address: selectedRow.address || '',
+              orderId: selectedRow.id,
+              order: selectedRow.order,
+            })}
           >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                padding: '14px 20px',
-                background: 'var(--ck-surface-2)',
-                borderBottom: '1px solid var(--ck-border)',
-                flexShrink: 0,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                <CustomerAvatar
-                  userId={selectedRow.order?.userId || selectedRow.order?.uid || ''}
-                  phone={selectedRow.phone}
-                  name={selectedRow.customer}
-                  size={40}
-                />
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--ck-text)' }}>
-                    Order {selectedRow.globalOrderNumber ? `#${selectedRow.globalOrderNumber}` : `#${selectedRow.id.slice(-6).toUpperCase()}`} · {selectedRow.customer}
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="ck-icon-btn"
-                onClick={() => setSelectedOrderId(null)}
-                title="Close (Esc)"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div style={{ padding: 16, overflowY: 'auto' }}>
-              <OrderRow
-                row={selectedRow}
-                showRawPhone={showRawPhone}
-                highlight={selectedRow.id === focusId}
-                isJustEdited={selectedRow.id === lastEditedId}
-                searchMatch={null}
-                searchTokens={null}
-                onOpenCustomer={setSelectedCustomer}
-                onEdit={setEditing}
-                onCancel={setCancelling}
-                onEditPayment={setEditingPayment}
-                onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-                onReschedule={setRescheduling}
-                onDelay={setDelaying}
-                onAssign={setAssigning}
-                onEditDetails={setEditingDetails}
-                onChangeStatus={setChangingStatus}
-                onManageBags={(row) => {
-                  setSelectedOrderId(null);
-                  onManageBags?.(row);
-                }}
-                onOpenOrderEditor={onOpenOrderEditor ? (row) => {
-                  setSelectedOrderId(null);
-                  onOpenOrderEditor(row?.id || row);
-                } : undefined}
-              />
-            </div>
-          </div>
-        </div>
-      )}
+            <User size={13} /> Customer Dossier
+          </button>
+        ) : null}
+      >
+        {selectedRow && (
+          <OrderRow
+            row={selectedRow}
+            showRawPhone={showRawPhone}
+            highlight={selectedRow.id === focusId}
+            isJustEdited={selectedRow.id === lastEditedId}
+            searchMatch={null}
+            searchTokens={null}
+            onOpenCustomer={openCustomer}
+            onEdit={setEditing}
+            onCancel={setCancelling}
+            onEditPayment={setEditingPayment}
+            onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
+            onReschedule={setRescheduling}
+            onDelay={setDelaying}
+            onAssign={setAssigning}
+            onEditDetails={setEditingDetails}
+            onChangeStatus={setChangingStatus}
+            onManageBags={(row) => {
+              setSelectedOrderId(null);
+              onManageBags?.(row);
+            }}
+            onOpenOrderEditor={(row) => {
+              setSelectedOrderId(null);
+              triggerOrderEditor(row?.id || row);
+            }}
+          />
+        )}
+      </SlideOverDrawer>
 
       {/* Reused B2C Control Sheets */}
       {liveEditing && (
@@ -1642,13 +1746,6 @@ export default function AllOrdersTab({
           confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
           onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails')}
-        />
-      )}
-      {selectedCustomer && (
-        <CustomerDrawer
-          customer={selectedCustomer}
-          categories={categoriesMap}
-          onClose={() => setSelectedCustomer(null)}
         />
       )}
     </div>

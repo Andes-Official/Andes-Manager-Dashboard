@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ClipboardList, Eye, EyeOff, Hammer, Search } from 'lucide-react';
 import { maskPhone } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { formatIst24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, SlidingTabs, StatusPill } from '../ui';
 import {
@@ -36,6 +37,7 @@ export default function OutletOrdersTab({
   onOpenOrderEditor,
 }) {
   const { notify } = useConsoleNotice();
+  const { openCustomer, openOrderEditor } = useOpsNavigation();
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
   const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
@@ -115,7 +117,9 @@ export default function OutletOrdersTab({
   ];
 
   const handleRowOpen = (id) => {
-    if (onOpenOrderEditor && id) onOpenOrderEditor(id);
+    if (!id) return;
+    if (onOpenOrderEditor) onOpenOrderEditor(id);
+    else openOrderEditor(id);
   };
 
   return (
@@ -256,11 +260,38 @@ export default function OutletOrdersTab({
                       style={{ cursor: onOpenOrderEditor ? 'pointer' : 'default' }}
                     >
                       <td className="tabular" style={{ whiteSpace: 'nowrap' }}>
-                        <div style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }}>{getOrderNumberLabel(o)}</div>
+                        <button
+                          type="button"
+                          className="ck-link-btn tabular"
+                          style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openOrderEditor(o.id);
+                          }}
+                        >
+                          {getOrderNumberLabel(o)}
+                        </button>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>{formatIst24h(getOrderCreatedMs(o))}</div>
                       </td>
                       <td>
-                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>{getOrderCustomerName(o)}</div>
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCustomer({
+                              userId: o.userId || o.uid || '',
+                              name: getOrderCustomerName(o),
+                              phone: rawPhone,
+                              address: o.address || '',
+                              orderId: o.id,
+                              order: o,
+                            });
+                          }}
+                        >
+                          {getOrderCustomerName(o)}
+                        </button>
                         <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
                           {rawPhone ? maskPhone(rawPhone, isAdmin) : 'No phone'}
                         </div>
@@ -300,29 +331,61 @@ export default function OutletOrdersTab({
               const wt = getOrderWeight(o);
               const pcs = getOrderPieces(o);
               return (
-                <button
+                <div
                   key={o.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   className="ck-bento ck-bento-interactive"
                   onClick={() => handleRowOpen(o.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleRowOpen(o.id);
+                    }
+                  }}
                   style={{
                     padding: 13,
                     textAlign: 'left',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 8,
-                    cursor: onOpenOrderEditor ? 'pointer' : 'default',
+                    cursor: 'pointer',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <span className="tabular" style={{ fontWeight: 800, color: 'var(--ck-accent-2)', fontSize: 13.5 }}>
+                    <button
+                      type="button"
+                      className="ck-link-btn tabular"
+                      style={{ fontWeight: 800, color: 'var(--ck-accent-2)', fontSize: 13.5 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openOrderEditor(o.id);
+                      }}
+                    >
                       {getOrderNumberLabel(o)}
-                    </span>
+                    </button>
                     <StatusPill tone={stage.tone} label={stage.label} size="xs" />
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
                     <div>
-                      <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>{getOrderCustomerName(o)}</div>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCustomer({
+                            userId: o.userId || o.uid || '',
+                            name: getOrderCustomerName(o),
+                            phone: rawPhone,
+                            address: o.address || '',
+                            orderId: o.id,
+                            order: o,
+                          });
+                        }}
+                      >
+                        {getOrderCustomerName(o)}
+                      </button>
                       <div className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
                         {rawPhone ? maskPhone(rawPhone, isAdmin) : 'No phone'} · {formatIst24h(getOrderCreatedMs(o))}
                       </div>
@@ -338,7 +401,7 @@ export default function OutletOrdersTab({
                     </span>
                     <StatusPill tone={pay.tone} label={pay.label} size="xs" />
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>

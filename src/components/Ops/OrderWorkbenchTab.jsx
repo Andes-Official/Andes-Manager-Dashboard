@@ -47,6 +47,7 @@ import {
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ConfirmDeleteModal, StatusPill, formatStatusLabel } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { ALL_AREA_NAMES, extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
 import {
@@ -471,6 +472,7 @@ export default function OrderWorkbenchTab({
   isDeveloper = false,
 }) {
   const { notify } = useConsoleNotice();
+  const { openCustomer, openBag, openRider } = useOpsNavigation();
   const canDeleteOrder = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
   const [showCashFallback, setShowCashFallback] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
@@ -1645,10 +1647,26 @@ export default function OrderWorkbenchTab({
           <div style={{ ...cardStyle, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
               <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 10, padding: '4px 12px', fontSize: 14, fontWeight: 900 }}>#{orderDoc.globalOrderNumber || orderDoc.id.slice(-6)}</span>
+              <button
+                type="button"
+                className="ck-link-btn"
+                style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}
+                title="Open customer dossier"
+                onClick={() => openCustomer({
+                  userId: orderDoc.userId || orderDoc.uid || '',
+                  name: orderForm.customerName || orderDoc.userName || orderDoc.customerName || 'Customer',
+                  phone: orderForm.customerPhone || orderDoc.userMobile || orderDoc.phone || '',
+                  address: orderForm.address || '',
+                  orderId: orderDoc.id,
+                  order: orderDoc,
+                })}
+              >
+                {orderForm.customerName || orderDoc.userName || orderDoc.customerName || 'Customer'}
+              </button>
               <button type="button" onClick={() => { navigator.clipboard?.writeText(orderDoc.id); setCopiedId(true); setTimeout(() => setCopiedId(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)', borderRadius: 8, padding: '4px 9px', fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)', cursor: 'pointer' }}>
                 {copiedId ? <Check size={12} color="var(--ck-accent-2)" /> : <Copy size={12} />} {orderDoc.id}
               </button>
-              <span style={{ background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase' }}>{orderForm.collection}</span>
+              <span style={{ background: 'var(--ck-surface)', color: 'var(--ck-text-dim)', border: '1px solid var(--ck-border-strong)', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase' }}>{orderForm.collection}</span>
               <span className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Placed: {formatIst24h(orderDoc.createdAt || orderDoc.orderTimestamp)}</span>
               {dirty && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
             </div>
@@ -1850,8 +1868,35 @@ export default function OrderWorkbenchTab({
                   </span>
                 ) : (
                   <>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
-                      <Truck size={14} color="var(--ck-accent-2)" /> Pickup: <strong style={{ color: 'var(--ck-text)' }}>{pickupRiderName || 'Unassigned'}</strong> · Delivery: <strong style={{ color: 'var(--ck-text)' }}>{deliveryRiderName || 'Unassigned'}</strong>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontWeight: 700, color: 'var(--ck-text-dim)' }}>
+                      <Truck size={14} color="var(--ck-accent-2)" /> Pickup:{' '}
+                      {pickupRiderName ? (
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ color: 'var(--ck-text)', fontWeight: 700 }}
+                          title="Open pickup rider profile"
+                          onClick={() => openRider(orderDoc.pickupRiderId || orderDoc.riderId || pickupRiderName)}
+                        >
+                          {pickupRiderName}
+                        </button>
+                      ) : (
+                        <strong style={{ color: 'var(--ck-text)' }}>Unassigned</strong>
+                      )}
+                      <span>· Delivery:</span>
+                      {deliveryRiderName ? (
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ color: 'var(--ck-text)', fontWeight: 700 }}
+                          title="Open delivery rider profile"
+                          onClick={() => openRider(orderDoc.deliveryRiderId || orderDoc.riderId || deliveryRiderName)}
+                        >
+                          {deliveryRiderName}
+                        </button>
+                      ) : (
+                        <strong style={{ color: 'var(--ck-text)' }}>Unassigned</strong>
+                      )}
                     </span>
                     {!isViewer && (() => {
                       const stNorm = String(orderDoc.status || '').toLowerCase().trim();
@@ -2069,7 +2114,24 @@ export default function OrderWorkbenchTab({
               <div key={b.id} style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 12, padding: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 8, padding: '3px 9px', fontFamily: 'monospace', fontSize: 12, fontWeight: 900 }}>{b.code}</span>
+                    <button
+                      type="button"
+                      onClick={() => openBag(b.code || b.id)}
+                      title={`Open bag ${b.code || b.id} on Dark Store floor`}
+                      style={{
+                        background: 'var(--ck-surface-2)',
+                        border: '1px solid var(--ck-border-strong)',
+                        color: 'var(--ck-accent-2)',
+                        borderRadius: 8,
+                        padding: '3px 9px',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 12,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {b.code}
+                    </button>
                     {b.is_orphan && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>DETACHED / STALE</span>}
                     {b.conflict_flag && <span style={{ background: 'var(--ck-danger-solid)', color: '#ffffff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>CONFLICT</span>}
                   </div>
