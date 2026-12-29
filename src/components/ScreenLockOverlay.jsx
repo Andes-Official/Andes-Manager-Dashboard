@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, Delete, Lock, LogOut, ShieldCheck } from 'lucide-react';
 import { useScreenLock } from '../context/ScreenLockContext';
 import { readLockCooldown, writeLockCooldown } from '../lib/screenLock';
+import { setScreenLockedFlag } from '../lib/overlayStack';
 import AndesLogo from './AndesLogo';
 
 function formatIstClock() {
@@ -143,6 +145,15 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
 
   const [pressedMap, setPressedMap] = useState({});
   const releaseTimersRef = useRef({});
+  const overlayRef = useRef(null);
+
+  useEffect(() => {
+    setScreenLockedFlag(Boolean(isLocked));
+    if (isLocked) {
+      window.requestAnimationFrame(() => overlayRef.current?.focus?.());
+    }
+    return () => setScreenLockedFlag(false);
+  }, [isLocked]);
 
   const [devEmail, setDevEmail] = useState('');
   const [devPassword, setDevPassword] = useState('');
@@ -285,6 +296,25 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
     if (!isLocked || showOverride) return undefined;
     const onKeyDown = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'Escape' && showOverride) return;
+      if (e.key === 'Tab') {
+        const root = overlayRef.current;
+        if (root) {
+          const focusable = root.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+          if (focusable.length > 0) {
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        }
+        return;
+      }
       if (e.repeat) {
         e.preventDefault();
         return;
@@ -329,10 +359,14 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
     }
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
       {isLocked && (
         <motion.div
+          ref={overlayRef}
+          tabIndex={-1}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -802,6 +836,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
           </motion.div>
         </motion.div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body,
   );
 }

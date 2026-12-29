@@ -34,19 +34,29 @@ const RESPONSIVE_CSS = `
 export default function OutletOrdersTab({
   activeStore,
   isAdmin = false,
+  isDeveloper = false,
+  focusId = '',
   onOpenOrderEditor,
 }) {
   const { notify } = useConsoleNotice();
-  const { openCustomer, openOrderEditor } = useOpsNavigation();
+  const { openCustomer, openOrderDetails, openOrderEditor } = useOpsNavigation();
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
-  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
+  const launchDateLabel = activeStore?.launchDateLabel || activeStore?.launchDate || '15 Jan 2027';
 
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('all');
   const [hideTests, setHideTests] = useState(true);
+
+  useEffect(() => {
+    if (!focusId) return;
+    setStageFilter('all');
+    const el = document.getElementById(`outlet-order-${focusId}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [focusId, orders.length]);
 
   useEffect(() => {
     setLoading(true);
@@ -118,7 +128,8 @@ export default function OutletOrdersTab({
 
   const handleRowOpen = (id) => {
     if (!id) return;
-    if (onOpenOrderEditor) onOpenOrderEditor(id);
+    if (openOrderDetails) openOrderDetails(id);
+    else if (onOpenOrderEditor) onOpenOrderEditor(id);
     else openOrderEditor(id);
   };
 
@@ -248,16 +259,12 @@ export default function OutletOrdersTab({
                   return (
                     <tr
                       key={o.id}
-                      tabIndex={onOpenOrderEditor ? 0 : undefined}
-                      role={onOpenOrderEditor ? 'button' : undefined}
+                      id={`outlet-order-${o.id}`}
                       onClick={() => handleRowOpen(o.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          handleRowOpen(o.id);
-                        }
+                      style={{
+                        cursor: 'pointer',
+                        background: focusId === o.id ? 'var(--ck-accent-soft)' : undefined,
                       }}
-                      style={{ cursor: onOpenOrderEditor ? 'pointer' : 'default' }}
                     >
                       <td className="tabular" style={{ whiteSpace: 'nowrap' }}>
                         <button
@@ -293,7 +300,7 @@ export default function OutletOrdersTab({
                           {getOrderCustomerName(o)}
                         </button>
                         <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
-                          {rawPhone ? maskPhone(rawPhone, isAdmin) : 'No phone'}
+                          {rawPhone ? maskPhone(rawPhone, showRawPhone) : 'No phone'}
                         </div>
                       </td>
                       <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
@@ -333,16 +340,8 @@ export default function OutletOrdersTab({
               return (
                 <div
                   key={o.id}
-                  role="button"
-                  tabIndex={0}
                   className="ck-bento ck-bento-interactive"
                   onClick={() => handleRowOpen(o.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleRowOpen(o.id);
-                    }
-                  }}
                   style={{
                     padding: 13,
                     textAlign: 'left',
@@ -350,6 +349,7 @@ export default function OutletOrdersTab({
                     flexDirection: 'column',
                     gap: 8,
                     cursor: 'pointer',
+                    borderColor: focusId === o.id ? 'var(--ck-accent-border)' : undefined,
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -387,7 +387,7 @@ export default function OutletOrdersTab({
                         {getOrderCustomerName(o)}
                       </button>
                       <div className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
-                        {rawPhone ? maskPhone(rawPhone, isAdmin) : 'No phone'} · {formatIst24h(getOrderCreatedMs(o))}
+                        {rawPhone ? maskPhone(rawPhone, showRawPhone) : 'No phone'} · {formatIst24h(getOrderCreatedMs(o))}
                       </div>
                     </div>
                     <div className="tabular" style={{ fontSize: 15, fontWeight: 800, color: 'var(--ck-text)' }}>

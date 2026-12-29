@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import {
   addDoc,
   collection,
@@ -506,6 +508,12 @@ export default function OrderWorkbenchTab({
 
   const initializedKeyRef = useRef('');
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const linkedBagDocsRef = useRef([]);
+  useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
+  useEffect(() => { linkedBagDocsRef.current = linkedBagDocs; }, [linkedBagDocs]);
+  useOverlayEscape(Boolean(confirmModal), () => setConfirmModal(null));
+  useOverlayEscape(Boolean(unassignPrompt), () => setUnassignPrompt(null));
   const [orderForm, setOrderForm] = useState(null);
   const [serviceLines, setServiceLines] = useState([]);
   const [bagEdits, setBagEdits] = useState([]);
@@ -725,8 +733,8 @@ export default function OrderWorkbenchTab({
         currentOrder = snap.exists() ? { id: snap.id, _collection: colName, ...snap.data() } : null;
         setOrderDoc(currentOrder);
         setLoadingOrder(false);
-        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty && currentOrder) {
-          setBagEdits(buildBagEditRows(currentOrder, currentBags, currentAllBagsByKey));
+        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirtyRef.current && currentOrder) {
+          setBagEdits(buildBagEditRows(currentOrder, linkedBagDocsRef.current, currentAllBagsByKey));
         }
         maybeHydrate();
       }, () => setLoadingOrder(false));
@@ -734,7 +742,7 @@ export default function OrderWorkbenchTab({
         if (!alive) return;
         currentVer = snap.exists() ? { id: snap.id, ...snap.data() } : null;
         setVerDoc(currentVer);
-        if (currentOrder && initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty) {
+        if (currentOrder && initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirtyRef.current) {
           setServiceLines(extractLinesFromOrder(currentOrder, currentVer, catalog.byKey));
         }
       }, () => {});
@@ -780,7 +788,7 @@ export default function OrderWorkbenchTab({
     }
     const matches = allJuteBags.filter((b) => String(b.current_order_id || '').trim() === targetId);
     setLinkedBagDocs(matches);
-    if (orderDoc && orderDoc.id === targetId && initializedKeyRef.current === `${orderForm?.collection || 'cartdetails'}:${targetId}` && !dirty) {
+    if (orderDoc && orderDoc.id === targetId && initializedKeyRef.current === `${orderForm?.collection || 'cartdetails'}:${targetId}` && !dirtyRef.current) {
       setBagEdits(buildBagEditRows(orderDoc, matches, byKey));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -886,7 +894,12 @@ export default function OrderWorkbenchTab({
       else { pieceSubtotal += Math.round(qty * rate); }
     });
     const itemSubtotal = kgSubtotal + pieceSubtotal;
-    const autoDel = resolveDeliveryFeeForOrder(orderDoc || {}, itemSubtotal, deliveryPolicy);
+    const autoDel = resolveDeliveryFeeForOrder({
+      ...(orderDoc || {}),
+      isStorePickup: Boolean(orderForm?.isStorePickup),
+      passApplied: Boolean(orderForm?.andesPassApplied),
+      passCovered: Boolean(orderForm?.isSubscriptionOrder),
+    }, itemSubtotal, deliveryPolicy);
     const deliveryFee = paymentForm?.deliveryFeeManualOverride
       ? Math.max(0, round0(paymentForm?.deliveryFee || 0))
       : autoDel.deliveryFee;
@@ -898,7 +911,7 @@ export default function OrderWorkbenchTab({
     const alreadyPaid = Math.max(0, round0(paymentForm?.alreadyPaid || 0));
     const remainingDue = round0(totalBill - walletUsed - alreadyPaid);
     return { kgSubtotal, pieceSubtotal, totalServiceKg: round1(totalServiceKg), totalServicePcs, deliveryFee, convenienceFee, discount, computedTotal, totalBill, walletUsed, alreadyPaid, remainingDue };
-  }, [serviceLines, paymentForm, orderDoc, deliveryPolicy]);
+  }, [serviceLines, paymentForm, orderDoc, orderForm?.isStorePickup, orderForm?.andesPassApplied, orderForm?.isSubscriptionOrder, deliveryPolicy]);
 
   const bagTotals = useMemo(() => {
     let kg = 0;
@@ -1280,7 +1293,7 @@ export default function OrderWorkbenchTab({
 
       // Cancel cleanly via manager callable first when transitioning into cancelled
       if (nextCancelled && !prevCancelled) {
-        await cancelOrderAsManager(orderDoc.id, orderForm.cancelReason.trim(), col);
+        await cancelOrderAsManager(orderDoc.id, orderForm.cancelReason.trim(), col, { isAdmin, isDeveloper });
       }
 
       const reconciledLines = reconcileExclusiveWashLines(
@@ -2049,7 +2062,7 @@ export default function OrderWorkbenchTab({
                   {ALL_AREA_NAMES.map((a) => <option key={a} value={a}>{a}</option>)}
                 </select>
               </div>
-              <div style={{ gridColumn: 'span 2' }}>
+              <div style={{ gridColumn: '1 / -1' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <label style={{ ...lblStyle, marginBottom: 0 }}>Full Address</label>
                   {!isViewer && (
@@ -2109,7 +2122,7 @@ export default function OrderWorkbenchTab({
                 )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                {orderDoc.isWalkIn || String(orderDoc.source || orderDoc.orderSource || '').toLowerCase() === 'walk_in' || String(orderDoc.id || '').startsWith('walkin_') ? (
+                {Boolean(orderForm.isStorePickup) ? (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 99, padding: '4px 10px', fontSize: 11.5 }}>
                     Walk-in · Store Only (No Rider)
                   </span>
@@ -2599,8 +2612,8 @@ export default function OrderWorkbenchTab({
       />
 
       {/* In-App Confirmation Modal (Share slot / Release bag) */}
-      {confirmModal && (
-        <div className="ck-modal-wrap">
+      {confirmModal && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9720 }}>
           <div className="ck-overlay" onClick={() => setConfirmModal(null)} />
           <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
@@ -2624,12 +2637,13 @@ export default function OrderWorkbenchTab({
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* In-App Unassign Rider Reason Prompt */}
-      {unassignPrompt && (
-        <div className="ck-modal-wrap">
+      {unassignPrompt && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9720 }}>
           <div className="ck-overlay" onClick={() => setUnassignPrompt(null)} />
           <div role="dialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 430 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
@@ -2656,7 +2670,8 @@ export default function OrderWorkbenchTab({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

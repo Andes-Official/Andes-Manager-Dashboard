@@ -116,8 +116,12 @@ export default function BagTimelinePanel({
   linkedBags = [],
   slotCoOccupants = [],
   onSelectBag = null,
+  onOpenCustomer = null,
+  onOpenOrderEditor = null,
 }) {
-  const { openCustomer, openOrderEditor } = useOpsNavigation();
+  const { openCustomer: navOpenCustomer, openOrderEditor: navOpenOrderEditor } = useOpsNavigation();
+  const handleOpenCustomer = onOpenCustomer || navOpenCustomer;
+  const handleOpenOrderEditor = onOpenOrderEditor || navOpenOrderEditor;
   const [events, setEvents] = useState([]);
   const [fetchedOrderMeta, setFetchedOrderMeta] = useState(() => new Map());
   const [loading, setLoading] = useState(false);
@@ -370,7 +374,7 @@ export default function BagTimelinePanel({
                     type="button"
                     className="ck-link-btn"
                     style={{ fontWeight: 700, color: 'var(--ck-text)' }}
-                    onClick={() => openCustomer({
+                    onClick={() => handleOpenCustomer({
                       userId: order?.userId || order?.uid || bag.user_id || '',
                       name: order?.userName || order?.customerName || bag.current_customer_name || 'Customer',
                       phone: order?.userMobile || order?.customerNumber || order?.phoneNumber || bag.current_customer_phone || '',
@@ -388,7 +392,7 @@ export default function BagTimelinePanel({
                   type="button"
                   className="ck-link-btn tabular"
                   style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--ck-accent-2)' }}
-                  onClick={() => openOrderEditor(order?.id || bag.current_order_id)}
+                  onClick={() => handleOpenOrderEditor(order?.id || bag.current_order_id)}
                 >
                   Order #{order?.globalOrderNumber || bag.order_global_number || bag.order_number || String(order?.id || bag.current_order_id).slice(-6).toUpperCase()}
                 </button>
@@ -582,7 +586,7 @@ export default function BagTimelinePanel({
                             style={{ fontFamily: 'sans-serif', fontWeight: 700, fontSize: 9.5, color: 'var(--ck-text)' }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              openCustomer({
+                              handleOpenCustomer({
                                 userId: cb.user_id || '',
                                 name: cb.current_customer_name,
                                 phone: cb.current_customer_phone || '',
@@ -723,7 +727,7 @@ export default function BagTimelinePanel({
                                   type="button"
                                   className="ck-link-btn tabular"
                                   style={{ color: 'var(--ck-accent-2)', fontWeight: 700, fontSize: 10 }}
-                                  onClick={() => openOrderEditor(evOrderId)}
+                                  onClick={() => handleOpenOrderEditor(evOrderId)}
                                 >
                                   {evOrderNumber ? `#${String(evOrderNumber).replace(/^#/, '')}` : `Order ${evOrderId.slice(-6).toUpperCase()}`}
                                 </button>
@@ -733,7 +737,7 @@ export default function BagTimelinePanel({
                                   type="button"
                                   className="ck-link-btn"
                                   style={{ color: 'var(--ck-text)', fontWeight: 600, fontSize: 10 }}
-                                  onClick={() => openCustomer({
+                                  onClick={() => handleOpenCustomer({
                                     userId: ev.user_id || '',
                                     name: evCustomerName,
                                     orderId: evOrderId || '',

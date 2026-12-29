@@ -44,7 +44,9 @@ export function getCategoryMeta(cat) {
 
 export function fmtIstDateTime(ms) {
   if (!ms) return '—';
-  return new Date(ms).toLocaleString('en-IN', {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
     day: '2-digit',
     month: 'short',
@@ -52,11 +54,12 @@ export function fmtIstDateTime(ms) {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    hourCycle: 'h23',
   });
 }
 
 export function fmtInr(n) {
-  if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—';
+  if (n === null || n === undefined || String(n).trim() === '' || !Number.isFinite(Number(n))) return '—';
   return `₹${(Math.round(Number(n) * 100) / 100).toLocaleString('en-IN')}`;
 }
 
@@ -284,8 +287,9 @@ export function buildReportTable(report) {
 
 const csvCell = (v) => {
   if (v === null || v === undefined) return '';
-  let s = String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  let s = String(v).replace(/\r\n|\r|\n/g, ' ');
+  const isNumericLiteral = (typeof v === 'number' && Number.isFinite(v)) || /^-?\d+(?:\.\d+)?$/.test(s.trim());
+  if (!isNumericLiteral && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 

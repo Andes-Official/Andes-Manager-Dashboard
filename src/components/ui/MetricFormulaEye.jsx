@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Eye, Info, X } from 'lucide-react';
 import { useConsolePreferences } from '../../context/ConsolePreferencesContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 /**
  * Portaled formula, algorithm & rule popover so explanations escape overflow:hidden cards cleanly.
@@ -17,7 +18,7 @@ export default function MetricFormulaEye({
 }) {
   const { showMetricFormulas } = useConsolePreferences();
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState({ top: 0, left: 0 });
+  const [pos, setPos] = useState({ top: 0, left: 0, ready: false });
   const btnRef = useRef(null);
   const popRef = useRef(null);
 
@@ -25,12 +26,21 @@ export default function MetricFormulaEye({
     formula || algorithm || (Array.isArray(rules) && rules.length > 0) || source || note,
   );
 
-  useEffect(() => {
-    if (!open) return undefined;
+  useOverlayEscape(open, () => setOpen(false));
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos((p) => (p.ready ? { ...p, ready: false } : p));
+      return undefined;
+    }
     const updatePos = () => {
       const el = btnRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > window.innerHeight) {
+        setOpen(false);
+        return;
+      }
       const popW = Math.min(308, Math.max(240, window.innerWidth - 24));
       const measuredH = popRef.current?.offsetHeight || 220;
       const left = Math.min(
@@ -43,29 +53,29 @@ export default function MetricFormulaEye({
           : r.bottom + 8;
       const top = Math.max(12, Math.min(rawTop, window.innerHeight - Math.min(measuredH, window.innerHeight - 24) - 12));
       const maxHeight = Math.max(140, window.innerHeight - top - 12);
-      setPos({ top, left, width: popW, maxHeight });
+      setPos({ top, left, width: popW, maxHeight, ready: true });
     };
     updatePos();
+    const onScroll = (e) => {
+      if (popRef.current?.contains(e.target)) return;
+      updatePos();
+    };
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
     const onDocClick = (e) => {
       if (btnRef.current?.contains(e.target) || popRef.current?.contains(e.target)) return;
       setOpen(false);
     };
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('resize', updatePos);
-    window.addEventListener('scroll', updatePos, true);
     document.addEventListener('mousedown', onDocClick);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('resize', updatePos);
-      window.removeEventListener('scroll', updatePos, true);
-      document.removeEventListener('mousedown', onDocClick);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => document.removeEventListener('mousedown', onDocClick);
   }, [open]);
 
   if (!showMetricFormulas || !hasContent) return null;
@@ -80,6 +90,11 @@ export default function MetricFormulaEye({
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.stopPropagation();
+          }
         }}
         title={title}
         aria-label={title}
@@ -124,6 +139,8 @@ export default function MetricFormulaEye({
             padding: '12px 13px',
             boxShadow: 'var(--ck-shadow-lg)',
             fontFamily: 'var(--ck-font)',
+            opacity: pos.ready ? 1 : 0,
+            transition: 'opacity 80ms ease',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>

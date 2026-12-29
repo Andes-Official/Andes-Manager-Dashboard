@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyOrderDelay,
+  evaluateStaleRackBag,
   resolveOrderPhase,
   summarizeLiveDelays,
 } from '../delayClassification.js';
@@ -21,10 +22,14 @@ import {
   formatPieces,
   getCollectedPaymentRows,
   groupOf,
+  hasVerifiedOnlinePayment,
   isConfirmedUnpaidDue,
+  isHostel99Client,
   isPaymentCollected,
+  isPureStoreWalkIn,
   isRevenueEligibleOrder,
   isRowInDateRange,
+  isTestOrderLike,
   isWalkInOrder,
   partitionRangeOrders,
   receiptTotals,
@@ -33,9 +38,19 @@ import {
 } from '../orders.js';
 import { normalizeVoiceSearchText } from '../voiceSearch.js';
 import {
+  fmtInr,
   mergeDeletionReports,
   normalizeDeletionCategory,
 } from '../deletionReports.js';
+import { normalizeAreaKey, resolveActivatedArea } from '../puneAreas.js';
+import { formatHhmm24, formatIstTime24h } from '../timeFormat.js';
+import {
+  _resetOverlayStackForTest,
+  getOverlayCount,
+  registerOverlay,
+  setScreenLockedFlag,
+} from '../overlayStack.js';
+import { downloadCsvFile } from '../reportExport.js';
 
 const NOW_MS = Date.parse('2026-12-29T19:30:00+05:30');
 const TODAY = '2026-12-29';
@@ -562,7 +577,170 @@ test('buildOrderActivityTimeline merges milestones, bag events, staff events, an
 test('normalizeVoiceSearchText normalizes spoken order numbers, hashes, phones, and areas', () => {
   assert.equal(normalizeVoiceSearchText('order number 3757.'), '3757');
   assert.equal(normalizeVoiceSearchText('Find order #3630!'), '3630');
+  assert.equal(normalizeVoiceSearchText('search for order number 3757'), '3757');
+  assert.equal(normalizeVoiceSearchText('hashtag #3630'), '3630');
   assert.equal(normalizeVoiceSearchText('hash 3776'), '3776');
+  assert.equal(normalizeVoiceSearchText('plus 91 9822 110 011'), '+919822110011');
+  assert.equal(normalizeVoiceSearchText('9,822,110,011'), '9822110011');
+  assert.equal(normalizeVoiceSearchText('2026-12-29'), '2026-12-29');
+  assert.equal(normalizeVoiceSearchText('10-20'), '10-20');
   assert.equal(normalizeVoiceSearchText('9 8 2 2 1 1 0 0 1 1'), '9822110011');
   assert.equal(normalizeVoiceSearchText('Kothrud.'), 'Kothrud');
+});
+
+test('Phase 6 regression: overlayStack LIFO Escape and screen lock guard', () => {
+  const listeners = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    addEventListener: (ev, fn) => {
+      if (!listeners.has(ev)) listeners.set(ev, new Set());
+      listeners.get(ev).add(fn);
+    },
+    removeEventListener: (ev, fn) => listeners.get(ev)?.delete(fn),
+  };
+  try {
+    _resetOverlayStackForTest();
+    const calls = [];
+    const u1 = registerOverlay(() => calls.push('drawer'));
+    const u2 = registerOverlay(() => calls.push('sheet'));
+    assert.equal(getOverlayCount(), 2);
+
+    const dispatchEsc = () => {
+      let stopped = false;
+      const ev = {
+        key: 'Escape',
+        preventDefault: () => {},
+        stopPropagation: () => { stopped = true; },
+        stopImmediatePropagation: () => { stopped = true; },
+      };
+      for (const fn of [...(listeners.get('keydown') || [])]) {
+        if (stopped) break;
+        fn(ev);
+      }
+    };
+
+    // Locked screen blocks Escape
+    setScreenLockedFlag(true);
+    dispatchEsc();
+    assert.deepEqual(calls, []);
+
+    // LIFO unwind: top sheet closes first, drawer second
+    setScreenLockedFlag(false);
+    dispatchEsc();
+    assert.deepEqual(calls, ['sheet']);
+    u2();
+    dispatchEsc();
+    assert.deepEqual(calls, ['sheet', 'drawer']);
+    u1();
+    assert.equal(getOverlayCount(), 0);
+  } finally {
+    _resetOverlayStackForTest();
+    globalThis.window = prevWindow;
+  }
+});
+
+test('Phase 6 regression: orders.js stages, payment proof, ₹0 manual bill, timeline null-safety & developer attribution', () => {
+  assert.equal(formatCompactStage('ready for pickup'), 'Ready · Pickup');
+  assert.equal(formatCompactStage('collected'), 'Collected');
+  assert.equal(formatCompactStage('not cancelled'), 'Not Cancelled');
+  assert.equal(formatCompactStage('pickup_partner_on_the_way'), 'Pickup · On way');
+  assert.equal(formatCompactStage('pickup partner assigned'), 'Pickup · Assigned');
+
+  // Unpaid zohoPaymentSessionId must NOT prove verified online payment
+  const unpaidSessionRow = rowOf({ id: 'z1', status: 'delivered', zohoPaymentSessionId: 'sess_unpaid_123' });
+  assert.equal(hasVerifiedOnlinePayment(unpaidSessionRow), false);
+
+  // Explicit 0 pieces on kg lines preserved
+  const kgRow = rowOf({
+    id: 'kg0',
+    status: 'washing',
+    services: [{ name: 'Wash & Fold', weight: 3.5, quantity: 0, pieces: 0 }],
+    perKgDetails: { 'Wash & Fold': { weight: 3.5, count: 0 } },
+  });
+  const wfLine = kgRow.lines.find((l) => l.group === 'wash_fold');
+  assert.ok(wfLine);
+  assert.equal(wfLine.qty, 0);
+
+  // ₹0 manual override respected + discounts/tip/partial paid handled
+  const zeroBillRow = rowOf(
+    { id: 'b0', status: 'ready for delivery', totalCost: 0, manualAmountOverride: true, couponDiscount: 50, deliveryFee: 30 },
+    { payment: { amount: 0, status: 'unpaid' } },
+  );
+  assert.equal(computeCanonicalOrderBill(zeroBillRow).total, 0);
+
+  const partialRow = rowOf(
+    { id: 'bp', status: 'ready for delivery', totalCost: 200, manualPaidAmount: 75, paymentStatus: 'pending' },
+  );
+  const partialBill = computeCanonicalOrderBill(partialRow);
+  assert.equal(partialBill.paid, 75);
+  assert.equal(partialBill.due, 125);
+
+  // Developer cancellation attribution + rawStatus check
+  const devCancel = resolveCancellationAttribution({ rawStatus: 'cancelled', cancelledByRole: 'developer', cancelledByEmail: 'dev@andes.co.in' });
+  assert.equal(devCancel.isCancelled, true);
+  assert.equal(devCancel.badgeLabel, 'By Dev');
+
+  // Hostel 99 matcher rejects unrelated "99 Laundry"
+  assert.equal(isHostel99Client('Hostel 99'), true);
+  assert.equal(isHostel99Client('99 Laundry'), false);
+
+  // Timeline tolerates null 2nd arg, reads payment.updatedAt, skips epoch-0 ghost event
+  const tlRow = rowOf(
+    { id: 'tl_null', userName: 'Asha', pickupDay: TODAY, paymentStatus: 'completed', paymentDoneOnDelivery: true, totalCost: 150 },
+    { payment: { amount: 150, status: 'paid', updatedAt: '2026-12-29T12:00:00+05:30' } },
+  );
+  const tl = buildOrderActivityTimeline(tlRow, null);
+  assert.ok(tl.some((e) => e.id === 'milestone_paid'));
+  assert.ok(!tl.some((e) => e.id === 'milestone_created' && e.atMs === 0));
+});
+
+test('Phase 6 regression: delayClassification negations, walk-in stale-rack, dmy bounds & delivery bookedDueMs', () => {
+  assert.equal(resolveOrderPhase({ status: 'not delivered' }), 'pickup');
+  assert.equal(resolveOrderPhase({ status: 'failed to deliver' }), 'pickup');
+  assert.equal(resolveOrderPhase({ status: 'not cancelled' }), 'pickup');
+
+  // Walk-in with pickupSkip.at is NOT exempted from stale rack alert on G-J
+  const staleRes = evaluateStaleRackBag(
+    { slot_id: 'G11', bag_stage: 'ready_for_dispatch', slot_placed_at: Date.parse('2026-12-27T10:00:00+05:30') },
+    { id: 'walkin_skip', isWalkIn: true, pickupSkip: { at: '2026-12-27T11:00:00+05:30', reason: 'not at home' } },
+    NOW_MS,
+  );
+  assert.equal(staleRes.isStale, true);
+
+  // Invalid US MM/DD/YYYY string rejected cleanly (no 2026-29-12)
+  const badDate = classifyOrderDelay(
+    { id: 'bad_dmy', status: 'pending', pickupDate: '12/29/2026' },
+    { referenceDay: TODAY, nowMs: NOW_MS },
+  );
+  assert.notEqual(badDate.pickupDay, '2026-29-12');
+
+  // Delivery order >48h old without explicit dropDate still flags overdue via bookedDueMs
+  const oldReady = classifyOrderDelay(
+    { id: 'old_rdy', status: 'ready for delivery', createdAt: '2026-12-25T10:00:00+05:30' },
+    { referenceDay: TODAY, nowMs: NOW_MS },
+  );
+  assert.equal(oldReady.isDelayed, true);
+  assert.equal(oldReady.category, 'delivery_delay');
+});
+
+test('Phase 6 regression: walkIn, puneAreas pincode boundary, deletionReports fmtInr, timeFormat h23 & reportExport', () => {
+  // deliverySelected: true beats empty address
+  assert.equal(isPureStoreWalkIn({ isWalkIn: true, deliverySelected: true, address: '' }), false);
+  // +919999999999 caught as test order
+  assert.equal(isTestOrderLike({ userName: 'Rahul', userMobile: '+919999999999' }), true);
+
+  // Pincode boundary: order/phone containing 411038 does NOT falsely match Kothrud
+  assert.equal(normalizeAreaKey('9841103899'), '9841103899');
+  assert.equal(resolveActivatedArea({ text: 'Order 9841103899', allowStoreHqFallback: false }), null);
+  assert.equal(normalizeAreaKey('Flat 4, Kothrud 411038'), 'kothrud');
+
+  // fmtInr('') returns em-dash placeholder, never ₹0
+  assert.equal(fmtInr(''), '—');
+  assert.equal(fmtInr(0), '₹0');
+
+  // Midnight IST uses 00:xx (never 24:xx) & formatHhmm24 clamps minutes
+  const midnightIst = Date.parse('2026-12-29T00:05:00+05:30');
+  assert.equal(formatIstTime24h(midnightIst), '00:05');
+  assert.equal(formatHhmm24('09:99'), '09:59');
+  assert.equal(typeof downloadCsvFile, 'function');
 });

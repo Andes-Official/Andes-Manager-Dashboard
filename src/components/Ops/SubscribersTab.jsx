@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Search, Loader2, Phone, MapPin, RefreshCw, Users, IndianRupee, ShoppingBag,
+  Search, Loader2, Phone, MapPin, RefreshCw, Users,
   Sparkles, Table2, LayoutGrid, EyeOff, Eye, Layers, Calendar, X,
 } from 'lucide-react';
-import { fetchSubscribersAndPasses } from '../../firebase';
+import { fetchSubscribersAndPasses, maskPhone } from '../../firebase';
 import { EmptyState } from './shared';
 import { MetricFormulaEye, RollingNumber, SlidingTabs, StatusPill } from '../ui';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
@@ -12,12 +12,6 @@ const fmtDate = (ms) => (ms
   ? new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
   : '—');
 const rupees = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
-
-function daysLeftOf(expiryMs) {
-  if (!expiryMs) return null;
-  const diff = Math.ceil((expiryMs - Date.now()) / 86400000);
-  return diff;
-}
 
 function planLabelOf(s) {
   const rawLabel = String(s.planLabel || '').trim();
@@ -44,11 +38,17 @@ function planLabelOf(s) {
   return 'Monthly Plan';
 }
 
+function isEffectiveActive(row) {
+  if (!row?.active || row?.revoked) return false;
+  const exp = Number(row?.expiryMs || 0);
+  if (exp > 0 && exp <= Date.now()) return false;
+  return true;
+}
+
 function expiryBadgeOf(row) {
   if (row?.revoked) return { tone: 'danger', label: 'Revoked' };
+  if (!isEffectiveActive(row)) return { tone: 'neutral', label: 'Expired' };
   const exp = Number(row?.expiryMs || 0);
-  if (exp > 0 && exp <= Date.now()) return { tone: 'neutral', label: 'Expired' };
-  if (!row?.active) return { tone: 'neutral', label: 'Expired' };
   const d = exp > 0 ? Math.floor((exp - Date.now()) / 86400000) : null;
   if (d !== null && d === 0) return { tone: 'warn', label: 'Ends today' };
   if (d !== null && d <= 7) return { tone: 'warn', label: `${d}d left` };
@@ -64,7 +64,7 @@ function displaySubscriberName(row) {
 }
 
 function isExpiringSoon(row) {
-  if (!row?.active || !row?.expiryMs || row.expiryMs <= Date.now()) return false;
+  if (!isEffectiveActive(row) || !row?.expiryMs) return false;
   const d = Math.floor((row.expiryMs - Date.now()) / 86400000);
   return d >= 0 && d <= 7;
 }
@@ -117,7 +117,8 @@ function writeCachedData(data) {
   }
 }
 
-export default function SubscribersTab({ initialView = 'subscriptions', onViewChange }) {
+export default function SubscribersTab({ initialView = 'subscriptions', onViewChange, isAdmin = false, isDeveloper = false }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const { openCustomer } = useOpsNavigation();
   const [data, setData] = useState(() => readCachedData());
   const [refreshing, setRefreshing] = useState(false);
@@ -175,8 +176,9 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeList.filter((row) => {
-      if (statusFilter === 'active' && !row.active) return false;
-      if (statusFilter === 'expired' && row.active) return false;
+      const effActive = isEffectiveActive(row);
+      if (statusFilter === 'active' && !effActive) return false;
+      if (statusFilter === 'expired' && effActive) return false;
       if (statusFilter === 'expiring' && !isExpiringSoon(row)) return false;
       if (!q) return true;
       return [
@@ -195,7 +197,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
   }, [activeList, statusFilter, search]);
 
   const subKpis = useMemo(() => {
-    const active = scopedSubs.filter((s) => s.active).length;
+    const active = scopedSubs.filter(isEffectiveActive).length;
     const revenue = scopedSubs.reduce((t, s) => t + (Number(s.amount) || 0), 0);
     const orders = scopedSubs.reduce((t, s) => t + (Number(s.ordersCount) || 0), 0);
     const expiring = scopedSubs.filter(isExpiringSoon).length;
@@ -203,9 +205,9 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
   }, [scopedSubs]);
 
   const passKpis = useMemo(() => {
-    const active = scopedPasses.filter((p) => p.active).length;
+    const active = scopedPasses.filter(isEffectiveActive).length;
     const revenue = scopedPasses.reduce((t, p) => t + (Number(p.amount) || 0), 0);
-    const stacked = scopedPasses.filter((p) => p.active && p.hasSubscription).length;
+    const stacked = scopedPasses.filter((p) => isEffectiveActive(p) && p.hasSubscription).length;
     const expiring = scopedPasses.filter(isExpiringSoon).length;
     return { total: scopedPasses.length, active, expired: scopedPasses.length - active, revenue, stacked, expiring };
   }, [scopedPasses]);
@@ -359,6 +361,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                 <button
                   key={id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setStatusFilter(id)}
                   style={{
                     border: `1px solid ${active ? 'var(--ck-border-strong)' : 'transparent'}`,
@@ -405,6 +408,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
               type="button"
               onClick={() => setDisplayMode('table')}
               aria-label="Table view"
+              aria-pressed={displayMode === 'table'}
               style={{
                 border: 'none',
                 borderRadius: 6,
@@ -420,6 +424,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
               type="button"
               onClick={() => setDisplayMode('cards')}
               aria-label="Cards view"
+              aria-pressed={displayMode === 'cards'}
               style={{
                 border: 'none',
                 borderRadius: 6,
@@ -498,7 +503,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                             className="tabular"
                             style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
                           >
-                            <Phone size={10.5} /> {row.phone}
+                            <Phone size={10.5} /> {maskPhone(row.phone, showRawPhone)}
                           </a>
                         ) : (
                           <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>No phone</span>
@@ -613,7 +618,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                         className="tabular"
                         style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 2 }}
                       >
-                        <Phone size={10.5} /> {row.phone}
+                        <Phone size={10.5} /> {maskPhone(row.phone, showRawPhone)}
                       </a>
                     )}
                   </div>

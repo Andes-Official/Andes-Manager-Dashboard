@@ -12,6 +12,8 @@ import { getShortcutLabels } from '../../lib/platformShortcuts';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useConsolePreferences } from '../../context/ConsolePreferencesContext';
 import { useScreenLock } from '../../context/ScreenLockContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
+import { StatusPill } from '../ui';
 
 const GLOBAL_HISTORY_KEY = 'andes_mgr_global_search_history_v1';
 const MAX_HISTORY = 8;
@@ -427,31 +429,31 @@ export default function GlobalSearchModal({
     el?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex, open]);
 
+  useOverlayEscape(open, () => onClose?.());
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onWinKeyDown = (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIndex((i) => (flatActions.length ? (i + 1) % flatActions.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIndex((i) => (flatActions.length ? (i - 1 + flatActions.length) % flatActions.length : 0));
+      } else if (e.key === 'Enter' && flatActions[activeIndex]) {
+        const tag = String(document.activeElement?.tagName || '').toLowerCase();
+        if (tag === 'button' && document.activeElement !== e.target) return;
+        e.preventDefault();
+        flatActions[activeIndex].run();
+      }
+    };
+    window.addEventListener('keydown', onWinKeyDown);
+    return () => window.removeEventListener('keydown', onWinKeyDown);
+  }, [open, flatActions, activeIndex]);
+
   if (!open || typeof document === 'undefined') return null;
 
   const shortcuts = getShortcutLabels();
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose?.();
-      return;
-    }
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveIndex((i) => (flatActions.length ? (i + 1) % flatActions.length : 0));
-      return;
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIndex((i) => (flatActions.length ? (i - 1 + flatActions.length) % flatActions.length : 0));
-      return;
-    }
-    if (e.key === 'Enter' && flatActions[activeIndex]) {
-      e.preventDefault();
-      flatActions[activeIndex].run();
-    }
-  };
 
   const rowBtnStyle = (isActive) => ({
     display: 'flex',
@@ -484,7 +486,6 @@ export default function GlobalSearchModal({
   return createPortal(
     <div
       onClick={onClose}
-      onKeyDown={handleKeyDown}
       style={{
         position: 'fixed',
         inset: 0,
@@ -745,49 +746,58 @@ export default function GlobalSearchModal({
                       const phone = o.userMobile || o.phoneNumber || o.mobile || '';
                       const amt = Number(o.totalCost ?? o.originalTotalCost ?? o.totalAmount ?? 0);
                       return (
-                        <button
+                        <div
                           key={`go-${o.id}`}
-                          type="button"
                           data-gidx={idx}
                           onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
-                          onClick={() => pickOrder(o)}
-                          style={rowBtnStyle(isActive)}
+                          style={{ ...rowBtnStyle(isActive), padding: 0, overflow: 'hidden' }}
                         >
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span className="tabular" style={{ fontWeight: 700, fontSize: 12, color: 'var(--ck-text)', background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border-strong)', padding: '1px 6px', borderRadius: 5 }}>{ordNum}</span>
-                              <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--ck-text)' }}>{name}</span>
-                              {phone && <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{phone}</span>}
+                          <button
+                            type="button"
+                            onClick={() => pickOrder(o)}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 10,
+                              padding: '9px 0 9px 11px',
+                              border: 'none',
+                              background: 'transparent',
+                              color: 'inherit',
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span className="tabular" style={{ fontWeight: 700, fontSize: 12, color: 'var(--ck-text)', background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border-strong)', padding: '1px 6px', borderRadius: 5 }}>{ordNum}</span>
+                                <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--ck-text)' }}>{name}</span>
+                                {phone && <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{phone}</span>}
+                              </div>
+                              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {[o.status, o.area || o.areaZone, o.pickupDate || ''].filter(Boolean).join(' · ')}
+                              </div>
                             </div>
-                            <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {[o.status, o.area || o.areaZone, o.pickupDate || ''].filter(Boolean).join(' · ')}
-                            </div>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexShrink: 0 }}>
-                            <div style={{ textAlign: 'right' }}>
+                            <div style={{ textAlign: 'right', flexShrink: 0 }}>
                               <div className="tabular" style={{ fontWeight: 700, fontSize: 13, color: 'var(--ck-text)' }}>₹{Math.round(amt)}</div>
-                              <div style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>Open</div>
+                              <div style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>Details</div>
                             </div>
-                            <span
-                              role="button"
-                              tabIndex={0}
+                          </button>
+                          <div style={{ padding: '0 10px 0 6px', flexShrink: 0 }}>
+                            <button
+                              type="button"
                               title="Open in Order Editor"
+                              aria-label={`Edit ${ordNum}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 opsNav.openOrderEditor(o.id);
                                 onClose?.();
                               }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  opsNav.openOrderEditor(o.id);
-                                  onClose?.();
-                                }
-                              }}
                               style={{
-                                width: 27,
-                                height: 27,
+                                width: 28,
+                                height: 28,
                                 borderRadius: 7,
                                 border: '1px solid var(--ck-border-strong)',
                                 background: 'var(--ck-surface-2)',
@@ -799,9 +809,9 @@ export default function GlobalSearchModal({
                               }}
                             >
                               <Edit3 size={12.5} />
-                            </span>
+                            </button>
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -837,9 +847,7 @@ export default function GlobalSearchModal({
                                 </span>
                               )}
                               {(c.hasActivePass || (c.hasActiveSub && isPerksSub)) && (
-                                <span style={{ fontSize: 10, fontWeight: 700, background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.28)', color: '#38bdf8', padding: '1px 6px', borderRadius: 999 }}>
-                                  Andes Pass
-                                </span>
+                                <StatusPill tone="sky" size="xs" label="Andes Pass" />
                               )}
                             </div>
                             <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

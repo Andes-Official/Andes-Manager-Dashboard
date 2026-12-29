@@ -74,11 +74,11 @@ export default function CockpitChart({
           tooltipBorder: 'rgba(17,19,24,0.14)',
         }
       : {
-          text: '#f0f1f4',
-          muted: '#9ba1ad',
+          text: '#e3e6ed',
+          muted: '#9399a6',
           border: 'rgba(255,255,255,0.09)',
           gridLine: 'rgba(255,255,255,0.06)',
-          tooltipBg: '#14161a',
+          tooltipBg: '#181a20',
           tooltipBorder: 'rgba(255,255,255,0.14)',
         };
     const out = {

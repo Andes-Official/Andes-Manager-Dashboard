@@ -1,16 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, CreditCard, Pencil, RotateCcw,
+  Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, Pencil, RotateCcw,
   Building2, Calendar, ChevronDown, ChevronUp, LayoutGrid, Search, Table2,
 } from 'lucide-react';
-import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto, auth, db } from '../../firebase';
-import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto } from '../../firebase';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { num, round1, calculateB2bBatchRevenue, hasManualB2bAmount, calculateBatchWeight, isHostel99Client, isAalayClient, getAalayCycleRange } from '../../lib/orders';
 import {
-  fmtKg, fmtDay, todayStr, rangeLabel, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, ConfirmDeleteSheet, HistoryList,
+  fmtKg, fmtDay, todayStr, rangeLabel, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
 } from './shared';
 
@@ -94,7 +94,7 @@ const datesBetween = (from, to) => {
 };
 const MAX_RANGE_DAYS = 62;
 
-function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
+function EntrySheet({ entry, countOnDate = 1, getCountOnDate, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
   const { notify } = useConsoleNotice();
   const isEdit = !!entry;
   // A new entry starts on the dates picked at the top of the page: a range when
@@ -104,16 +104,23 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
   const startsAsRange = spanDays > 1 && spanDays <= MAX_RANGE_DAYS;
   const areaOf = useMemo(() => Object.fromEntries(properties.map((p) => [p.name, p.area || ''])), [properties]);
   const [form, setForm] = useState(() => entry
-    ? { ...entry, items: entry.items || [], students: entry.students ?? '', photoUrl: entry.photoUrl || '' }
-    : { client: defaultClient || clients[0] || '', date: startsAsRange ? defaultFrom : defaultDate, batchNo: '1', kg: '', clothes: '', students: '', photoUrl: '', items: [], note: '',
+    ? { ...entry, batchNo: String(entry.batchNo || '1'), items: entry.items || [], students: entry.students ?? '', photoUrl: entry.photoUrl || '' }
+    : { client: defaultClient || '', date: startsAsRange ? defaultFrom : defaultDate, batchNo: '1', kg: '', clothes: '', students: '', photoUrl: '', items: [], note: '',
         isRange: startsAsRange, to: startsAsRange ? defaultTo : defaultDate, skipSundays: false });
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState(() => entry?.photoUrl || '');
+  const photoPreviewRef = useRef(photoPreview);
+  useEffect(() => { photoPreviewRef.current = photoPreview; }, [photoPreview]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [pendingRangeConfirm, setPendingRangeConfirm] = useState(null);
+  useOverlayEscape(Boolean(pendingRangeConfirm), () => setPendingRangeConfirm(null));
+  useEffect(() => () => {
+    const cur = photoPreviewRef.current;
+    if (cur && cur.startsWith('blob:')) URL.revokeObjectURL(cur);
+  }, []);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const updateItems = (newItems) => {
@@ -121,7 +128,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
     setForm((f) => ({
       ...f,
       items: newItems,
-      kg: autoWeight > 0 ? autoWeight : f.kg,
+      kg: autoWeight > 0 ? autoWeight : (newItems.length === 0 ? '' : f.kg),
     }));
   };
 
@@ -211,7 +218,10 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
       items,
       note: form.note.trim(),
     };
-    const calculatedRevenue = calculateB2bBatchRevenue(clean, isEdit ? countOnDate : 1, { ignoreManual: true });
+    const effectiveDateCount = isEdit
+      ? (typeof getCountOnDate === 'function' ? getCountOnDate(clean.client, clean.date) : countOnDate)
+      : 1;
+    const calculatedRevenue = calculateB2bBatchRevenue(clean, effectiveDateCount, { ignoreManual: true });
     clean.calculatedRevenue = calculatedRevenue;
     clean.amount = isEdit && hasManualB2bAmount(entry) ? Number(entry.manualAmount) : calculatedRevenue;
 
@@ -299,11 +309,18 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
             </label>
           </div>
         )}
-        <div className="form-row">
-          <label className="form-label">Client / property</label>
-          <select className="form-input" value={form.client} onChange={(e) => set('client', e.target.value)}>
-            {(entry?.client && !clients.includes(entry.client) ? [entry.client, ...clients] : clients).map((c) => <option key={c} value={c}>{areaOf[c] ? `${displayB2bClientName(c)} · ${areaOf[c]}` : displayB2bClientName(c)}</option>)}
-          </select>
+        <div className="form-row two-col">
+          <div>
+            <label className="form-label">Client / property</label>
+            <select className="form-input" value={form.client} onChange={(e) => set('client', e.target.value)}>
+              <option value="">Select client…</option>
+              {(entry?.client && !clients.includes(entry.client) ? [entry.client, ...clients] : clients).map((c) => <option key={c} value={c}>{areaOf[c] ? `${displayB2bClientName(c)} · ${areaOf[c]}` : displayB2bClientName(c)}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="form-label">Batch #</label>
+            <input className="form-input" type="text" value={form.batchNo || '1'} onChange={(e) => set('batchNo', e.target.value)} placeholder="1" />
+          </div>
         </div>
         <div className="form-row two-col">
           <div>
@@ -469,8 +486,8 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
           </button>
         )}
       </form>
-      {pendingRangeConfirm && (
-        <div className="ck-modal-wrap">
+      {pendingRangeConfirm && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
           <div className="ck-overlay" onClick={() => setPendingRangeConfirm(null)} />
           <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
@@ -497,17 +514,22 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </Sheet>
   );
 }
 
 function PhotoModal({ url, title, onClose }) {
+  useOverlayEscape(Boolean(url), onClose);
   if (!url || typeof document === 'undefined') return null;
   return createPortal(
     <div
       className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title || 'Challan Photo'}
       onClick={onClose}
       style={{
         position: 'fixed',
@@ -577,14 +599,21 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
       if ((entry.paymentNotes || '') !== notes.trim()) {
         changes.push({ field: 'Payment note', from: entry.paymentNotes || '—', to: notes.trim() || '—' });
       }
+      const isNoteOnlyAuto = !isManual && cleanAmt === currentAmount;
+      const patch = isNoteOnlyAuto
+        ? {
+            paymentNotes: notes.trim(),
+            paymentUpdatedAt: new Date().toISOString(),
+          }
+        : {
+            manualAmount: cleanAmt,
+            amount: cleanAmt,
+            paymentNotes: notes.trim(),
+            paymentUpdatedAt: new Date().toISOString(),
+          };
       await updateB2bEntry(entry.id, 'update_payment', {
-        patch: {
-          manualAmount: cleanAmt,
-          amount: cleanAmt,
-          paymentNotes: notes.trim(),
-          paymentUpdatedAt: new Date().toISOString(),
-        },
-        reason: notes.trim() || 'B2B payment amount updated',
+        patch,
+        reason: notes.trim() || (isNoteOnlyAuto ? 'B2B payment note updated' : 'B2B payment amount updated'),
         changes,
       });
       onClose();
@@ -679,10 +708,11 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
   );
 }
 
-function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
+function EntryRow({ entry, countOnDate = 1, isViewer = false, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
   const { notify } = useConsoleNotice();
   const [busy, setBusy] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
+  useOverlayEscape(Boolean(pendingAction), () => setPendingAction(null));
   const run = (action) => {
     const labelMap = {
       verify: `Verify ${displayB2bClientName(entry.client)} Batch ${entry.batchNo}?`,
@@ -814,24 +844,26 @@ function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onD
             <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }} title={entry.paymentNotes}>({entry.paymentNotes})</span>
           )}
         </div>
-        <button
-          type="button"
-          className="ck-btn-secondary"
-          style={{ padding: '4px 10px', fontSize: 11.5 }}
-          onClick={() => onEditPayment(entry)}
-          title="Edit B2B order amount"
-        >
-          <Pencil size={11} />
-          <span>Edit Amount</span>
-        </button>
+        {!isViewer && (
+          <button
+            type="button"
+            className="ck-btn-secondary"
+            style={{ padding: '4px 10px', fontSize: 11.5 }}
+            onClick={() => onEditPayment(entry)}
+            title="Edit B2B order amount"
+          >
+            <Pencil size={11} />
+            <span>Edit Amount</span>
+          </button>
+        )}
       </div>
 
-      <RowActions status={entry.status} locked={!!entry.adminLockedAt} busy={busy} isB2b={true}
+      <RowActions status={entry.status} locked={!!entry.adminLockedAt || isViewer} busy={busy} isB2b={true}
         onVerify={() => run('verify')} onRestore={() => run('restore')}
         onEdit={() => onEdit(entry)} onCancel={() => onCancel(entry)} onDelete={onDelete ? () => onDelete(entry) : undefined} />
       <HistoryList history={entry.history} />
-      {pendingAction && (
-        <div className="ck-modal-wrap">
+      {pendingAction && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
           <div className="ck-overlay" onClick={() => setPendingAction(null)} />
           <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
@@ -845,7 +877,8 @@ function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onD
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -1062,9 +1095,10 @@ function BusinessTallySidebar({ range, items, grandTotal }) {
   );
 }
 
-export default function B2BTab({ range, entries, clients, properties = [], adding, onAddClose, canDelete = false, permissions = {}, isAdmin = false }) {
-  const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
+export default function B2BTab({ range, entries = [], clients = [], properties = [], adding, onAddClose, canDelete = false, permissions = {}, isAdmin = false, isViewer = false }) {
+  const allowDelete = Boolean(!isViewer && (isAdmin || permissions?.canDelete || canDelete));
   const [pickedClient, setPickedClient] = useState(null);
+  const [quickPickDate, setQuickPickDate] = useState('');
   const [filter, setFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
@@ -1076,9 +1110,6 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
 
   const aalayCycleRange = useMemo(() => getAalayCycleRange(range), [range]);
 
-  // Only these properties can be picked when adding an entry: every Hostel 99
-  // outlet, Meera, Zolo, One 8 and the two Dtr outlets. Others stay in the
-  // database and in old entries, they just aren't offered here.
   const clientList = useMemo(() => {
     const allowed = (n) => {
       const c = String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -1086,7 +1117,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
     };
     return Array.from(new Set([
       ...(clients || []),
-      ...properties.map((p) => p.name),
+      ...properties.filter((p) => p?.active !== false).map((p) => p.name),
       ...entries.map((e) => e.client),
       'One 8',
       'Zolo stays',
@@ -1287,8 +1318,8 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
           }}
         >
           {[
-            { label: 'B2B Revenue', val: `₹${Math.round(businessTally.grandTotal.revenue).toLocaleString('en-IN')}`, sub: `${businessTally.items.length} active clients` },
-            { label: 'Active Batches', val: businessTally.grandTotal.batches, sub: `${counts.todo || 0} pending review` },
+            { label: filter === 'cancelled' ? 'Cancelled Value' : 'B2B Revenue', val: `₹${Math.round(businessTally.grandTotal.revenue).toLocaleString('en-IN')}`, sub: `${businessTally.items.length} ${filter === 'cancelled' ? 'cancelled' : 'active'} clients` },
+            { label: filter === 'cancelled' ? 'Cancelled Batches' : 'Active Batches', val: businessTally.grandTotal.batches, sub: filter === 'cancelled' ? 'Excluded from totals' : `${counts.todo || 0} pending review` },
             { label: 'Total Weight', val: fmtKg(businessTally.grandTotal.kg), sub: 'Across filtered batches' },
             { label: 'Total Clothes', val: `${businessTally.grandTotal.clothes.toLocaleString('en-IN')} pcs`, sub: 'Logged garment count' },
           ].map((k) => (
@@ -1328,7 +1359,9 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
       >
         <style>{`@media (min-width: 980px) { .ck-b2b-split { grid-template-columns: minmax(0, 1fr) 310px !important; } }`}</style>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-          <PropertiesForDay date={range.to} properties={properties} entries={entries} onPick={(p) => setPickedClient(p.name)} />
+          {!isViewer && (
+            <PropertiesForDay date={range.to} properties={properties} entries={entries} onPick={(p) => { setPickedClient(p.name); setQuickPickDate(range.to); }} />
+          )}
 
           {/* Clean 1-Row Filter + Search + Cards/Table Switcher */}
           <div className="ck-surface" style={{ padding: '9px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
@@ -1427,8 +1460,22 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
                                 <Camera size={12} />
                               </button>
                             )}
-                            <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setEditingPayment(e)}>Amount</button>
-                            <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setEditing(e)}>Edit</button>
+                            {!isViewer && !e.adminLockedAt && (
+                              <>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setEditingPayment(e)}>Amount</button>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setEditing(e)}>Edit</button>
+                                {e.status !== 'cancelled' && (
+                                  <button type="button" className="ck-btn-ghost" style={{ padding: '4px 7px', fontSize: 11, color: 'var(--ck-danger)' }} title="Cancel batch" onClick={() => setCancelling(e)}>
+                                    Cancel
+                                  </button>
+                                )}
+                                {allowDelete && (
+                                  <button type="button" className="ck-icon-btn" style={{ width: 26, height: 26, color: 'var(--ck-danger)' }} title="Delete batch" onClick={() => setDeleting(e)}>
+                                    <Trash2 size={12} />
+                                  </button>
+                                )}
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1443,6 +1490,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
                 <EntryRow
                   key={e.id}
                   entry={e}
+                  isViewer={isViewer}
                   countOnDate={isHostel99Client(e.client) ? (h99CountsByDate[e.date] || 1) : 1}
                   onEdit={setEditing}
                   onEditPayment={setEditingPayment}
@@ -1460,28 +1508,29 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
         <BusinessTallySidebar range={range} items={businessTally.items} grandTotal={businessTally.grandTotal} />
       </div>
 
-      {(adding || editing || pickedClient) && (
+      {!isViewer && (adding || editing || pickedClient) && (
         <EntrySheet
           entry={editing}
           countOnDate={editing && isHostel99Client(editing.client) ? (h99CountsByDate[editing.date] || 1) : 1}
-          defaultDate={range.to}
-          defaultFrom={range.from}
-          defaultTo={range.to}
+          getCountOnDate={(clientName, dateKey) => (isHostel99Client(clientName) ? (h99CountsByDate[dateKey] || 1) : 1)}
+          defaultDate={quickPickDate || range.to}
+          defaultFrom={quickPickDate || range.from}
+          defaultTo={quickPickDate || range.to}
           defaultClient={pickedClient}
           clients={clientList}
           properties={properties}
-          onClose={() => { setEditing(null); setPickedClient(null); onAddClose(); }}
+          onClose={() => { setEditing(null); setPickedClient(null); setQuickPickDate(''); onAddClose(); }}
           onDelete={allowDelete ? setDeleting : undefined}
         />
       )}
-      {editingPayment && (
+      {!isViewer && editingPayment && (
         <B2bPaymentSheet
           entry={editingPayment}
           countOnDate={isHostel99Client(editingPayment.client) ? (h99CountsByDate[editingPayment.date] || 1) : 1}
           onClose={() => setEditingPayment(null)}
         />
       )}
-      {cancelling && (
+      {!isViewer && cancelling && (
         <ReasonSheet title={`Cancel ${displayB2bClientName(cancelling.client)} batch ${cancelling.batchNo}`} confirmLabel="Cancel entry"
           onClose={() => setCancelling(null)}
           onConfirm={(reason) => updateB2bEntry(cancelling.id, 'cancel', { reason })} />
@@ -1494,15 +1543,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
         onClose={() => setDeleting(null)}
         onConfirm={async ({ reason }) => {
           if (!allowDelete || !deleting) return;
-          const snapshot = { ...deleting, restorePayload: { ...deleting } };
-          await deleteB2bEntry(deleting.id);
-          await recordManagerDeletionReport(db, auth, {
-            category: 'b2b_entry_delete',
-            actionLabel: `Deleted ${displayB2bClientName(deleting.client)} batch #${deleting.batchNo}`,
-            reason,
-            totalAmount: Number(deleting.amount) || null,
-            records: [snapshot],
-          });
+          await deleteB2bEntry(deleting.id, { skipReport: false, reason });
           setDeleting(null);
         }}
       />

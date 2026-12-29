@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Loader2, ShieldAlert, X } from 'lucide-react';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 const MIN_REASON_LEN = 15;
 
@@ -40,14 +41,7 @@ export default function ConfirmDeleteModal({
     }
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !busy) onClose?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, busy, onClose]);
+  useOverlayEscape(open && !busy, () => onClose?.());
 
   const trimmedReason = reason.trim();
   const reasonOk = trimmedReason.length >= MIN_REASON_LEN && isMeaningfulAuditReason(trimmedReason);
@@ -82,7 +76,15 @@ export default function ConfirmDeleteModal({
   return createPortal(
     <AnimatePresence>
       {open && (
-        <div className="ck-modal-wrap" style={{ zIndex: 9920 }}>
+        <motion.div
+          key="ck-del-wrap"
+          className="ck-modal-wrap"
+          style={{ zIndex: 9920 }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+        >
           <motion.div
             key="ck-del-overlay"
             className="ck-overlay"
@@ -227,7 +229,7 @@ export default function ConfirmDeleteModal({
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
     </AnimatePresence>,
     document.body,

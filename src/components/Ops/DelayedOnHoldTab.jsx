@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   arrayUnion,
   doc,
@@ -35,8 +36,9 @@ import {
 import useLiveDelayData from '../../hooks/useLiveDelayData';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
-import { CockpitChart, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { ActionMenu, CockpitChart, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 const DELAY_CATEGORY_FILTERS = [
   { id: 'all', label: 'All Ops Delays' },
@@ -62,7 +64,7 @@ const WALKIN_FILTERS = [
   { id: 'in_store', label: 'In Store' },
 ];
 
-const WA_TEMPLATES = [
+const WA_DELIVERY_TEMPLATES = [
   {
     key: 'ready_delivery',
     title: 'Ready for Delivery',
@@ -80,6 +82,27 @@ const WA_TEMPLATES = [
     title: 'Stored Safely on Rack',
     body: (name, label) =>
       `Hi ${name}, your Andes Laundry order ${label} is stored safely on our finishing rack. Let us know when to schedule your delivery.`,
+  },
+];
+
+const WA_PICKUP_TEMPLATES = [
+  {
+    key: 'pickup_reschedule',
+    title: 'Pickup Reschedule',
+    body: (name, label) =>
+      `Hi ${name}, we noticed your Andes Laundry pickup ${label} is still pending. Please share a convenient time slot today or tomorrow so our rider can collect it.`,
+  },
+  {
+    key: 'pickup_tried',
+    title: 'Rider Tried Reaching You',
+    body: (name, label) =>
+      `Hi ${name}, our rider tried reaching you for pickup of Andes order ${label}. Please reply when you are available so we can reattempt pickup.`,
+  },
+  {
+    key: 'pickup_confirm',
+    title: 'Confirm Pickup Address',
+    body: (name, label) =>
+      `Hi ${name}, could you confirm your address and availability for Andes Laundry pickup ${label}? Our rider is ready to dispatch.`,
   },
 ];
 
@@ -147,6 +170,7 @@ export default function DelayedOnHoldTab({
   staffUser,
   isAdmin = false,
   isDeveloper = false,
+  isViewer = false,
   liveDelays = null,
   initialIntent = null,
 }) {
@@ -176,12 +200,21 @@ export default function DelayedOnHoldTab({
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [openDispMenuId, setOpenDispMenuId] = useState(null);
+  const dispAnchorRefs = useRef(new Map());
+  const toastTimerRef = useRef(null);
   const [busyId, setBusyId] = useState('');
   const [toast, setToast] = useState('');
   const [confirmModal, setConfirmModal] = useState(null);
   const [contactModal, setContactModal] = useState(null);
   const [contactTemplate, setContactTemplate] = useState('ready_delivery');
   const [contactText, setContactText] = useState('');
+
+  useOverlayEscape(Boolean(confirmModal), () => { if (!busyId) setConfirmModal(null); });
+  useOverlayEscape(Boolean(contactModal), () => setContactModal(null));
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   const actorName = staffUser?.name || staffUser?.displayName || staffUser?.email?.split('@')[0] || 'Manager';
 
@@ -202,8 +235,9 @@ export default function DelayedOnHoldTab({
   }, [initialIntent?.nonce, initialIntent?.tab, initialIntent?.cat]);
 
   const showToast = (msg) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast(msg);
-    setTimeout(() => setToast(''), 4000);
+    toastTimerRef.current = setTimeout(() => setToast(''), 4000);
   };
 
   const delayCharts = useMemo(() => {
@@ -274,9 +308,10 @@ export default function DelayedOnHoldTab({
       const hay = `${orderLabel(o)} ${o.id} ${o.userName || ''} ${o.userMobile || o.phone || ''} ${o.area || ''} ${o.deliveryRiderName || o.riderName || ''} ${delayInfo.delayText} ${bagText}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [tab, opsDelayedList, customerDelayedList, walkInList, delayCatFilter, holdFilter, walkInFilter, search]);
+  }, [tab, opsDelayedList, stuckList, customerDelayedList, walkInList, delayCatFilter, holdFilter, walkInFilter, search]);
 
   const escalatePriority = async (order, bags, delayInfo) => {
+    if (isViewer) return;
     const oid = String(order.id || '').trim();
     if (!oid || busyId) return;
     setBusyId(oid);
@@ -313,7 +348,8 @@ export default function DelayedOnHoldTab({
     }
   };
 
-  const applyDisposition = async (order, action) => {
+  const applyDisposition = async (order, action, phase = 'delivery') => {
+    if (isViewer) return;
     const oid = String(order.id || '').trim();
     if (!oid || busyId) return;
     const bags = bagsByOrder[oid] || [];
@@ -324,19 +360,24 @@ export default function DelayedOnHoldTab({
       const now = serverTimestamp();
       if (action === 'rescheduled') {
         const tomorrowIst = new Date(Date.now() + 5.5 * 3600e3 + 86400e3).toISOString().slice(0, 10);
-        await setDoc(
-          doc(db, 'cartdetails', oid),
-          {
-            holdReason: 'rescheduled',
-            deliveryDenied: true,
-            zoneStatus: 'rescheduled_return',
-            dropDate: tomorrowIst,
-            updatedAt: now,
-          },
-          { merge: true },
-        );
-        for (const b of bags) {
-          await setDoc(doc(db, 'jute_bags', b.id), { bag_stage: 'rescheduled_return', updated_at: now }, { merge: true });
+        const patch = phase === 'pickup'
+          ? {
+              holdReason: 'rescheduled',
+              pickupDate: tomorrowIst,
+              updatedAt: now,
+            }
+          : {
+              holdReason: 'rescheduled',
+              deliveryDenied: true,
+              zoneStatus: 'rescheduled_return',
+              dropDate: tomorrowIst,
+              updatedAt: now,
+            };
+        await setDoc(doc(db, 'cartdetails', oid), patch, { merge: true });
+        if (phase !== 'pickup') {
+          for (const b of bags) {
+            await setDoc(doc(db, 'jute_bags', b.id), { bag_stage: 'rescheduled_return', updated_at: now }, { merge: true });
+          }
         }
       } else if (action === 'rewash') {
         await setDoc(
@@ -406,15 +447,17 @@ export default function DelayedOnHoldTab({
     }
   };
 
-  const openContact = (order) => {
+  const openContact = (order, phase = 'delivery') => {
     const first = String(order.userName || 'there').trim().split(' ')[0] || 'there';
     const label = orderLabel(order);
-    setContactTemplate('ready_delivery');
-    setContactText(WA_TEMPLATES[0].body(first, label));
-    setContactModal(order);
+    const tpls = phase === 'pickup' ? WA_PICKUP_TEMPLATES : WA_DELIVERY_TEMPLATES;
+    setContactTemplate(tpls[0].key);
+    setContactText(tpls[0].body(first, label));
+    setContactModal({ order, phase });
   };
 
   const logContactAttempt = async (order, channel, note, openWa = false) => {
+    if (isViewer) return;
     const oid = String(order.id || '').trim();
     if (!oid) return;
     const label = orderLabel(order);
@@ -677,6 +720,10 @@ export default function DelayedOnHoldTab({
             </button>
           ))}
         </div>
+      ) : tab === 'stuck' ? (
+        <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', padding: '2px 4px' }}>
+          Orders overdue for more than 3 days requiring immediate escalation or resolution.
+        </div>
       ) : (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {WALKIN_FILTERS.map((f) => (
@@ -720,9 +767,11 @@ export default function DelayedOnHoldTab({
           <div style={{ fontWeight: 700 }}>
             {tab === 'delayed'
               ? 'No operational delays match this filter.'
-              : tab === 'denied'
-                ? 'No customer-delayed orders match this filter.'
-                : 'No walk-in orders match this filter.'}
+              : tab === 'stuck'
+                ? 'No stuck orders older than 3 days.'
+                : tab === 'denied'
+                  ? 'No customer-delayed orders match this filter.'
+                  : 'No walk-in orders match this filter.'}
           </div>
         </div>
       ) : viewMode === 'table' ? (
@@ -770,7 +819,7 @@ export default function DelayedOnHoldTab({
                       </div>
                     </td>
                     <td>
-                      <button type="button" className="ck-link-btn" style={{ fontWeight: 600 }} onClick={() => openCustomer({ userId: o.userId || o.uid || '', name: o.userName || 'Customer', phone, address: o.address || '', orderId: o.id, order: o })}>
+                      <button type="button" className="ck-link-btn" style={{ fontWeight: 600 }} onClick={(e) => { e.stopPropagation(); openCustomer({ userId: o.userId || o.uid || '', name: o.userName || 'Customer', phone, address: o.address || '', orderId: o.id, order: o }); }}>
                         {o.userName || 'Customer'}
                       </button>
                       <div style={{ fontSize: 11.5, color: isBadPhone ? 'var(--ck-danger)' : 'var(--ck-text-dim)' }}>{[o.area, displayPhone].filter(Boolean).join(' · ') || '—'}</div>
@@ -792,30 +841,51 @@ export default function DelayedOnHoldTab({
                     <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{attempts}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
-                        {!isPinned && delayInfo.isOperationalDelay && (
-                          <button type="button" className="ck-btn-primary" disabled={busyId === o.id} style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => escalatePriority(o, bags, delayInfo)}>
+                        {!isViewer && !isPinned && delayInfo.isOperationalDelay && (
+                          <button type="button" className="ck-btn-primary" disabled={busyId === o.id} title="Prioritize order" aria-label="Prioritize order" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => escalatePriority(o, bags, delayInfo)}>
                             <Flag size={11} />
                           </button>
                         )}
-                        <button type="button" className="ck-btn-secondary" disabled={isBadPhone} title={isBadPhone ? 'No valid phone number on order' : undefined} style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => !isBadPhone && openContact(o)}>
-                          <MessageCircle size={11} /> WA
-                        </button>
-                        <button type="button" className="ck-btn-ghost" style={{ padding: '4px 8px', fontSize: 11, border: '1px solid var(--ck-border)' }} onClick={() => setOpenDispMenuId(dispOpen ? null : `tbl_${o.id}`)}>
-                          Disposition <ChevronDown size={11} />
-                        </button>
+                        {phone && (
+                          <a href={`tel:${phone}`} className="ck-btn-secondary" title="Call customer" aria-label="Call customer" style={{ padding: '4px 8px', fontSize: 11, textDecoration: 'none' }}>
+                            <Phone size={11} />
+                          </a>
+                        )}
+                        {!isViewer && (
+                          <button type="button" className="ck-btn-secondary" disabled={isBadPhone || !phone} title={isBadPhone || !phone ? 'No valid phone number on order' : undefined} style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => !isBadPhone && phone && openContact(o, delayInfo.phase)}>
+                            <MessageCircle size={11} /> WA
+                          </button>
+                        )}
+                        {!isViewer && (
+                          <>
+                            <button
+                              ref={(el) => {
+                                if (el) dispAnchorRefs.current.set(`tbl_${o.id}`, el);
+                                else dispAnchorRefs.current.delete(`tbl_${o.id}`);
+                              }}
+                              type="button"
+                              className="ck-btn-ghost"
+                              style={{ padding: '4px 8px', fontSize: 11, border: '1px solid var(--ck-border)' }}
+                              onClick={() => setOpenDispMenuId(dispOpen ? null : `tbl_${o.id}`)}
+                            >
+                              Disposition <ChevronDown size={11} />
+                            </button>
+                            <ActionMenu
+                              open={dispOpen}
+                              onClose={() => setOpenDispMenuId(null)}
+                              anchorRef={{ get current() { return dispAnchorRefs.current.get(`tbl_${o.id}`) || null; } }}
+                              minWidth={190}
+                              ariaLabel={`Disposition actions for ${label}`}
+                            >
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: delayInfo.phase === 'pickup' ? 'Moves pickup date to tomorrow and marks order rescheduled.' : 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><CalendarClock size={12} /> Reschedule Tomorrow</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><UserX size={12} /> Not at Location</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><PhoneOff size={12} /> No Contact</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><AlertTriangle size={12} /> Rider Denied / Issue</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><RotateCcw size={12} /> Rewash</span></button>
+                            </ActionMenu>
+                          </>
+                        )}
                       </div>
-                      {dispOpen && (
-                        <>
-                          <div style={{ position: 'fixed', inset: 0, zIndex: 25 }} onClick={() => setOpenDispMenuId(null)} />
-                          <div style={{ position: 'absolute', right: 10, top: 'calc(100% - 2px)', zIndex: 30, minWidth: 185, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border-strong)', borderRadius: 10, padding: 4, boxShadow: 'var(--ck-shadow-md)', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><CalendarClock size={12} /> Reschedule</span></button>
-                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><UserX size={12} /> Not at Location</span></button>
-                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><PhoneOff size={12} /> No Contact</span></button>
-                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><AlertTriangle size={12} /> Rider Denied / Issue</span></button>
-                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><RotateCcw size={12} /> Rewash</span></button>
-                          </div>
-                        </>
-                      )}
                     </td>
                   </tr>
                 );
@@ -897,14 +967,17 @@ export default function DelayedOnHoldTab({
                     className="ck-link-btn"
                     style={{ fontWeight: 600, color: 'var(--ck-text)' }}
                     title="Open customer dossier"
-                    onClick={() => openCustomer({
-                      userId: o.userId || o.uid || '',
-                      name: o.userName || 'Customer',
-                      phone,
-                      address: o.address || '',
-                      orderId: o.id,
-                      order: o,
-                    })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openCustomer({
+                        userId: o.userId || o.uid || '',
+                        name: o.userName || 'Customer',
+                        phone,
+                        address: o.address || '',
+                        orderId: o.id,
+                        order: o,
+                      });
+                    }}
                   >
                     {o.userName || 'Customer'}
                   </button>
@@ -936,7 +1009,7 @@ export default function DelayedOnHoldTab({
                         className="ck-link-btn"
                         style={{ fontWeight: 600, color: 'var(--ck-text)' }}
                         title="Open rider profile"
-                        onClick={() => openRider(o.deliveryRiderId || o.pickupRiderId || o.riderId || o.deliveryRiderName || o.pickupRiderName || o.riderName)}
+                        onClick={(e) => { e.stopPropagation(); openRider(o.deliveryRiderId || o.pickupRiderId || o.riderId || o.deliveryRiderName || o.pickupRiderName || o.riderName); }}
                       >
                         {o.deliveryRiderName || o.pickupRiderName || o.riderName}
                       </button>
@@ -950,7 +1023,7 @@ export default function DelayedOnHoldTab({
                       <button
                         key={code}
                         type="button"
-                        onClick={() => openBag(code)}
+                        onClick={(e) => { e.stopPropagation(); openBag(code); }}
                         title={`Open bag ${code} on Dark Store floor`}
                         style={{
                           border: '1px solid var(--ck-border-strong)',
@@ -975,7 +1048,7 @@ export default function DelayedOnHoldTab({
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2, paddingTop: 10, borderTop: '1px solid var(--ck-border)', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
-                  {!isPinned && delayInfo.isOperationalDelay && (
+                  {!isViewer && !isPinned && delayInfo.isOperationalDelay && (
                     <button
                       type="button"
                       className="ck-btn-primary"
@@ -991,78 +1064,78 @@ export default function DelayedOnHoldTab({
                       <Phone size={12} /> Call
                     </a>
                   )}
-                  <button type="button" className="ck-btn-secondary" onClick={() => openContact(o)} style={{ fontSize: 11.5, padding: '6px 10px', color: 'var(--ck-accent-2)' }}>
-                    <MessageCircle size={12} /> WhatsApp
-                  </button>
-                  <div style={{ position: 'relative', marginLeft: 'auto' }}>
+                  {!isViewer && (
                     <button
                       type="button"
-                      className="ck-btn-ghost"
-                      disabled={busyId === o.id}
-                      onClick={() => setOpenDispMenuId(openDispMenuId === o.id ? null : o.id)}
-                      style={{ fontSize: 11.5, padding: '6px 10px', border: '1px solid var(--ck-border-strong)' }}
+                      className="ck-btn-secondary"
+                      disabled={isBadPhone || !phone}
+                      title={isBadPhone || !phone ? 'No valid phone number on order' : undefined}
+                      onClick={() => !isBadPhone && phone && openContact(o, delayInfo.phase)}
+                      style={{ fontSize: 11.5, padding: '6px 10px', color: 'var(--ck-accent-2)' }}
                     >
-                      Disposition <ChevronDown size={12} />
+                      <MessageCircle size={12} /> WhatsApp
                     </button>
-                    {openDispMenuId === o.id && (
-                      <>
-                        <div style={{ position: 'fixed', inset: 0, zIndex: 25 }} onClick={() => setOpenDispMenuId(null)} />
-                        <div
-                          style={{
-                            position: 'absolute',
-                            right: 0,
-                            bottom: 'calc(100% + 4px)',
-                            zIndex: 30,
-                            minWidth: 190,
-                            background: 'var(--ck-surface-2)',
-                            border: '1px solid var(--ck-border-strong)',
-                            borderRadius: 10,
-                            padding: 4,
-                            boxShadow: 'var(--ck-shadow-md)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                          }}
+                  )}
+                  {!isViewer && (
+                    <div style={{ position: 'relative', marginLeft: 'auto' }}>
+                      <button
+                        ref={(el) => {
+                          if (el) dispAnchorRefs.current.set(o.id, el);
+                          else dispAnchorRefs.current.delete(o.id);
+                        }}
+                        type="button"
+                        className="ck-btn-ghost"
+                        disabled={busyId === o.id}
+                        onClick={() => setOpenDispMenuId(openDispMenuId === o.id ? null : o.id)}
+                        style={{ fontSize: 11.5, padding: '6px 10px', border: '1px solid var(--ck-border-strong)' }}
+                      >
+                        Disposition <ChevronDown size={12} />
+                      </button>
+                      <ActionMenu
+                        open={openDispMenuId === o.id}
+                        onClose={() => setOpenDispMenuId(null)}
+                        anchorRef={{ get current() { return dispAnchorRefs.current.get(o.id) || null; } }}
+                        minWidth={195}
+                        ariaLabel={`Disposition actions for ${label}`}
+                      >
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: delayInfo.phase === 'pickup' ? 'Moves pickup date to tomorrow and marks order rescheduled.' : 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}
                         >
-                          <button
-                            type="button"
-                            className="ck-store-opt"
-                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><CalendarClock size={12} /> Reschedule Tomorrow</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="ck-store-opt"
-                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><UserX size={12} /> Not at Location</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="ck-store-opt"
-                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><PhoneOff size={12} /> No Contact</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="ck-store-opt"
-                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}><AlertTriangle size={12} /> Rider Denied / Issue</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="ck-store-opt"
-                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}
-                          >
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><RotateCcw size={12} /> Rewash</span>
-                          </button>
-                        </div>
-                      </>
-                    )}
-                  </div>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><CalendarClock size={12} /> Reschedule Tomorrow</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><UserX size={12} /> Not at Location</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><PhoneOff size={12} /> No Contact</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}><AlertTriangle size={12} /> Rider Denied / Issue</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><RotateCcw size={12} /> Rewash</span>
+                        </button>
+                      </ActionMenu>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -1070,77 +1143,89 @@ export default function DelayedOnHoldTab({
         </div>
       )}
 
-      {confirmModal && (
-        <div className="ck-modal-wrap">
-          <div className="ck-overlay" onClick={() => setConfirmModal(null)} />
-          <div className="ck-modal-card" style={{ padding: 20 }}>
+      {confirmModal && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
+          <div className="ck-overlay" onClick={() => !busyId && setConfirmModal(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ padding: 20 }}>
             <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--ck-text)' }}>{confirmModal.title}</div>
             <p style={{ fontSize: 13, color: 'var(--ck-text-dim)', marginTop: 8, lineHeight: 1.5 }}>{confirmModal.body}</p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button type="button" className="ck-btn-secondary" onClick={() => setConfirmModal(null)}>Cancel</button>
-              <button type="button" className="ck-btn-primary" onClick={() => applyDisposition(confirmModal.order, confirmModal.action)}>Confirm</button>
+              <button type="button" className="ck-btn-secondary" disabled={Boolean(busyId)} onClick={() => setConfirmModal(null)}>Cancel</button>
+              <button type="button" className="ck-btn-primary" disabled={Boolean(busyId)} onClick={() => applyDisposition(confirmModal.order, confirmModal.action, confirmModal.phase)}>Confirm</button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {contactModal && (
-        <div className="ck-modal-wrap">
-          <div className="ck-overlay" onClick={() => setContactModal(null)} />
-          <div className="ck-modal-card" style={{ maxWidth: 480, padding: 20 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div className="tabular" style={{ fontWeight: 700, fontSize: 15.5, color: 'var(--ck-text)' }}>
-                Contact {orderLabel(contactModal)} (Attempts: {attemptCountOf(contactModal)})
-              </div>
-              <button type="button" className="ck-icon-btn" onClick={() => setContactModal(null)}>
-                <X size={16} />
-              </button>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
-              {WA_TEMPLATES.map((t) => {
-                const first = String(contactModal.userName || 'there').trim().split(' ')[0] || 'there';
-                return (
-                  <button
-                    key={t.key}
-                    type="button"
-                    onClick={() => {
-                      setContactTemplate(t.key);
-                      setContactText(t.body(first, orderLabel(contactModal)));
-                    }}
-                    className={contactTemplate === t.key ? 'ck-btn-primary' : 'ck-btn-secondary'}
-                    style={{ borderRadius: 999, padding: '5px 11px', fontSize: 11.5 }}
-                  >
-                    {t.title}
+      {contactModal && typeof document !== 'undefined' && createPortal(
+        (() => {
+          const modalOrder = contactModal.order || contactModal;
+          const modalPhase = contactModal.phase || 'delivery';
+          const templates = modalPhase === 'pickup' ? WA_PICKUP_TEMPLATES : WA_DELIVERY_TEMPLATES;
+          const modalPhoneRaw = modalOrder.userMobile || modalOrder.phone || modalOrder.mobile || '';
+          const modalDigits = String(modalPhoneRaw).replace(/\D/g, '');
+          const modalBadPhone = !modalDigits || /^(\d)\1{9}$/.test(modalDigits.slice(-10)) || /^0{6,}/.test(modalDigits);
+          return (
+            <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
+              <div className="ck-overlay" onClick={() => setContactModal(null)} />
+              <div role="dialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 480, padding: 20 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div className="tabular" style={{ fontWeight: 700, fontSize: 15.5, color: 'var(--ck-text)' }}>
+                    Contact {orderLabel(modalOrder)} (Attempts: {attemptCountOf(modalOrder)})
+                  </div>
+                  <button type="button" className="ck-icon-btn" onClick={() => setContactModal(null)} aria-label="Close">
+                    <X size={16} />
                   </button>
-                );
-              })}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
+                  {templates.map((t) => {
+                    const first = String(modalOrder.userName || 'there').trim().split(' ')[0] || 'there';
+                    return (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => {
+                          setContactTemplate(t.key);
+                          setContactText(t.body(first, orderLabel(modalOrder)));
+                        }}
+                        className={contactTemplate === t.key ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                        style={{ borderRadius: 999, padding: '5px 11px', fontSize: 11.5 }}
+                      >
+                        {t.title}
+                      </button>
+                    );
+                  })}
+                </div>
+                <textarea
+                  rows={4}
+                  className="ck-input"
+                  value={contactText}
+                  onChange={(e) => setContactText(e.target.value)}
+                  style={{ marginTop: 10 }}
+                />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                  {!modalBadPhone && (
+                    <button
+                      type="button"
+                      className="ck-btn-primary"
+                      onClick={() => logContactAttempt(modalOrder, 'whatsapp', contactText, true)}
+                    >
+                      <MessageCircle size={14} /> Send WhatsApp &amp; Log
+                    </button>
+                  )}
+                  <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(modalOrder, 'call', contactText, false)}>
+                    <Phone size={14} /> Log Call Attempt
+                  </button>
+                  <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(modalOrder, 'no_answer', contactText || 'No answer', false)}>
+                    <PhoneOff size={14} /> Log No Answer
+                  </button>
+                </div>
+              </div>
             </div>
-            <textarea
-              rows={4}
-              className="ck-input"
-              value={contactText}
-              onChange={(e) => setContactText(e.target.value)}
-              style={{ marginTop: 10 }}
-            />
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
-              {(contactModal.userMobile || contactModal.phone || contactModal.mobile) && (
-                <button
-                  type="button"
-                  className="ck-btn-primary"
-                  onClick={() => logContactAttempt(contactModal, 'whatsapp', contactText, true)}
-                >
-                  <MessageCircle size={14} /> Send WhatsApp &amp; Log
-                </button>
-              )}
-              <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(contactModal, 'call', contactText, false)}>
-                <Phone size={14} /> Log Call Attempt
-              </button>
-              <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(contactModal, 'no_answer', contactText || 'No answer', false)}>
-                <PhoneOff size={14} /> Log No Answer
-              </button>
-            </div>
-          </div>
-        </div>
+          );
+        })(),
+        document.body,
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -49,6 +49,7 @@ import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normaliz
 import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatShortIstDateTime } from '../../lib/delayClassification';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { CockpitChart, MetricFormulaEye, RollingNumber } from '../ui';
 import TrackingStatusLegend from './TrackingStatusLegend';
 
@@ -336,7 +337,8 @@ export default function RidersTab({
   onOpenLiveMap = null,
 }) {
   const { notify } = useConsoleNotice();
-  const { openCustomer, openOrderEditor, openBag } = useOpsNavigation();
+  const { openCustomer, openOrderDetails, openOrderEditor, openBag } = useOpsNavigation();
+  const flashTimerRef = useRef(null);
   const portalNode = (node) => (typeof document !== 'undefined' ? createPortal(node, document.body) : node);
   const [riders, setRiders] = useState(null);
   const [liveLocationsMap, setLiveLocationsMap] = useState({});
@@ -413,6 +415,30 @@ export default function RidersTab({
   });
   const [savingProfile, setSavingProfile] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState(null);
+
+  useEffect(() => () => {
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    setDrawerTab('active');
+    setDrawerOrderSearch('');
+    setExpandedOrderId('');
+    setShiftDraftNote('');
+    setUpcomingOpen(false);
+  }, [drawerRiderId]);
+
+  useOverlayEscape(Boolean(drawerRiderId), () => setDrawerRiderId(''));
+  useOverlayEscape(Boolean(editingProfileRider) && !savingProfile, () => setEditingProfileRider(null));
+  useOverlayEscape(Boolean(editingAreasRider) && !savingAreas, () => setEditingAreasRider(null));
+  useOverlayEscape(Boolean(reAutoModalOpen) && !reAutoBusy, () => setReAutoModalOpen(false));
+  useOverlayEscape(Boolean(massModal) && !massBusy, () => setMassModal(null));
+  useOverlayEscape(Boolean(quickReassignOrder) && !quickReassignBusy, () => setQuickReassignOrder(null));
+  useOverlayEscape(Boolean(unassignTarget) && !unassignBusy, () => setUnassignTarget(null));
+  useOverlayEscape(Boolean(statusTarget) && !statusBusy, () => setStatusTarget(null));
+  useOverlayEscape(Boolean(cancelTarget) && !cancelBusy, () => setCancelTarget(null));
+  useOverlayEscape(Boolean(deleteTarget) && !deleteBusy, () => setDeleteTarget(null));
+  useOverlayEscape(Boolean(pendingConfirm), () => setPendingConfirm(null));
 
   const canEditRiders =
     !isViewer && Boolean(isAdmin || isDeveloper || permissions?.canManageRiders);
@@ -508,9 +534,10 @@ export default function RidersTab({
   }, []);
 
   const flashNotice = (msg) => {
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
     setNotice(msg);
     notify.success(msg);
-    window.setTimeout(() => setNotice(''), 6000);
+    flashTimerRef.current = window.setTimeout(() => setNotice(''), 6000);
   };
 
   const reportError = (err, action = 'riders.action') => {
@@ -640,7 +667,7 @@ export default function RidersTab({
         String(v || '').toLowerCase().includes(q)
       );
     });
-  }, [dispatchRiders, filterMode, areaFilter, search]);
+  }, [dispatchRiders, ordersByRiderId, filterMode, areaFilter, search]);
 
   const drawerRider = useMemo(
     () => (drawerRiderId ? dispatchRiders.find((r) => r.id === drawerRiderId) || null : null),
@@ -705,8 +732,7 @@ export default function RidersTab({
   };
 
   const handleConfirmMassReassign = async () => {
-    if (!canMassReassign || massBusy) return;
-    if (!canEditRiders || !massModal?.fromRiderId || massBusy) return;
+    if (!canMassReassign || !massModal?.fromRiderId || massBusy) return;
     if (massMode === 'to_rider' && !massToRiderId) {
       setError('Pick a target rider to move orders to.');
       return;
@@ -804,7 +830,8 @@ export default function RidersTab({
       await cancelOrderAsManager(
         cancelTarget.order.id,
         reason,
-        cancelTarget.order._collection || 'cartdetails'
+        cancelTarget.order._collection || 'cartdetails',
+        { isAdmin, isDeveloper },
       );
       flashNotice(`Order #${cancelTarget.order.globalOrderNumber || cancelTarget.order.id.slice(-6)} cancelled and removed from rider load.`);
       setCancelTarget(null);
@@ -1489,7 +1516,7 @@ export default function RidersTab({
           explainer={{
             title: 'Active-Leg Load Rule',
             formula: 'Count = orders where rider owns current pickup OR delivery leg',
-            algorithm: 'Prevents completed pickups from inflating current rider load. Blue = in transit/on duty live, Amber = standby, Slate = offline.',
+            algorithm: 'Prevents completed pickups from inflating current rider load. Green = in transit, Blue = on duty live, Amber = standby, Slate = offline.',
           }}
           height={185}
           option={fleetLoadChartOption}
@@ -2198,9 +2225,10 @@ export default function RidersTab({
                   <button
                     type="button"
                     className="ck-link-btn tabular"
+                    title="Open order details"
                     onClick={(e) => {
                       e.stopPropagation();
-                      openOrderEditor(o.id);
+                      openOrderDetails(o.id);
                     }}
                     style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13.5, fontWeight: 800, color: 'var(--ck-accent-2)' }}
                   >
@@ -2264,7 +2292,7 @@ export default function RidersTab({
                     className="tabular"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, color: 'var(--ck-accent-2)', textDecoration: 'none' }}
                   >
-                    <Phone size={10} /> {phone}
+                    <Phone size={10} /> {maskPhone(phone, showRawPhone)}
                   </a>
                 )}
               </div>
@@ -2717,7 +2745,7 @@ export default function RidersTab({
               <strong style={{ fontSize: 14 }}>
                 Reassign Order #{quickReassignOrder.order.globalOrderNumber || quickReassignOrder.order.id.slice(-6).toUpperCase()}
               </strong>
-              <button type="button" onClick={() => setQuickReassignOrder(null)} className="ck-icon-btn">
+              <button type="button" disabled={quickReassignBusy} onClick={() => setQuickReassignOrder(null)} className="ck-icon-btn">
                 <X size={16} />
               </button>
             </div>
@@ -3191,9 +3219,15 @@ export default function RidersTab({
                   </div>
                 )}
 
+                {error && (
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-danger)', background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', borderRadius: 8, padding: '8px 10px' }}>
+                    {error}
+                  </div>
+                )}
+
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                   <button type="button" className="ck-btn-secondary" disabled={massBusy} onClick={() => setMassModal(null)}>Close</button>
-                  <button type="button" className="ck-btn-primary" disabled={massBusy || fromOrders.length === 0} onClick={handleConfirmMassReassign}>
+                  <button type="button" className="ck-btn-primary" disabled={massBusy || fromOrders.length === 0 || (massMode === 'to_rider' && !massToRiderId)} onClick={handleConfirmMassReassign}>
                     {massBusy ? 'Moving…' : 'Confirm Mass Reassign'}
                   </button>
                 </div>

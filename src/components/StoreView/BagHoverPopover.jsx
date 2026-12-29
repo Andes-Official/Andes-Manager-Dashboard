@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Clock, MapPin, Package, Phone, User } from 'lucide-react';
+import { maskPhone } from '../../firebase';
 import { bagDisplayCode, laneMeta, stageMeta } from '../../lib/darkStore';
 import {
   classifyOrderDelay,
@@ -14,9 +15,30 @@ function isTouchOnlyDevice() {
   return window.matchMedia('(pointer: coarse)').matches;
 }
 
-export default function BagHoverPopover({ data }) {
+export default function BagHoverPopover({ data, showRawPhone = false }) {
+  const cardRef = useRef(null);
+  const [pos, setPos] = useState({ left: -9999, top: -9999, ready: false });
+
+  useLayoutEffect(() => {
+    if (!data?.bag || isTouchOnlyDevice() || typeof window === 'undefined') {
+      setPos({ left: -9999, top: -9999, ready: false });
+      return undefined;
+    }
+    const el = cardRef.current;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const cardWidth = 310;
+    const realH = el ? Math.min(el.scrollHeight || 290, vh - 24) : 290;
+    const x = data.x || 0;
+    const y = data.y || 0;
+    const left = Math.max(10, Math.min(x + 14, vw - cardWidth - 12));
+    const top = y + 14 + realH > vh - 12 ? Math.max(12, y - realH - 12) : Math.max(12, y + 14);
+    setPos({ left, top, ready: true });
+    return undefined;
+  }, [data?.bag, data?.x, data?.y]);
+
   if (!data?.bag || isTouchOnlyDevice()) return null;
-  const { bag, order = null, siblingBags = [], x = 0, y = 0 } = data;
+  const { bag, order = null, siblingBags = [] } = data;
 
   const code = bagDisplayCode(bag);
   const slot = bag.slot_id || bag.slotId || '—';
@@ -51,23 +73,21 @@ export default function BagHoverPopover({ data }) {
   }
 
   const cardWidth = 310;
-  const cardHeightEst = 290;
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const left = Math.max(10, Math.min(x + 14, vw - cardWidth - 12));
-  const top = y + 14 + cardHeightEst > vh ? Math.max(10, y - cardHeightEst - 12) : Math.max(10, y + 14);
-
   const others = siblingBags.filter((sb) => sb && sb.id !== bag.id);
 
   return createPortal(
     <div
+      ref={cardRef}
       style={{
         position: 'fixed',
-        left,
-        top,
+        left: pos.left,
+        top: pos.top,
         width: cardWidth,
-        zIndex: 9999,
+        maxHeight: 'calc(100dvh - 24px)',
+        overflowY: 'auto',
+        zIndex: 9050,
         pointerEvents: 'none',
+        opacity: pos.ready ? 1 : 0,
         background: 'var(--ck-surface)',
         color: 'var(--ck-text)',
         border: isCancelledBag
@@ -156,7 +176,7 @@ export default function BagHoverPopover({ data }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: 'var(--ck-text-dim)', fontSize: 10.5 }}>
             {customerPhone && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                <Phone size={10} /> {customerPhone}
+                <Phone size={10} /> {maskPhone(customerPhone, showRawPhone)}
               </span>
             )}
             {area && (

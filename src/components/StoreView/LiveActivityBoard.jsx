@@ -25,8 +25,9 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { db } from '../../firebase';
+import { db, maskPhone } from '../../firebase';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { bagDisplayCode, effectiveOrderStatus, isTerminalOrderStatus, stageMeta } from '../../lib/darkStore';
 import {
   MAP_THEME_OPTIONS,
@@ -380,7 +381,12 @@ function WorkerGpsLeafletTrailMap({ trail = [], activePt = null, onSelectPin, se
     }
 
     trail.forEach((p, idx) => {
-      const isSelected = activePt === p;
+      const isSelected = Boolean(
+        activePt &&
+        activePt.tsMs === p.tsMs &&
+        activePt.lat === p.lat &&
+        activePt.lng === p.lng,
+      );
       const bg = isSelected ? '#2589f5' : '#14161a';
       const border = isSelected ? '#fafafa' : '#58a6ff';
       const text = isSelected ? '#fafafa' : '#58a6ff';
@@ -535,7 +541,10 @@ export default function LiveActivityBoard({
   onReopenShift,
   onDismissSignOutWarning,
   onInspectBag,
+  isAdmin = false,
+  isDeveloper = false,
 }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const { openCustomer, openOrderEditor } = useOpsNavigation();
   const [boardType, setBoardType] = useState('both');
   const [search, setSearch] = useState('');
@@ -546,6 +555,8 @@ export default function LiveActivityBoard({
   const [workerHistoryRows, setWorkerHistoryRows] = useState([]);
   const [loadingWorkerHistory, setLoadingWorkerHistory] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useOverlayEscape(Boolean(selectedEntity), () => setSelectedEntity(null));
 
   useEffect(() => {
     setDrawerTab('overview');
@@ -664,6 +675,22 @@ export default function LiveActivityBoard({
       .sort((a, b) => Number(tsToDate(b.timestamp || b.at)?.getTime() || 0) - Number(tsToDate(a.timestamp || a.at)?.getTime() || 0));
   }, [bagHistory]);
 
+  const gpsTrailByWorkerId = useMemo(() => {
+    const m = new Map();
+    for (const w of workers || []) {
+      const sh = shiftByWorker.get(w.id) || null;
+      const myLogs = (activityLogs || [])
+        .filter((l) => l.workerId === w.id)
+        .sort((a, b) => Number(tsToDate(b.timestamp || b.timestampMs)?.getTime() || 0) - Number(tsToDate(a.timestamp || a.timestampMs)?.getTime() || 0));
+      const trail = buildWorkerGpsTrail(sh, myLogs);
+      m.set(w.id, {
+        trail,
+        lastPingMs: trail.length > 0 ? trail[trail.length - 1].tsMs : 0,
+      });
+    }
+    return m;
+  }, [workers, shiftByWorker, activityLogs]);
+
   const workerCards = useMemo(() => {
     const curIstMins = istNowMins();
     const orderById = new Map();
@@ -732,8 +759,9 @@ export default function LiveActivityBoard({
       const recordedBreakMins = Number(sh?.break_minutes || 0);
       const totalBreakMins = onBreak ? recordedBreakMins + activeBreakMins : recordedBreakMins;
       const breakOverdue = allowance > 0 && (Boolean(sh?.break_overdue) || totalBreakMins > allowance + grace);
-      const gpsTrail = buildWorkerGpsTrail(sh, myLogs);
-      const lastPingMs = gpsTrail.length > 0 ? gpsTrail[gpsTrail.length - 1].tsMs : 0;
+      const gpsEntry = gpsTrailByWorkerId.get(w.id);
+      const gpsTrail = gpsEntry?.trail || [];
+      const lastPingMs = gpsEntry?.lastPingMs || 0;
       const winStart = hhmmToMins(w.break_window_start);
       const winEnd = hhmmToMins(w.break_window_end);
       let breakOutsideWindow = Boolean(sh?.break_outside_window);
@@ -907,7 +935,7 @@ export default function LiveActivityBoard({
         activeQueueEntries,
       };
     });
-  }, [workers, shiftByWorker, activityLogs, bagHistory, activeBags, orders, isToday, nowMs]);
+  }, [workers, shiftByWorker, gpsTrailByWorkerId, activityLogs, bagHistory, activeBags, orders, isToday, nowMs]);
 
   const riderCards = useMemo(() => {
     const bagByOrder = new Map();
@@ -1727,7 +1755,7 @@ export default function LiveActivityBoard({
                                   r.riderShift?.check_in_at ? `In ${fmtTime(r.riderShift.check_in_at_ms || r.riderShift.check_in_at)}` : r.subStatus
                                 )}
                               </span>
-                              {r.phone && <span className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', flexShrink: 0 }}>{r.phone}</span>}
+                              {r.phone && <span className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', flexShrink: 0 }}>{maskPhone(r.phone, showRawPhone)}</span>}
                             </div>
                           </div>
                         );
@@ -2203,7 +2231,7 @@ export default function LiveActivityBoard({
                     </div>
                     <div>
                       <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>Phone</div>
-                      <div className="tabular" style={{ fontWeight: 600, color: 'var(--ck-text)', marginTop: 1 }}>{activeEntity.phone || '—'}</div>
+                      <div className="tabular" style={{ fontWeight: 600, color: 'var(--ck-text)', marginTop: 1 }}>{activeEntity.phone ? maskPhone(activeEntity.phone, showRawPhone) : '—'}</div>
                     </div>
                   </div>
                 </div>
@@ -2343,7 +2371,7 @@ export default function LiveActivityBoard({
                             >
                               {o.userName || o.customerName || 'Customer'}
                             </button>
-                            {o.userMobile || o.phoneNumber ? <span style={{ color: 'var(--ck-text-muted)' }}>· {o.userMobile || o.phoneNumber}</span> : null}
+                            {o.userMobile || o.phoneNumber ? <span style={{ color: 'var(--ck-text-muted)' }}>· {maskPhone(o.userMobile || o.phoneNumber, showRawPhone)}</span> : null}
                           </div>
                           {fullAddress && (
                             <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>{fullAddress}</div>

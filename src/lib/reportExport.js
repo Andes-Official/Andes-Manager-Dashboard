@@ -1,8 +1,13 @@
 function csvCell(v) {
-  let s = String(v ?? '').replace(/\r?\n/g, ' ');
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  let s = String(v ?? '').replace(/\r\n|\r|\n/g, ' ');
+  const isNumericLiteral = (typeof v === 'number' && Number.isFinite(v)) || /^-?\d+(?:\.\d+)?$/.test(s.trim());
+  if (!isNumericLiteral && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   if (/[",]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
   return s;
+}
+
+function stripXmlCtrl(v) {
+  return String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
 }
 
 function triggerBlobDownload(blob, filename) {
@@ -31,15 +36,23 @@ export function downloadCsvFile(filename, rows) {
 }
 
 export function downloadExcelWorkbook(filename, sheets = []) {
-  const worksheets = sheets
+  const usedNames = new Set();
+  const worksheets = (Array.isArray(sheets) ? sheets : [])
     .map((sheet, idx) => {
-      const cleanName = String(sheet.name || `Sheet${idx + 1}`).replace(/[\\/?*[\]:]/g, '').slice(0, 31) || `Sheet${idx + 1}`;
-      const rowsXml = (sheet.rows || [])
+      const baseName = stripXmlCtrl(sheet?.name || `Sheet${idx + 1}`).replace(/[\\/?*[\]:]/g, '').slice(0, 28) || `Sheet${idx + 1}`;
+      let cleanName = baseName;
+      let suffix = 2;
+      while (usedNames.has(cleanName.toLowerCase())) {
+        cleanName = `${baseName.slice(0, 26)}_${suffix++}`;
+      }
+      usedNames.add(cleanName.toLowerCase());
+      const rows = Array.isArray(sheet?.rows) ? sheet.rows : [];
+      const rowsXml = rows
         .map((row) => {
-          const cellsXml = row
+          const cellsXml = (Array.isArray(row) ? row : [])
             .map((cell) => {
               const isNum = typeof cell === 'number' && Number.isFinite(cell);
-              const safeVal = isNum ? cell : escHtml(cell);
+              const safeVal = isNum ? cell : escHtml(stripXmlCtrl(cell));
               return `<Cell><Data ss:Type="${isNum ? 'Number' : 'String'}">${safeVal}</Data></Cell>`;
             })
             .join('');

@@ -374,7 +374,11 @@ export default function OverviewTab({
     let overdue = 0;
     for (const r of rows || []) {
       const lines = r.lines || [];
-      const hasShoe = lines.some((l) => l.group === 'shoes' || /shoe|sneaker|bag|boot/i.test(String(l.name || '')));
+      const hasShoe = lines.some((l) => {
+        const nm = String(l.name || '');
+        if (/laundry\s*bag|jute\s*bag|garment\s*bag/i.test(nm)) return false;
+        return l.group === 'shoes' || /shoe|sneaker|bag|boot/i.test(nm);
+      });
       if (!hasShoe || r.isDelivered || /cancel/i.test(String(r.orderStatus || ''))) continue;
       count += 1;
       const d = classifyOrderDelay(r.order || r);
@@ -743,6 +747,13 @@ export default function OverviewTab({
               empty={pipeline.total === 0}
               emptyText="No active orders in range to plot pipeline."
               style={{ border: 'none', padding: 0, boxShadow: 'none', background: 'transparent' }}
+              onChartClick={(params) => {
+                const hit = pipelineStages.find((s) => {
+                  const lbl = s.label === 'Out for Delivery' ? 'Out for Deliv.' : s.label;
+                  return lbl === params?.name || s.label === params?.name;
+                });
+                hit?.action?.();
+              }}
             />
           </div>
         ) : (
@@ -852,9 +863,9 @@ export default function OverviewTab({
           }
           subTone={t.mismatched > 0 ? 'danger' : t.awaiting > 0 ? 'warn' : 'ok'}
           formula="count(picked-up orders with storeReceipt.bags recorded)"
-          source="order_verifications.storeReceipt"
+          source="managerVerifications.storeReceipt"
           note="Bag mismatches flag orders where store receipt bag count differs from rider picked bags."
-          onClick={() => onGo('b2c', null, t.mismatched > 0 ? 'bagdiff' : 'awaiting')}
+          onClick={() => onGo('b2c', null, t.mismatched > 0 ? 'bagdiff' : t.awaiting > 0 ? 'awaiting' : 'all')}
         />
         <KpiCard
           icon={Users}
@@ -1003,12 +1014,17 @@ export default function OverviewTab({
               </button>
             )}
             {t.mismatched > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '9px 15px' }}>
+              <button
+                type="button"
+                onClick={() => onGo('b2c', null, 'bagdiff')}
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '9px 15px', border: 'none', background: 'transparent', color: 'var(--ck-text)', cursor: 'pointer', textAlign: 'left', fontFamily: 'var(--ck-font)' }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
                   <StatusPill tone="danger" size="xs" label="Bag mismatch" />
                   <span className="tabular" style={{ fontSize: 12.5, fontWeight: 600 }}>{t.mismatched} order{t.mismatched === 1 ? '' : 's'}{bagText}</span>
                 </div>
-              </div>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-accent-2)' }}>Review →</span>
+              </button>
             )}
           </div>
         </section>

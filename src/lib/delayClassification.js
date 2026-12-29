@@ -98,16 +98,20 @@ export function tsValueToMs(val) {
   if (val instanceof Date) {
     return Number.isNaN(val.getTime()) ? null : val.getTime();
   }
-  if (typeof val === 'object' && typeof val.seconds === 'number') {
-    return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1e6);
+  if (typeof val === 'object' && typeof val.seconds === 'number' && Number.isFinite(val.seconds)) {
+    return val.seconds * 1000 + Math.floor((Number(val.nanoseconds) || 0) / 1e6);
+  }
+  if (typeof val === 'object' && typeof val._seconds === 'number' && Number.isFinite(val._seconds)) {
+    return val._seconds * 1000 + Math.floor((Number(val._nanoseconds) || 0) / 1e6);
   }
   if (typeof val === 'string') {
     const trimmed = val.trim();
     if (!trimmed) return null;
     if (/^\d{10,}$/.test(trimmed)) {
       const n = Number(trimmed);
-      return n < 1e12 ? n * 1000 : n;
+      return Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : null;
     }
+    if (/^\d{1,9}$/.test(trimmed)) return null;
     const parsed = Date.parse(trimmed);
     return Number.isNaN(parsed) ? null : parsed;
   }
@@ -128,7 +132,14 @@ function parseDateStringToDay(raw, refMs = null) {
   if (!trimmed) return '';
   if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
   const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
-  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  if (dmy) {
+    const dNum = Number(dmy[1]);
+    const mNum = Number(dmy[2]);
+    if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+      return `${dmy[3]}-${String(mNum).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+    }
+    return '';
+  }
   const m = trimmed.match(/\b(\d{1,2})\s+([A-Za-z]{3})/);
   if (m && MONTHS[m[2].toLowerCase()] !== undefined) {
     const refDate = new Date((refMs || Date.now()) + 5.5 * 3600e3);
@@ -211,7 +222,7 @@ function normalizeHoldReason(order, bags = [], { isWalkIn = false } = {}) {
   if (raw.includes('no contact') || raw.includes('unreachable') || raw.includes('not pick')) {
     return 'no_contact';
   }
-  if (raw.includes('resched')) return 'rescheduled';
+  if (/\bresched/i.test(raw) && !/\b(not|no|never|un)\s*resched/i.test(raw)) return 'rescheduled';
   if (raw.includes('rewash')) return 'rewash';
   if (raw.includes('denied') || raw.includes('refus')) return 'customer_denied';
 
@@ -256,6 +267,10 @@ function isTerminalStatusText(raw, norm) {
   ) {
     return false;
   }
+  if (/\b(not|never|unable\s+to|failed\s+to|yet\s+to)\s+(deliver|delivered|cancel|cancelled|canceled|complete|completed)\b/.test(norm)) {
+    return false;
+  }
+  if (/\b(uncancell?ed|undelivered)\b/.test(norm)) return false;
   return /\b(cancel|cancelled|canceled|deliver|delivered|complet|completed|archiv|archived|abandoned|rejected|refunded)\b/.test(norm);
 }
 
@@ -424,8 +439,8 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
   // 1. Pickup Delay (HIGHEST PRIORITY — always sorted first)
   if (phase === 'pickup') {
     const pastPickupDay = Boolean(pickupDay && pickupDay < referenceDay);
-    const pastSlaBeforePickup = Boolean(!pickupDay && slaMs && effectiveNowMs > slaMs);
-    if (pastPickupDay || pastSlaBeforePickup) {
+    const pastSlaNow = Boolean(slaMs && effectiveNowMs > slaMs && (!pickupDay || pickupDay === referenceDay));
+    if (pastPickupDay || pastSlaNow) {
       const delayDays = pastPickupDay ? Math.max(1, diffIstDays(pickupDay, referenceDay)) : 0;
       const delayHours = slaMs && effectiveNowMs > slaMs
         ? Math.max(1, Math.floor((effectiveNowMs - slaMs) / 3600e3))
@@ -459,7 +474,7 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
   // 2. Processing Delay
   if (phase === 'processing') {
     const pastDropDay = Boolean(dropDay && dropDay < referenceDay);
-    const pastSla = Boolean(!dropDay && slaMs && effectiveNowMs > slaMs);
+    const pastSla = Boolean(slaMs && effectiveNowMs > slaMs && (!dropDay || dropDay === referenceDay));
     const pastBookedSla = Boolean(!dropDay && !slaMs && bookedDueMs && effectiveNowMs > bookedDueMs);
     if (pastDropDay || pastSla || pastBookedSla) {
       let delayDays = 0;
@@ -501,15 +516,17 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
   // 3. Delivery Delay
   if (phase === 'delivery') {
     const pastDropDay = Boolean(dropDay && dropDay < referenceDay);
-    const pastSla = Boolean(!dropDay && slaMs && effectiveNowMs > slaMs);
-    if (pastDropDay || pastSla) {
+    const pastSla = Boolean(slaMs && effectiveNowMs > slaMs && (!dropDay || dropDay === referenceDay));
+    const pastBookedSla = Boolean(!dropDay && !slaMs && bookedDueMs && effectiveNowMs > bookedDueMs);
+    if (pastDropDay || pastSla || pastBookedSla) {
       let delayDays = 0;
       let delayHours = 0;
       if (pastDropDay) {
         delayDays = Math.max(1, diffIstDays(dropDay, referenceDay));
         delayHours = delayDays * 24;
       } else {
-        delayHours = Math.max(1, Math.floor((effectiveNowMs - slaMs) / 3600e3));
+        const dueMs = pastSla ? slaMs : bookedDueMs;
+        delayHours = Math.max(1, Math.floor((effectiveNowMs - dueMs) / 3600e3));
         delayDays = delayHours >= 24 ? Math.floor(delayHours / 24) : 0;
       }
       const dayWord = delayDays === 1 ? 'day' : 'days';
@@ -629,7 +646,7 @@ export function evaluateStaleRackBag(bag, linkedOrder = null, { referenceDay = t
   }
 
   // Delivery rack (G-J / ready_for_dispatch): exempt if intentionally rescheduled, on customer hold, or future drop date
-  const holdReason = normalizeHoldReason(linkedOrder, [bag]);
+  const holdReason = normalizeHoldReason(linkedOrder, [bag], { isWalkIn: isWalkInOrder(linkedOrder) });
   const dropDay = linkedOrder ? resolveDropDay(linkedOrder) : '';
   const isRescheduledOrHold =
     Boolean(holdReason) ||

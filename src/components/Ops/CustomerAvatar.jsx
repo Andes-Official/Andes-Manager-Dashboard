@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { User, X } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 const uidCache = new Map();
 const phoneCache = new Map();
@@ -84,6 +86,7 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
   });
   const [failed, setFailed] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  useOverlayEscape(previewOpen, () => setPreviewOpen(false));
 
   useEffect(() => {
     let alive = true;
@@ -161,7 +164,7 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
           onError={() => setFailed(true)}
         />
       </button>
-      {previewOpen && (
+      {previewOpen && typeof document !== 'undefined' && createPortal(
         <div
           onClick={(e) => {
             e.stopPropagation();
@@ -170,7 +173,7 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
           style={{
             position: 'fixed',
             inset: 0,
-            zIndex: 9999,
+            zIndex: 9900,
             background: 'var(--ck-backdrop)',
             backdropFilter: 'blur(6px)',
             WebkitBackdropFilter: 'blur(6px)',
@@ -181,6 +184,9 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={name ? `${name} photo preview` : 'Customer photo preview'}
             onClick={(e) => e.stopPropagation()}
             style={{
               position: 'relative',
@@ -233,7 +239,8 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

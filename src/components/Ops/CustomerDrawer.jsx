@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -181,17 +182,12 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
       }}
     >
       <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setOpen((v) => !v)}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen((v) => !v); } }}
         style={{
           padding: '12px 14px',
           display: 'flex',
           alignItems: 'flex-start',
           justifyContent: 'space-between',
           gap: 10,
-          cursor: 'pointer',
         }}
       >
         <div style={{ minWidth: 0, flex: 1 }}>
@@ -270,6 +266,15 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <button
               type="button"
+              className="ck-btn-ghost"
+              style={{ padding: '3px 7px', fontSize: 10.5, borderRadius: 7, color: 'var(--ck-accent-2)' }}
+              onClick={(e) => { e.stopPropagation(); openOrderDetails(row); }}
+              title="Open order details"
+            >
+              Details
+            </button>
+            <button
+              type="button"
               className="ck-btn-secondary"
               style={{ padding: '3px 7px', fontSize: 10.5, borderRadius: 7 }}
               onClick={(e) => { e.stopPropagation(); openOrderEditor(row.id); }}
@@ -277,9 +282,16 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
             >
               <Edit3 size={11} /> Edit
             </button>
-            <span style={{ color: 'var(--ck-text-muted)', display: 'inline-flex' }}>
-              {open ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-            </span>
+            <button
+              type="button"
+              className="ck-icon-btn"
+              style={{ width: 24, height: 24 }}
+              onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+              aria-label={open ? 'Collapse order preview' : 'Expand order preview'}
+              aria-expanded={open}
+            >
+              {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
           </div>
         </div>
       </div>
@@ -421,11 +433,11 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
   const [txState, setTxState] = useState({ loaded: false, loading: false, transactions: [], ledgerAudit: null, paymentRecords: [], error: null });
   const [refreshTick, setRefreshTick] = useState(0);
 
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose?.(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const copyPhoneTimerRef = useRef(null);
+  useOverlayEscape(Boolean(customer), () => onClose?.());
+  useEffect(() => () => {
+    if (copyPhoneTimerRef.current) window.clearTimeout(copyPhoneTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (!customer) return undefined;
@@ -646,9 +658,10 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
 
   const copyPhone = () => {
     if (!displayPhone) return;
-    navigator.clipboard?.writeText(displayPhone);
+    Promise.resolve(navigator.clipboard?.writeText(displayPhone)).catch(() => {});
     setCopiedPhone(true);
-    window.setTimeout(() => setCopiedPhone(false), 1600);
+    if (copyPhoneTimerRef.current) window.clearTimeout(copyPhoneTimerRef.current);
+    copyPhoneTimerRef.current = window.setTimeout(() => setCopiedPhone(false), 1600);
   };
 
   return createPortal(
@@ -674,7 +687,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
         style={{
           width: '100%',
           maxWidth: 560,
-          height: '100vh',
+          height: '100dvh',
           background: 'var(--ck-rail)',
           borderLeft: '1px solid var(--ck-border-strong)',
           boxShadow: 'var(--ck-shadow-lg)',

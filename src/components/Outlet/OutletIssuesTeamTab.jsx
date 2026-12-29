@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -24,6 +25,7 @@ import {
   updateManagerIssue,
 } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { downloadCsvFile } from '../../lib/reportExport';
 import { formatIst24h, formatIstTime24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, RollingNumber, SlidingTabs, StatusPill } from '../ui';
@@ -85,7 +87,12 @@ function computeWorkedMinutes(shift) {
   const coMs = toMillisSafe(shift.check_out_at);
   if (!ciMs) return 0;
   const end = coMs || Date.now();
-  return Math.max(0, Math.round((end - ciMs) / 60000));
+  const totalMins = Math.max(0, Math.round((end - ciMs) / 60000));
+  const recordedBreak = Math.max(0, Number(shift.break_minutes || 0));
+  const bsMs = toMillisSafe(shift.break_start_at);
+  const beMs = toMillisSafe(shift.break_end_at);
+  const ongoingBreak = bsMs && !beMs && !coMs ? Math.max(0, Math.round((end - bsMs) / 60000)) : 0;
+  return Math.max(0, totalMins - recordedBreak - ongoingBreak);
 }
 
 function formatDurationMinutes(mins) {
@@ -98,14 +105,19 @@ function formatDurationMinutes(mins) {
 export default function OutletIssuesTeamTab({
   activeStore,
   isAdmin = false,
+  isDeveloper = false,
+  isViewer = false,
+  permissions = {},
   user,
   onNavigate,
   section = 'issues',
 }) {
   const { notify } = useConsoleNotice();
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
+  const canExportData = Boolean(isAdmin || isDeveloper || permissions?.canExportData !== false);
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
-  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
+  const launchDateLabel = activeStore?.launchDateLabel || activeStore?.launchDate || '15 Jan 2027';
 
   const [view, setView] = useState(section === 'team' ? 'team' : 'issues');
 
@@ -125,6 +137,8 @@ export default function OutletIssuesTeamTab({
   const [description, setDescription] = useState('');
   const [formErr, setFormErr] = useState('');
   const [savingIssue, setSavingIssue] = useState(false);
+
+  useOverlayEscape(logOpen && !savingIssue, () => setLogOpen(false));
 
   // Team state
   const [workers, setWorkers] = useState([]);
@@ -233,6 +247,7 @@ export default function OutletIssuesTeamTab({
 
   const handleLogIssue = async (e) => {
     e.preventDefault();
+    if (isViewer || savingIssue) return;
     setFormErr('');
     if (!description.trim()) {
       setFormErr('Please describe the walk-in issue.');
@@ -268,7 +283,7 @@ export default function OutletIssuesTeamTab({
   };
 
   const handleEscalateToKothrud = async (item) => {
-    if (!item || issueBusyId) return;
+    if (isViewer || !item || issueBusyId) return;
     setIssueBusyId(item.id);
     try {
       const nowIso = new Date().toISOString();
@@ -314,7 +329,7 @@ export default function OutletIssuesTeamTab({
   };
 
   const handleResolveIssue = async (item) => {
-    if (!item || item._source !== 'manager_issues' || issueBusyId) return;
+    if (isViewer || !item || item._source !== 'manager_issues' || issueBusyId) return;
     setIssueBusyId(item.id);
     try {
       await updateManagerIssue(item.id, {
@@ -340,7 +355,8 @@ export default function OutletIssuesTeamTab({
   }, [shifts]);
 
   const rosterRows = useMemo(() => {
-    const base = onlyOutletTeam ? workers.filter((w) => isOutletWorker(w, storeId)) : workers;
+    const activeWorkers = workers.filter((w) => w.is_active !== false);
+    const base = onlyOutletTeam ? activeWorkers.filter((w) => isOutletWorker(w, storeId)) : activeWorkers;
     return base
       .map((w) => {
         const sh = shiftByWorker.get(w.id) || null;
@@ -391,6 +407,7 @@ export default function OutletIssuesTeamTab({
   }), [rosterRows]);
 
   const handleExportEodCsv = () => {
+    if (!canExportData) return;
     const today = todayIstDay();
     const header = ['Date (IST)', 'Store', 'Staff Name', 'Role', 'Phone', 'Shift Status', 'Check-in', 'Check-out', 'Worked'];
     const rows = rosterRows.map((r) => [
@@ -398,7 +415,7 @@ export default function OutletIssuesTeamTab({
       activeStore?.label || 'Bhugaon · Outlet',
       r.name,
       r.role,
-      r.rawPhone ? maskPhone(r.rawPhone, isAdmin) : '',
+      r.rawPhone ? maskPhone(r.rawPhone, showRawPhone) : '',
       r.shiftLabel,
       r.shift?.check_in_at ? formatIstTime24h(r.shift.check_in_at) : '',
       r.shift?.check_out_at ? formatIstTime24h(r.shift.check_out_at) : '',
@@ -461,10 +478,12 @@ export default function OutletIssuesTeamTab({
             >
               {onlyThisOutletIssues ? 'Showing: This Outlet' : 'Showing: All Issues'}
             </button>
-            <button type="button" className="ck-btn-primary" onClick={() => setLogOpen(true)}>
-              <Plus size={15} />
-              <span>Log Walk-in Issue</span>
-            </button>
+            {!isViewer && (
+              <button type="button" className="ck-btn-primary" onClick={() => setLogOpen(true)}>
+                <Plus size={15} />
+                <span>Log Walk-in Issue</span>
+              </button>
+            )}
           </div>
         ) : (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -476,10 +495,12 @@ export default function OutletIssuesTeamTab({
             >
               {onlyOutletTeam ? 'Filter: Outlet Only' : 'Filter: All Staff'}
             </button>
-            <button type="button" className="ck-btn-primary" onClick={handleExportEodCsv} disabled={rosterRows.length === 0}>
-              <Download size={14} />
-              <span>Export EOD Shift CSV</span>
-            </button>
+            {canExportData && (
+              <button type="button" className="ck-btn-primary" onClick={handleExportEodCsv} disabled={rosterRows.length === 0}>
+                <Download size={14} />
+                <span>Export EOD Shift CSV</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -541,7 +562,7 @@ export default function OutletIssuesTeamTab({
                     </div>
                   )}
 
-                  {!isResolved && (
+                  {!isResolved && !isViewer && (
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 6, borderTop: '1px solid var(--ck-border)' }}>
                       {!item.escalatedToPlant && (
                         <button
@@ -637,7 +658,7 @@ export default function OutletIssuesTeamTab({
                       </td>
                       <td style={{ color: 'var(--ck-text-dim)' }}>{r.role}</td>
                       <td className="tabular" style={{ color: 'var(--ck-text-dim)' }}>
-                        {r.rawPhone ? maskPhone(r.rawPhone, isAdmin) : '—'}
+                        {r.rawPhone ? maskPhone(r.rawPhone, showRawPhone) : '—'}
                       </td>
                       <td>
                         <StatusPill tone={r.shiftTone} label={r.shiftLabel} size="xs" />
@@ -657,8 +678,8 @@ export default function OutletIssuesTeamTab({
       )}
 
       {/* + Log Walk-in Issue Modal */}
-      {logOpen && (
-        <div className="ck-modal-wrap" role="dialog" aria-modal="true" aria-label="Log walk-in issue">
+      {logOpen && !isViewer && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9700 }} role="dialog" aria-modal="true" aria-label="Log walk-in issue">
           <div className="ck-overlay" onClick={() => !savingIssue && setLogOpen(false)} />
           <div className="ck-modal-card" style={{ maxWidth: 460 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '15px 18px', borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
@@ -741,7 +762,8 @@ export default function OutletIssuesTeamTab({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

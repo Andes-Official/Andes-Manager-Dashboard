@@ -30,7 +30,8 @@ import { isPortalPreviewHost } from './lib/portalEnv';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData, { clearRangeCache } from './hooks/useDayData';
 import useLiveDelayData from './hooks/useLiveDelayData';
-import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill } from './components/ui';
+import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill, ActionMenu } from './components/ui';
+import { hasOpenOverlays, isScreenLocked, useOverlayEscape } from './lib/overlayStack';
 import {
   DEFAULT_STORES,
   firebaseConfig,
@@ -359,8 +360,10 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
   useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const tag = String(document.activeElement?.tagName || '').toLowerCase();
-        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+        if (isScreenLocked() || hasOpenOverlays()) return;
+        const active = document.activeElement;
+        const tag = String(active?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !active?.isContentEditable) {
           e.preventDefault();
           inputRef.current?.focus();
         }
@@ -821,12 +824,37 @@ export default function App() {
     setSubsLight(null);
   };
 
+  const closeAllDrawers = useCallback(() => {
+    setGlobalOrderDetails(null);
+    setGlobalCustomer(null);
+    setOrderEditorOpen(false);
+    setMobileMoreOpen(false);
+    setStoreMenuOpen(false);
+  }, []);
+
+  const resetAppUiState = useCallback(() => {
+    closeAllDrawers();
+    setWorkbenchOrderId('');
+    setB2cSearch('');
+    setGlobalSearchOpen(false);
+    setGlobalSearchSeed('');
+    setDeletionModalOpen(false);
+    setActiveDeletionReport(null);
+    setSettingsModalOpen(false);
+    setLogicGuideOpen(false);
+    setCameraScannerOpen(false);
+    setCreateOrderModal({ open: false, initialBag: null, bags: null, slots: null });
+    setPendingBagOrder(null);
+    setPendingRiderId('');
+    setPendingBagSearch('');
+  }, [closeAllDrawers]);
+
   const handleForcedLogout = useCallback((message) => {
     if (forcingLogoutRef.current) return;
     forcingLogoutRef.current = true;
     const msg = String(message || mgrRevokeReasonMessage('password_changed'));
     try {
-      setSettingsModalOpen(false);
+      resetAppUiState();
       setMgrForcedLogoutNotice(msg);
       setForcedNotice(msg);
       pendingAuthErrorRef.current = '';
@@ -837,7 +865,7 @@ export default function App() {
     } finally {
       window.setTimeout(() => { forcingLogoutRef.current = false; }, 1000);
     }
-  }, []);
+  }, [resetAppUiState]);
 
   useEffect(() => {
     const onReport = (e) => {
@@ -852,17 +880,6 @@ export default function App() {
     };
     window.addEventListener('andes:deletion-report', onReport);
     return () => window.removeEventListener('andes:deletion-report', onReport);
-  }, []);
-
-  // Close store switcher dropdown on outside click
-  useEffect(() => {
-    const onDocDown = (e) => {
-      if (storeMenuRef.current && !storeMenuRef.current.contains(e.target)) {
-        setStoreMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
   }, []);
 
   const [accessState, setAccessState] = useState({
@@ -933,10 +950,9 @@ export default function App() {
     if (!canSwitchStores) return;
     const next = stores.find((s) => s.id === storeId);
     if (!next) return;
+    closeAllDrawers();
     setSelectedStoreId(next.id);
-    setStoreMenuOpen(false);
     setFocusId(null);
-    setOrderEditorOpen(false);
     setTab(next.storeType === 'outlet' ? 'outlet_overview' : 'overview');
   };
 
@@ -962,6 +978,7 @@ export default function App() {
       }
       setUser(u);
       if (!u) {
+        resetAppUiState();
         setAccessState({
           checked: true,
           allowed: false,
@@ -1226,27 +1243,37 @@ export default function App() {
     setTab('floor');
   };
 
-  const openOrderBagsModal = (row) => {
+  const openOrderBagsModal = useCallback((row) => {
     if (!row?.id) return;
+    closeAllDrawers();
     setPendingBagOrder({ order: { id: row.id, ...(row.order || {}) }, nonce: Date.now() });
-    setSvSection('bags');
-    setTab('floor');
-  };
+    if (isOutlet) {
+      setTab('outlet_shelf');
+    } else {
+      setSvSection('bags');
+      setTab('floor');
+    }
+  }, [closeAllDrawers, isOutlet]);
 
-  const openOrderEditor = (orderId) => {
+  const openOrderEditor = useCallback((orderId) => {
     const id = String(orderId?.id || orderId || '').trim();
     if (!id) return;
+    setGlobalOrderDetails(null);
+    setGlobalCustomer(null);
     setWorkbenchOrderId(id);
     setOrderEditorOpen(true);
-  };
+  }, []);
 
-  const openDispatch = (bucket = 'pickup_today', riderId = 'all') => {
+  const openDispatch = useCallback((bucket = 'pickup_today', riderId = 'all') => {
+    closeAllDrawers();
     setDispatchIntent({ bucket: bucket || 'pickup_today', riderId: riderId || 'all' });
     setTab('dispatch');
-  };
+  }, [closeAllDrawers]);
 
   const openGlobalCustomer = useCallback((cust) => {
     if (!cust) return;
+    setGlobalOrderDetails(null);
+    setOrderEditorOpen(false);
     if (typeof cust === 'string') {
       setGlobalCustomer({ name: cust });
       return;
@@ -1264,8 +1291,7 @@ export default function App() {
 
   const openGlobalBag = useCallback((target) => {
     if (!target) return;
-    setGlobalCustomer(null);
-    setOrderEditorOpen(false);
+    closeAllDrawers();
     if (typeof target === 'string') {
       setPendingBagSearch(target.trim().toUpperCase());
       if (isOutlet) {
@@ -1281,19 +1307,18 @@ export default function App() {
       setSvSection('bags');
       setTab(isOutlet ? 'outlet_shelf' : 'floor');
     }
-  }, [isOutlet]);
+  }, [closeAllDrawers, isOutlet]);
 
   const openGlobalRider = useCallback((riderTarget) => {
     const id = String(riderTarget?.id || riderTarget?.riderId || riderTarget?.uid || riderTarget || '').trim();
     if (!id) return;
-    setGlobalCustomer(null);
-    setOrderEditorOpen(false);
+    closeAllDrawers();
     if (!isOutlet) {
       setTab('team_live');
       setTeamSub('riders');
     }
     setPendingRiderId(id);
-  }, [isOutlet]);
+  }, [closeAllDrawers, isOutlet]);
 
   const openGlobalOrderDetails = useCallback((target) => {
     if (!target) return;
@@ -1307,8 +1332,7 @@ export default function App() {
   const openGlobalOrderInAllOrders = useCallback((orderId) => {
     const id = String(orderId?.id || orderId || '').trim();
     if (!id) return;
-    setGlobalCustomer(null);
-    setOrderEditorOpen(false);
+    closeAllDrawers();
     if (isOutlet) {
       setTab('outlet_orders');
     } else {
@@ -1316,7 +1340,7 @@ export default function App() {
       setOrdersSub('all');
     }
     setFocusId(id);
-  }, [isOutlet]);
+  }, [closeAllDrawers, isOutlet]);
 
   const openQrScanner = () => {
     setCameraScannerOpen(true);
@@ -1325,8 +1349,7 @@ export default function App() {
   const handleCameraScanResult = useCallback((code) => {
     const clean = String(code || '').trim().toUpperCase();
     if (!clean) return;
-    setGlobalCustomer(null);
-    setOrderEditorOpen(false);
+    closeAllDrawers();
     setPendingBagSearch(clean);
     if (isOutlet) {
       setTab('outlet_shelf');
@@ -1334,7 +1357,7 @@ export default function App() {
       setSvSection('scan');
       setTab('floor');
     }
-  }, [isOutlet]);
+  }, [closeAllDrawers, isOutlet]);
 
   /* URL Deep-Link Sync: ?store=, ?tab=, ?order=, ?sv=, ?rack=, ?from=, ?to=, ?sub=, ?stage=, ?filter= */
   useEffect(() => {
@@ -1417,9 +1440,11 @@ export default function App() {
   useEffect(() => {
     const onPopState = () => {
       const next = parseUrlState();
+      closeAllDrawers();
       if (canSwitchStores && next.storeParam) setSelectedStoreId(next.storeParam);
       setTab(next.tab);
       setOrdersSub(next.ordersSub);
+      setSubscribersTabView(next.subscribersView || 'subscriptions');
       setDelaysSub(next.delaysSub);
       setTeamSub(next.teamSub);
       setSvSection(next.sv);
@@ -1441,6 +1466,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'k') {
+        if (isScreenLocked()) return;
         e.preventDefault();
         setGlobalSearchOpen((v) => !v);
       }
@@ -1474,6 +1500,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    resetAppUiState();
     setMgrForcedLogoutNotice('');
     setForcedNotice('');
     signOut();
@@ -1481,6 +1508,18 @@ export default function App() {
     setLoginEmail('');
     setLoginPassword('');
   };
+
+  useOverlayEscape(mobileMoreOpen, () => setMobileMoreOpen(false));
+  const orderBannerTimerRef = useRef(null);
+  const closeGlobalOrderDetails = useCallback(() => setGlobalOrderDetails(null), []);
+  const closeSettingsModal = useCallback(() => {
+    setSettingsModalOpen(false);
+    setSettingsInitialTab('print');
+  }, []);
+  const closeCameraScanner = useCallback(() => setCameraScannerOpen(false), []);
+  useEffect(() => () => {
+    if (orderBannerTimerRef.current) window.clearTimeout(orderBannerTimerRef.current);
+  }, []);
 
   if (user === undefined || (user && !accessState.checked)) {
     return (
@@ -1663,9 +1702,13 @@ export default function App() {
               ? 'SLA delays, customer-denied holds & operational issue queue'
               : tab === 'team_live'
                 ? 'Live activity board, store workers, riders & GPS map'
-                : tab === 'b2b'
-                  ? `${rangeLabel(range)} · Hostel & commercial laundry batches`
-                  : '';
+              : tab === 'b2b'
+                ? `${rangeLabel(range)} · Hostel & commercial laundry batches`
+                : tab === 'inventory'
+                  ? 'Daily stock logs, chemicals & jute bag inventory'
+                  : tab === 'archive'
+                    ? 'Historical archived records'
+                    : '';
 
   const headerAction = isViewer ? null : (!isOutlet && tab === 'b2b' ? (
     <button type="button" className="ck-btn-primary" onClick={() => setAdding(true)}>
@@ -1727,14 +1770,16 @@ export default function App() {
         <div className="ck-sidebar-scroll">
 
           {/* Store Switcher (Admin/Dev) OR Locked Store Badge (Manager/Ops) */}
-          <div className="ck-store-box" ref={storeMenuRef}>
+          <div className="ck-store-box">
             {canSwitchStores ? (
               <>
                 <button
+                  ref={storeMenuRef}
                   type="button"
                   className="ck-store-btn"
                   onClick={() => setStoreMenuOpen((v) => !v)}
                   aria-expanded={storeMenuOpen}
+                  aria-haspopup="listbox"
                   aria-label="Switch store location"
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
@@ -1762,43 +1807,40 @@ export default function App() {
                     }}
                   />
                 </button>
-                <AnimatePresence>
-                  {storeMenuOpen && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
-                      transition={{ duration: 0.14 }}
-                      className="ck-store-menu"
-                      role="listbox"
-                    >
-                      {stores.map((s) => {
-                        const selected = s.id === activeStore.id;
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            className={`ck-store-opt ${selected ? 'is-active' : ''}`}
-                            onClick={() => handleSelectStore(s.id)}
-                          >
-                            <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                              <span style={{ color: 'inherit' }}>{s.shortLabel || s.name}</span>
-                              <span style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                                {s.storeType === 'outlet' ? 'Outlet' : 'Dark Store'}
-                                {(s.isComingSoon || s.status === 'coming_soon') && (
-                                  <span className="ck-store-soon">15 Jan</span>
-                                )}
-                              </span>
-                            </span>
-                            {selected && <Check size={14} />}
-                          </button>
-                        );
-                      })}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                <ActionMenu
+                  open={storeMenuOpen}
+                  onClose={() => setStoreMenuOpen(false)}
+                  anchorRef={storeMenuRef}
+                  align="left"
+                  minWidth={210}
+                  zIndex={9860}
+                  ariaLabel="Switch store"
+                >
+                  {stores.map((s) => {
+                    const selected = s.id === activeStore.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        className={`ck-store-opt ${selected ? 'is-active' : ''}`}
+                        onClick={() => handleSelectStore(s.id)}
+                      >
+                        <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                          <span style={{ color: 'inherit' }}>{s.shortLabel || s.name}</span>
+                          <span style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            {s.storeType === 'outlet' ? 'Outlet' : 'Dark Store'}
+                            {(s.isComingSoon || s.status === 'coming_soon') && (
+                              <span className="ck-store-soon">15 Jan</span>
+                            )}
+                          </span>
+                        </span>
+                        {selected && <Check size={14} />}
+                      </button>
+                    );
+                  })}
+                </ActionMenu>
               </>
             ) : (
               <div className="ck-store-locked" title={`Assigned facility: ${activeStore.label}`}>
@@ -2020,7 +2062,7 @@ export default function App() {
                 tab === 'outlet_overview' ? (
                   <OutletOverviewIntake {...sharedOutletProps} />
                 ) : tab === 'outlet_orders' ? (
-                  <OutletOrdersTab {...sharedOutletProps} />
+                  <OutletOrdersTab {...sharedOutletProps} focusId={focusId} />
                 ) : tab === 'outlet_transfers' ? (
                   <OutletTransfersTab {...sharedOutletProps} />
                 ) : tab === 'outlet_shelf' ? (
@@ -2201,6 +2243,7 @@ export default function App() {
                             permissions={effectivePerms}
                             isAdmin={isAdmin}
                             isDeveloper={isDeveloper}
+                            isViewer={isViewer}
                             isCollectedView={true}
                           />
                         </div>
@@ -2221,6 +2264,8 @@ export default function App() {
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
+                          isViewer={isViewer}
+                          isWalkInView={true}
                         />
                       ) : (
                         <B2CTab
@@ -2245,6 +2290,7 @@ export default function App() {
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
+                          isViewer={isViewer}
                         />
                       )
                     ) : tab === 'dispatch' ? (
@@ -2263,6 +2309,7 @@ export default function App() {
                         permissions={effectivePerms}
                         isAdmin={isAdmin}
                         isDeveloper={isDeveloper}
+                        isViewer={isViewer}
                       />
                     ) : tab === 'floor' ? (
                       <StoreViewHub
@@ -2281,9 +2328,9 @@ export default function App() {
                         onPendingOrderHandled={() => setPendingBagOrder(null)}
                         initialBagSearch={pendingBagSearch}
                         onBagSearchHandled={() => setPendingBagSearch('')}
-                        onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
+                        onOpenCreateOrder={isViewer ? undefined : (({ initialBag = null, bags = null, slots = null } = {}) =>
                           setCreateOrderModal({ open: true, initialBag, bags, slots })
-                        }
+                        )}
                         onOpenOrderEditor={openOrderEditor}
                         onOpenCameraScanner={() => setCameraScannerOpen(true)}
                       />
@@ -2296,6 +2343,7 @@ export default function App() {
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
+                          isViewer={isViewer}
                         />
                       ) : (
                         <DelayedOnHoldTab
@@ -2306,6 +2354,7 @@ export default function App() {
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
+                          isViewer={isViewer}
                         />
                       )
                     ) : tab === 'team_live' ? (
@@ -2327,6 +2376,7 @@ export default function App() {
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
+                          isViewer={isViewer}
                         />
                       ) : (
                         <StoreViewHub
@@ -2341,10 +2391,11 @@ export default function App() {
                           onSectionChange={handleStoreSectionChange}
                           selectedRack={svRack}
                           onRackChange={setSvRack}
-                          onOpenCreateOrder={({ initialBag = null, bags = null, slots = null } = {}) =>
+                          onOpenCreateOrder={isViewer ? undefined : (({ initialBag = null, bags = null, slots = null } = {}) =>
                             setCreateOrderModal({ open: true, initialBag, bags, slots })
-                          }
+                          )}
                           onOpenOrderEditor={openOrderEditor}
+                          onOpenCameraScanner={() => setCameraScannerOpen(true)}
                         />
                       )
                     ) : tab === 'b2b' ? (
@@ -2360,11 +2411,12 @@ export default function App() {
                         permissions={effectivePerms}
                         isAdmin={isAdmin}
                         isDeveloper={isDeveloper}
+                        isViewer={isViewer}
                       />
                     ) : tab === 'inventory' ? (
-                      <InventoryTab activeStore={activeStore} permissions={effectivePerms} />
+                      <InventoryTab activeStore={activeStore} permissions={effectivePerms} isAdmin={isAdmin} isViewer={isViewer} />
                     ) : (
-                      <ArchiveTab activeStore={activeStore} permissions={effectivePerms} />
+                      <ArchiveTab activeStore={activeStore} permissions={effectivePerms} isViewer={isViewer} />
                     )}
                   </div>
                 </>
@@ -2495,7 +2547,12 @@ export default function App() {
       {/* Mobile More Sheet */}
       <AnimatePresence>
         {mobileMoreOpen && (
-          <div
+          <motion.div
+            key="ck-mobile-more-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
             onClick={() => setMobileMoreOpen(false)}
             style={{
               position: 'fixed',
@@ -2508,6 +2565,9 @@ export default function App() {
             }}
           >
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="More navigation options"
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
@@ -2531,7 +2591,7 @@ export default function App() {
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{user?.email} · {roleLabel}</div>
                 </div>
-                <button type="button" className="ck-icon-btn" onClick={() => setMobileMoreOpen(false)}>
+                <button type="button" className="ck-icon-btn" aria-label="Close menu" onClick={() => setMobileMoreOpen(false)}>
                   <X size={16} />
                 </button>
               </div>
@@ -2616,17 +2676,16 @@ export default function App() {
                 </button>
               </div>
             </motion.div>
-          </div>
+          </motion.div>
         )}
       </AnimatePresence>
 
       {/* Created Order Banner */}
       {orderCreatedBanner && (
         <div
+          className="ck-fixed-bottom-left"
           style={{
             position: 'fixed',
-            bottom: 20,
-            left: 20,
             zIndex: 9500,
             background: 'var(--ck-surface-2)',
             color: 'var(--ck-text)',
@@ -2644,6 +2703,7 @@ export default function App() {
           <span>{orderCreatedBanner}</span>
           <button
             type="button"
+            aria-label="Dismiss"
             onClick={() => setOrderCreatedBanner(null)}
             style={{ background: 'transparent', border: 'none', color: 'var(--ck-accent-2)', cursor: 'pointer', padding: 2 }}
           >
@@ -2666,7 +2726,8 @@ export default function App() {
                 ? ` · Linked ${created.linkedBags.map((b) => b.bagCode).join(', ')}`
                 : '';
               setOrderCreatedBanner(`Order ${ordNum} created${bagTxt}`);
-              window.setTimeout(() => setOrderCreatedBanner(null), 5000);
+              if (orderBannerTimerRef.current) window.clearTimeout(orderBannerTimerRef.current);
+              orderBannerTimerRef.current = window.setTimeout(() => setOrderCreatedBanner(null), 5000);
               if (!isOutlet && created?.id) {
                 setFocusId(created.id);
                 setTab('orders');
@@ -2681,10 +2742,9 @@ export default function App() {
       {/* Post-deletion quick report banner (Admin only) */}
       {canSeeDeletionReports && deletionToast && (
         <div
+          className="ck-fixed-bottom-right"
           style={{
             position: 'fixed',
-            bottom: 20,
-            right: 20,
             zIndex: 9500,
             background: 'var(--ck-surface-2)',
             border: '1px solid var(--ck-border-strong)',
@@ -2763,21 +2823,21 @@ export default function App() {
             b2cRows={data.b2cRows}
             b2bEntries={data.b2bEntries}
             onSelectOrder={(o) => {
-              if (isOutlet) {
-                setTab('outlet_orders');
-              } else {
-                setTab('orders');
-                setOrdersSub('all');
-              }
-              setFocusId(o.id);
+              closeAllDrawers();
+              openGlobalOrderDetails(o);
             }}
-            onSelectB2b={() => {
-              if (!isOutlet) setTab('b2b');
+            onSelectB2b={(entry) => {
+              closeAllDrawers();
+              if (!isOutlet) {
+                setTab('b2b');
+                if (entry?.id) setFocusId(entry.id);
+              }
             }}
             onSelectCustomer={(c) => {
               openGlobalCustomer(c);
             }}
             onSelectRider={(r) => {
+              closeAllDrawers();
               if (!isOutlet) {
                 setTab('team_live');
                 setTeamSub('riders');
@@ -2785,13 +2845,14 @@ export default function App() {
               setPendingRiderId(String(r?.id || r?.riderId || r?.uid || '').trim());
             }}
             onSelectBag={(b) => {
+              closeAllDrawers();
               if (isOutlet) {
                 setTab('outlet_shelf');
               } else {
                 setTab('floor');
                 setSvSection('bags');
               }
-              setPendingBagSearch(String(b?.short_code || b?.bagCode || b?.id || '').trim());
+              setPendingBagSearch(String(b?.short_code || b?.bagCode || b?.bag_code || b?.code || b?.id || '').trim());
             }}
             isOutlet={isOutlet}
             isAdmin={isAdmin}
@@ -2829,8 +2890,8 @@ export default function App() {
               }
               go(nextTab);
             }}
-            onOpenSettings={(setTab = 'print') => {
-              setSettingsInitialTab(setTab);
+            onOpenSettings={(settingsTab = 'print') => {
+              setSettingsInitialTab(settingsTab);
               setSettingsModalOpen(true);
             }}
             onToggleTheme={toggleTheme}
@@ -2849,7 +2910,7 @@ export default function App() {
         <Suspense fallback={null}>
           <CameraQrScannerModal
             open={cameraScannerOpen}
-            onClose={() => setCameraScannerOpen(false)}
+            onClose={closeCameraScanner}
             onScan={handleCameraScanResult}
           />
         </Suspense>
@@ -2865,7 +2926,7 @@ export default function App() {
           theme={theme}
           initialTab={settingsInitialTab}
           onToggleTheme={toggleTheme}
-          onClose={() => { setSettingsModalOpen(false); setSettingsInitialTab('print'); }}
+          onClose={closeSettingsModal}
           onPasswordChanged={(msg) => {
             setSettingsModalOpen(false);
             handleForcedLogout(msg);
@@ -2886,7 +2947,7 @@ export default function App() {
         <Suspense fallback={null}>
           <GlobalOrderDetailsHost
             target={globalOrderDetails}
-            onClose={() => setGlobalOrderDetails(null)}
+            onClose={closeGlobalOrderDetails}
             onManageBags={openOrderBagsModal}
             onOpenCustomer={openGlobalCustomer}
             onOpenRider={openGlobalRider}
@@ -2894,6 +2955,7 @@ export default function App() {
             onOpenOrderEditor={openOrderEditor}
             showRawPhone={Boolean(isAdmin || isDeveloper)}
             isAdmin={isAdmin}
+            isDeveloper={isDeveloper}
             isViewer={isViewer}
           />
         </Suspense>
@@ -2904,6 +2966,7 @@ export default function App() {
         <Suspense fallback={null}>
           <CustomerDrawer
             customer={globalCustomer}
+            categories={data.categories}
             onClose={() => setGlobalCustomer(null)}
           />
         </Suspense>

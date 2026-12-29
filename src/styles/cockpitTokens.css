@@ -18,12 +18,12 @@
   --ck-border-strong: rgba(255, 255, 255, 0.12);
   --ck-text: #e3e6ed;
   --ck-text-dim: #9399a6;
-  --ck-text-muted: #6b7280;
+  --ck-text-muted: #868d9b;
 
   /* Restrained brand accent */
   --ck-accent: #2b84ea;
   --ck-accent-2: #6eaef7;
-  --ck-accent-hover: #2273d4;
+  --ck-accent-hover: #195eb5;
   --ck-accent-soft: rgba(43, 132, 234, 0.11);
   --ck-accent-border: rgba(43, 132, 234, 0.22);
 
@@ -41,6 +41,20 @@
   --ck-violet: #afa0ec;
   --ck-violet-soft: rgba(155, 132, 232, 0.10);
   --ck-violet-border: rgba(155, 132, 232, 0.20);
+
+  /* Legacy / auxiliary modal token aliases so no var(--ck-*) is ever undefined */
+  --ck-elevated: var(--ck-surface-2);
+  --ck-surface-3: var(--ck-surface-hover);
+  --ck-amber: var(--ck-warn);
+  --ck-amber-soft: var(--ck-warn-soft);
+  --ck-amber-border: var(--ck-warn-border);
+  --ck-rose: var(--ck-danger);
+  --ck-rose-soft: var(--ck-danger-soft);
+  --ck-rose-border: var(--ck-danger-border);
+  --ck-emerald: var(--ck-ok);
+  --ck-emerald-soft: var(--ck-ok-soft);
+  --ck-emerald-border: var(--ck-ok-border);
+  --ck-btn-primary-bg: #1f6fd1;
 
   --ck-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.03);
   --ck-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24), 0 4px 12px rgba(0, 0, 0, 0.18);
@@ -69,11 +83,11 @@
   --ck-border-strong: rgba(17, 19, 24, 0.15);
   --ck-text: #111318;
   --ck-text-dim: #525866;
-  --ck-text-muted: #7b8190;
+  --ck-text-muted: #5f6675;
 
   --ck-accent: #1d7ae5;
   --ck-accent-2: #1665c4;
-  --ck-accent-hover: #1566c4;
+  --ck-accent-hover: #1455a3;
   --ck-accent-soft: rgba(29, 122, 229, 0.09);
   --ck-accent-border: rgba(29, 122, 229, 0.26);
 
@@ -90,6 +104,20 @@
   --ck-violet: #6234c8;
   --ck-violet-soft: #f4f1fd;
   --ck-violet-border: #d8cdf8;
+
+  /* Legacy / auxiliary modal token aliases */
+  --ck-elevated: var(--ck-surface);
+  --ck-surface-3: var(--ck-surface-hover);
+  --ck-amber: var(--ck-warn);
+  --ck-amber-soft: var(--ck-warn-soft);
+  --ck-amber-border: var(--ck-warn-border);
+  --ck-rose: var(--ck-danger);
+  --ck-rose-soft: var(--ck-danger-soft);
+  --ck-rose-border: var(--ck-danger-border);
+  --ck-emerald: var(--ck-ok);
+  --ck-emerald-soft: var(--ck-ok-soft);
+  --ck-emerald-border: var(--ck-ok-border);
+  --ck-btn-primary-bg: #1867c9;
 
   --ck-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.85);
   --ck-shadow-sm: 0 1px 2px rgba(17, 19, 24, 0.04), 0 4px 12px rgba(17, 19, 24, 0.03);
@@ -326,7 +354,7 @@ html.ck-theme-switching *::after {
 }
 
 .ck-btn-primary {
-  background: var(--ck-accent);
+  background: var(--ck-btn-primary-bg, var(--ck-accent));
   color: #f5f7fa;
   border: 1px solid transparent;
   box-shadow: none;
@@ -548,6 +576,7 @@ html.ck-theme-switching *::after {
   top: 0;
   left: 0;
   height: 100vh;
+  height: 100dvh;
   z-index: 25;
   transition: width 180ms var(--ck-ease), padding 180ms var(--ck-ease);
 }
@@ -1160,6 +1189,8 @@ html.ck-theme-switching *::after {
   top: 0;
   right: 0;
   bottom: 0;
+  height: 100vh;
+  height: 100dvh;
   z-index: 9200;
   width: 100%;
   background: var(--ck-rail);
@@ -1565,4 +1596,58 @@ html.ck-theme-switching *::after {
 @keyframes ckPulseDot {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+/* ---- Legacy icon-btn fallback ---- */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--ck-border);
+  background: var(--ck-surface-2);
+  color: var(--ck-text-dim);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms var(--ck-ease), color 120ms var(--ck-ease), border-color 120ms var(--ck-ease);
+}
+.icon-btn:hover:not(:disabled) {
+  background: var(--ck-surface-hover);
+  color: var(--ck-text);
+  border-color: var(--ck-border-strong);
+}
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---- Mobile-safe fixed bottom banners / toasts ---- */
+.ck-fixed-bottom-center {
+  bottom: 16px;
+}
+.ck-fixed-bottom-left {
+  bottom: 20px;
+  left: 20px;
+}
+.ck-fixed-bottom-right {
+  bottom: 58px;
+  right: 20px;
+}
+@media (max-width: 768px) {
+  .ck-fixed-bottom-center,
+  .ck-fixed-bottom-left,
+  .ck-fixed-bottom-right {
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .ck-fixed-bottom-left {
+    left: 12px;
+    right: 12px;
+  }
+  .ck-fixed-bottom-right {
+    left: 12px;
+    right: 12px;
+    max-width: none !important;
+  }
 }

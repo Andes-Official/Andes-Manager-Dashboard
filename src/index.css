@@ -1366,9 +1366,10 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   .inv-num { text-align: left; max-width: 100%; }
   .inv-static { text-align: left; padding-left: 0; }
   .inv-history-row { grid-template-columns: 1fr 1fr; }
-  .inv-save-wrap .btn-action-primary { display: none; }
-  .inv-page { padding-bottom: 80px; }
-  .inv-mobile-save { display: block; position: fixed; left: 16px; right: 16px; bottom: 16px; z-index: 50; }
+  .inv-save-wrap .btn-action-primary,
+  .inv-save-wrap .ck-btn-primary { display: none; }
+  .inv-page { padding-bottom: 140px; }
+  .inv-mobile-save { display: block; position: fixed; left: 16px; right: 16px; bottom: calc(82px + env(safe-area-inset-bottom, 0px)); z-index: 50; }
 }
 
 /* ---- operations dashboard (overview / verification) ---- */
@@ -2471,10 +2472,10 @@ mark.search-hl {
 .sv-scanner-hero {
   background: var(--ck-surface-2);
   border: 1px solid var(--ck-border-strong);
-  color: #ffffff;
+  color: var(--ck-text);
   border-radius: 16px;
   padding: 20px;
-  box-shadow: 0 14px 30px rgba(30, 58, 138, 0.22);
+  box-shadow: var(--ck-shadow-md);
 }
 .sv-scanner-pulse {
   display: inline-flex;
@@ -2524,11 +2525,11 @@ mark.search-hl {
   z-index: 60;
   width: 280px;
   background: var(--ck-surface-2);
-  color: #f8fafc;
-  border: 1px solid #334155;
+  color: var(--ck-text);
+  border: 1px solid var(--ck-border-strong);
   border-radius: 12px;
   padding: 12px;
-  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.32);
+  box-shadow: var(--ck-shadow-lg);
   font-size: 12px;
   line-height: 1.45;
   pointer-events: none;
@@ -2556,7 +2557,7 @@ mark.search-hl {
 .sv-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: 9900;
   background: rgba(15, 23, 42, 0.88);
   display: flex;
   flex-direction: column;

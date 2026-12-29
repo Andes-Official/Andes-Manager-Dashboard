@@ -4,6 +4,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  where,
 } from 'firebase/firestore';
 import { auth, db } from '../../firebase';
 import {
@@ -305,24 +306,25 @@ export function matchesOutletOrder(order, storeId = 'bhugaon-outlet') {
  */
 export function subscribeOutletOrders(storeId, callback, onError) {
   const safeCb = typeof callback === 'function' ? callback : () => {};
+  const target = String(storeId || 'bhugaon-outlet').trim();
   let fallbackUnsub = null;
   let active = true;
 
   const processSnap = (snap) => {
     const rows = snap.docs
       .map((d) => ({ id: d.id, ...d.data() }))
-      .filter((o) => matchesOutletOrder(o, storeId))
+      .filter((o) => matchesOutletOrder(o, target))
       .sort((a, b) => getOrderCreatedMs(b) - getOrderCreatedMs(a));
     safeCb(rows);
   };
 
-  let primaryUnsub = () => {};
-  try {
-    primaryUnsub = onSnapshot(
-      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(250)),
+  const attachFallback = () => {
+    if (!active || fallbackUnsub) return;
+    fallbackUnsub = onSnapshot(
+      query(collection(db, 'cartdetails'), where('storeId', '==', target), limit(250)),
       processSnap,
       () => {
-        if (!active || fallbackUnsub) return;
+        if (!active) return;
         fallbackUnsub = onSnapshot(
           query(collection(db, 'cartdetails'), limit(250)),
           processSnap,
@@ -332,6 +334,15 @@ export function subscribeOutletOrders(storeId, callback, onError) {
           },
         );
       },
+    );
+  };
+
+  let primaryUnsub = () => {};
+  try {
+    primaryUnsub = onSnapshot(
+      query(collection(db, 'cartdetails'), where('storeId', '==', target), orderBy('createdAt', 'desc'), limit(250)),
+      processSnap,
+      () => attachFallback(),
     );
   } catch (err) {
     if (typeof onError === 'function') onError(err);

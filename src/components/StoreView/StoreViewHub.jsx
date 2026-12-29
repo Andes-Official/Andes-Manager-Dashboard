@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import {
   addDoc,
@@ -70,10 +71,11 @@ import {
   subscribeRiderShifts,
   subscribeStoreConfig,
 } from '../../firebase';
-import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { ActionMenu, CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useScreenLock } from '../../context/ScreenLockContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 function playScanChime(kind = 'ok') {
   try {
@@ -203,10 +205,76 @@ function fmtDate(val) {
   return d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' });
 }
 
+const FREE_BAG_CLEAR_PATCH = Object.freeze({
+  status: 'unassigned',
+  current_order_id: null,
+  current_collection: null,
+  current_customer_name: null,
+  current_customer_phone: null,
+  current_service: null,
+  service_lane: null,
+  bag_stage: null,
+  slot_id: null,
+  slot_placed_at: null,
+  cloth_count: null,
+  cloth_count_verified: null,
+  verified_cloth_count: null,
+  weight_kg: null,
+  order_total_pieces: null,
+  order_total_kg: null,
+  service_breakdown: null,
+  order_global_number: null,
+  area_zone: null,
+  area_lat: null,
+  area_lng: null,
+  lane_overridden_by_manager: false,
+  order_items_summary: '',
+  split_note: '',
+  assigned_worker_id: null,
+  assigned_worker_name: null,
+  assigned_worker_role: null,
+  assigned_worker_at: null,
+  priority_pinned: false,
+  priority_pin_note: null,
+  delivery_rack_override: false,
+  delivery_rack_override_rack: null,
+  delivery_rack_override_reason: null,
+  bag_notes: [],
+  latest_bag_note: null,
+  latest_bag_note_at: null,
+  latest_bag_note_by: null,
+  is_store_pickup: false,
+  conflict_flag: false,
+  conflict_status: null,
+  conflict_reason: null,
+  conflict_slot_id: null,
+  conflict_order_id: null,
+  conflict_order_number: null,
+  conflict_customer_name: null,
+  conflict_previous_order_id: null,
+  conflict_detected_at: null,
+  awaiting_crate_return: true,
+});
+
+function bagMatchesCode(bag, rawCode) {
+  if (!bag) return false;
+  const clean = parseBagCode(rawCode).toUpperCase();
+  if (!clean) return false;
+  return [
+    bag.id,
+    bag.short_code,
+    bag.pending_short_code,
+    ...(Array.isArray(bag.legacy_ids) ? bag.legacy_ids : []),
+  ]
+    .filter(Boolean)
+    .some((x) => String(x).toUpperCase() === clean);
+}
+
 const tsToMs = (val) => {
   if (!val) return null;
   if (typeof val?.toMillis === 'function') return val.toMillis();
-  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val?.seconds === 'number' && Number.isFinite(val.seconds)) return val.seconds * 1000;
+  if (typeof val?._seconds === 'number' && Number.isFinite(val._seconds)) return val._seconds * 1000;
   if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
   const p = Date.parse(val);
   return Number.isNaN(p) ? null : p;
@@ -284,9 +352,10 @@ export default function StoreViewHub({
   const canEditFloorLayout = Boolean(!isViewer && (isAdmin || permissions?.canEditFloorLayout));
   const canEditOrdersBags = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStoreOrders));
   const canManageBagQrs = Boolean(!isViewer && (isAdmin || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
-  const canEditEmployeeLogs = Boolean(!isViewer && isAdmin);
-  const canEditWorkerPolicies = Boolean(!isViewer && isAdmin);
+  const canEditEmployeeLogs = Boolean(!isViewer && (isAdmin || permissions?.canEditEmployeeLogs));
+  const canEditWorkerPolicies = Boolean(!isViewer && (isAdmin || permissions?.canEditWorkerPolicies));
   const canResetWorkerPins = Boolean(!isViewer && (isAdmin || permissions?.canResetWorkerPins));
+  const canViewWorkerPins = Boolean(isAdmin || isDeveloper || permissions?.canManageWorkers || permissions?.canResetWorkerPins);
   const canManageQueuePolicy = Boolean(!isViewer && (isAdmin || permissions?.canManageQueuePolicy));
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)
@@ -443,21 +512,55 @@ export default function StoreViewHub({
   const [revealedPins, setRevealedPins] = useState(() => new Set());
   const [confirmStoreAction, setConfirmStoreAction] = useState(null); // { kind: 'delete_bag' | 'free_bag' | 'bulk_free_stale' | 'reopen_shift' | 'undo_paste', target }
   const [openBagMenuId, setOpenBagMenuId] = useState('');
+  const openBagMenuAnchorRef = useRef(null);
   const [areaPickerState, setAreaPickerState] = useState(null);
+  const [pinResetSaving, setPinResetSaving] = useState(false);
+  const historyReqIdRef = useRef(0);
+  const scanFlashTimerRef = useRef(null);
 
   useEffect(() => {
-    if (!openBagMenuId) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') setOpenBagMenuId('');
-    };
-    const onClick = () => setOpenBagMenuId('');
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('click', onClick);
     return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('click', onClick);
+      if (scanFlashTimerRef.current) window.clearTimeout(scanFlashTimerRef.current);
     };
-  }, [openBagMenuId]);
+  }, []);
+
+  useEffect(() => {
+    setSelectedBagIds(new Set());
+  }, [bagFilter, bagSearch, maxStaleHours, showStaleOnly, section]);
+
+  useEffect(() => {
+    if (
+      overrideTarget || actionModal || stickerModal || confirmStoreAction ||
+      pinResetModal || moveBagModal || pinBagModal || createBagsModal ||
+      reassignQrModal || areaPickerState || breakModalWorker || historyModalWorker
+    ) {
+      setBagHover(null);
+    }
+  }, [
+    overrideTarget, actionModal, stickerModal, confirmStoreAction,
+    pinResetModal, moveBagModal, pinBagModal, createBagsModal,
+    reassignQrModal, areaPickerState, breakModalWorker, historyModalWorker,
+  ]);
+
+  useEffect(() => {
+    if (!bagHover) return undefined;
+    const clearHover = () => setBagHover(null);
+    window.addEventListener('scroll', clearHover, true);
+    window.addEventListener('blur', clearHover);
+    return () => {
+      window.removeEventListener('scroll', clearHover, true);
+      window.removeEventListener('blur', clearHover);
+    };
+  }, [bagHover]);
+
+  useOverlayEscape(Boolean(stickerModal), () => setStickerModal(null));
+  useOverlayEscape(Boolean(historyModalWorker), () => setHistoryModalWorker(null));
+  useOverlayEscape(Boolean(pinResetModal && !pinResetSaving), () => setPinResetModal(null));
+  useOverlayEscape(Boolean(moveBagModal), () => setMoveBagModal(null));
+  useOverlayEscape(Boolean(pinBagModal), () => setPinBagModal(null));
+  useOverlayEscape(Boolean(createBagsModal), () => setCreateBagsModal(null));
+  useOverlayEscape(Boolean(reassignQrModal), () => setReassignQrModal(null));
+  useOverlayEscape(Boolean(actionModal), () => setActionModal(null));
 
   const notify = (msg) => {
     const text = String(msg || '').trim();
@@ -791,17 +894,23 @@ export default function StoreViewHub({
       .map((r) => {
         const rSlots = slotsByRack.get(r.code) || [];
         const isCrate = r && (r.kind === 'crate' || r.purpose === 'unassigned_crate' || r.code === 'CR1' || r.code === 'CR2');
+        const crateSlot = isCrate ? slots.find((s) => s.slotId === r.code) : null;
         const cap = isCrate
-          ? Math.max(25, rSlots.reduce((sum, sl) => sum + Number(sl.capacity || 25), 0))
-          : Math.max(rSlots.length * 3, rSlots.reduce((sum, sl) => sum + Number(sl.capacity || 1), 0), 3);
-        const used = rSlots.reduce((sum, sl) => sum + (bagsBySlot.get(sl.slotId)?.length || 0), 0);
+          ? (crateSlot?.excluded ? 0 : Number(crateSlot?.capacity ?? r.defaultCapacity ?? 25))
+          : rSlots.reduce((sum, sl) => sum + (sl.excluded ? 0 : Number(sl.capacity ?? 1)), 0);
+        const used = isCrate
+          ? (bagsBySlot.get(r.code) || []).length
+          : rSlots.reduce((sum, sl) => sum + (bagsBySlot.get(sl.slotId)?.length || 0), 0);
         return { code: r.code, used, free: Math.max(0, cap - used) };
       });
+    const knownLaneIds = new Set(WORKFLOW_LANES.map((wl) => wl.id));
     const laneCounts = {};
+    let otherLaneCount = 0;
     for (const b of bags) {
       if (b?.retired_legacy_bag || !bagIsInCirculation(b)) continue;
       const l = String(b.service_lane || 'wash_fold');
-      laneCounts[l] = (laneCounts[l] || 0) + 1;
+      if (knownLaneIds.has(l)) laneCounts[l] = (laneCounts[l] || 0) + 1;
+      else otherLaneCount += 1;
     }
     const laneColors = { wash_fold: '#2563eb', wash_iron: '#4f46e5', iron_only: '#0284c7', dry_clean: '#d97706', shoes: '#ea580c' };
     const laneData = WORKFLOW_LANES.map((wl) => ({
@@ -810,6 +919,9 @@ export default function StoreViewHub({
       value: laneCounts[wl.id] || 0,
       color: laneColors[wl.id] || wl.color,
     })).filter((x) => x.value > 0);
+    if (otherLaneCount > 0) {
+      laneData.push({ id: 'other', name: 'Other', value: otherLaneCount, color: '#64748b' });
+    }
     const laneTotal = laneData.reduce((s, x) => s + x.value, 0);
     return {
       rackEmpty: !rackBars.length,
@@ -828,7 +940,7 @@ export default function StoreViewHub({
         ],
       },
     };
-  }, [racks, slotsByRack, bagsBySlot, bags]);
+  }, [racks, slots, slotsByRack, bagsBySlot, bags]);
 
   const archivedSlotSet = useMemo(
     () => new Set(slots.filter((s) => s?.archivedLegacy).map((s) => s.slotId)),
@@ -901,7 +1013,9 @@ export default function StoreViewHub({
       await batch.commit();
       notify(`Updated Rack ${rackCode} areas (${nextAreas.length})`);
     } catch (err) {
-      notify(formatActionableError(err, 'Save rack areas'));
+      const msg = formatActionableError(err, 'Save rack areas');
+      notify(msg);
+      throw new Error(msg);
     }
   };
 
@@ -923,7 +1037,9 @@ export default function StoreViewHub({
       await batch.commit();
       notify(`Updated Rack ${rackCode} Shelf ${shelf} areas`);
     } catch (err) {
-      notify(formatActionableError(err, 'Save shelf areas'));
+      const msg = formatActionableError(err, 'Save shelf areas');
+      notify(msg);
+      throw new Error(msg);
     }
   };
 
@@ -933,7 +1049,9 @@ export default function StoreViewHub({
       await setDoc(doc(db, 'dark_store_slots', slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
       notify(`Updated Rack ${slotId} areas (${nextAreas.length})`);
     } catch (err) {
-      notify(formatActionableError(err, 'Save rack areas'));
+      const msg = formatActionableError(err, 'Save rack areas');
+      notify(msg);
+      throw new Error(msg);
     }
   };
 
@@ -1116,26 +1234,20 @@ export default function StoreViewHub({
       onMouseEnter: updateHover,
       onMouseMove: updateHover,
       onMouseLeave: () => setBagHover(null),
+      onMouseDown: () => setBagHover(null),
     };
   };
-  const orderNumById = useMemo(() => {
-    const m = new Map();
-    for (const o of orders) {
-      const num = o?.globalOrderNumber ?? o?.orderNumber ?? o?.order_number;
-      if (o?.id && num != null && String(num).trim() !== '' && String(num).trim() !== '0') {
-        m.set(String(o.id).trim(), String(num).trim());
-      }
-    }
-    return m;
-  }, [orders]);
   const bagOrderTag = (b) => {
     const direct = b?.order_number ?? b?.globalOrderNumber;
     if (direct != null && String(direct).trim() !== '' && String(direct).trim() !== '0') {
       return `#${String(direct).trim()}`;
     }
     const oid = String(b?.current_order_id || '').trim();
-    const mapped = oid ? orderNumById.get(oid) : '';
-    return mapped ? `#${mapped}` : '';
+    const mapped = oid ? ordersByIdMap.get(oid) : null;
+    const num = mapped?.globalOrderNumber ?? mapped?.orderNumber ?? mapped?.order_number;
+    return num != null && String(num).trim() !== '' && String(num).trim() !== '0'
+      ? `#${String(num).trim()}`
+      : '';
   };
 
   useEffect(() => {
@@ -1167,11 +1279,9 @@ export default function StoreViewHub({
   const triggerGlobalQrLookup = (raw) => {
     const clean = String(raw || '').trim();
     if (!clean) return;
-    const upper = clean.toUpperCase();
-    const matched = bags.find((b) => {
-      const code = bagDisplayCode(b).toUpperCase();
-      return b.id.toUpperCase() === upper || code === upper || String(b.short_code || '').toUpperCase() === upper;
-    });
+    const parsed = parseBagCode(clean).toUpperCase();
+    const activeMatched = bags.find((b) => !b.retired_legacy_bag && bagMatchesCode(b, parsed));
+    const matched = activeMatched || bags.find((b) => bagMatchesCode(b, parsed));
     if (matched) {
       const isConflict = Boolean(matched.conflict_flag);
       const tone = isConflict ? 'warn' : 'ok';
@@ -1186,12 +1296,13 @@ export default function StoreViewHub({
       setSection('scan');
     } else {
       playScanChime('error');
-      setScanFlash({ tone: 'error', text: `No bag found matching "${clean}"` });
-      setLookedUpBagId(clean);
+      setScanFlash({ tone: 'error', text: `No bag found matching "${parsed || clean}"` });
+      setLookedUpBagId(parsed || clean);
       setSection('scan');
     }
     setGlobalScanText('');
-    window.setTimeout(() => setScanFlash(null), 3200);
+    if (scanFlashTimerRef.current) window.clearTimeout(scanFlashTimerRef.current);
+    scanFlashTimerRef.current = window.setTimeout(() => setScanFlash(null), 3200);
   };
 
   // Global "/" focus + rapid <60ms/char USB/BT HID scanner burst detection across Floor/Bags/Priority/Footwear
@@ -1202,7 +1313,12 @@ export default function StoreViewHub({
     let burstFastCount = 0;
     const onGlobalKeyDown = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (pinResetModal || moveBagModal || pinBagModal || createBagsModal || overrideTarget || drawerRow) return;
+      if (
+        pinResetModal || moveBagModal || pinBagModal || createBagsModal ||
+        overrideTarget || drawerRow || stickerModal || actionModal ||
+        confirmStoreAction || reassignQrModal || areaPickerState ||
+        breakModalWorker || historyModalWorker || showDimSettings
+      ) return;
       const tag = String(document.activeElement?.tagName || '').toLowerCase();
       if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
         e.preventDefault();
@@ -1233,7 +1349,11 @@ export default function StoreViewHub({
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, [screenLocked, section, bags, pinResetModal, moveBagModal, pinBagModal, createBagsModal, overrideTarget, drawerRow]);
+  }, [
+    screenLocked, section, bags, pinResetModal, moveBagModal, pinBagModal, createBagsModal,
+    overrideTarget, drawerRow, stickerModal, actionModal, confirmStoreAction,
+    reassignQrModal, areaPickerState, breakModalWorker, historyModalWorker, showDimSettings,
+  ]);
 
   useEffect(() => {
     if (section !== 'scan') return undefined;
@@ -1693,29 +1813,8 @@ export default function StoreViewHub({
         }
       }
       const bagClearBase = {
-        status: 'unassigned',
-        current_order_id: null,
-        current_collection: null,
-        current_customer_name: null,
-        current_customer_phone: null,
-        current_service: null,
-        bag_stage: null,
-        slot_id: null,
-        slot_placed_at: null,
-        delivery_rack_override: null,
-        assigned_worker_id: null,
-        assigned_worker_name: null,
-        assigned_worker_role: null,
-        assigned_worker_at: null,
-        priority_pinned: false,
-        priority_pin_note: '',
-        conflict_flag: false,
+        ...FREE_BAG_CLEAR_PATCH,
         conflict_status: 'resolved',
-        conflict_reason: null,
-        conflict_slot_id: null,
-        conflict_order_id: null,
-        conflict_order_number: null,
-        conflict_customer_name: null,
         awaiting_crate_return: true,
         last_delivered_order_id: orderId || null,
         last_delivered_order_number: orderLabel ? String(orderLabel) : null,
@@ -1738,21 +1837,21 @@ export default function StoreViewHub({
         });
         if (b.slot_id) {
           if (!slotRemovals.has(b.slot_id)) slotRemovals.set(b.slot_id, new Set());
-          slotRemovals.get(b.slot_id).add(b.id);
-        }
-      }
-      for (const [sid, remSet] of slotRemovals.entries()) {
-        const sl = slots.find((s) => s.slotId === sid);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => !remSet.has(x));
-          batch.set(
-            doc(db, 'dark_store_slots', sid),
-            { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
-            { merge: true },
-          );
+          for (const al of expandBagAliasSet([b.id, b.short_code, b.pending_short_code])) {
+            slotRemovals.get(b.slot_id).add(al);
+          }
         }
       }
       await batch.commit();
+      for (const [sid, remSet] of slotRemovals.entries()) {
+        await runTransaction(db, async (tx) => {
+          const sRef = doc(db, 'dark_store_slots', sid);
+          const sSnap = await tx.get(sRef);
+          if (!sSnap.exists()) return;
+          const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !remSet.has(String(x || '').trim()));
+          tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }).catch(() => {});
+      }
       patchLocalBags(localPatches);
       setOverrideTarget((prev) => {
         if (!prev || prev.bag?.id === bag.id) {
@@ -1959,66 +2058,18 @@ export default function StoreViewHub({
     if (!canEditOrdersBags || !bag?.id) return;
     const actorEmail = auth.currentUser?.email || 'manager';
     try {
-      const baseClearPatch = {
-        status: 'unassigned',
-        current_order_id: null,
-        current_collection: null,
-        current_customer_name: null,
-        current_service: null,
-        bag_stage: null,
-        slot_id: null,
-        slot_placed_at: null,
-        cloth_count: null,
-        cloth_count_verified: null,
-        verified_cloth_count: null,
-        weight_kg: null,
-        order_total_pieces: null,
-        order_total_kg: null,
-        service_breakdown: null,
-        order_global_number: null,
-        current_customer_phone: null,
-        area_zone: null,
-        area_lat: null,
-        area_lng: null,
-        lane_overridden_by_manager: false,
-        order_items_summary: '',
-        split_note: '',
-        assigned_worker_id: null,
-        assigned_worker_name: null,
-        assigned_worker_role: null,
-        assigned_worker_at: null,
-        priority_pinned: false,
-        priority_pin_note: null,
-        delivery_rack_override: false,
-        delivery_rack_override_rack: null,
-        delivery_rack_override_reason: null,
-        bag_notes: [],
-        latest_bag_note: null,
-        latest_bag_note_at: null,
-        latest_bag_note_by: null,
-        is_store_pickup: false,
-        conflict_flag: false,
-        conflict_status: null,
-        conflict_reason: null,
-        conflict_slot_id: null,
-        conflict_order_id: null,
-        conflict_order_number: null,
-        conflict_customer_name: null,
-        conflict_previous_order_id: null,
-        conflict_detected_at: null,
-        awaiting_crate_return: true,
-      };
+      const baseClearPatch = { ...FREE_BAG_CLEAR_PATCH };
       await setDoc(doc(db, 'jute_bags', bag.id), { ...baseClearPatch, updated_at: serverTimestamp() }, { merge: true });
-      if (bag.slot_id) {
-        const sl = slots.find((s) => s.slotId === bag.slot_id);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => x !== bag.id);
-          await setDoc(
-            doc(db, 'dark_store_slots', bag.slot_id),
-            { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
-            { merge: true },
-          );
-        }
+      const slotCandidates = Array.from(new Set([bag.slot_id, bag.conflict_slot_id].filter(Boolean)));
+      const aliasSet = expandBagAliasSet([bag.id, bag.short_code, bag.pending_short_code]);
+      for (const sid of slotCandidates) {
+        await runTransaction(db, async (tx) => {
+          const sRef = doc(db, 'dark_store_slots', sid);
+          const sSnap = await tx.get(sRef);
+          if (!sSnap.exists()) return;
+          const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !aliasSet.has(String(x || '').trim()));
+          tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }).catch(() => {});
       }
       await detachBagsFromLinkedOrders([bag]);
       patchLocalBags([{ id: bag.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } }]);
@@ -2167,9 +2218,7 @@ export default function StoreViewHub({
       return null;
     }
     const targetBag = bags.find(
-      (b) =>
-        b.id !== oldBag.id &&
-        (String(b.id || '').toUpperCase() === newCode || String(b.short_code || '').toUpperCase() === newCode),
+      (b) => !b.retired_legacy_bag && b.id !== oldBag.id && bagMatchesCode(b, newCode),
     );
     if (
       targetBag &&
@@ -2199,7 +2248,21 @@ export default function StoreViewHub({
             current_order_id: oldBag.current_order_id || null,
             current_collection: oldBag.current_collection || null,
             current_customer_name: oldBag.current_customer_name || null,
+            current_customer_phone: oldBag.current_customer_phone || null,
             current_service: oldBag.current_service || null,
+            order_global_number: oldBag.order_global_number || null,
+            cloth_count: oldBag.cloth_count ?? null,
+            cloth_count_verified: oldBag.cloth_count_verified ?? null,
+            verified_cloth_count: oldBag.verified_cloth_count ?? null,
+            weight_kg: oldBag.weight_kg ?? null,
+            order_total_pieces: oldBag.order_total_pieces ?? null,
+            order_total_kg: oldBag.order_total_kg ?? null,
+            service_breakdown: oldBag.service_breakdown || null,
+            bag_notes: Array.isArray(oldBag.bag_notes) ? oldBag.bag_notes : [],
+            latest_bag_note: oldBag.latest_bag_note || null,
+            latest_bag_note_at: oldBag.latest_bag_note_at || null,
+            latest_bag_note_by: oldBag.latest_bag_note_by || null,
+            order_items_summary: oldBag.order_items_summary || '',
             area_zone: oldBag.area_zone || null,
             priority_pinned: Boolean(oldBag.priority_pinned),
             priority_pin_note: oldBag.priority_pin_note || '',
@@ -2405,16 +2468,18 @@ export default function StoreViewHub({
 
   const executeDeleteBag = async (bag, reason) => {
     if (!canDeleteBags || !bag?.id) return;
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'jute_bags', bag.id));
-    if (bag.slot_id) {
-      const oldS = slots.find((s) => s.slotId === bag.slot_id);
-      if (oldS) {
-        const nextIds = (oldS.bagIds || []).filter((x) => x !== bag.id);
-        batch.set(doc(db, 'dark_store_slots', bag.slot_id), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-      }
+    await deleteDoc(doc(db, 'jute_bags', bag.id));
+    const aliasSet = expandBagAliasSet([bag.id, bag.short_code, bag.pending_short_code]);
+    const slotCandidates = Array.from(new Set([bag.slot_id, bag.conflict_slot_id].filter(Boolean)));
+    for (const sid of slotCandidates) {
+      await runTransaction(db, async (tx) => {
+        const sRef = doc(db, 'dark_store_slots', sid);
+        const sSnap = await tx.get(sRef);
+        if (!sSnap.exists()) return;
+        const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !aliasSet.has(String(x || '').trim()));
+        tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      }).catch(() => {});
     }
-    await batch.commit();
     await detachBagsFromLinkedOrders([bag]).catch(() => {});
     await recordManagerDeletionReport(db, auth, {
       category: 'jute_bag_delete',
@@ -2442,13 +2507,14 @@ export default function StoreViewHub({
   };
 
   const executeResetWorkerPin = async () => {
-    if (!pinResetModal?.worker) return;
+    if (!pinResetModal?.worker || pinResetSaving) return;
     const w = pinResetModal.worker;
     const clean = String(pinResetModal.pin || '').trim();
     if (!/^\d{4}$/.test(clean)) {
       consoleNotify.warn('Passcode must be 4 digits.');
       return;
     }
+    setPinResetSaving(true);
     try {
       await updateDoc(doc(db, 'salary_workers', w.id), {
         pin_code: clean,
@@ -2461,6 +2527,8 @@ export default function StoreViewHub({
       notify(`Reset 4-digit PIN for ${w.name} — active Store App session signed out cleanly`);
     } catch (err) {
       notify(err?.message || `Failed to reset PIN for ${w.name}`);
+    } finally {
+      setPinResetSaving(false);
     }
   };
 
@@ -2533,7 +2601,9 @@ export default function StoreViewHub({
       });
       notify(`Updated break policy for ${w.name}`);
     } catch (err) {
-      notify(err?.message || `Failed to update break policy for ${w.name}`);
+      const msg = err?.message || `Failed to update break policy for ${w.name}`;
+      notify(msg);
+      throw new Error(msg);
     }
   };
 
@@ -2692,7 +2762,7 @@ export default function StoreViewHub({
     });
 
     return { visiblePriorityQueue: filtered, stalePriorityBags: stale };
-  }, [bags, orders, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
+  }, [bags, orders, ordersByIdMap, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
 
   const executeBulkFreeStale = async () => {
     if (!canEditOrdersBags || !stalePriorityBags.length) return;
@@ -2704,43 +2774,7 @@ export default function StoreViewHub({
         removedBySlot.get(b.slot_id).add(b.id);
       }
     }
-    const baseClearPatch = {
-      status: 'unassigned',
-      current_order_id: null,
-      current_collection: null,
-      current_customer_name: null,
-      current_service: null,
-      bag_stage: null,
-      slot_id: null,
-      slot_placed_at: null,
-      cloth_count: null,
-      cloth_count_verified: null,
-      verified_cloth_count: null,
-      assigned_worker_id: null,
-      assigned_worker_name: null,
-      assigned_worker_role: null,
-      assigned_worker_at: null,
-      priority_pinned: false,
-      priority_pin_note: null,
-      delivery_rack_override: false,
-      delivery_rack_override_rack: null,
-      delivery_rack_override_reason: null,
-      bag_notes: [],
-      latest_bag_note: null,
-      latest_bag_note_at: null,
-      latest_bag_note_by: null,
-      is_store_pickup: false,
-      conflict_flag: false,
-      conflict_status: null,
-      conflict_reason: null,
-      conflict_slot_id: null,
-      conflict_order_id: null,
-      conflict_order_number: null,
-      conflict_customer_name: null,
-      conflict_previous_order_id: null,
-      conflict_detected_at: null,
-      awaiting_crate_return: true,
-    };
+    const baseClearPatch = { ...FREE_BAG_CLEAR_PATCH };
     for (let i = 0; i < stalePriorityBags.length; i += 200) {
       const batch = writeBatch(db);
       for (const b of stalePriorityBags.slice(i, i + 200)) {
@@ -2748,17 +2782,14 @@ export default function StoreViewHub({
       }
       await batch.commit();
     }
-    const slotEntries = Array.from(removedBySlot.entries());
-    for (let i = 0; i < slotEntries.length; i += 200) {
-      const batch = writeBatch(db);
-      for (const [sid, removedIds] of slotEntries.slice(i, i + 200)) {
-        const sl = slots.find((s) => s.slotId === sid);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => !removedIds.has(x));
-          batch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-        }
-      }
-      await batch.commit();
+    for (const [sid, removedIds] of removedBySlot.entries()) {
+      await runTransaction(db, async (tx) => {
+        const sRef = doc(db, 'dark_store_slots', sid);
+        const sSnap = await tx.get(sRef);
+        if (!sSnap.exists()) return;
+        const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !removedIds.has(x));
+        tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      }).catch(() => {});
     }
     await detachBagsFromLinkedOrders(stalePriorityBags);
     patchLocalBags(stalePriorityBags.map((b) => ({ id: b.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } })));
@@ -3028,10 +3059,10 @@ export default function StoreViewHub({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600, color: 'var(--ck-text)' }}>
                     <span>5-Lane Active Bag Mix</span>
                     <MetricFormulaEye
-                      title="Clarity Q Priority & 24h Stale Rules"
-                      formula="Pinned(+10k) + AutoSLA(+10k) + OverdueStart(+6k) + Delayed(+5k) + Express(+3k) + StartToday(+2.5k) + ageHours"
-                      algorithm="Ranks active bags for floor staff; flags non-exempt bags sitting >24h on racks."
-                      source="darkStore.js · computeBagPriorityMeta()"
+                      title="Active Bag Distribution by Service Lane"
+                      formula="Count of active non-retired bags grouped by service_lane / total active bags"
+                      algorithm="Shows how active bags currently on floor racks are distributed across Wash & Fold, Wash & Iron, Iron Only, Dry Clean, Shoes & Bags, and any legacy lane (Other). Click a lane row to filter Priority Queue."
+                      source="StoreViewHub · floorRackChartData"
                     />
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
@@ -3082,18 +3113,32 @@ export default function StoreViewHub({
 
                   {/* Crisp tabular lane breakdown */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    {floorRackChartData.laneData.map((lane) => {
+                    {floorRackChartData.laneData.map((lane, idx) => {
                       const pct = floorRackChartData.laneTotal > 0 ? Math.round((lane.value / floorRackChartData.laneTotal) * 100) : 0;
+                      const isLast = idx === floorRackChartData.laneData.length - 1;
                       return (
-                        <div
+                        <button
                           key={lane.id}
+                          type="button"
+                          onClick={() => {
+                            if (lane.id !== 'other') {
+                              setPqLaneFilter(lane.id);
+                              setSection('priority');
+                            }
+                          }}
                           style={{
+                            width: '100%',
+                            background: 'transparent',
+                            border: 'none',
+                            textAlign: 'left',
+                            cursor: lane.id !== 'other' ? 'pointer' : 'default',
                             display: 'grid',
                             gridTemplateColumns: 'auto minmax(0, 1fr) auto auto',
                             alignItems: 'center',
                             gap: 10,
-                            padding: '5px 0',
-                            borderBottom: '1px solid var(--ck-border)',
+                            padding: '5px 4px',
+                            borderRadius: 6,
+                            borderBottom: isLast ? 'none' : '1px solid var(--ck-border)',
                             fontSize: 12,
                           }}
                         >
@@ -3107,7 +3152,7 @@ export default function StoreViewHub({
                           <span className="tabular" style={{ color: 'var(--ck-text-muted)', minWidth: 34, textAlign: 'right' }}>
                             {pct}%
                           </span>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -3234,7 +3279,11 @@ export default function StoreViewHub({
                 const hasOverdue = (isCrate
                   ? (bagsBySlot.get(r.code) || [])
                   : rSlots.flatMap((s) => bagsBySlot.get(s.slotId) || [])
-                ).some((b) => Boolean(b?.priority_pinned || evaluateStaleRackBag(b)?.isStale));
+                ).some((b) => {
+                  const oid = String(b?.current_order_id || '').trim();
+                  const linked = oid ? ordersByIdMap.get(oid) || null : null;
+                  return Boolean(b?.priority_pinned || evaluateStaleRackBag(b, linked)?.isStale);
+                });
                 const tileBorder = active
                   ? 'var(--ck-accent-2)'
                   : r.excluded
@@ -5298,33 +5347,24 @@ export default function StoreViewHub({
                                 className="ck-btn-secondary"
                                 style={{ padding: '4px 6px' }}
                                 title="More bag actions"
+                                aria-label={`More actions for bag ${bagDisplayCode(b)}`}
+                                aria-haspopup="menu"
+                                aria-expanded={openBagMenuId === b.id}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  openBagMenuAnchorRef.current = e.currentTarget;
                                   setOpenBagMenuId((cur) => (cur === b.id ? '' : b.id));
                                 }}
                               >
                                 <MoreVertical size={12} />
                               </button>
-                              {openBagMenuId === b.id && (
-                                <div
-                                  style={{
-                                    position: 'absolute',
-                                    right: 0,
-                                    top: '100%',
-                                    marginTop: 4,
-                                    zIndex: 9680,
-                                    width: 192,
-                                    background: 'var(--ck-surface-2)',
-                                    border: '1px solid var(--ck-border-strong)',
-                                    borderRadius: 10,
-                                    boxShadow: 'var(--ck-shadow-lg)',
-                                    padding: 4,
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: 2,
-                                    textAlign: 'left',
-                                  }}
-                                >
+                              <ActionMenu
+                                open={openBagMenuId === b.id}
+                                onClose={() => setOpenBagMenuId('')}
+                                anchorRef={openBagMenuAnchorRef}
+                                minWidth={192}
+                                ariaLabel={`Actions for bag ${bagDisplayCode(b)}`}
+                              >
                                   {canEditOrdersBags && !inCirc && !b.retired_legacy_bag && (
                                     <>
                                       <button
@@ -5423,8 +5463,7 @@ export default function StoreViewHub({
                                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Trash2 size={11} /> Delete Bag</span>
                                     </button>
                                   )}
-                                </div>
-                              )}
+                              </ActionMenu>
                             </>
                           )}
                         </span>
@@ -5451,8 +5490,8 @@ export default function StoreViewHub({
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {footwearOrders.map((o) => {
-                const createdMs = typeof o.createdAt?.toMillis === 'function' ? o.createdAt.toMillis() : Date.now();
-                const ageHrs = Math.round((Date.now() - createdMs) / 3600e3);
+                const createdMs = tsToMs(o.createdAt);
+                const ageHrs = createdMs ? Math.max(0, Math.round((nowMs - createdMs) / 3600e3)) : 0;
                 const overdue = ageHrs > 48;
                 const linkedBag =
                   bags.find((b) => {
@@ -5540,6 +5579,8 @@ export default function StoreViewHub({
           isToday={boardDate === todayIst()}
           loadingHistory={boardLoading}
           canEdit={canEditEmployeeLogs}
+          isAdmin={isAdmin}
+          isDeveloper={isDeveloper}
           onEditWorkerBreak={(w) => setBreakModalWorker(w)}
           onReopenShift={reopenWorkerShift}
           onDismissSignOutWarning={dismissSignOutWarning}
@@ -5716,9 +5757,15 @@ export default function StoreViewHub({
                           </td>
                           <td className="tabular" style={{ whiteSpace: 'nowrap' }}>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'ui-monospace, monospace', fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
-                              {w.pin_code ? (shown ? w.pin_code : '••••') : '—'}
-                              {w.pin_code && (
-                                <button type="button" style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--ck-text-muted)', padding: 0, display: 'inline-flex' }} onClick={() => setRevealedPins((p) => { const n = new Set(p); n.has(w.id) ? n.delete(w.id) : n.add(w.id); return n; })}>
+                              {w.pin_code ? (canViewWorkerPins && shown ? w.pin_code : '••••') : '—'}
+                              {w.pin_code && canViewWorkerPins && (
+                                <button
+                                  type="button"
+                                  aria-label={shown ? `Hide PIN for ${w.name}` : `Reveal PIN for ${w.name}`}
+                                  title={shown ? 'Hide PIN' : 'Reveal PIN'}
+                                  style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--ck-text-muted)', padding: 0, display: 'inline-flex' }}
+                                  onClick={() => setRevealedPins((p) => { const n = new Set(p); n.has(w.id) ? n.delete(w.id) : n.add(w.id); return n; })}
+                                >
                                   {shown ? <EyeOff size={12} /> : <Eye size={12} />}
                                 </button>
                               )}
@@ -5731,19 +5778,23 @@ export default function StoreViewHub({
                                 className="ck-btn-secondary"
                                 style={{ padding: '4px 8px', fontSize: 11 }}
                                 onClick={async () => {
+                                  const reqId = ++historyReqIdRef.current;
                                   setHistoryModalWorker(w);
                                   setHistoryModalLoading(true);
                                   try {
                                     const snap = await getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', w.id)));
+                                    if (reqId !== historyReqIdRef.current) return;
                                     const rows = snap.docs
                                       .map((d) => ({ id: d.id, ...(d.data() || {}) }))
                                       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
                                       .slice(0, 30);
                                     setHistoryModalRows(rows);
-                                  } catch {
+                                  } catch (err) {
+                                    if (reqId !== historyReqIdRef.current) return;
                                     setHistoryModalRows([]);
+                                    notify(formatActionableError(err, 'Load shift history'));
                                   } finally {
-                                    setHistoryModalLoading(false);
+                                    if (reqId === historyReqIdRef.current) setHistoryModalLoading(false);
                                   }
                                 }}
                               >
@@ -5815,7 +5866,11 @@ export default function StoreViewHub({
                       >
                         {c.userName || c.customerName || 'Customer'}
                       </button>
-                      <StatusPill tone="danger" size="xs" label={c.status || 'open'} />
+                      <StatusPill
+                        tone={/resolved|closed/i.test(String(c.status || '')) ? 'ok' : /check/i.test(String(c.status || '')) ? 'warn' : 'danger'}
+                        size="xs"
+                        label={c.status || 'open'}
+                      />
                     </div>
                     <div style={{ color: 'var(--ck-text-dim)', marginTop: 3 }}>{c.complaint || c.description || c.issue || '—'}</div>
                   </div>
@@ -5832,7 +5887,7 @@ export default function StoreViewHub({
                 {machineLogs.slice(0, 15).map((m) => (
                   <div key={m.id} style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 9, padding: '8px 10px', fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 8, color: 'var(--ck-text-dim)' }}>
                     <span><strong style={{ color: 'var(--ck-text)' }}>{m.machineName || m.stage || 'Machine'}</strong> · {m.notes || m.hostelName || m.bagId || 'Load'}</span>
-                    <span className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', whiteSpace: 'nowrap' }}>{fmtTime(m.startedAt)}</span>
+                    <span className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', whiteSpace: 'nowrap' }}>{fmtDate(m.startedAt)} · {fmtTime(m.startedAt)}</span>
                   </div>
                 ))}
               </div>
@@ -5852,9 +5907,15 @@ export default function StoreViewHub({
         const padPx = Math.max(1, Math.round(metrics.marginMm * scale));
         const qrPx = Math.max(24, Math.round(metrics.qrMm * scale));
         const codePx = Math.max(10, Math.round(metrics.fontPt * 0.3528 * scale));
-        return (
-          <div style={{ position: 'fixed', inset: 0, zIndex: 9700, background: 'var(--ck-backdrop)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-            <div className="ck-bento" style={{ width: '100%', maxWidth: 440, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 18, padding: 20, boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)' }}>
+        return createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Thermal QR Print Preview"
+            onClick={() => setStickerModal(null)}
+            style={{ position: 'fixed', inset: 0, zIndex: 9700, background: 'var(--ck-backdrop)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          >
+            <div className="ck-bento" onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 440, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 18, padding: 20, boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
                 <div>
                   <strong style={{ fontSize: 15, color: 'var(--ck-text)', display: 'block' }}>
@@ -5918,7 +5979,8 @@ export default function StoreViewHub({
                 </div>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body,
         );
       })()}
 
@@ -5935,6 +5997,7 @@ export default function StoreViewHub({
           user={user}
           canEdit={canEditOrdersBags}
           canDeleteBag={canDeleteBags}
+          showRawPhone={showRawPhone}
           initialBagOpMode={overrideTarget.initialBagOpMode || ''}
           onBagsPatched={patchLocalBags}
           onClose={() => setOverrideTarget(null)}
@@ -5966,7 +6029,7 @@ export default function StoreViewHub({
         />
       )}
 
-      {historyModalWorker && (
+      {historyModalWorker && createPortal(
         <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setHistoryModalWorker(null)}>
           <div className="ck-overlay" />
           <div role="dialog" aria-modal="true" aria-label={`${historyModalWorker.name} Shift History`} className="ck-modal-card" style={{ maxWidth: 640, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
@@ -6016,11 +6079,12 @@ export default function StoreViewHub({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {pinResetModal && canResetWorkerPins && (
-        <div className="ck-modal-wrap" onClick={() => setPinResetModal(null)}>
+      {pinResetModal && canResetWorkerPins && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => { if (!pinResetSaving) setPinResetModal(null); }}>
           <div className="ck-overlay" />
           <form
             role="dialog"
@@ -6053,15 +6117,16 @@ export default function StoreViewHub({
               />
             </div>
             <div className="modal-foot" style={{ background: 'var(--ck-surface-2)', borderTop: '1px solid var(--ck-border)' }}>
-              <button type="button" className="ck-btn-secondary" onClick={() => setPinResetModal(null)}>Cancel</button>
-              <button type="submit" className="ck-btn-primary">Save New PIN</button>
+              <button type="button" className="ck-btn-secondary" disabled={pinResetSaving} onClick={() => setPinResetModal(null)}>Cancel</button>
+              <button type="submit" className="ck-btn-primary" disabled={pinResetSaving}>{pinResetSaving ? 'Saving…' : 'Save New PIN'}</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {moveBagModal && (
-        <div className="ck-modal-wrap" onClick={() => setMoveBagModal(null)}>
+      {moveBagModal && canEditOrdersBags && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setMoveBagModal(null)}>
           <div className="ck-overlay" />
           <form
             role="dialog"
@@ -6097,11 +6162,12 @@ export default function StoreViewHub({
               <button type="submit" className="ck-btn-primary">Move Rack</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {pinBagModal && (
-        <div className="ck-modal-wrap" onClick={() => setPinBagModal(null)}>
+      {pinBagModal && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setPinBagModal(null)}>
           <div className="ck-overlay" />
           <form
             role="dialog"
@@ -6135,11 +6201,12 @@ export default function StoreViewHub({
               <button type="submit" className="ck-btn-primary">Pin to Top</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {createBagsModal && (
-        <div className="ck-modal-wrap" onClick={() => setCreateBagsModal(null)}>
+      {createBagsModal && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setCreateBagsModal(null)}>
           <div className="ck-overlay" />
           <form
             role="dialog"
@@ -6197,11 +6264,12 @@ export default function StoreViewHub({
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {reassignQrModal && (
-        <div className="ck-modal-wrap" onClick={() => setReassignQrModal(null)}>
+      {reassignQrModal && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setReassignQrModal(null)}>
           <div className="ck-overlay" />
           <form
             role="dialog"
@@ -6247,29 +6315,34 @@ export default function StoreViewHub({
               <button type="submit" className="ck-btn-primary">Save 4-Char ID</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {actionModal && (
+      {actionModal && createPortal(
         <div
           role="alertdialog"
           aria-modal="true"
           className="modal-overlay"
-          style={{ zIndex: 9920, background: 'var(--ck-backdrop)' }}
+          style={{ zIndex: 9930, background: 'var(--ck-backdrop)' }}
           onClick={() => setActionModal(null)}
         >
           <form
             className="ck-bento"
             style={{ width: '100%', maxWidth: 440, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)', overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               const modal = actionModal;
               setActionModal(null);
-              if (modal.kind === 'prompt') {
-                modal.onConfirm?.(modal.inputValue || '');
-              } else {
-                modal.onConfirm?.();
+              try {
+                if (modal.kind === 'prompt') {
+                  await modal.onConfirm?.(modal.inputValue || '');
+                } else {
+                  await modal.onConfirm?.();
+                }
+              } catch (err) {
+                notify(formatActionableError(err, modal.title || 'Action'));
               }
             }}
           >
@@ -6326,7 +6399,8 @@ export default function StoreViewHub({
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {drawerRow && (
@@ -6443,7 +6517,7 @@ export default function StoreViewHub({
         onClose={() => setAreaPickerState(null)}
       />
 
-      <BagHoverPopover data={bagHover} />
+      <BagHoverPopover data={bagHover} showRawPhone={showRawPhone} />
     </div>
   );
 }

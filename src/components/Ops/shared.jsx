@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { classifyPipelineStage } from '../../lib/orders';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import {
   X,
   CheckCircle2,
@@ -107,6 +108,7 @@ export function EmptyState({ title, sub }) {
 
 export function Sheet({ title, onClose, preventBackdropClose = false, children }) {
   const startedOnBackdropRef = useRef(false);
+  useOverlayEscape(!preventBackdropClose, () => onClose?.());
 
   const modal = (
     <div
@@ -556,13 +558,16 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCance
 };
 
 /** Verify / Edit / Cancel (or Restore) / Delete buttons shared by B2B and B2C rows. */
-export function RowActions({ status, locked, busy, onVerify, onEdit, onCancel, onRestore, onDelete, isB2b = false }) {
+export function RowActions({ status, locked, busy, isViewer = false, onVerify, onEdit, onCancel, onRestore, onDelete, isB2b = false }) {
+  if (isViewer || locked) return null;
   if (status === 'cancelled') {
     return (
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
-        <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onRestore}>
-          <RotateCcw size={12.5} /> Restore
-        </button>
+        {onRestore && (
+          <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onRestore}>
+            <RotateCcw size={12.5} /> Restore
+          </button>
+        )}
         {onDelete && (
           <button
             type="button"
@@ -579,15 +584,17 @@ export function RowActions({ status, locked, busy, onVerify, onEdit, onCancel, o
   }
   return (
     <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
-      {status !== 'verified' && (
+      {status !== 'verified' && onVerify && (
         <button type="button" className="ck-btn-primary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8, boxShadow: 'none' }} disabled={busy} onClick={onVerify}>
           {busy ? <Loader2 size={12.5} className="spin" /> : <CheckCircle2 size={12.5} />} Verify
         </button>
       )}
-      <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onEdit}>
-        <Pencil size={12.5} /> Edit
-      </button>
-      {(!isB2b || status !== 'verified') && (
+      {onEdit && (
+        <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onEdit}>
+          <Pencil size={12.5} /> Edit
+        </button>
+      )}
+      {onCancel && (!isB2b || status !== 'verified') && (
         <button
           type="button"
           className="ck-btn-ghost"
@@ -949,8 +956,8 @@ export function HistoryList({ history, orderId = '' }) {
 
   useEffect(() => {
     const oid = String(orderId || '').trim();
-    if (!oid) {
-      setEditLogs([]);
+    if (!open || !oid) {
+      if (!oid) setEditLogs([]);
       return undefined;
     }
     const unsub = onSnapshot(
@@ -959,7 +966,7 @@ export function HistoryList({ history, orderId = '' }) {
       () => {},
     );
     return () => unsub();
-  }, [orderId]);
+  }, [orderId, open]);
 
   const merged = React.useMemo(() => {
     const seen = new Set();

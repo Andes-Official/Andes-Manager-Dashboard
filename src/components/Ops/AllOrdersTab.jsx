@@ -17,7 +17,7 @@ import {
   cancelOrderAsManager,
   maskPhone,
 } from '../../firebase';
-import { MetricFormulaEye, RollingNumber, SlideOverDrawer, StatusPill, formatStatusLabel } from '../ui';
+import { ActionMenu, MetricFormulaEye, RollingNumber, SlideOverDrawer, StatusPill, formatStatusLabel } from '../ui';
 import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
@@ -43,6 +43,7 @@ import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
 import {
   buildCanonicalRiderIndex,
   classifyOrderForDispatch,
+  isPureStoreWalkIn,
   summarizeDispatch,
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
@@ -298,12 +299,21 @@ function getPaymentPill(row) {
   if (isSub && amt <= 0) {
     return { tone: 'violet', label: 'Plan Covered' };
   }
-  if (row?.payment?.isPaid || row?.payment?.status === 'paid') {
-    const methodRaw = String(row?.payment?.method || '').toLowerCase();
-    const isCash = methodRaw.includes('cash') && !methodRaw.includes('upi');
-    return { tone: 'ok', label: isCash ? 'Cash Paid' : 'UPI Paid' };
+  const statusRaw = String(row?.payment?.status || '').toLowerCase();
+  const methodRaw = String(row?.payment?.method || '').toLowerCase();
+  if (statusRaw === 'failed') {
+    return { tone: 'danger', label: 'Payment Failed' };
   }
-  return { tone: 'warn', label: `UPI Due ₹${amt.toLocaleString('en-IN')}` };
+  const isCash = methodRaw.includes('cash') && !methodRaw.includes('upi');
+  if (row?.payment?.isPaid || statusRaw === 'paid') {
+    if (isCash) return { tone: 'ok', label: 'Cash Paid' };
+    if (methodRaw.includes('wallet')) return { tone: 'ok', label: 'Wallet Paid' };
+    if (methodRaw.includes('card') || methodRaw.includes('online') || methodRaw.includes('zoho') || methodRaw.includes('phonepe')) {
+      return { tone: 'ok', label: 'Online Paid' };
+    }
+    return { tone: 'ok', label: 'UPI Paid' };
+  }
+  return { tone: 'warn', label: `${isCash ? 'Cash' : 'UPI'} Due ₹${amt.toLocaleString('en-IN')}` };
 }
 
 export default function AllOrdersTab({
@@ -369,6 +379,8 @@ export default function AllOrdersTab({
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [viewMode, setViewMode] = useState(() => (typeof window !== 'undefined' && window.innerWidth < 960 ? 'cards' : 'table'));
   const [openMenuRowId, setOpenMenuRowId] = useState(null);
+  const menuAnchorRefs = useRef({});
+  const arrivalTimersRef = useRef([]);
   const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
   const dbLookupSeqRef = useRef(0);
@@ -431,13 +443,14 @@ export default function AllOrdersTab({
               fresh.forEach((id) => next.add(id));
               return next;
             });
-            window.setTimeout(() => {
+            const tid = window.setTimeout(() => {
               setNewArrivalIds((prev) => {
                 const next = new Set(prev);
                 fresh.forEach((id) => next.delete(id));
                 return next;
               });
             }, 90000);
+            arrivalTimersRef.current.push(tid);
           }
         }
         setRecentOrders(orders);
@@ -461,6 +474,8 @@ export default function AllOrdersTab({
     return () => {
       try { unsubOrders?.(); } catch { /* ignore */ }
       try { unsubVers?.(); } catch { /* ignore */ }
+      arrivalTimersRef.current.forEach((tid) => window.clearTimeout(tid));
+      arrivalTimersRef.current = [];
     };
   }, []);
 
@@ -526,7 +541,7 @@ export default function AllOrdersTab({
     if (riderFilter === 'unassigned') rf = UNASSIGNED_RIDER_KEY;
     else if (riderFilter !== 'all') {
       const hit = idx.byName.get(String(riderFilter).toLowerCase().trim());
-      rf = hit ? hit.id : 'all';
+      rf = hit ? hit.id : '__nomatch__';
     }
     return summarizeDispatch(classified, {
       riders: dispatchFeed.riders.length ? dispatchFeed.riders : riders,
@@ -535,7 +550,7 @@ export default function AllOrdersTab({
       search: '',
       includeDoneToday: true,
     }).counts;
-  }, [dispatchFeed.orders, dispatchFeed.riders, riders, riderFilter, areaFilter, istToday]);
+  }, [dispatchFeed.orders, dispatchFeed.riders, dispatchFeed.liveBagsByOrderId, riders, riderFilter, areaFilter, istToday]);
 
   const activeLiveOrder = selectedOrderId && selectedLiveOrder.orderId === selectedOrderId
     ? selectedLiveOrder.data
@@ -617,7 +632,7 @@ export default function AllOrdersTab({
         _isNew: newArrivalIds.has(order.id),
       };
     }),
-    [mergedOrders, mergedVerifications, categoriesMap, ridersById, dispatchRiderIndex, newArrivalIds],
+    [mergedOrders, mergedVerifications, categoriesMap, ridersById, dispatchRiderIndex, dispatchFeed.liveBagsByOrderId, newArrivalIds],
   );
 
   // Rider options for dropdown filter
@@ -831,9 +846,16 @@ export default function AllOrdersTab({
       }
 
       if (riderFilter === 'unassigned') {
+        if (isPureStoreWalkIn(r.order || r)) return false;
         if (scheduleFilter === 'pickup_today' || scheduleFilter === 'pickup_delayed' || scheduleFilter === 'pickup_future') {
           if (r._dispatch?.pickupRiderAssigned) return false;
-        } else if (scheduleFilter === 'delivery_today' || scheduleFilter === 'delivery_delayed' || scheduleFilter === 'delivery_future') {
+        } else if (
+          scheduleFilter === 'delivery_today'
+          || scheduleFilter === 'delivery_delayed'
+          || scheduleFilter === 'delivery_in_store_delayed'
+          || scheduleFilter === 'delivery_delayed_all'
+          || scheduleFilter === 'delivery_future'
+        ) {
           if (r._dispatch?.deliveryRiderAssigned || r._dispatch?.isInStoreUnassignedDelivery) return false;
         } else if (r._riderInfo?.isAssigned) {
           return false;
@@ -912,7 +934,7 @@ export default function AllOrdersTab({
 
   const activeFilterPills = useMemo(() => {
     const pills = [];
-    if (['placed', 'pickup', 'store', 'ready', 'delivery'].includes(statusTab)) {
+    if (['placed', 'picked_up', 'at_store', 'ready', 'out_for_delivery'].includes(statusTab)) {
       const lbl = STAGE_SUB_OPTIONS.find((s) => s.id === statusTab)?.label || statusTab;
       pills.push({ id: 'stage', label: `Stage: ${lbl}`, onClear: () => setStatusTab('all') });
     }
@@ -1050,7 +1072,16 @@ export default function AllOrdersTab({
               <button
                 key={b.id}
                 type="button"
-                onClick={() => setScheduleFilter(active ? 'all' : b.id)}
+                onClick={() => {
+                  if (active) {
+                    setScheduleFilter('all');
+                  } else {
+                    setScheduleFilter(b.id);
+                    setDatePreset('all');
+                    setDateFilter('');
+                    setStatusTab('all');
+                  }
+                }}
                 style={{
                   textAlign: 'left',
                   padding: '11px 14px',
@@ -1650,7 +1681,7 @@ export default function AllOrdersTab({
                 </div>
               ) : (
               <div className="ck-table-wrap">
-                <table className="ck-table" style={{ minWidth: 1080, width: '100%' }}>
+                <table className="ck-table" style={{ minWidth: 1180, width: '100%' }}>
                   <thead>
                     <tr>
                       <th style={{ minWidth: 140 }}>Order #</th>
@@ -1680,15 +1711,28 @@ export default function AllOrdersTab({
                       const cancelAttr = resolveCancellationAttribution(row.order, row.verification);
                       const amtVal = Math.round(Number(row.payment?.amount ?? 0));
                       const menuOpen = openMenuRowId === row.id;
-                      const riderLine = isWalkInOrder(row.order)
-                        ? { primary: 'Store Counter', secondary: '' }
-                        : row._riderInfo?.phase === 'in_store'
-                          ? { primary: 'At Store', secondary: row._riderInfo.pickupName ? `P: ${row._riderInfo.pickupName}` : '' }
-                          : row._riderInfo?.phase === 'delivery'
-                            ? { primary: row._riderInfo.deliveryName ? `D: ${row._riderInfo.deliveryName}` : 'Unassigned', secondary: row._riderInfo.phone ? maskPhone(row._riderInfo.phone, showRawPhone) : '' }
-                            : row._riderInfo?.pickupName
-                              ? { primary: `P: ${row._riderInfo.pickupName}`, secondary: row._riderInfo.phone ? maskPhone(row._riderInfo.phone, showRawPhone) : '' }
-                              : { primary: 'Unassigned', secondary: '' };
+                      const pureWalkIn = isPureStoreWalkIn(row.order || {});
+                      const rowClosed = Boolean(row.isDelivered || row._dispatch?.isDelivered || row._bucket === 'closed' || cancelAttr.isCancelled);
+                      const canAssignRow = !isViewer && !rowClosed && !pureWalkIn;
+                      const canCancelRow = !isViewer && !rowClosed;
+                      const canEditPaymentRow = !isViewer;
+                      const canBagsRow = Boolean(onManageBags);
+                      const hasAnyMenuAction = canAssignRow || canEditPaymentRow || canBagsRow || canCancelRow;
+                      const riderLine = pureWalkIn
+                        ? { primary: 'Store Counter', secondary: '', clickable: false }
+                        : rowClosed
+                          ? (row._riderInfo?.deliveryName
+                              ? { primary: `D: ${row._riderInfo.deliveryName}`, secondary: '', clickable: Boolean(row._riderInfo.riderId) }
+                              : row._riderInfo?.pickupName
+                                ? { primary: `P: ${row._riderInfo.pickupName}`, secondary: '', clickable: Boolean(row._riderInfo.riderId) }
+                                : { primary: '—', secondary: '', clickable: false })
+                          : row._riderInfo?.phase === 'in_store'
+                            ? { primary: 'At Store', secondary: row._riderInfo.pickupName ? `P: ${row._riderInfo.pickupName}` : '', clickable: false }
+                            : row._riderInfo?.phase === 'delivery'
+                              ? { primary: row._riderInfo.deliveryName ? `D: ${row._riderInfo.deliveryName}` : 'Unassigned', secondary: row._riderInfo.phone ? maskPhone(row._riderInfo.phone, showRawPhone) : '', clickable: Boolean(row._riderInfo.deliveryName) }
+                              : row._riderInfo?.pickupName
+                                ? { primary: `P: ${row._riderInfo.pickupName}`, secondary: row._riderInfo.phone ? maskPhone(row._riderInfo.phone, showRawPhone) : '', clickable: true }
+                                : { primary: 'Unassigned', secondary: '', clickable: false };
 
                       return (
                         <tr
@@ -1809,7 +1853,7 @@ export default function AllOrdersTab({
                                 : `₹${amtVal.toLocaleString('en-IN')}`}
                           </td>
 
-                          <td style={{ whiteSpace: 'nowrap', overflow: 'hidden' }}>
+                          <td style={{ whiteSpace: 'nowrap' }}>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                               <StatusPill tone={payPill.tone} size="xs" label={payPill.label} />
                               {row._hasPass && <StatusPill tone="blue" size="xs" label="Pass" />}
@@ -1819,8 +1863,8 @@ export default function AllOrdersTab({
                             </div>
                           </td>
 
-                          <td style={{ whiteSpace: 'nowrap', overflow: 'hidden' }} title={cancelAttr.isCancelled ? `${cancelAttr.badgeLabel}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}` : formatStatusLabel(stageRaw)}>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                          <td style={{ maxWidth: 185, overflow: 'hidden' }} title={cancelAttr.isCancelled ? `${cancelAttr.badgeLabel}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}` : formatStatusLabel(stageRaw)}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', maxWidth: '100%' }}>
                               <StatusPill
                                 status={stageRaw}
                                 label={formatCompactStage(stageRaw)}
@@ -1838,7 +1882,7 @@ export default function AllOrdersTab({
                           </td>
 
                           <td style={{ maxWidth: 165, overflow: 'hidden' }}>
-                            {row._riderInfo?.isAssigned ? (
+                            {row._riderInfo?.isAssigned && riderLine.clickable ? (
                               <div style={{ overflow: 'hidden' }}>
                                 <button
                                   type="button"
@@ -1861,7 +1905,12 @@ export default function AllOrdersTab({
                                 )}
                               </div>
                             ) : (
-                              <span style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>{riderLine.primary}</span>
+                              <span
+                                title={riderLine.primary}
+                                style={{ fontSize: 12, color: 'var(--ck-text-muted)', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                              >
+                                {riderLine.primary}
+                              </span>
                             )}
                           </td>
 
@@ -1871,7 +1920,7 @@ export default function AllOrdersTab({
                                 type="button"
                                 className="ck-btn-ghost"
                                 style={{ padding: '5px 8px', fontSize: 11.5, color: 'var(--ck-accent-2)' }}
-                                onClick={() => openOrderDetails(row)}
+                                onClick={() => { setOpenMenuRowId(null); openOrderDetails(row); }}
                                 title="Open order details"
                               >
                                 Details
@@ -1880,71 +1929,94 @@ export default function AllOrdersTab({
                                 type="button"
                                 className="ck-btn-secondary"
                                 style={{ padding: '5px 9px', fontSize: 11.5 }}
-                                onClick={() => triggerOrderEditor(row.id)}
+                                onClick={() => { setOpenMenuRowId(null); triggerOrderEditor(row.id); }}
                                 title="Open Full Order Editor"
                               >
                                 <Edit3 size={12} /> Edit
                               </button>
-                              <button
-                                type="button"
-                                className="ck-icon-btn"
-                                style={{ width: 28, height: 28 }}
-                                onClick={() => setOpenMenuRowId(menuOpen ? null : row.id)}
-                                aria-label="More actions"
-                              >
-                                <MoreHorizontal size={14} />
-                              </button>
+                              {hasAnyMenuAction && (
+                                <button
+                                  ref={(el) => {
+                                    if (el) menuAnchorRefs.current[row.id] = el;
+                                    else delete menuAnchorRefs.current[row.id];
+                                  }}
+                                  type="button"
+                                  className="ck-icon-btn"
+                                  style={{ width: 28, height: 28 }}
+                                  onClick={() => setOpenMenuRowId(menuOpen ? null : row.id)}
+                                  aria-label="More actions"
+                                  aria-haspopup="menu"
+                                  aria-expanded={menuOpen}
+                                >
+                                  <MoreHorizontal size={14} />
+                                </button>
+                              )}
                             </div>
 
-                            {menuOpen && (
-                              <div
-                                style={{
-                                  position: 'absolute',
-                                  right: 14,
-                                  top: 'calc(100% - 4px)',
-                                  zIndex: 30,
-                                  minWidth: 165,
-                                  background: 'var(--ck-surface-2)',
-                                  border: '1px solid var(--ck-border-strong)',
-                                  borderRadius: 10,
-                                  padding: 4,
-                                  boxShadow: 'var(--ck-shadow-md)',
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: 2,
-                                  textAlign: 'left',
-                                }}
+                            {hasAnyMenuAction && (
+                              <ActionMenu
+                                open={menuOpen}
+                                onClose={() => setOpenMenuRowId(null)}
+                                anchorRef={{ get current() { return menuAnchorRefs.current[row.id] || null; } }}
+                                align="right"
+                                minWidth={185}
+                                zIndex={9860}
+                                ariaLabel={`Actions for ${orderNum}`}
                               >
-                                {!isViewer && (
+                                {canAssignRow && (
                                   <button
                                     type="button"
+                                    role="menuitem"
                                     className="ck-store-opt"
                                     onClick={() => { setOpenMenuRowId(null); setAssigning(row); }}
                                   >
-                                    <span>Assign Rider</span>
+                                    <span>{row._riderInfo?.isAssigned ? 'Reassign Rider' : 'Assign Rider'}</span>
                                   </button>
                                 )}
-                                {!isViewer && (
+                                {canEditPaymentRow && (
                                   <button
                                     type="button"
+                                    role="menuitem"
                                     className="ck-store-opt"
                                     onClick={() => { setOpenMenuRowId(null); setEditingPayment(row); }}
                                   >
                                     <span>Edit Payment</span>
                                   </button>
                                 )}
-                                {onManageBags && (
+                                {canBagsRow && (
                                   <button
                                     type="button"
+                                    role="menuitem"
                                     className="ck-store-opt"
                                     onClick={() => { setOpenMenuRowId(null); onManageBags(row); }}
                                   >
                                     <span>{isViewer ? 'View Bags' : 'Manage Bags'} ({row._bagTags.length})</span>
                                   </button>
                                 )}
+                                {!isViewer && !rowClosed && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="ck-store-opt"
+                                    onClick={() => { setOpenMenuRowId(null); setRescheduling(row); }}
+                                  >
+                                    <span>Reschedule Slot</span>
+                                  </button>
+                                )}
                                 {!isViewer && (
                                   <button
                                     type="button"
+                                    role="menuitem"
+                                    className="ck-store-opt"
+                                    onClick={() => { setOpenMenuRowId(null); setChangingStatus(row); }}
+                                  >
+                                    <span>Change Status</span>
+                                  </button>
+                                )}
+                                {canCancelRow && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
                                     className="ck-store-opt"
                                     style={{ color: 'var(--ck-danger)' }}
                                     onClick={() => { setOpenMenuRowId(null); setCancelling(row); }}
@@ -1952,7 +2024,7 @@ export default function AllOrdersTab({
                                     <span>Cancel Order</span>
                                   </button>
                                 )}
-                              </div>
+                              </ActionMenu>
                             )}
                           </td>
                         </tr>
@@ -1983,7 +2055,7 @@ export default function AllOrdersTab({
         <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
           {statusTab === 'cancelled'
             ? `Showing ${filteredRows.length} cancelled order${filteredRows.length === 1 ? '' : 's'}`
-            : `Showing ${filteredRows.length} of ${statusCounts.all} orders${hideTestOrders ? ' (tests hidden)' : ''}`}
+            : `Showing ${filteredRows.length} of ${hideCancelled ? statusCounts.all : statusCounts.all + statusCounts.cancelled} orders${hideTestOrders ? ' (tests hidden)' : ''}`}
         </span>
         {hasMore ? (
           <button
@@ -2061,7 +2133,7 @@ export default function AllOrdersTab({
           title={`Cancel ${cancelling.customer}'s order`}
           confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
-          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails')}
+          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails', { isAdmin, isDeveloper })}
         />
       )}
     </div>

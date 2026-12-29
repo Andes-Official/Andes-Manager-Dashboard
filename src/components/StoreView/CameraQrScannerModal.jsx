@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import jsQR from 'jsqr';
+import { parseBagCode } from '../../lib/darkStore';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import {
   Camera,
   CameraOff,
@@ -32,7 +34,7 @@ function extractScanCode(rawValue) {
   } catch {
     // not a URL, treat as literal code
   }
-  return s.toUpperCase();
+  return parseBagCode(s) || s.toUpperCase();
 }
 
 export default function CameraQrScannerModal({
@@ -49,6 +51,11 @@ export default function CameraQrScannerModal({
   const detectorRef = useRef(null);
   const lastFrameMsRef = useRef(0);
   const handledRef = useRef(false);
+  const startRunIdRef = useRef(0);
+  const onScanRef = useRef(onScan);
+  const onCloseRef = useRef(onClose);
+  const openRef = useRef(open);
+  const facingModeRef = useRef(facingMode);
 
   const [facingMode, setFacingMode] = useState('environment');
   const [status, setStatus] = useState('idle'); // idle | starting | live | error
@@ -59,7 +66,13 @@ export default function CameraQrScannerModal({
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState('');
 
+  useEffect(() => { onScanRef.current = onScan; }, [onScan]);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+  useEffect(() => { openRef.current = open; }, [open]);
+  useEffect(() => { facingModeRef.current = facingMode; }, [facingMode]);
+
   const stopCamera = useCallback(() => {
+    startRunIdRef.current += 1;
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -97,15 +110,21 @@ export default function CameraQrScannerModal({
         // ignore
       }
       stopCamera();
-      onScan?.(code);
-      onClose?.();
+      onScanRef.current?.(code);
+      onCloseRef.current?.();
     },
-    [onScan, onClose, stopCamera],
+    [stopCamera],
   );
 
+  useOverlayEscape(open, () => {
+    stopCamera();
+    onCloseRef.current?.();
+  });
+
   const startCamera = useCallback(
-    async (mode = facingMode) => {
+    async (mode = facingModeRef.current) => {
       stopCamera();
+      const myRunId = startRunIdRef.current;
       handledRef.current = false;
       setPhotoError('');
       setErrorMsg('');
@@ -141,6 +160,10 @@ export default function CameraQrScannerModal({
           }
         }
 
+        if (myRunId !== startRunIdRef.current) {
+          stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+          return;
+        }
         streamRef.current = stream;
         const video = videoRef.current;
         if (!video) {
@@ -157,6 +180,10 @@ export default function CameraQrScannerModal({
         setTorchSupported(Boolean(caps && caps.torch));
         setTorchOn(false);
         setStatus('live');
+        if (myRunId !== startRunIdRef.current) {
+          stopCamera();
+          return;
+        }
 
         if (typeof window.BarcodeDetector === 'function' && !detectorRef.current) {
           try {
@@ -213,6 +240,7 @@ export default function CameraQrScannerModal({
 
         rafRef.current = requestAnimationFrame(tick);
       } catch (err) {
+        if (myRunId !== startRunIdRef.current) return;
         stopCamera();
         setStatus('error');
         const name = String(err?.name || '');
@@ -227,7 +255,7 @@ export default function CameraQrScannerModal({
         }
       }
     },
-    [facingMode, handleDecoded, stopCamera],
+    [handleDecoded, stopCamera],
   );
 
   useEffect(() => {
@@ -243,25 +271,19 @@ export default function CameraQrScannerModal({
     startCamera(facingMode);
 
     const onVisibility = () => {
-      if (document.hidden) stopCamera();
-    };
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
+      if (document.hidden) {
         stopCamera();
-        onClose?.();
+      } else if (openRef.current && !handledRef.current) {
+        startCamera(facingModeRef.current);
       }
     };
 
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('keydown', onKeyDown);
       stopCamera();
     };
-    // Intentionally start/stop cleanly when modal opens or facingMode flips
-  }, [open, facingMode, startCamera, stopCamera, onClose]);
+  }, [open, facingMode, startCamera, stopCamera]);
 
   const toggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks?.()[0];

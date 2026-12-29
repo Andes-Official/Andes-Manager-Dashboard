@@ -93,7 +93,8 @@ export function applyLeafletEsriBasemap(L, map, mode = 'auto', isDark = readIsDa
   const layers = [];
   const baseLayer = L.tileLayer(preset.baseUrl, {
     attribution: preset.attribution,
-    maxZoom: preset.maxZoom,
+    maxNativeZoom: preset.maxZoom,
+    maxZoom: 19,
     crossOrigin: true,
   });
   baseLayer.addTo(map);
@@ -101,10 +102,16 @@ export function applyLeafletEsriBasemap(L, map, mode = 'auto', isDark = readIsDa
   layers.push(baseLayer);
 
   if (preset.refUrl) {
+    if (typeof map.getPane === 'function' && typeof map.createPane === 'function' && !map.getPane('esriRefPane')) {
+      const p = map.createPane('esriRefPane');
+      p.style.zIndex = '250';
+      p.style.pointerEvents = 'none';
+    }
     const refLayer = L.tileLayer(preset.refUrl, {
-      maxZoom: preset.maxZoom,
+      maxNativeZoom: preset.maxZoom,
+      maxZoom: 19,
       opacity: preset.id === 'satellite' ? 0.92 : 0.85,
-      pane: 'overlayPane',
+      pane: typeof map.getPane === 'function' && map.getPane('esriRefPane') ? 'esriRefPane' : 'overlayPane',
       crossOrigin: true,
     });
     refLayer.addTo(map);

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
@@ -32,6 +32,7 @@ import {
   saveProfileQrPrintDims,
 } from '../lib/qrPrintSettings';
 import { SlidingTabs } from './ui';
+import { useOverlayEscape } from '../lib/overlayStack';
 
 export default function ManagerSettingsModal({
   userUid = null,
@@ -103,6 +104,8 @@ export default function ManagerSettingsModal({
   // Maps & API Key (Developer-only)
   const [gmapsKey, setGmapsKey] = useState('');
   const [savedGmapsKey, setSavedGmapsKey] = useState('');
+  const gmapsDirtyRef = useRef(false);
+  const printDirtyRef = useRef(false);
   const [showKey, setShowKey] = useState(false);
   const [mapBusy, setMapBusy] = useState(false);
   const [mapNotice, setMapNotice] = useState('');
@@ -112,15 +115,19 @@ export default function ManagerSettingsModal({
     setPinTimeout(activeLockTimeout);
   }, [activeLockTimeout]);
 
+  useOverlayEscape(!(printBusy || pwBusy || mapBusy || pinBusy), () => onClose?.());
+
   useEffect(() => {
     let alive = true;
     const cached = readCachedQrPrintDims(userUid);
-    setWidthMm(cached.widthMm);
-    setHeightMm(cached.heightMm);
-    setMarginMm(cached.marginMm);
+    if (!printDirtyRef.current) {
+      setWidthMm(cached.widthMm);
+      setHeightMm(cached.heightMm);
+      setMarginMm(cached.marginMm);
+    }
 
     loadProfileQrPrintDims(userUid).then((loaded) => {
-      if (!alive) return;
+      if (!alive || printDirtyRef.current) return;
       setWidthMm(loaded.widthMm);
       setHeightMm(loaded.heightMm);
       setMarginMm(loaded.marginMm);
@@ -137,23 +144,17 @@ export default function ManagerSettingsModal({
           if (!alive) return;
           const k = String(snap.data()?.googleMapsApiKey || '').trim();
           setSavedGmapsKey(k);
-          setGmapsKey(k);
+          if (!gmapsDirtyRef.current) setGmapsKey(k);
         },
         () => {},
       );
     }
 
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !printBusy && !pwBusy && !mapBusy && !pinBusy) onClose?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
-
     return () => {
       alive = false;
       unsubMap();
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [userUid, canEditMaps, onClose, printBusy, pwBusy, mapBusy, pinBusy]);
+  }, [userUid, canEditMaps]);
 
   const previewDims = normalizeQrPrintDims({ widthMm, heightMm, marginMm });
   const metrics = computeQrLabelMetrics(previewDims, 'A7K2');
@@ -165,6 +166,7 @@ export default function ManagerSettingsModal({
   const codePx = Math.max(10, Math.round(metrics.fontPt * 0.3528 * scalePxPerMm));
 
   const applyPreset = (p) => {
+    printDirtyRef.current = true;
     setWidthMm(p.widthMm);
     setHeightMm(p.heightMm);
     setMarginMm(p.marginMm);
@@ -179,6 +181,7 @@ export default function ManagerSettingsModal({
     setPrintBusy(true);
     try {
       const saved = await saveProfileQrPrintDims({ widthMm, heightMm, marginMm }, userUid);
+      printDirtyRef.current = false;
       setWidthMm(saved.widthMm);
       setHeightMm(saved.heightMm);
       setMarginMm(saved.marginMm);
@@ -288,6 +291,7 @@ export default function ManagerSettingsModal({
         { merge: true },
       );
       setSavedGmapsKey(trimmed);
+      gmapsDirtyRef.current = false;
       const msg = trimmed
         ? 'Google Maps API key saved.'
         : 'Google Maps API key cleared. Free Esri basemaps are active.';
@@ -328,7 +332,7 @@ export default function ManagerSettingsModal({
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="ck-modal-wrap" style={{ zIndex: 9650 }} onClick={() => !busy && onClose?.()}>
+    <div className="ck-modal-wrap" style={{ zIndex: 9680 }} onClick={() => !busy && onClose?.()}>
       <div className="ck-overlay" />
       <div
         className="ck-modal-card"
@@ -413,15 +417,15 @@ export default function ManagerSettingsModal({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
               <div>
                 <label style={labelStyle}>Width (mm)</label>
-                <input className="ck-input tabular" type="number" min={45} max={80} step="1" value={widthMm} onChange={(e) => setWidthMm(e.target.value)} />
+                <input className="ck-input tabular" type="number" min={45} max={80} step="1" value={widthMm} onChange={(e) => { printDirtyRef.current = true; setWidthMm(e.target.value); }} />
               </div>
               <div>
                 <label style={labelStyle}>Height (mm)</label>
-                <input className="ck-input tabular" type="number" min={45} max={80} step="1" value={heightMm} onChange={(e) => setHeightMm(e.target.value)} />
+                <input className="ck-input tabular" type="number" min={45} max={80} step="1" value={heightMm} onChange={(e) => { printDirtyRef.current = true; setHeightMm(e.target.value); }} />
               </div>
               <div>
                 <label style={labelStyle}>Margin (mm)</label>
-                <input className="ck-input tabular" type="number" min={0} max={10} step="0.5" value={marginMm} onChange={(e) => setMarginMm(e.target.value)} />
+                <input className="ck-input tabular" type="number" min={0} max={10} step="0.5" value={marginMm} onChange={(e) => { printDirtyRef.current = true; setMarginMm(e.target.value); }} />
               </div>
             </div>
             <div
@@ -618,7 +622,7 @@ export default function ManagerSettingsModal({
                       style={{ width: 132, textAlign: 'center', fontFamily: 'monospace', letterSpacing: '0.25em' }}
                     />
                   )}
-                  <button type="button" className="ck-btn-secondary" disabled={pinBusy} onClick={handleDisablePin}>
+                  <button type="button" className="ck-btn-secondary" disabled={pinBusy || (!isDeveloper && pinDisableInput.length < 4)} onClick={handleDisablePin}>
                     {isDeveloper ? 'Disable (Developer Bypass)' : 'Disable Lock'}
                   </button>
                 </div>
@@ -744,7 +748,7 @@ export default function ManagerSettingsModal({
                 type={showKey ? 'text' : 'password'}
                 autoComplete="off"
                 value={gmapsKey}
-                onChange={(e) => setGmapsKey(e.target.value)}
+                onChange={(e) => { gmapsDirtyRef.current = true; setGmapsKey(e.target.value); }}
                 placeholder="AIzaSy... (leave blank for free Esri maps)"
                 style={{ paddingRight: 36, fontFamily: 'ui-monospace, monospace' }}
               />
@@ -769,7 +773,7 @@ export default function ManagerSettingsModal({
             )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               {savedGmapsKey && (
-                <button type="button" className="ck-btn-secondary" disabled={mapBusy} onClick={() => setGmapsKey('')}>
+                <button type="button" className="ck-btn-secondary" disabled={mapBusy} onClick={() => { gmapsDirtyRef.current = true; setGmapsKey(''); }}>
                   Clear Key
                 </button>
               )}

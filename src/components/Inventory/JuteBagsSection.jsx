@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { Plus, Trash2, Unlink, Loader2, ShoppingBag } from 'lucide-react';
-import { auth, db, subscribeJuteBags, addJuteBag, unassignJuteBag, deleteJuteBag, bagInUse } from '../../firebase';
+import { auth, db, subscribeJuteBags, addJuteBag, unassignJuteBag, deleteJuteBag } from '../../firebase';
+import { bagDisplayCode, bagIsInCirculation } from '../../lib/darkStore';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import ManagerManualBagOrderModal from '../StoreView/ManagerManualBagOrderModal';
 
@@ -21,7 +22,8 @@ const byId = (a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sens
 
 const describeError = (err) => (err?.code === 'permission-denied' ? 'No permission to change jute bags.' : err?.message || 'Something went wrong.');
 
-export default function JuteBagsSection({ canEdit = true }) {
+export default function JuteBagsSection({ canEdit = false, isViewer = false }) {
+  const allowEdit = Boolean(canEdit && !isViewer);
   const [bags, setBags] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('all');
@@ -54,23 +56,28 @@ export default function JuteBagsSection({ canEdit = true }) {
     }
   };
 
-  const used = useMemo(() => (bags || []).filter(bagInUse), [bags]);
+  const used = useMemo(() => (bags || []).filter(bagIsInCirculation), [bags]);
   const counts = { all: bags?.length || 0, used: used.length, free: (bags?.length || 0) - used.length };
 
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (bags || []).filter((b) => {
-      if (filter === 'used' && !bagInUse(b)) return false;
-      if (filter === 'free' && bagInUse(b)) return false;
+      if (filter === 'used' && !bagIsInCirculation(b)) return false;
+      if (filter === 'free' && bagIsInCirculation(b)) return false;
       if (!q) return true;
-      return [b.id, b.current_order_id, b.current_customer_name].some((v) => String(v || '').toLowerCase().includes(q));
+      return [b.id, bagDisplayCode(b), b.current_order_id, b.current_customer_name].some((v) => String(v || '').toLowerCase().includes(q));
     });
   }, [bags, filter, search]);
 
-  const run = async (key, fn) => {
+  const run = async (key, fn, { rethrow = false } = {}) => {
+    if (!allowEdit) return;
     setBusy(key);
     setError('');
-    try { await fn(); } catch (err) { console.error(err); setError(describeError(err)); } finally { setBusy(''); }
+    try { await fn(); } catch (err) {
+      console.error(err);
+      setError(describeError(err));
+      if (rethrow) throw err;
+    } finally { setBusy(''); }
   };
 
   const handleAdd = (e) => {
@@ -105,12 +112,14 @@ export default function JuteBagsSection({ canEdit = true }) {
 
           <div className="jb-toolbar">
             <input className="ck-input" placeholder="Search bag, order or customer" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <form onSubmit={handleAdd} style={{ display: 'flex', gap: 8, flex: 1, minWidth: 220 }}>
-              <input className="ck-input" placeholder="New bag ID, e.g. ANDES-125" value={newId} onChange={(e) => setNewId(e.target.value)} style={{ margin: 0, flex: 1 }} />
-              <button type="submit" className="ck-btn-primary" disabled={!newId.trim() || busy === 'add'}>
-                {busy === 'add' ? <Loader2 size={15} className="spin" /> : <Plus size={15} />}<span>Add bag</span>
-              </button>
-            </form>
+            {allowEdit && (
+              <form onSubmit={handleAdd} style={{ display: 'flex', gap: 8, flex: 1, minWidth: 220 }}>
+                <input className="ck-input" placeholder="New bag ID, e.g. ANDES-125" value={newId} onChange={(e) => setNewId(e.target.value)} style={{ margin: 0, flex: 1 }} />
+                <button type="submit" className="ck-btn-primary" disabled={!newId.trim() || busy === 'add'}>
+                  {busy === 'add' ? <Loader2 size={15} className="spin" /> : <Plus size={15} />}<span>Add bag</span>
+                </button>
+              </form>
+            )}
           </div>
 
           {error && <div className="form-error" style={{ marginBottom: 10 }}>{error}</div>}
@@ -118,14 +127,15 @@ export default function JuteBagsSection({ canEdit = true }) {
           <div className="jb-list">
             {shown.length === 0 && <div className="inv-hint" style={{ padding: 10 }}>No bags here.</div>}
             {shown.map((b) => {
-              const inUse = bagInUse(b);
+              const inUse = bagIsInCirculation(b);
+              const displayCode = bagDisplayCode(b);
               return (
                 <div key={b.id} className="jb-row">
                   <span>
                     <button
                       type="button"
                       onClick={() => openBagInspector(b)}
-                      title={`Inspect timeline & details for bag ${b.id}`}
+                      title={`Inspect timeline & details for bag ${displayCode}`}
                       style={{
                         border: '1px solid var(--ck-accent-border)',
                         background: 'var(--ck-accent-soft)',
@@ -138,7 +148,7 @@ export default function JuteBagsSection({ canEdit = true }) {
                         cursor: 'pointer',
                       }}
                     >
-                      {b.id}
+                      {displayCode}
                     </button>{' '}
                     {inUse ? <span className="badge badge-amber">In use</span> : <span className="badge badge-sky">Free</span>}
                   </span>
@@ -147,17 +157,19 @@ export default function JuteBagsSection({ canEdit = true }) {
                       ? `${b.current_customer_name || 'Customer'} · order ${b.current_order_id || '—'}${fmtWhen(b.assigned_at) ? ` · since ${fmtWhen(b.assigned_at)}` : ''}`
                       : fmtWhen(b.updated_at) ? `Free since ${fmtWhen(b.updated_at)}` : ''}
                   </em>
-                  <span className="jb-actions">
-                    {inUse && (
-                      <button type="button" className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '5px 10px' }} disabled={!!busy} onClick={() => handleUnassign(b)}>
-                        {busy === b.id ? <Loader2 size={12} className="spin" /> : <Unlink size={12} />} Unassign
+                  {allowEdit && (
+                    <span className="jb-actions">
+                      {inUse && (
+                        <button type="button" className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '5px 10px' }} disabled={!!busy} onClick={() => handleUnassign(b)}>
+                          {busy === b.id ? <Loader2 size={12} className="spin" /> : <Unlink size={12} />} Unassign
+                        </button>
+                      )}
+                      <button type="button" className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-rose)' }} disabled={!!busy || inUse}
+                        title={inUse ? 'Unassign before deleting' : 'Delete bag'} onClick={() => handleDelete(b)}>
+                        <Trash2 size={12} /> Delete
                       </button>
-                    )}
-                    <button type="button" className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-rose)' }} disabled={!!busy || inUse}
-                      title={inUse ? 'Unassign before deleting' : 'Delete bag'} onClick={() => handleDelete(b)}>
-                      <Trash2 size={12} /> Delete
-                    </button>
-                  </span>
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -182,8 +194,8 @@ export default function JuteBagsSection({ canEdit = true }) {
           confirmLabel={pendingAction.kind === 'delete' ? 'Delete bag' : 'Unassign bag'}
           onConfirm={() =>
             pendingAction.kind === 'delete'
-              ? run(pendingAction.bag.id, () => deleteJuteBag(pendingAction.bag.id))
-              : run(pendingAction.bag.id, () => unassignJuteBag(pendingAction.bag.id))
+              ? run(pendingAction.bag.id, () => deleteJuteBag(pendingAction.bag.id), { rethrow: true })
+              : run(pendingAction.bag.id, () => unassignJuteBag(pendingAction.bag.id), { rethrow: true })
           }
           onClose={() => setPendingAction(null)}
         />
@@ -195,8 +207,8 @@ export default function JuteBagsSection({ canEdit = true }) {
           slots={storeSlots}
           racks={storeRacks}
           user={auth.currentUser}
-          canEdit={canEdit}
-          canDeleteBag={canEdit}
+          canEdit={allowEdit}
+          canDeleteBag={allowEdit}
           onSelectBag={(nb) => nb && setInspectedBag(nb)}
           onClose={() => setInspectedBag(null)}
           onSaved={() => {}}

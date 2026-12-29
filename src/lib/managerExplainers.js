@@ -120,7 +120,7 @@ export const MANAGER_EXPLAINERS = {
         algorithm: 'Ranks every bag currently in circulation so urgent, SLA-breached, and same-day-start orders (including Shoes) surface at the top automatically.',
         rules: [
           'Multi-bag readiness checks ALL active sibling bags on the same order (e.g., 1/2 Ready vs 2/2 All Ready).',
-          'Start Today explicitly includes Shoes & Bags so footwear does not lag into Day 2.',
+          'Start Today explicitly includes Shoes & Bags so footwear does not lag into Day 2 (also triggers at ageHours >= 2; Overdue Start triggers at ageHours > 12).',
           'Age in hours breaks ties cleanly (oldest bag first).',
         ],
         source: 'darkStore.js · computeBagPriorityMeta()',
@@ -178,7 +178,7 @@ export const MANAGER_EXPLAINERS = {
       {
         id: 'delay_tree',
         title: 'Order Delay Priority Tree',
-        formula: 'P0 Pickup (1) > P0/P1 Processing (2) > P1 Delivery (3) > Customer Delayed (4) > Walk-In (separate tab)',
+        formula: 'P0/P1/P2 Pickup (1) > P0/P1/P2 Processing (2) > P0/P1 Delivery (3) > Customer Delayed (4) > Walk-In (separate tab)',
         algorithm: 'One shared live snapshot powers the sidebar badge, Overview alert bar, and Delays & Issues tab so counts are always identical. Walk-in orders never appear in Delivery Delayed or Ops Delays.',
         rules: [
           'SLA baseline: 24h for Ultra-Fast orders, 48h for Standard orders when no explicit drop date is set.',
@@ -245,7 +245,7 @@ export const MANAGER_EXPLAINERS = {
       {
         id: 'bill_formula',
         title: 'Order Bill & Balance Due Formula',
-        formula: 'Total = perKg + perPiece + deliveryFee + convenienceFee - couponDiscount; Due = max(0, Total - walletUsed - alreadyPaid)',
+        formula: 'Total = perKg + perPiece + deliveryFee + convenienceFee + riderTip - couponDiscount - promoDiscount - passDiscount - subscriptionDiscount; Due = Total - walletUsed - alreadyPaid (negative = refund due)',
         algorithm: 'Recomputes subtotals live when editing lines or overriding fees, while keeping server-verified payment/OTP fields untouched.',
         source: 'OrderWorkbenchTab.jsx',
       },

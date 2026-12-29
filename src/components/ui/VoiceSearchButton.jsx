@@ -14,6 +14,7 @@ export default function VoiceSearchButton({
   style = undefined,
 }) {
   const recRef = useRef(null);
+  const hintTimerRef = useRef(null);
   const [listening, setListening] = useState(false);
   const [hint, setHint] = useState('');
   const supported = Boolean(getSpeechCtor());
@@ -22,12 +23,16 @@ export default function VoiceSearchButton({
     return () => {
       try { recRef.current?.abort?.(); } catch { /* ignore */ }
       recRef.current = null;
+      if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
     };
   }, []);
 
   const flashHint = (msg) => {
     setHint(msg);
-    window.setTimeout(() => setHint((cur) => (cur === msg ? '' : cur)), 2800);
+    if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = window.setTimeout(() => {
+      setHint((cur) => (cur === msg ? '' : cur));
+    }, 3200);
   };
 
   const stop = () => {
@@ -89,52 +94,80 @@ export default function VoiceSearchButton({
       : 'Voice search (say order #, name, phone, or area)');
 
   return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        if (listening) stop();
-        else start();
-      }}
-      title={title}
-      aria-label={title}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 4,
-        height: 26,
-        minWidth: listening ? 56 : 26,
-        padding: listening ? '0 8px' : 0,
-        borderRadius: 999,
-        border: `1px solid ${listening ? 'var(--ck-danger-border)' : 'transparent'}`,
-        background: listening ? 'var(--ck-danger-soft)' : 'transparent',
-        color: listening ? 'var(--ck-danger)' : supported ? 'var(--ck-text-muted)' : 'var(--ck-text-muted)',
-        opacity: supported ? 1 : 0.45,
-        cursor: 'pointer',
-        flexShrink: 0,
-        fontSize: 11,
-        fontWeight: 600,
-        transition: 'background 120ms ease, color 120ms ease, border-color 120ms ease',
-        ...style,
-      }}
-    >
-      {listening ? (
-        <>
-          <span
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: 999,
-              background: 'var(--ck-danger)',
-              animation: 'ckPulseDot 1.1s ease-in-out infinite',
-            }}
-          />
-          <MicOff size={size - 1} />
-        </>
-      ) : (
-        <Mic size={size} />
+    <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (listening) stop();
+          else start();
+        }}
+        title={title}
+        aria-label={title}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 4,
+          height: 30,
+          minWidth: listening ? 58 : 30,
+          padding: listening ? '0 8px' : 0,
+          borderRadius: 999,
+          border: `1px solid ${listening ? 'var(--ck-danger-border)' : 'transparent'}`,
+          background: listening ? 'var(--ck-danger-soft)' : 'transparent',
+          color: listening ? 'var(--ck-danger)' : 'var(--ck-text-muted)',
+          opacity: supported ? 1 : 0.55,
+          cursor: 'pointer',
+          flexShrink: 0,
+          fontSize: 11,
+          fontWeight: 600,
+          transition: 'background 120ms ease, color 120ms ease, border-color 120ms ease',
+          ...style,
+        }}
+      >
+        {listening ? (
+          <>
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                background: 'var(--ck-danger)',
+                animation: 'ckPulseDot 1.1s ease-in-out infinite',
+              }}
+            />
+            <MicOff size={size - 1} />
+          </>
+        ) : (
+          <Mic size={size} />
+        )}
+      </button>
+      {hint && (
+        <span
+          role="status"
+          style={{
+            position: 'absolute',
+            right: 0,
+            top: 'calc(100% + 6px)',
+            zIndex: 9880,
+            whiteSpace: 'nowrap',
+            maxWidth: 'min(260px, 80vw)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            background: 'var(--ck-surface-2)',
+            color: 'var(--ck-text)',
+            border: '1px solid var(--ck-border-strong)',
+            borderRadius: 8,
+            padding: '5px 9px',
+            fontSize: 11,
+            fontWeight: 500,
+            boxShadow: 'var(--ck-shadow-md)',
+            pointerEvents: 'none',
+          }}
+        >
+          {hint}
+        </span>
       )}
-    </button>
+    </span>
   );
 }

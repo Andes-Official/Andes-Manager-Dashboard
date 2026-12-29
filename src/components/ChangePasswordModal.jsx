@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Eye, EyeOff, KeyRound, Lock, Loader2, X } from 'lucide-react';
 import { changeOwnPasswordSelf } from '../firebase';
+import { useOverlayEscape } from '../lib/overlayStack';
 
 export default function ChangePasswordModal({ userEmail = '', onClose, onPasswordChanged }) {
   const [currentPassword, setCurrentPassword] = useState('');
@@ -11,13 +13,7 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !busy) onClose?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onClose]);
+  useOverlayEscape(!busy, () => onClose?.());
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -61,8 +57,10 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
     }
   };
 
-  return (
-    <div className="ck-modal-wrap" style={{ zIndex: 9999 }} onClick={() => !busy && onClose?.()}>
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div className="ck-modal-wrap" style={{ zIndex: 9950 }} onClick={() => !busy && onClose?.()}>
       <div className="ck-overlay" />
       <div
         role="dialog"
@@ -90,7 +88,7 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
                 width: 34,
                 height: 34,
                 borderRadius: 10,
-                background: 'var(--ck-surface-3)',
+                background: 'var(--ck-surface-hover)',
                 border: '1px solid var(--ck-border)',
                 color: 'var(--ck-text-dim)',
                 display: 'inline-flex',
@@ -129,8 +127,8 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
               display: 'flex',
               alignItems: 'flex-start',
               gap: 10,
-              background: 'var(--ck-amber-soft)',
-              border: '1px solid var(--ck-amber-border)',
+              background: 'var(--ck-warn-soft)',
+              border: '1px solid var(--ck-warn-border)',
               borderRadius: 12,
               padding: '10px 12px',
               marginBottom: 16,
@@ -139,9 +137,9 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
               lineHeight: 1.45,
             }}
           >
-            <AlertTriangle size={16} style={{ color: 'var(--ck-amber)', flexShrink: 0, marginTop: 2 }} />
+            <AlertTriangle size={16} style={{ color: 'var(--ck-warn)', flexShrink: 0, marginTop: 2 }} />
             <div>
-              <div style={{ fontWeight: 700, color: 'var(--ck-amber)', marginBottom: 2 }}>
+              <div style={{ fontWeight: 700, color: 'var(--ck-warn)', marginBottom: 2 }}>
                 All active sessions will be signed out
               </div>
               <div>
@@ -241,11 +239,11 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
           {error && (
             <div
               style={{
-                background: 'var(--ck-rose-soft)',
-                border: '1px solid var(--ck-rose-border)',
+                background: 'var(--ck-danger-soft)',
+                border: '1px solid var(--ck-danger-border)',
                 borderRadius: 10,
                 padding: '8px 12px',
-                color: 'var(--ck-rose)',
+                color: 'var(--ck-danger)',
                 fontSize: 12,
                 fontWeight: 600,
                 marginBottom: 12,
@@ -282,6 +280,7 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

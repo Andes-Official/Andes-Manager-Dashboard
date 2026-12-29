@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -44,7 +44,8 @@ import { formatSlot24h } from '../../lib/timeFormat';
 import { extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
 import { bagDisplayCode } from '../../lib/darkStore';
 import { fmtDay, fmtKg } from './shared';
-import { StatusPill, formatStatusLabel } from '../ui';
+import { StatusPill, formatStatusLabel, ActionMenu } from '../ui';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 const GROUP_LABELS = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 
@@ -232,19 +233,20 @@ export default function OrderDetailsDrawer({
   const [moreOpen, setMoreOpen] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
+  const moreBtnRef = useRef(null);
+  const copyTimerRef = useRef(null);
+  const copyPayTimerRef = useRef(null);
 
   useEffect(() => {
     setMoreOpen(false);
-    if (!row) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') {
-        if (moreOpen) setMoreOpen(false);
-        else onClose?.();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [row, moreOpen, onClose]);
+  }, [row?.id]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    if (copyPayTimerRef.current) window.clearTimeout(copyPayTimerRef.current);
+  }, []);
+
+  useOverlayEscape(Boolean(row), () => onClose?.());
 
   const timeline = useMemo(
     () => (row ? buildOrderActivityTimeline(row, { bagEvents, staffEvents }) : []),
@@ -402,7 +404,8 @@ export default function OrderDetailsDrawer({
           style={{
             position: 'relative',
             width: 'min(100vw, 860px)',
-            height: '100vh',
+            height: '100dvh',
+            minHeight: 0,
             background: 'var(--ck-surface)',
             borderLeft: '1px solid var(--ck-border-strong)',
             boxShadow: 'var(--ck-shadow-lg)',
@@ -449,9 +452,10 @@ export default function OrderDetailsDrawer({
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard?.writeText(row.id);
+                      Promise.resolve(navigator.clipboard?.writeText(row.id)).catch(() => {});
                       setCopiedId(true);
-                      setTimeout(() => setCopiedId(false), 1600);
+                      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = window.setTimeout(() => setCopiedId(false), 1600);
                     }}
                     className="tabular"
                     style={{
@@ -496,92 +500,81 @@ export default function OrderDetailsDrawer({
                 )}
                 <div style={{ position: 'relative' }}>
                   <button
+                    ref={moreBtnRef}
                     type="button"
                     className="ck-btn-secondary"
                     onClick={() => setMoreOpen((v) => !v)}
                     aria-expanded={moreOpen}
+                    aria-haspopup="menu"
                     style={{ padding: '7px 11px', fontSize: 12.5, borderRadius: 9 }}
                   >
                     More <MoreHorizontal size={14} />
                   </button>
-                  {moreOpen && (
-                    <>
-                      <div style={{ position: 'fixed', inset: 0, zIndex: 20 }} onClick={() => setMoreOpen(false)} />
-                      <div
-                        style={{
-                          position: 'absolute',
-                          right: 0,
-                          top: 'calc(100% + 5px)',
-                          zIndex: 30,
-                          minWidth: 215,
-                          background: 'var(--ck-surface-2)',
-                          border: '1px solid var(--ck-border-strong)',
-                          borderRadius: 10,
-                          padding: 5,
-                          boxShadow: 'var(--ck-shadow-md)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 2,
-                        }}
-                      >
-                        {!isViewer && onEdit && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEdit(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Pencil size={13} /> Edit items &amp; weight</span>
-                          </button>
-                        )}
-                        {onOpenOrderEditor && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onOpenOrderEditor(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><ExternalLink size={13} /> Full editor / override</span>
-                          </button>
-                        )}
-                        {!isViewer && onEditPayment && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEditPayment(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><CreditCard size={13} /> Edit payment</span>
-                          </button>
-                        )}
-                        {!isViewer && onAssign && !closed && !isWalkIn && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onAssign(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Bike size={13} /> {riderDisplay.riderId ? 'Reassign rider' : 'Assign rider'}</span>
-                          </button>
-                        )}
-                        {onManageBags && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onManageBags(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Package size={13} /> {isViewer ? 'View bags' : 'Manage bags'}</span>
-                          </button>
-                        )}
-                        {!isViewer && onReschedule && !closed && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onReschedule(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Calendar size={13} /> Reschedule slot</span>
-                          </button>
-                        )}
-                        {!isViewer && onEditDetails && !closed && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEditDetails(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Clock size={13} /> Edit pickup/drop dates</span>
-                          </button>
-                        )}
-                        {!isViewer && onChangeStatus && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onChangeStatus(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Layers size={13} /> Change status</span>
-                          </button>
-                        )}
-                        {!isViewer && onUpgrade && !closed && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onUpgrade(row, null); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Sparkles size={13} /> Service upgrade</span>
-                          </button>
-                        )}
-                        {!isViewer && onDelay && !closed && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onDelay(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-warn)' }}><AlertTriangle size={13} /> Put on customer delay</span>
-                          </button>
-                        )}
-                        {!isViewer && onCancel && !closed && (
-                          <button type="button" className="ck-store-opt" onClick={() => { setMoreOpen(false); onCancel(row); }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-danger)' }}><XCircle size={13} /> Cancel order</span>
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  )}
+                  <ActionMenu
+                    open={moreOpen}
+                    onClose={() => setMoreOpen(false)}
+                    anchorRef={moreBtnRef}
+                    align="right"
+                    minWidth={220}
+                    zIndex={9860}
+                    ariaLabel="More order actions"
+                  >
+                    {!isViewer && onEdit && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEdit(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Pencil size={13} /> Edit items &amp; weight</span>
+                      </button>
+                    )}
+                    {onOpenOrderEditor && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onOpenOrderEditor(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><ExternalLink size={13} /> Full editor / override</span>
+                      </button>
+                    )}
+                    {!isViewer && onEditPayment && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEditPayment(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><CreditCard size={13} /> Edit payment</span>
+                      </button>
+                    )}
+                    {!isViewer && onAssign && !closed && !isWalkIn && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onAssign(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Bike size={13} /> {riderDisplay.riderId ? 'Reassign rider' : 'Assign rider'}</span>
+                      </button>
+                    )}
+                    {onManageBags && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onManageBags(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Package size={13} /> {isViewer ? 'View bags' : 'Manage bags'}</span>
+                      </button>
+                    )}
+                    {!isViewer && onReschedule && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onReschedule(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Calendar size={13} /> Reschedule slot</span>
+                      </button>
+                    )}
+                    {!isViewer && onEditDetails && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEditDetails(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Clock size={13} /> Edit pickup/drop dates</span>
+                      </button>
+                    )}
+                    {!isViewer && onChangeStatus && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onChangeStatus(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Layers size={13} /> Change status</span>
+                      </button>
+                    )}
+                    {!isViewer && onUpgrade && !closed && /picked|store|wash|process|sort|tag|iron|dry/i.test(String(row.orderStatus || '')) && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onUpgrade(row, null); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Sparkles size={13} /> Service upgrade</span>
+                      </button>
+                    )}
+                    {!isViewer && onDelay && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onDelay(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-warn)' }}><AlertTriangle size={13} /> Put on customer delay</span>
+                      </button>
+                    )}
+                    {!isViewer && onCancel && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onCancel(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-danger)' }}><XCircle size={13} /> Cancel order</span>
+                      </button>
+                    )}
+                  </ActionMenu>
                 </div>
               </div>
             </div>
@@ -789,9 +782,10 @@ export default function OrderDetailsDrawer({
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard?.writeText(row.payment.paymentId);
+                            Promise.resolve(navigator.clipboard?.writeText(row.payment.paymentId)).catch(() => {});
                             setCopiedPayId(true);
-                            setTimeout(() => setCopiedPayId(false), 1600);
+                            if (copyPayTimerRef.current) window.clearTimeout(copyPayTimerRef.current);
+                            copyPayTimerRef.current = window.setTimeout(() => setCopiedPayId(false), 1600);
                           }}
                           style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ck-accent-2)', display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11.5 }}
                         >

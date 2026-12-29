@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
@@ -6,9 +6,9 @@ import {
   Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2, Search
 } from 'lucide-react';
 import {
-  subscribeManagerIssues, subscribeCustomerComplaints, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, auth, db,
+  subscribeManagerIssues, subscribeCustomerComplaints, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, db,
 } from '../../firebase';
-import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { Sheet, EmptyState } from '../Ops/shared';
 import { ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
@@ -84,10 +84,10 @@ function normalizeCustomerComplaint(docItem) {
   };
 }
 
-export default function IssuesTab({ clients = [], canDelete = false, permissions = {}, isAdmin = false }) {
+export default function IssuesTab({ clients = [], canDelete = false, permissions = {}, isAdmin = false, isViewer = false }) {
   const { notify } = useConsoleNotice();
   const { openCustomer, openOrderEditor, openOrderInAllOrders } = useOpsNavigation();
-  const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
+  const allowDelete = Boolean(!isViewer && (isAdmin || permissions?.canDelete || canDelete));
   const [opsIssues, setOpsIssues] = useState([]);
   const [customerComplaints, setCustomerComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -96,6 +96,8 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
   const [searchQuery, setSearchQuery] = useState('');
   const [reporting, setReporting] = useState(false);
   const [viewingPhoto, setViewingPhoto] = useState(null);
+  const [busyIssueIds, setBusyIssueIds] = useState(() => new Set());
+  useOverlayEscape(Boolean(viewingPhoto), () => setViewingPhoto(null));
 
   // Form State (New Issue)
   const [scope, setScope] = useState('b2b');
@@ -109,6 +111,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
   const [description, setDescription] = useState('');
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState('');
+  const photoPreviewRef = useRef('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -125,7 +128,15 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
   const [editDescription, setEditDescription] = useState('');
   const [editPhotoFile, setEditPhotoFile] = useState(null);
   const [editPhotoPreview, setEditPhotoPreview] = useState('');
+  const editPhotoPreviewRef = useRef('');
   const [editExistingPhotoUrl, setEditExistingPhotoUrl] = useState('');
+
+  useEffect(() => { photoPreviewRef.current = photoPreview; }, [photoPreview]);
+  useEffect(() => { editPhotoPreviewRef.current = editPhotoPreview; }, [editPhotoPreview]);
+  useEffect(() => () => {
+    if (photoPreviewRef.current?.startsWith('blob:')) URL.revokeObjectURL(photoPreviewRef.current);
+    if (editPhotoPreviewRef.current?.startsWith('blob:')) URL.revokeObjectURL(editPhotoPreviewRef.current);
+  }, []);
 
   // Delete Confirm State
   const [deleteConfirmIssue, setDeleteConfirmIssue] = useState(null);
@@ -278,6 +289,8 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
 
   // Quick Resolve Toggle
   const handleToggleResolve = async (issue) => {
+    if (isViewer || busyIssueIds.has(issue.id)) return;
+    setBusyIssueIds((prev) => new Set(prev).add(issue.id));
     const nextStatus = issue.status === 'resolved' ? 'pending' : 'resolved';
     try {
       if (issue.sourceType === 'customer_complaint') {
@@ -295,6 +308,12 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
     } catch (err) {
       console.error('Failed to update issue status:', err);
       notify.error(err, { title: 'Could not update issue status', action: 'IssuesTab.handleToggleResolve' });
+    } finally {
+      setBusyIssueIds((prev) => {
+        const next = new Set(prev);
+        next.delete(issue.id);
+        return next;
+      });
     }
   };
 
@@ -460,10 +479,19 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
           { id: 'critical', label: 'Critical / High', value: metrics.critical, sub: 'Immediate review', color: metrics.critical > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)' },
           { id: 'resolved', label: 'Resolved', value: metrics.resolved, sub: 'Closed & settled', color: 'var(--ck-ok)' },
         ].map((k) => (
-          <button
+          <div
             key={k.label}
-            type="button"
+            role="button"
+            tabIndex={0}
+            aria-pressed={filter === k.id}
             onClick={() => setFilter(k.id)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setFilter(k.id);
+              }
+            }}
             style={{
               textAlign: 'left',
               padding: '13px 16px',
@@ -485,7 +513,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
             </div>
             <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: k.color, marginTop: 4 }}><RollingNumber value={k.value} /></div>
             <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>{k.sub}</div>
-          </button>
+          </div>
         ))}
       </div>
 
@@ -581,14 +609,16 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
               style={{ paddingLeft: 30, minWidth: 200, height: 34 }}
             />
           </div>
-          <button
-            type="button"
-            className="ck-btn-primary"
-            style={{ height: 34, padding: '0 13px', fontSize: 12 }}
-            onClick={() => { setReporting(true); setError(''); }}
-          >
-            <Plus size={14} /> <span>Report Issue</span>
-          </button>
+          {!isViewer && (
+            <button
+              type="button"
+              className="ck-btn-primary"
+              style={{ height: 34, padding: '0 13px', fontSize: 12 }}
+              onClick={() => { setReporting(true); setError(''); }}
+            >
+              <Plus size={14} /> <span>Report Issue</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -670,9 +700,12 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                               className="ck-link-btn tabular"
                               style={{ fontSize: 12, fontWeight: 600, color: 'var(--ck-accent-2)' }}
                               title={item.orderId ? 'Open in Order Editor' : 'Find order in All Orders'}
-                              onClick={() => (item.orderId ? openOrderEditor(item.orderId) : openOrderInAllOrders(orderNo))}
+                              onClick={() => {
+                                if (item.orderId) openOrderEditor(item.orderId);
+                                else openOrderInAllOrders(String(orderNo).replace(/^#/, ''));
+                              }}
                             >
-                              Order #{orderNo || String(item.orderId).slice(-6).toUpperCase()}
+                              Order #{String(orderNo || '').replace(/^#/, '') || String(item.orderId).slice(-6).toUpperCase()}
                             </button>
                           )}
                         </>
@@ -731,11 +764,12 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                 {/* Footer Action */}
                 <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--ck-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {item.sourceType !== 'customer_complaint' ? (
+                    {item.sourceType !== 'customer_complaint' && !isViewer ? (
                       <>
                         <button
                           type="button"
                           className="ck-btn-secondary"
+                          disabled={busyIssueIds.has(item.id)}
                           style={{ fontSize: 11.5, padding: '5px 10px' }}
                           onClick={() => openEditModal(item)}
                         >
@@ -745,6 +779,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                           <button
                             type="button"
                             className="ck-btn-ghost"
+                            disabled={busyIssueIds.has(item.id)}
                             style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-danger)' }}
                             onClick={() => setDeleteConfirmIssue(item)}
                           >
@@ -752,20 +787,23 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                           </button>
                         )}
                       </>
-                    ) : (
+                    ) : item.sourceType === 'customer_complaint' ? (
                       <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>From Customer App</span>
-                    )}
+                    ) : null}
                   </div>
 
-                  <button
-                    type="button"
-                    className="ck-btn-ghost"
-                    style={{ fontSize: 12, color: isResolved ? 'var(--ck-text-dim)' : 'var(--ck-accent-2)' }}
-                    onClick={() => handleToggleResolve(item)}
-                  >
-                    <CheckCircle2 size={14} />
-                    {isResolved ? 'Re-open issue' : 'Mark Resolved'}
-                  </button>
+                  {!isViewer && (
+                    <button
+                      type="button"
+                      className="ck-btn-ghost"
+                      disabled={busyIssueIds.has(item.id)}
+                      style={{ fontSize: 12, color: isResolved ? 'var(--ck-text-dim)' : 'var(--ck-accent-2)' }}
+                      onClick={() => handleToggleResolve(item)}
+                    >
+                      <CheckCircle2 size={14} />
+                      {isResolved ? 'Re-open issue' : 'Mark Resolved'}
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -774,7 +812,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
       )}
 
       {/* 4. REPORT ISSUE MODAL / SHEET */}
-      {reporting && (
+      {reporting && !isViewer && (
         <Sheet title="Report Operations Issue" onClose={() => setReporting(false)}>
           <form onSubmit={handleCreateIssue} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {/* Scope Selection */}
@@ -833,6 +871,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                   value={clientName}
                   onChange={(e) => setClientName(e.target.value)}
                 >
+                  <option value="">Select client…</option>
                   {clients.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
@@ -968,7 +1007,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
       )}
 
       {/* 5. EDIT ISSUE MODAL / SHEET */}
-      {editingIssue && (
+      {editingIssue && !isViewer && (
         <Sheet title="Edit Operations Issue" onClose={() => setEditingIssue(null)}>
           <form onSubmit={handleUpdateIssue} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {/* Scope Selection */}
@@ -1190,14 +1229,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
         onClose={() => setDeleteConfirmIssue(null)}
         onConfirm={async ({ reason }) => {
           if (!allowDelete || !deleteConfirmIssue) return;
-          const snapshot = { ...deleteConfirmIssue, restorePayload: { ...deleteConfirmIssue } };
-          await deleteManagerIssue(deleteConfirmIssue.id);
-          await recordManagerDeletionReport(db, auth, {
-            category: 'manager_issue_delete',
-            actionLabel: `Deleted issue for ${deleteConfirmIssue.linkedEntity || deleteConfirmIssue.id}`,
-            reason,
-            records: [snapshot],
-          });
+          await deleteManagerIssue(deleteConfirmIssue.id, { skipReport: false, reason });
           setDeleteConfirmIssue(null);
         }}
       />
@@ -1206,6 +1238,9 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
       {viewingPhoto && typeof document !== 'undefined' && createPortal(
         <div
           className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Issue proof photo"
           onClick={() => setViewingPhoto(null)}
           style={{
             position: 'fixed',

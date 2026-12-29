@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Clock, Coffee, X } from 'lucide-react';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import {
   BREAK_POLICY_MODES,
   computeWindowSpanMins,
   formatBreakPolicySummary,
+  hhmmToMins,
   normalizeBreakPolicyPayload,
 } from '../../lib/orderBagDetails';
 
@@ -126,11 +129,20 @@ export function extractBreakPolicyFromWorker(w = {}) {
 }
 
 export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
-  const [policy, setPolicy] = useState(() => extractBreakPolicyFromWorker(worker));
+  const [policy, setPolicy] = useState(() => extractBreakPolicyFromWorker(worker || {}));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
-  if (!worker) return null;
+  useEffect(() => {
+    if (worker) {
+      setPolicy(extractBreakPolicyFromWorker(worker));
+      setErr('');
+    }
+  }, [worker?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useOverlayEscape(Boolean(worker) && !saving, onClose);
+
+  if (!worker || typeof document === 'undefined') return null;
 
   const set = (patch) => setPolicy((prev) => ({ ...prev, ...patch }));
   const mode = policy.break_policy_mode || 'anytime';
@@ -145,6 +157,14 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (showWindow && policy.break_window_start && policy.break_window_end) {
+      const s = hhmmToMins(policy.break_window_start);
+      const en = hhmmToMins(policy.break_window_end);
+      if (s != null && en != null && en <= s) {
+        setErr('Window end time must be after window start time.');
+        return;
+      }
+    }
     setSaving(true);
     setErr('');
     try {
@@ -157,9 +177,12 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
     }
   };
 
-  return (
+  return createPortal(
     <div className="modal-overlay" style={{ zIndex: 9800, background: 'var(--ck-backdrop)' }} onClick={() => !saving && onClose?.()}>
       <form
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Edit Break Policy for ${worker.name}`}
         className="ck-bento"
         style={{ width: '100%', maxWidth: 540, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)', overflow: 'hidden', display: 'flex', flexDirection: 'column', maxHeight: '90vh' }}
         onClick={(e) => e.stopPropagation()}
@@ -177,7 +200,7 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
               </div>
             </div>
           </div>
-          <button type="button" className="ck-btn-ghost" style={{ padding: 6, borderRadius: 8 }} onClick={onClose} aria-label="Close"><X size={16} /></button>
+          <button type="button" className="ck-btn-ghost" disabled={saving} style={{ padding: 6, borderRadius: 8 }} onClick={onClose} aria-label="Close"><X size={16} /></button>
         </div>
 
         <div style={{ padding: '16px 20px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -382,6 +405,7 @@ export default function WorkerBreakPolicyModal({ worker, onClose, onSave }) {
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body,
   );
 }

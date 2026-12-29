@@ -15,6 +15,7 @@ import {
   printDeletionReportPdf,
 } from '../../lib/deletionReports';
 import { db } from '../../firebase';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 export default function DeletionReportsModal({ initialReport = null, canExportData = true, onClose }) {
   const [reports, setReports] = useState([]);
@@ -39,13 +40,14 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
     load(false);
   }, [load]);
 
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  useOverlayEscape(true, () => {
+    if (activeReport) {
+      setActiveReport(null);
+      setRecordSearch('');
+    } else {
+      onClose?.();
+    }
+  });
 
   const categoryEntries = useMemo(() => {
     const counts = new Map();
@@ -135,7 +137,13 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
 
   return createPortal(
     <div style={overlayStyle} onClick={onClose}>
-      <div style={cardStyle} onClick={(e) => e.stopPropagation()}>
+      <div
+        style={cardStyle}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Deletion Reports"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
         <div
           style={{
@@ -357,7 +365,15 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
                   return (
                     <div
                       key={r.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => setActiveReport(r)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActiveReport(r);
+                        }
+                      }}
                       className="ck-bento ck-bento-interactive"
                       style={{
                         borderRadius: 12,

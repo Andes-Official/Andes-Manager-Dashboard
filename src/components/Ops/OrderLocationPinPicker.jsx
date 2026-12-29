@@ -107,6 +107,19 @@ export default function OrderLocationPinPicker({
   }, []);
 
   useEffect(() => {
+    const latNum = Number(latitude);
+    const lngNum = Number(longitude);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || (latNum === 0 && lngNum === 0)) return;
+    if (markerRef.current && mapRef.current) {
+      const cur = markerRef.current.getLatLng();
+      if (Math.abs(cur.lat - latNum) > 0.0001 || Math.abs(cur.lng - lngNum) > 0.0001) {
+        markerRef.current.setLatLng([latNum, lngNum]);
+        mapRef.current.setView([latNum, lngNum], Math.max(mapRef.current.getZoom(), 15));
+      }
+    }
+  }, [latitude, longitude]);
+
+  useEffect(() => {
     if (!mapRef.current) return;
     applyLeafletEsriBasemap(L, mapRef.current, mapTheme, isDark, tileLayersRef);
   }, [mapTheme, isDark]);

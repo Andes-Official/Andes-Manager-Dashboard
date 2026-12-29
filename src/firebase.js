@@ -54,6 +54,7 @@ import {
   SERVICE_BUCKETS,
   washBucketFromHint,
 } from './lib/orderBagDetails';
+import { expandBagAliasSet } from './lib/darkStore';
 import { calculateB2cPrice, cleanName as cleanOrderServiceName, isPlaceholderPhone, resolveActiveLegAndRider } from './lib/orders';
 import { resolveActivatedArea } from './lib/puneAreas';
 
@@ -772,8 +773,15 @@ export function subscribeB2cOrders(from, to, callback, onError) {
 const verCol = collection(db, 'managerVerifications');
 
 export function subscribeVerifications(from, to, callback, onError) {
-  const lookbackDay = dayAfter(from, -PICKUP_LOOKBACK_DAYS).toISOString().slice(0, 10);
-  const forwardDay = dayAfter(to, 14).toISOString().slice(0, 10);
+  const toIstDay = (d) => new Date(d.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const startDate = dayAfter(from, -PICKUP_LOOKBACK_DAYS);
+  const endDate = dayAfter(to, 14);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+    onError?.(new Error('Invalid date range for verifications subscription.'));
+    return () => {};
+  }
+  const lookbackDay = toIstDay(startDate);
+  const forwardDay = toIstDay(endDate);
   return onSnapshot(query(verCol, where('pickupDate', '>=', lookbackDay), where('pickupDate', '<=', forwardDay)), (snap) => {
     callback(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()])));
   }, onError);
@@ -863,7 +871,10 @@ export async function fetchVerificationsByIds(orderIds = []) {
  */
 export function subscribeSingleB2cOrder(orderId, { onOrder, onVerification, onError } = {}) {
   const oid = String(orderId || '').trim();
-  if (!oid) return () => {};
+  if (!oid || oid.includes('/') || oid === '.' || oid === '..') {
+    onError?.(new Error('Invalid order ID.'));
+    return () => {};
+  }
   const unsubOrder = onSnapshot(
     doc(db, 'cartdetails', oid),
     (snap) => onOrder?.(snap.exists() ? { id: snap.id, ...snap.data() } : null),
@@ -886,9 +897,16 @@ export function subscribeSingleB2cOrder(orderId, { onOrder, onVerification, onEr
  * measurements and recalculated price so customer/rider apps reflect it and
  * server triggers recalculate the official breakdown.
  */
-export async function saveB2cVerification(row, action, { lines, reason = '', changes = [], calculatedTotal = null, addServices = [], pricesCatalog = {} } = {}) {
+export async function saveB2cVerification(row, action, { lines, reason = '', changes = [], calculatedTotal = null, addServices = [], pricesCatalog = {}, preservePricing = false } = {}) {
   const ref = doc(verCol, row.id);
   const cartRef = doc(db, 'cartdetails', row.id);
+  const liveDeliveryPolicy = (action === 'edit' || action === 'verify')
+    ? await fetchDeliveryPolicy().catch(() => null)
+    : null;
+  const shouldPreservePricing = Boolean(
+    preservePricing ||
+    (action === 'verify' && (!pricesCatalog || Object.keys(pricesCatalog).length === 0) && calculatedTotal === null && (!Array.isArray(addServices) || addServices.length === 0)),
+  );
 
   let syncedCartData = null;
   let syncedVerData = null;
@@ -902,8 +920,20 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
     const cartSnap = (action === 'edit' || action === 'verify') ? await tx.get(cartRef) : null;
 
     const status = action === 'cancel' ? 'cancelled' : action === 'restore' ? 'pending' : 'verified';
-    const rawActiveLines = lines || cur.lines || row.rider || [];
-    const activeLines = reconcileExclusiveWashLines(rawActiveLines);
+    const hasExplicitLines = Array.isArray(lines) && lines.length > 0;
+    const rawBaseLines = hasExplicitLines ? lines : (cur.lines || row.rider || []);
+    const mergedAddLines = Array.isArray(addServices) && addServices.length > 0
+      ? addServices
+          .filter((s) => s && String(s.name || '').trim() && !rawBaseLines.some((l) => String(l?.name || '').trim().toLowerCase() === String(s.name).trim().toLowerCase()))
+          .map((s) => ({
+            name: String(s.name).trim(),
+            group: s.isKg ? 'wash_fold' : (s.group || 'other'),
+            kg: s.isKg ? (Number(s.kg) || 0) : 0,
+            qty: Number(s.qty) || (s.isKg ? 0 : 1),
+            rate: Number(s.rate) || 0,
+          }))
+      : [];
+    const activeLines = reconcileExclusiveWashLines([...rawBaseLines, ...mergedAddLines]);
     const totalKg = Math.round(activeLines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
     const totalClothes = activeLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
     const activeWashSet = new Set();
@@ -943,7 +973,7 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
       ...(status === 'verified' ? { verifiedAt: cur.verifiedAt || serverTimestamp(), verifiedBy: cur.verifiedBy || actor() } : {}),
     };
 
-    if (calculatedTotal !== null && !isNaN(Number(calculatedTotal)) && Number(calculatedTotal) > 0) {
+    if (calculatedTotal !== null && calculatedTotal !== '' && Number.isFinite(Number(calculatedTotal)) && Number(calculatedTotal) >= 0) {
       verPayload.payment = {
         ...(cur.payment || {}),
         amount: Number(calculatedTotal),
@@ -1062,7 +1092,6 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           }
         }
 
-        const liveDeliveryPolicy = await fetchDeliveryPolicy().catch(() => null);
         const calc = calculateB2cPrice(cartData, activeLines, pricesCatalog, liveDeliveryPolicy);
         const calcItems = Array.isArray(calc.items) ? calc.items : [];
         const isInstant = Boolean(cartData.ultraFastDelivery || cartData.isInstant);
@@ -1121,10 +1150,12 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
         });
 
         const hasManualTotal = calculatedTotal !== null && calculatedTotal !== '' && !isNaN(Number(calculatedTotal)) && Number(calculatedTotal) >= 0;
-        const resolvedFinalTotal = hasManualTotal ? Math.round(Number(calculatedTotal)) : calc.total;
+        const resolvedFinalTotal = shouldPreservePricing
+          ? Number(cartData.totalCost ?? cartData.totalAmount ?? cartData.total ?? calc.total ?? 0)
+          : (hasManualTotal ? Math.round(Number(calculatedTotal)) : calc.total);
         const existingBreakdown = cartData.breakdown && typeof cartData.breakdown === 'object' ? cartData.breakdown : {};
         const existingFees = existingBreakdown.fees && typeof existingBreakdown.fees === 'object' ? existingBreakdown.fees : {};
-        const updatedBreakdown = {
+        const updatedBreakdown = shouldPreservePricing ? existingBreakdown : {
           ...existingBreakdown,
           perKg: {
             items: calc.perKgItems || [],
@@ -1206,8 +1237,22 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           services: Array.isArray(cartData.services) ? nextServicesList : nextServicesMap,
           extraServices: [],
           serviceUnits: nextServiceUnits,
-          serviceRates: nextServiceRates,
-          serviceItemCosts: nextServiceItemCosts,
+          ...(shouldPreservePricing ? {} : {
+            serviceRates: nextServiceRates,
+            serviceItemCosts: nextServiceItemCosts,
+            breakdown: updatedBreakdown,
+            deliveryFee: Math.round(calc.deliveryFee || 0),
+            deliveryCharge: Math.round(calc.deliveryFee || 0),
+            freeDeliveryApplied: Number(calc.deliveryFee || 0) <= 0,
+            manualAmountOverride: Boolean(hasManualTotal && Math.abs(resolvedFinalTotal - Number(calc.total || 0)) >= 1),
+            total: resolvedFinalTotal,
+            totalCost: resolvedFinalTotal,
+            totalAmount: resolvedFinalTotal,
+            amount: resolvedFinalTotal,
+            finalAmount: resolvedFinalTotal,
+            calculatedAmount: resolvedFinalTotal,
+            originalTotalCost: Math.max(0, Math.round((calc.subtotal || 0) + (calc.deliveryFee || 0) + (calc.convenienceFee || 0))),
+          }),
           serviceClothesCount: nextServiceClothesCount,
           totalItems: totalClothes,
           clothesWeightKg: totalKg,
@@ -1219,18 +1264,6 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           totalPieces: totalClothes,
           perKgDetails: nextPerKg,
           service_breakdown: compactBreakdown,
-          breakdown: updatedBreakdown,
-          deliveryFee: Math.round(calc.deliveryFee || 0),
-          deliveryCharge: Math.round(calc.deliveryFee || 0),
-          freeDeliveryApplied: Number(calc.deliveryFee || 0) <= 0,
-          manualAmountOverride: Boolean(hasManualTotal && Math.abs(resolvedFinalTotal - Number(calc.total || 0)) >= 1),
-          total: resolvedFinalTotal,
-          totalCost: resolvedFinalTotal,
-          totalAmount: resolvedFinalTotal,
-          amount: resolvedFinalTotal,
-          finalAmount: resolvedFinalTotal,
-          calculatedAmount: resolvedFinalTotal,
-          originalTotalCost: Math.max(0, Math.round((calc.subtotal || 0) + (calc.deliveryFee || 0) + (calc.convenienceFee || 0))),
           servicesConfirmed: true,
           ...(updatedBagsArr ? { bags: updatedBagsArr } : {}),
           ...(updatedAcceptedCats ? { riderAcceptedCategories: updatedAcceptedCats } : {}),
@@ -1551,26 +1584,33 @@ export async function unassignRiderFromOrder(orderId, reason = '', collectionNam
 
 /** Cancels an order with full actor attribution, clearing rider assignment and releasing any linked bags/slots. */
 export async function cancelOrderAsManager(orderId, reason, collectionName = 'cartdetails', meta = {}) {
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanOrderId || cleanOrderId.includes('/') || cleanOrderId === '.' || cleanOrderId === '..') {
+    throw new Error('Invalid order ID.');
+  }
   const cleanReason = String(reason || '').trim();
   if (cleanReason.length < 3) {
     throw new Error('Please provide a cancellation reason (at least 3 characters).');
   }
   const actorEmail = actor();
   const actorName = String(auth.currentUser?.displayName || actorEmail.split('@')[0] || '').trim();
-  const actorRole = meta?.isAdmin ? 'admin' : 'manager';
+  const actorRole = meta?.role
+    ? String(meta.role).trim().toLowerCase()
+    : (meta?.isDeveloper ? 'developer' : (meta?.isAdmin ? 'admin' : 'manager'));
+  const targetCol = collectionName || 'cartdetails';
   const res = await httpsCallable(functions, 'managerCancelOrder')({
-    orderId,
+    orderId: cleanOrderId,
     reason: cleanReason,
-    collection: collectionName || 'cartdetails',
+    collection: targetCol,
   });
-  if (collectionName === 'cartdetails') {
-    await setDoc(doc(verCol, orderId), {
+  if (targetCol === 'cartdetails') {
+    await setDoc(doc(verCol, cleanOrderId), {
       history: arrayUnion(historyEntry('cancel_order', `Order cancelled by ${actorRole} — ${cleanReason}`)),
       updatedAt: serverTimestamp(),
       updatedBy: actorEmail,
     }, { merge: true }).catch(() => {});
   }
-  setDoc(doc(db, collectionName || 'cartdetails', orderId), {
+  await setDoc(doc(db, targetCol, cleanOrderId), {
     zoneStatus: 'cancelled',
     cancelledByEmail: actorEmail,
     cancelledByName: actorName,
@@ -1579,8 +1619,8 @@ export async function cancelOrderAsManager(orderId, reason, collectionName = 'ca
     cancellationReason: cleanReason,
     cancelledAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  }, { merge: true }).catch(() => {});
-  logMgrStaffActivity('order_cancelled', `Cancelled order ${orderId} · Reason: ${cleanReason}`, '', { orderId, reason: cleanReason, collection: collectionName, role: actorRole });
+  }, { merge: true });
+  logMgrStaffActivity('order_cancelled', `Cancelled order ${cleanOrderId} · Reason: ${cleanReason}`, '', { orderId: cleanOrderId, reason: cleanReason, collection: targetCol, role: actorRole });
   return res?.data || {};
 }
 
@@ -1590,15 +1630,30 @@ export async function cancelOrderAsManager(orderId, reason, collectionName = 'ca
  */
 export async function fetchOrderAuditEvents(orderId) {
   const cleanId = String(orderId || '').trim();
-  if (!cleanId) return { bagEvents: [], staffEvents: [] };
-  const [bagSnap, staffSnap] = await Promise.all([
-    getDocs(query(collection(db, 'bag_assignment_history'), where('order_id', '==', cleanId), limit(40))).catch(() => null),
-    getDocs(query(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), where('metadata.orderId', '==', cleanId), limit(30))).catch(() => null),
+  if (!cleanId) return { bagEvents: [], staffEvents: [], errors: [] };
+  const errors = [];
+  const [bagSnap, prevBagSnap, staffSnap] = await Promise.all([
+    getDocs(query(collection(db, 'bag_assignment_history'), where('order_id', '==', cleanId), limit(60))).catch((err) => { errors.push(err?.message || 'bag_history'); return null; }),
+    getDocs(query(collection(db, 'bag_assignment_history'), where('previous_order_id', '==', cleanId), limit(40))).catch((err) => { errors.push(err?.message || 'prev_bag_history'); return null; }),
+    getDocs(query(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), where('metadata.orderId', '==', cleanId), limit(50))).catch((err) => { errors.push(err?.message || 'staff_activity'); return null; }),
   ]);
-  return {
-    bagEvents: bagSnap ? bagSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) })) : [],
-    staffEvents: staffSnap ? staffSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) })) : [],
+  const bagById = new Map();
+  for (const d of [...(bagSnap?.docs || []), ...(prevBagSnap?.docs || [])]) {
+    bagById.set(d.id, { id: d.id, ...(d.data() || {}) });
+  }
+  const evMs = (e) => {
+    const t = e?.timestamp || e?.at || e?.createdAt;
+    if (!t) return 0;
+    if (typeof t?.toMillis === 'function') return t.toMillis();
+    if (typeof t?.seconds === 'number' && Number.isFinite(t.seconds)) return t.seconds * 1000;
+    const p = Date.parse(String(t));
+    return Number.isNaN(p) ? 0 : p;
   };
+  const bagEvents = [...bagById.values()].sort((a, b) => evMs(b) - evMs(a));
+  const staffEvents = (staffSnap?.docs || [])
+    .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+    .sort((a, b) => evMs(b) - evMs(a));
+  return { bagEvents, staffEvents, errors };
 }
 
 /** Re-runs area-based auto assignment across all open orders. */
@@ -1781,12 +1836,13 @@ export async function upgradeB2cOrder(orderId, op, { id, upgrade } = {}) {
  * Updates `cartdetails` and records audit history in `managerVerifications`.
  */
 export async function updateB2cPayment(orderId, { status, method, amount, notes = '' }) {
-  const isPaid = status === 'paid';
+  const isPaid = status === 'paid' || status === 'completed';
   const nextPayStatus = isPaid ? 'completed' : status;
   const cartRef = doc(db, 'cartdetails', orderId);
   const verRef = doc(verCol, orderId);
   const editId = makeEditId();
-  const cleanNotes = notes.trim() || `Payment updated to ${status} (${method})`;
+  const safeNotes = String(notes ?? '').trim();
+  const cleanNotes = safeNotes || `Payment updated to ${status} (${method})`;
   let diffChanges = [];
 
   await runTransaction(db, async (tx) => {
@@ -1808,6 +1864,7 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       diffChanges.push({ field: 'paymentMethod', label: 'Payment Method', from: prevMethod, to: method });
     }
 
+    const hasExplicitAmount = amount !== undefined && amount !== null && amount !== '' && Number.isFinite(Number(amount));
     const cartPatch = {
       paymentStatus: nextPayStatus,
       paymentMethod: method,
@@ -1818,14 +1875,29 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       ...auditStamp(cleanNotes, editId),
       updatedAt: serverTimestamp(),
     };
-    if (amount !== undefined && amount !== '' && !isNaN(Number(amount))) {
+    if (hasExplicitAmount) {
       const nextAmt = Math.max(0, Number(amount));
       const prevAmt = Number(cartCur.totalCost ?? cartCur.totalAmount ?? cartCur.total ?? 0);
       const existingBd = cartCur.breakdown && typeof cartCur.breakdown === 'object' ? cartCur.breakdown : {};
       const bdSub = Number(existingBd.subtotal ?? ((Number(existingBd.perKg?.subtotal) || 0) + (Number(existingBd.perPiece?.subtotal) || 0))) || 0;
       const bdFees = existingBd.fees && typeof existingBd.fees === 'object' ? existingBd.fees : {};
+      const subDiscount = Number(existingBd.subscription?.discount ?? cartCur.subscriptionDiscount) || 0;
+      const promoDiscount = Number(bdFees.promotionDiscount ?? cartCur.promotionDiscount) || 0;
+      const passDiscount = Number(bdFees.passSteamIroningDiscount ?? cartCur.passSteamIroningDiscount) || 0;
+      const riderTip = Number(cartCur.riderTip ?? bdFees.riderTip) || 0;
       const expectedTotal = bdSub > 0
-        ? bdSub + (Number(bdFees.chargesSubtotal) || 0) + (Number(bdFees.convenienceFee) || 0) - (Number(bdFees.walletAmountUsed) || 0) - (Number(bdFees.couponDiscount) || 0)
+        ? Math.max(
+            0,
+            bdSub
+              + (Number(bdFees.chargesSubtotal) || 0)
+              + (Number(bdFees.convenienceFee) || 0)
+              + riderTip
+              - (Number(bdFees.walletAmountUsed) || 0)
+              - (Number(bdFees.couponDiscount) || 0)
+              - promoDiscount
+              - passDiscount
+              - subDiscount,
+          )
         : nextAmt;
       cartPatch.total = nextAmt;
       cartPatch.totalCost = nextAmt;
@@ -1847,6 +1919,9 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
     }
     tx.update(cartRef, cartPatch);
 
+    const nextVerAmount = hasExplicitAmount
+      ? Math.max(0, Number(amount))
+      : (verCur.payment?.amount !== undefined ? verCur.payment.amount : Number(cartCur.totalCost ?? cartCur.totalAmount ?? cartCur.total ?? 0));
     tx.set(verRef, {
       ...verCur,
       source: 'b2c',
@@ -1854,8 +1929,8 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       payment: {
         status,
         method,
-        amount: Number(amount) || 0,
-        notes: notes.trim(),
+        amount: nextVerAmount,
+        notes: safeNotes,
         updatedAt: new Date().toISOString(),
         updatedBy: actor(),
       },
@@ -1867,7 +1942,7 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       updatedBy: actor(),
     }, { merge: true });
   });
-  logMgrStaffActivity('order_payment_updated', `Updated payment on ${orderId}: ${status} (${method})${amount !== undefined ? ` ₹${amount}` : ''}`, '', { orderId, status, method, amount, editId, changes: diffChanges });
+  logMgrStaffActivity('order_payment_updated', `Updated payment on ${orderId}: ${status} (${method})${amount !== undefined && amount !== '' ? ` ₹${amount}` : ''}`, '', { orderId, status, method, amount, editId, changes: diffChanges });
 }
 
 /**
@@ -1969,9 +2044,11 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
     if (!subscribersSearchCache.promise) {
       subscribersSearchCache.promise = (async () => {
         try {
+          let subOk = false;
+          let userOk = false;
           const [subList, userSnap] = await Promise.all([
-            fetchSubscribers({ light: false }).catch(() => []),
-            getDocs(query(collection(db, 'users'), limit(400))).catch(() => null),
+            fetchSubscribers({ light: false }).then((res) => { subOk = true; return res; }).catch(() => []),
+            getDocs(query(collection(db, 'users'), limit(400))).then((res) => { userOk = true; return res; }).catch(() => null),
           ]);
           const merged = new Map();
           const upsert = (uid, data) => {
@@ -2018,8 +2095,12 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
               subscriptionExpiryDate: s.subscriptionExpiryDate || s.expiryDate || null,
             });
           });
-          subscribersSearchCache.list = [...merged.values()];
-          subscribersSearchCache.ts = Date.now();
+          if (subOk || userOk) {
+            subscribersSearchCache.list = [...merged.values()];
+            subscribersSearchCache.ts = Date.now();
+          } else {
+            subscribersSearchCache.list = null;
+          }
         } finally {
           subscribersSearchCache.promise = null;
         }
@@ -2039,23 +2120,24 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
 
   (subscribersSearchCache.list || []).forEach((c) => addCandidate(c, 'user'));
   (recentRows || []).forEach((r) => {
-    const name = String(r.customer || r.userName || r.raw?.userName || r.raw?.customerName || '').trim();
-    const phone = String(r.phone || r.raw?.userMobile || r.raw?.phoneNumber || '').trim();
-    const addr = String(r.area || r.address || r.raw?.address || r.raw?.location?.address || '').trim();
-    const uid = String(r.userId || r.raw?.userId || '').trim();
+    const raw = r.order || r.raw || {};
+    const name = String(r.customer || r.userName || raw.userName || raw.customerName || '').trim();
+    const phone = String(r.phone || raw.userMobile || raw.phoneNumber || raw.phone || '').trim();
+    const addr = String(r.area || r.address || raw.address || raw.location?.address || '').trim();
+    const uid = String(r.userId || raw.userId || '').trim();
     if (!name && !phone) return;
     addCandidate({
       uid: uid || (!isPlaceholderPhone(phone) ? `order_${phone || name}` : `order_${r.id || `${name}_${addr}`}`),
       isRealUserId: Boolean(uid),
       name,
       phone,
-      email: String(r.raw?.userEmail || r.raw?.email || '').trim(),
+      email: String(raw.userEmail || raw.email || '').trim(),
       address: addr,
-      hasActiveSub: Boolean(r.isSubscription || r.raw?.subscriptionOrder || r.raw?.usesSubscription),
-      subscriptionId: String(r.raw?.subscriptionId || r.raw?.subscriptionPlanId || '').trim(),
-      subscriptionPlanId: String(r.raw?.subscriptionPlanId || '').trim(),
-      subscriptionPlanLabel: String(r.raw?.subscriptionPlanLabel || r.raw?.subscriptionPlan?.label || '').trim(),
-      subscriptionPlan: r.raw?.subscriptionPlan || null,
+      hasActiveSub: Boolean(r.isSubscription || raw.subscriptionOrder || raw.usesSubscription),
+      subscriptionId: String(raw.subscriptionId || raw.subscriptionPlanId || '').trim(),
+      subscriptionPlanId: String(raw.subscriptionPlanId || '').trim(),
+      subscriptionPlanLabel: String(raw.subscriptionPlanLabel || raw.subscriptionPlan?.label || '').trim(),
+      subscriptionPlan: raw.subscriptionPlan || null,
     }, 'order');
   });
 
@@ -2188,19 +2270,21 @@ export async function lookupCustomerByPhone(rawPhone) {
     const byUid = await getDoc(doc(db, 'andes_pass_memberships', uid)).catch(() => null);
     if (byUid?.exists()) passDoc = byUid.data() || null;
   }
+  const toMsVal = (v) => {
+    if (!v) return 0;
+    if (typeof v?.toMillis === 'function') return v.toMillis();
+    if (typeof v?.seconds === 'number' && Number.isFinite(v.seconds)) return v.seconds * 1000;
+    if (typeof v?._seconds === 'number' && Number.isFinite(v._seconds)) return v._seconds * 1000;
+    if (typeof v === 'number' && Number.isFinite(v)) return v < 1e12 ? v * 1000 : v;
+    const p = Date.parse(String(v));
+    return Number.isNaN(p) ? 0 : p;
+  };
   const latestOrder = cartSnap?.docs?.map((d) => ({ id: d.id, ...(d.data() || {}) }))
-    .sort((a, b) => (b.orderTimestamp || 0) - (a.orderTimestamp || 0))[0] || null;
+    .sort((a, b) => toMsVal(b.orderTimestamp || b.createdAt) - toMsVal(a.orderTimestamp || a.createdAt))[0] || null;
 
   if (!u && !passDoc && !latestOrder) return null;
 
   const nowMs = Date.now();
-  const toMsVal = (v) => {
-    if (!v) return 0;
-    if (typeof v?.toMillis === 'function') return v.toMillis();
-    if (typeof v?.seconds === 'number') return v.seconds * 1000;
-    const p = Date.parse(String(v));
-    return Number.isNaN(p) ? 0 : p;
-  };
   const subExpiryMs = toMsVal(u?.subscriptionExpiryDate || u?.subscriptionExpiry);
   const hasActiveSub = Boolean(u?.subscriptionActive === true && (!subExpiryMs || subExpiryMs > nowMs));
   const passExpiryMs = toMsVal(passDoc?.expiresAt || passDoc?.expiryDate || u?.passExpiryDate);
@@ -2650,6 +2734,7 @@ export async function createWalkInOrder({
   customerPhone = '',
   address = '',
   areaZone = '',
+  storeId = '',
   locationCoords = null,
   userId = '',
   autoCreateAccount = false,
@@ -2688,8 +2773,16 @@ export async function createWalkInOrder({
     throw new Error(nameErr);
   }
   const trimmedAddress = String(address || '').trim();
+  const cleanStoreId = String(storeId || '').trim();
+  const seenBagIds = new Set();
   const cleanBags = Array.isArray(linkedBags)
-    ? linkedBags.filter((b) => b && String(b.bagId || b.id || '').trim())
+    ? linkedBags.filter((b) => {
+        if (!b) return false;
+        const bid = String(b.bagId || b.id || '').trim();
+        if (!bid || seenBagIds.has(bid)) return false;
+        seenBagIds.add(bid);
+        return true;
+      })
     : [];
 
   const orderId = ch.isWalkIn
@@ -2768,15 +2861,17 @@ export async function createWalkInOrder({
 
   const perKgDetails = {};
   const serviceItems = cleanLines.map((l) => {
-    if (l.group === 'wash_fold' || l.group === 'wash_iron') {
+    const isKg = l.group === 'wash_fold' || l.group === 'wash_iron';
+    if (isKg) {
       perKgDetails[l.name] = { weight: Number(l.kg) || 0, count: Number(l.qty) || 0 };
     }
+    const qtyVal = isKg ? (Number(l.qty) || 0) : (Number(l.qty) || 1);
     return {
       service: l.name,
       serviceName: l.name,
       name: l.name,
-      quantity: Number(l.qty) || 1,
-      pieces: Number(l.qty) || 1,
+      quantity: qtyVal,
+      pieces: qtyVal,
       weight: Number(l.kg) || 0,
       price: Number(l.rate) || 0,
     };
@@ -2787,25 +2882,6 @@ export async function createWalkInOrder({
   const resolvedSubPlanId = String(subscriptionPlanId || subscriptionId || '').trim();
   const resolvedSubLabel = String(subscriptionPlanLabel || resolvedSubPlanId || '').trim();
   let cleanUid = String(userId || '').trim();
-
-  // Auto-create / link customer account when walk-in includes a 10-digit phone
-  if (ch.isWalkIn && autoCreateAccount && !cleanUid && cleanPhone.length >= 10) {
-    try {
-      const pinLatCheck = Number(locationCoords?.latitude);
-      const pinLngCheck = Number(locationCoords?.longitude);
-      const acc = await ensureCustomerAccount({
-        name: trimmedName,
-        phone: cleanPhone,
-        address: trimmedAddress,
-        area: String(areaZone || '').trim(),
-        latitude: Number.isFinite(pinLatCheck) ? pinLatCheck : null,
-        longitude: Number.isFinite(pinLngCheck) ? pinLngCheck : null,
-      });
-      if (acc?.uid) cleanUid = acc.uid;
-    } catch (err) {
-      console.warn('Auto-create customer account skipped:', err?.message || err);
-    }
-  }
 
   const linkedBagEntries = cleanBags.map((b) => {
     const bId = String(b.bagId || b.id).trim();
@@ -2848,6 +2924,7 @@ export async function createWalkInOrder({
   // Leave globalOrderNumber unset so AssignCartGlobalOrderNumber assigns the next sequential #37xx number.
   const cartPayload = {
     id: orderId,
+    ...(cleanStoreId ? { storeId: cleanStoreId } : {}),
     ...(cleanUid ? { userId: cleanUid } : {}),
     userName: trimmedName,
     customerName: trimmedName,
@@ -2950,6 +3027,7 @@ export async function createWalkInOrder({
   const verPayload = {
     source: 'b2c',
     orderId,
+    ...(cleanStoreId ? { storeId: cleanStoreId } : {}),
     pickupDate: today,
     customer: trimmedName,
     status: 'verified',
@@ -3024,9 +3102,33 @@ export async function createWalkInOrder({
     for (const [sid, addingCount] of Object.entries(pendingPerSlot)) {
       if (sid === 'CR1' || sid === 'CR2') continue;
       const curIds = Array.isArray(slotDataById[sid]?.bagIds) ? slotDataById[sid].bagIds : [];
-      if (curIds.length + addingCount > 3) {
-        throw new Error(`Rack slot ${sid} cannot hold more than 3 bags (currently ${curIds.length}/3, adding ${addingCount}).`);
+      const curSet = new Set(curIds.map((x) => String(x || '').trim()));
+      const newAdditions = normalizedLinkedBags.filter((lb) => lb.slotId === sid && !curSet.has(lb.bagId)).length;
+      if (curIds.length + newAdditions > 3) {
+        throw new Error(`Rack slot ${sid} cannot hold more than 3 bags (currently ${curIds.length}/3, adding ${newAdditions || addingCount}).`);
       }
+    }
+  }
+
+  // Auto-create / link customer account only after bag/slot validation passes (prevents orphan user docs).
+  if (ch.isWalkIn && autoCreateAccount && !cleanUid && cleanPhone.length >= 10) {
+    try {
+      const pinLatCheck = Number(locationCoords?.latitude);
+      const pinLngCheck = Number(locationCoords?.longitude);
+      const acc = await ensureCustomerAccount({
+        name: trimmedName,
+        phone: cleanPhone,
+        address: trimmedAddress,
+        area: String(areaZone || '').trim(),
+        latitude: Number.isFinite(pinLatCheck) ? pinLatCheck : null,
+        longitude: Number.isFinite(pinLngCheck) ? pinLngCheck : null,
+      });
+      if (acc?.uid) {
+        cleanUid = acc.uid;
+        cartPayload.userId = cleanUid;
+      }
+    } catch (err) {
+      console.warn('Auto-create customer account skipped:', err?.message || err);
     }
   }
 
@@ -3090,7 +3192,9 @@ export async function createWalkInOrder({
     batch.set(doc(db, 'jute_bags', lb.bagId), bagPatch, { merge: true });
     if (prevSlot && prevSlot !== nextSlot) {
       if (!slotRemovedBags[prevSlot]) slotRemovedBags[prevSlot] = [];
-      slotRemovedBags[prevSlot].push(lb.bagId);
+      for (const al of expandBagAliasSet([lb.bagId, lb.bagCode])) {
+        slotRemovedBags[prevSlot].push(al);
+      }
     }
     if (nextSlot) {
       if (!slotAddedBags[nextSlot]) slotAddedBags[nextSlot] = [];
@@ -3122,11 +3226,13 @@ export async function createWalkInOrder({
 
   // Assign rider via canonical Cloud Function so pickupRiderId vs deliveryRiderId, cap & push match.
   // Walk-in orders NEVER get assigned to a rider.
+  let riderAssignWarning = null;
   if (!ch.isWalkIn && assignedRider?.id) {
     try {
       await assignRiderToOrder(orderId, assignedRider.id, assignedRider.name || '', 'cartdetails');
     } catch (err) {
-      console.warn('Order created, rider assign warning:', err?.message || err);
+      riderAssignWarning = err?.message || 'Rider assignment failed after order creation.';
+      console.warn('Order created, rider assign warning:', riderAssignWarning);
     }
   }
 
@@ -3162,7 +3268,7 @@ export async function createWalkInOrder({
     { orderId, channel: ch.source, customerName: trimmedName },
   );
 
-  return { id: orderId, globalOrderNumber: null, linkedBags: linkedBagEntries };
+  return { id: orderId, globalOrderNumber: null, linkedBags: linkedBagEntries, ...(riderAssignWarning ? { riderAssignWarning } : {}) };
 }
 
 export const createManualOrder = createWalkInOrder;
@@ -3175,7 +3281,7 @@ const slug = (s) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, 
 export function subscribeB2bEntries(from, to, callback, onError) {
   return onSnapshot(query(b2bEntryCol, where('date', '>=', from), where('date', '<=', to)), (snap) => {
     callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => b.date.localeCompare(a.date) || a.client.localeCompare(b.client) || String(a.batchNo).localeCompare(String(b.batchNo))));
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(a.client || '').localeCompare(String(b.client || '')) || String(a.batchNo || '').localeCompare(String(b.batchNo || ''))));
   }, onError);
 }
 
@@ -3234,6 +3340,9 @@ export async function updateB2bEntry(id, action, { patch = {}, reason = '', chan
 
     if (newId !== id) {
       const newRef = doc(b2bEntryCol, newId);
+      if ((await tx.get(newRef)).exists()) {
+        throw new Error(`${newClient} batch ${newBatchNo} already exists for ${newDate}.`);
+      }
       tx.set(newRef, updatedData);
       tx.delete(ref);
     } else {
@@ -3243,16 +3352,18 @@ export async function updateB2bEntry(id, action, { patch = {}, reason = '', chan
   logMgrStaffActivity('b2b_entry_updated', `B2B entry ${id} (${action})${reason ? ` · ${reason}` : ''}`, '', { id, action, reason });
 }
 
-/** Permanently deletes a B2B entry and archives a deletion report. */
-export async function deleteB2bEntry(id) {
+/** Permanently deletes a B2B entry and archives a deletion report (unless skipReport is true). */
+export async function deleteB2bEntry(id, { skipReport = false, reason = '' } = {}) {
   const ref = doc(b2bEntryCol, id);
   const snap = await getDoc(ref).catch(() => null);
   const data = snap?.exists() ? snap.data() : {};
   await deleteDoc(ref);
+  if (skipReport) return;
   const amt = Number(data.amount ?? data.totalAmount ?? data.price);
   await recordManagerDeletionReport(db, auth, {
     category: 'b2b_entry_delete',
     actionLabel: `Deleted B2B entry — ${data.client || data.hostelName || id}`,
+    reason: String(reason || '').trim(),
     totalAmount: Number.isFinite(amt) && amt > 0 ? amt : null,
     records: [{
       id,
@@ -3262,6 +3373,7 @@ export async function deleteB2bEntry(id) {
       amount: Number.isFinite(amt) ? amt : '',
       status: data.status || 'deleted',
       details: `${data.clothesCount ?? data.clothes ?? 0} clothes · ${data.kg ?? data.weight ?? 0} kg${data.notes ? ` · ${data.notes}` : ''}`,
+      restorePayload: { ...data },
     }],
   }).catch(() => {});
 }
@@ -3435,11 +3547,15 @@ export async function addJuteBag(rawId) {
 
 /** Frees a bag, clears slot occupancy & conflict flags, and removes all alias references from its order. */
 export async function unassignJuteBag(bagId) {
-    const ref = doc(db, 'jute_bags', bagId);
+    const cleanBagId = String(bagId || '').trim();
+    if (!cleanBagId || cleanBagId.includes('/') || cleanBagId === '.' || cleanBagId === '..') {
+        throw new Error('Invalid bag ID.');
+    }
+    const ref = doc(db, 'jute_bags', cleanBagId);
     await runTransaction(db, async (tx) => {
         // All reads must happen before any writes in Firestore transactions.
         const snap = await tx.get(ref);
-        if (!snap.exists()) throw new Error(`Bag "${bagId}" no longer exists.`);
+        if (!snap.exists()) throw new Error(`Bag "${cleanBagId}" no longer exists.`);
         const bData = snap.data() || {};
         const orderId = bData.current_order_id || null;
         const slotIds = Array.from(
@@ -3477,7 +3593,7 @@ export async function unassignJuteBag(bagId) {
             if (sSnap.exists()) slotSnaps.push([sRef, sSnap.data()]);
         }
 
-        const aliases = [bagId, bData.short_code, bData.pending_short_code].filter(Boolean);
+        const aliases = Array.from(expandBagAliasSet([cleanBagId, bData.short_code, bData.pending_short_code, ...(Array.isArray(bData.legacy_ids) ? bData.legacy_ids : [])]));
         const upperSet = new Set(aliases.map((a) => String(a).trim().toUpperCase()));
         for (const [oRef, data] of orders) {
             const patch = {
@@ -3553,15 +3669,34 @@ export async function unassignJuteBag(bagId) {
 
 /** Deletes a bag. Only unassigned bags can be deleted. */
 export async function deleteJuteBag(bagId) {
-    const ref = doc(db, 'jute_bags', bagId);
+    const cleanBagId = String(bagId || '').trim();
+    if (!cleanBagId || cleanBagId.includes('/') || cleanBagId === '.' || cleanBagId === '..') {
+        throw new Error('Invalid bag ID.');
+    }
+    const ref = doc(db, 'jute_bags', cleanBagId);
     let bagData = null;
     await runTransaction(db, async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists()) return;
-        bagData = snap.data();
-        if (bagInUse(bagData)) throw new Error(`Bag "${bagId}" is in use. Unassign it first.`);
+        bagData = snap.data() || {};
+        if (bagInUse(bagData)) throw new Error(`Bag "${cleanBagId}" is in use. Unassign it first.`);
+        const slotIds = Array.from(
+            new Set([bagData.slot_id, bagData.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
+        );
+        const slotSnaps = [];
+        for (const sid of slotIds) {
+            const sRef = doc(db, 'dark_store_slots', sid);
+            const sSnap = await tx.get(sRef);
+            if (sSnap.exists()) slotSnaps.push([sRef, sSnap.data()]);
+        }
+        const aliases = expandBagAliasSet([cleanBagId, bagData.short_code, bagData.pending_short_code, ...(Array.isArray(bagData.legacy_ids) ? bagData.legacy_ids : [])]);
+        const upperSet = new Set(Array.from(aliases).map((a) => String(a).trim().toUpperCase()));
+        for (const [sRef, sData] of slotSnaps) {
+            const nextIds = (Array.isArray(sData.bagIds) ? sData.bagIds : []).filter((x) => !upperSet.has(String(x || '').trim().toUpperCase()));
+            tx.update(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() });
+        }
         tx.delete(ref);
-        bagHistory(tx, bagId, 'deleted');
+        bagHistory(tx, cleanBagId, 'deleted');
     });
     if (bagData) {
         await recordManagerDeletionReport(db, auth, {
@@ -3589,6 +3724,14 @@ const ISSUES_HIDDEN_BEFORE_MS = Date.parse('2026-11-30T09:27:00Z');
 
 /** Subscribe to live updates of manager issues */
 export function subscribeManagerIssues(callback, onError) {
+  const toDateSafe = (v) => {
+    if (!v) return new Date();
+    if (typeof v?.toDate === 'function') return v.toDate();
+    if (typeof v?.seconds === 'number' && Number.isFinite(v.seconds)) return new Date(v.seconds * 1000);
+    if (typeof v?._seconds === 'number' && Number.isFinite(v._seconds)) return new Date(v._seconds * 1000);
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? new Date() : d;
+  };
   const q = query(managerIssuesCol, orderBy('createdAt', 'desc'), limit(300));
   return onSnapshot(q, (snap) => {
     const list = snap.docs.map((d) => {
@@ -3596,7 +3739,7 @@ export function subscribeManagerIssues(callback, onError) {
       return {
         id: d.id,
         ...data,
-        createdAtDate: data.createdAt?.toDate ? data.createdAt.toDate() : (data.createdAt ? new Date(data.createdAt) : new Date()),
+        createdAtDate: toDateSafe(data.createdAt),
       };
     })
       // A just-saved issue has no server time yet and counts as new.
@@ -3668,15 +3811,17 @@ export async function updateManagerIssue(id, patch = {}) {
   logMgrStaffActivity('issue_updated', `Updated ops issue ${id}${patch.status ? ` → ${patch.status}` : ''}`, '', { issueId: id, fields: Object.keys(patch || {}) });
 }
 
-/** Delete a manager issue and archive a deletion report */
-export async function deleteManagerIssue(id) {
+/** Delete a manager issue and archive a deletion report (unless skipReport is true) */
+export async function deleteManagerIssue(id, { skipReport = false, reason = '' } = {}) {
   const ref = doc(managerIssuesCol, id);
   const snap = await getDoc(ref).catch(() => null);
   const data = snap?.exists() ? snap.data() : {};
   await deleteDoc(ref);
+  if (skipReport) return;
   await recordManagerDeletionReport(db, auth, {
     category: 'manager_issue_delete',
     actionLabel: `Deleted Ops Issue — ${data.title || data.subject || id}`,
+    reason: String(reason || '').trim(),
     records: [{
       id,
       title: data.title || data.subject || id,
@@ -3684,6 +3829,7 @@ export async function deleteManagerIssue(id) {
       collection: 'manager_issues',
       status: data.status || 'deleted',
       details: `${data.scope || 'b2c'} · ${data.severity || 'normal'}${data.description ? ` · ${data.description}` : ''}`,
+      restorePayload: { ...data },
     }],
   }).catch(() => {});
 }
@@ -3746,7 +3892,7 @@ export async function fetchCustomerOrders({ userId = '', phone = '', max = 30 } 
 
 export async function fetchOrderById(orderId) {
   const id = String(orderId || '').trim();
-  if (!id) return null;
+  if (!id || id.includes('/') || id === '.' || id === '..') return null;
   const snap = await getDoc(doc(db, 'cartdetails', id));
   return snap.exists() ? { id: snap.id, ...snap.data() } : null;
 }

@@ -87,6 +87,7 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
     if (!enabled) return undefined;
     const cached = dayCacheRef.current.get(referenceDay);
     if (cached) {
+      setSyncingDay(false);
       setDaySlice({
         day: referenceDay,
         updated: cached.updated,
@@ -95,6 +96,7 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
       });
     } else {
       setSyncingDay(true);
+      setDaySlice({ day: referenceDay, updated: null, delivered: null, created: null });
     }
 
     const { startTs, endTs } = istDayRangeTimestamps(referenceDay);
@@ -148,12 +150,14 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
 
   const orders = useMemo(() => {
     const byId = new Map();
-    if (daySlice.created) daySlice.created.forEach((o) => { if (o?.id) byId.set(o.id, o); });
-    if (daySlice.delivered) daySlice.delivered.forEach((o) => { if (o?.id) byId.set(o.id, o); });
-    if (daySlice.updated) daySlice.updated.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+    if (daySlice.day === referenceDay) {
+      if (daySlice.created) daySlice.created.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+      if (daySlice.delivered) daySlice.delivered.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+      if (daySlice.updated) daySlice.updated.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+    }
     if (activeOrders) activeOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
     return [...byId.values()];
-  }, [activeOrders, daySlice.created, daySlice.delivered, daySlice.updated]);
+  }, [activeOrders, referenceDay, daySlice.day, daySlice.created, daySlice.delivered, daySlice.updated]);
 
   // Only show full loading spinner on initial boot (never when switching Yesterday/Today/Tomorrow)
   const loading = enabled && !error && activeOrders === null;

@@ -113,7 +113,12 @@ function parseServices(raw) {
     raw.forEach((item) => {
       if (!item || typeof item !== 'object') return;
       const svc = String(item.service ?? item.serviceName ?? item.name ?? '').trim();
-      if (svc) { out.push({ key: svc, qty: num(item.quantity ?? item.pieces ?? item.piece ?? 1) || 1 }); return; }
+      if (svc) {
+        const rawQ = item.quantity ?? item.pieces ?? item.piece;
+        const parsedQ = (rawQ === 0 || rawQ === '0') ? 0 : (num(rawQ) || 1);
+        out.push({ key: svc, qty: parsedQ });
+        return;
+      }
       Object.entries(item).forEach(([k, v]) => { if (!META_KEYS.has(k)) out.push({ key: k, qty: qtyOf(v) }); });
     });
   } else if (typeof raw === 'object') {
@@ -176,14 +181,22 @@ const toDate = (v) => {
     }
   }
   if (v instanceof Date) return isNaN(v.getTime()) ? null : v;
-  if (typeof v === 'number' || /^\d{10,}$/.test(String(v).trim())) {
+  if (typeof v === 'object' && typeof v.seconds === 'number' && Number.isFinite(v.seconds)) {
+    const d = new Date(v.seconds * 1000 + Math.floor((Number(v.nanoseconds) || 0) / 1e6));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof v === 'object' && typeof v._seconds === 'number' && Number.isFinite(v._seconds)) {
+    const d = new Date(v._seconds * 1000 + Math.floor((Number(v._nanoseconds) || 0) / 1e6));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if ((typeof v === 'number' && Number.isFinite(v)) || /^\d{10,}$/.test(String(v).trim())) {
     const n = Number(v);
     const d = new Date(n < 10000000000 ? n * 1000 : n);
     return isNaN(d.getTime()) ? null : d;
   }
   if (typeof v === 'string') {
     const trimmed = v.trim();
-    if (!trimmed) return null;
+    if (!trimmed || /^\d{1,9}$/.test(trimmed)) return null;
     const parsed = Date.parse(trimmed);
     if (!isNaN(parsed)) return new Date(parsed);
   }
@@ -381,7 +394,7 @@ export function getOrderLeadSource(order) {
   // 1. Explicit leadSource / orderSource / source field (set by Rider app or system)
   const raw = String(order.leadSource || order.orderSource || order.source || '').toLowerCase().trim();
   if (raw === 'whatsapp') return 'whatsapp';
-  if (raw === 'walk in' || raw === 'walk_in' || raw === 'walkin' || raw === 'outlet') return 'walk_in';
+  if (raw === 'walk in' || raw === 'walk_in' || raw === 'walkin' || raw === 'outlet' || raw === 'counter' || raw === 'store_pickup' || raw === 'self_pickup' || raw === 'store_walk_in') return 'walk_in';
   if (raw === 'call' || raw === 'phone_call' || raw === 'phone' || raw === 'phone call') return 'call';
   if (raw === 'online_missed' || raw === 'missed_online') return 'user_app';
   if (raw === 'website' || raw === 'web') return 'website';
@@ -557,7 +570,12 @@ export const linesSig = (lines) => lines.map((l) => `${l.name}|${Math.round(num(
 export const sumKg = (lines) => Math.round(lines.reduce((s, l) => s + num(l.kg), 0) * 100) / 100;
 export const sumQty = (lines) => lines.reduce((s, l) => s + num(l.qty), 0);
 
-export const isCancelledOrder = (o) => /cancel/i.test(String(o.status || ''));
+export const isCancelledOrder = (o) => {
+  if (!o) return false;
+  const st = String(o.zoneStatus || o.status || o.rawStatus || '').trim().toLowerCase();
+  if (!st || /\b(not|never|un)\s*cancel/i.test(st) || /\buncancell?ed\b/i.test(st)) return false;
+  return /cancel/i.test(st);
+};
 
 export const DELIVERED_STATUSES = new Set([
   'completed',
@@ -634,7 +652,10 @@ export function resolveActiveLegAndRider(order) {
   const st = String(effectiveOrderStatus(order) || order.rawStatus || order.status || order.zoneStatus || '')
     .toLowerCase()
     .trim();
-  if (!st || CLOSED_STATUSES.has(st) || st.includes('cancel') || IN_STORE_STATUSES.has(st)) {
+  if (!st || CLOSED_STATUSES.has(st) || isCancelledOrder(order) || IN_STORE_STATUSES.has(st)) {
+    return { leg: null, riderId: '', riderName: '' };
+  }
+  if (order.isStorePickup === true || isPureStoreWalkIn(order)) {
     return { leg: null, riderId: '', riderName: '' };
   }
   const isDelivery =
@@ -792,7 +813,6 @@ export function extractPaymentId(order, verification) {
     pd.transactionId,
     pd.txnId,
     pd.utr,
-    order?.zohoPaymentSessionId,
   ];
   for (const c of candidates) {
     if (typeof c === 'string' && c.trim()) return c.trim();
@@ -1471,7 +1491,7 @@ export function calculateBatchWeight(items) {
 
 export function isHostel99Client(clientName) {
   const c = String(clientName || '').trim().toLowerCase();
-  return c.includes('hostel 99') || c.includes('hostel99') || c.startsWith('99');
+  return c.includes('hostel 99') || c.includes('hostel99') || /^99(?:\s*(?:hostel|pg|residenc\w*|stays?|coliv\w*|homes?))?$/i.test(c);
 }
 
 export function isAalayClient(clientName) {
@@ -1859,21 +1879,37 @@ export function computeCanonicalOrderBill(row) {
   const bdKg = num(o?.breakdown?.perKg?.subtotal);
   const bdPc = num(o?.breakdown?.perPiece?.subtotal);
   const hasUnweighedKg = lines.some((l) => (l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron') && num(l.kg) <= 0);
-  const itemsSubtotal = Math.round((bdKg + bdPc) > 0 ? (bdKg + bdPc) : lineSum);
+  const itemsSubtotal = Math.round(
+    (row?.verification?.lines?.length > 0 && lineSum > 0)
+      ? lineSum
+      : ((bdKg + bdPc) > 0 ? (bdKg + bdPc) : lineSum),
+  );
   const deliveryFee = Math.round(Math.max(num(o?.deliveryFee), num(o?.deliveryCharge)));
   const convenienceFee = Math.round(num(o?.convenienceFee));
-  const discount = Math.round(num(o?.couponDiscount) + num(o?.promotionDiscount) + num(o?.passSteamIroningDiscount));
+  const riderTip = Math.round(num(o?.riderTip ?? o?.breakdown?.fees?.riderTip));
+  const discount = Math.round(
+    num(o?.couponDiscount ?? o?.coupon_discount) +
+    num(o?.promotionDiscount ?? o?.promoDiscount) +
+    num(o?.passSteamIroningDiscount) +
+    num(o?.breakdown?.subscription?.discount ?? o?.subscriptionDiscount),
+  );
   const walletUsed = Math.round(num(row?.payment?.walletUsed ?? o?.walletAmountUsed));
   const isPlanCovered = isSubscriptionRow(row) && num(o?.totalCost ?? row?.payment?.amount ?? 0) <= 0;
   const weightPending = Boolean(row?.weightPending || (!row?.isDelivered && hasUnweighedKg && itemsSubtotal <= 0));
-  const rawCanonical = Math.round(num(row?.verification?.payment?.amount ?? o?.totalCost ?? o?.breakdown?.total ?? row?.payment?.amount ?? 0));
-  const computedGross = Math.max(0, itemsSubtotal + deliveryFee + convenienceFee - discount - walletUsed);
-  const total = rawCanonical > 0
-    ? rawCanonical
-    : (isPlanCovered ? 0 : computedGross);
+  const hasManualZero = (
+    o?.manualAmountOverride === true &&
+    (o?.totalCost === 0 || o?.total === 0 || row?.verification?.payment?.amount === 0)
+  ) || row?.verification?.payment?.amount === 0;
+  const rawCanonicalCandidate = row?.verification?.payment?.amount ?? o?.totalCost ?? o?.total ?? o?.finalAmount ?? o?.payableAmount ?? o?.breakdown?.total ?? row?.payment?.amount ?? 0;
+  const rawCanonical = Math.round(num(rawCanonicalCandidate));
+  const computedGross = Math.max(0, itemsSubtotal + deliveryFee + convenienceFee + riderTip - discount - walletUsed);
+  const total = hasManualZero
+    ? 0
+    : (rawCanonical > 0 ? rawCanonical : (isPlanCovered ? 0 : computedGross));
   const isPaid = Boolean(row?.payment?.isPaid);
-  const paid = isPaid ? total : 0;
-  const due = isPaid ? 0 : total;
+  const explicitPartialPaid = num(o?.manualPaidAmount ?? o?.amountPaid);
+  const paid = isPaid ? total : Math.max(0, Math.min(total, Math.round(explicitPartialPaid)));
+  const due = isPaid ? 0 : Math.max(0, total - paid);
   const hasSubtotalMismatch = !weightPending && itemsSubtotal > 0 && rawCanonical > 0 && Math.abs(computedGross - rawCanonical) > 2;
   return {
     itemsSubtotal,
@@ -2098,11 +2134,20 @@ export function formatCompactStage(rawStage) {
   const raw = String(rawStage || '').trim();
   if (!raw) return 'Pending';
   const low = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (low.includes('cancel')) return 'Cancelled';
-  if (low.includes('delivered at next door') || low === 'delivered' || low === 'completed') return 'Delivered';
+  if (low.includes('cancel') && !/\b(not|never|un)\s*cancel/.test(low) && !/\buncancell?ed\b/.test(low)) return 'Cancelled';
+  if (low.includes('delivered at next door') || low === 'delivered' || low === 'order delivered' || low === 'delivery completed' || low === 'completed') return 'Delivered';
+  if (low === 'collected') return 'Collected';
+  if (low.includes('ready for pickup') || low.includes('awaiting store pickup')) return 'Ready · Pickup';
   if (low.includes('out for delivery') || low.includes('delivery partner')) return 'Out for Deliv.';
   if (low.includes('ready for delivery') || low.includes('ready for dispatch') || low.includes('order ready') || low === 'ready') return 'Ready';
-  if (low.includes('reached laundry') || low.includes('reached store') || low === 'at store' || low === 'in store') return 'At Store';
+  if (low.includes('reached laundry') || low.includes('reached store') || low.includes('at store intake') || low.includes('store intake') || low === 'at store' || low === 'in store') return 'At Store';
+  if (low.includes('tagging intake')) return 'Tagging';
+  if (low.includes('sorting pre wash')) return 'Sorting';
+  if (low.includes('in wash dry')) return 'Wash & Dry';
+  if (low.includes('ready for finishing') || low.includes('in finishing')) return 'Finishing';
+  if (low.includes('pre treating')) return 'Pre-treating';
+  if (low.includes('sun drying')) return 'Sun Drying';
+  if (low.includes('pickup partner assigned')) return 'Pickup · Assigned';
   if (low.includes('pickup partner') || low.includes('out for pickup')) return 'Pickup · On way';
   if (low.includes('picked up') || low.includes('order picked')) return 'Picked Up';
   if (low.includes('washing')) return 'Washing';
@@ -2119,13 +2164,17 @@ export function formatCompactStage(rawStage) {
 function anyTsToMs(raw) {
   if (!raw) return 0;
   if (typeof raw?.toMillis === 'function') {
-    try { return raw.toMillis(); } catch { return 0; }
+    try {
+      const m = raw.toMillis();
+      return Number.isFinite(m) ? m : 0;
+    } catch { return 0; }
   }
   if (typeof raw?.toDate === 'function') {
     try { return raw.toDate().getTime(); } catch { return 0; }
   }
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? 0 : raw.getTime();
-  if (typeof raw?.seconds === 'number') return raw.seconds * 1000;
+  if (typeof raw?.seconds === 'number' && Number.isFinite(raw.seconds)) return raw.seconds * 1000;
+  if (typeof raw?._seconds === 'number' && Number.isFinite(raw._seconds)) return raw._seconds * 1000;
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw < 1e12 ? raw * 1000 : raw;
   const p = Date.parse(String(raw));
   return Number.isFinite(p) ? p : 0;
@@ -2137,7 +2186,10 @@ function anyTsToMs(raw) {
 export function resolveCancellationAttribution(order = null, verification = null) {
   const o = order || {};
   const v = verification || {};
-  const isCancelled = isCancelledOrder(o) || String(o.zoneStatus || '').toLowerCase().includes('cancel');
+  const isCancelled = isCancelledOrder(o)
+    || String(o.zoneStatus || '').toLowerCase().includes('cancel')
+    || (String(o.rawStatus || '').toLowerCase().includes('cancel') && !/\b(not|never|un)\s*cancel/i.test(String(o.rawStatus || '')))
+    || String(v.status || '').toLowerCase() === 'cancelled';
   if (!isCancelled) {
     return {
       isCancelled: false,
@@ -2213,12 +2265,12 @@ export function resolveCancellationAttribution(order = null, verification = null
     };
   }
 
-  if (cancelledByRole === 'admin') {
+  if (cancelledByRole === 'admin' || cancelledByRole === 'developer') {
     return {
       isCancelled: true,
       actorType: 'admin',
-      badgeLabel: 'By Admin',
-      actorDisplay: cancelledByName || cancelledByEmail || 'Admin',
+      badgeLabel: cancelledByRole === 'developer' ? 'By Dev' : 'By Admin',
+      actorDisplay: cancelledByName || cancelledByEmail || (cancelledByRole === 'developer' ? 'Developer' : 'Admin'),
       reason,
       note,
       atMs,
@@ -2231,13 +2283,24 @@ export function resolveCancellationAttribution(order = null, verification = null
     || cancelledByRole === 'manager'
     || cancelledBySource === 'manager_dashboard'
     || cancelHist
-    || (cancelledBy && cancelledByLow !== 'unknown')
   ) {
     return {
       isCancelled: true,
       actorType: 'manager',
       badgeLabel: 'By Manager',
       actorDisplay: cancelledByName || cancelledByEmail || (cancelledBy.length > 20 ? 'Manager' : cancelledBy) || 'Manager',
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (cancelledBy && cancelledByLow !== 'unknown') {
+    return {
+      isCancelled: true,
+      actorType: 'unknown',
+      badgeLabel: 'Cancelled',
+      actorDisplay: cancelledBy.length > 24 ? 'Recorded' : cancelledBy,
       reason,
       note,
       atMs,
@@ -2260,7 +2323,8 @@ export function resolveCancellationAttribution(order = null, verification = null
  * bag_assignment_history events, staff activity entries, and cancellation attribution
  * into a single chronological audit trail (newest first).
  */
-export function buildOrderActivityTimeline(row, { bagEvents = [], staffEvents = [] } = {}) {
+export function buildOrderActivityTimeline(row, extra = {}) {
+  const { bagEvents = [], staffEvents = [] } = extra || {};
   const o = row?.order || {};
   const v = row?.verification || {};
   const events = [];
@@ -2269,12 +2333,16 @@ export function buildOrderActivityTimeline(row, { bagEvents = [], staffEvents = 
   const pushEvent = ({ id, atMs, title, detail = '', actorRole = 'System', actorLabel = '', tone = 'neutral' }) => {
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) return;
-    const bucketKey = `${Math.floor((Number(atMs) || 0) / 5000)}|${cleanTitle.toLowerCase()}|${String(detail).slice(0, 40).toLowerCase()}`;
+    const msNum = Number(atMs) || 0;
+    const normDetail = String(detail || '').trim().toLowerCase();
+    const bucketKey = msNum > 0
+      ? `${Math.floor(msNum / 5000)}|${cleanTitle.toLowerCase()}|${normDetail}`
+      : `noidx|${id || events.length}|${cleanTitle.toLowerCase()}|${normDetail}`;
     if (seen.has(bucketKey)) return;
     seen.add(bucketKey);
     events.push({
       id: id || `${events.length}_${bucketKey}`,
-      atMs: Number(atMs) || 0,
+      atMs: msNum,
       title: cleanTitle,
       detail: String(detail || '').trim(),
       actorRole,
@@ -2286,7 +2354,7 @@ export function buildOrderActivityTimeline(row, { bagEvents = [], staffEvents = 
   // 1. Order placed
   const createdMs = anyTsToMs(o.createdAt || o.orderTimestamp || row?.createdAt);
   const walkIn = isWalkInOrder(o);
-  if (createdMs > 0 || row?.pickupDay) {
+  if (createdMs > 0) {
     pushEvent({
       id: 'milestone_created',
       atMs: createdMs,
@@ -2338,7 +2406,7 @@ export function buildOrderActivityTimeline(row, { bagEvents = [], staffEvents = 
     if (!h || typeof h !== 'object') return;
     const atMs = anyTsToMs(h.at || h.timestamp || h.createdAt);
     const act = String(h.action || h.field || 'updated').trim();
-    if (/cancel/i.test(act)) return; // Handled authoritatively by cancellation block below
+    if (/^(cancel_order|order_cancelled|cancelled)$/i.test(act)) return; // Handled authoritatively by cancellation block below
     const changeTxt = Array.isArray(h.changes) && h.changes.length > 0
       ? h.changes.map((c) => `${c.field}: ${c.from} → ${c.to}`).join(', ')
       : '';
@@ -2405,7 +2473,7 @@ export function buildOrderActivityTimeline(row, { bagEvents = [], staffEvents = 
   });
 
   // 8. Payment recorded
-  const paidMs = anyTsToMs(o.paidAt || o.paymentUpdatedAt || v.payment?.at);
+  const paidMs = anyTsToMs(o.paidAt || o.paymentUpdatedAt || v.payment?.updatedAt || v.payment?.at);
   if (paidMs > 0 && row?.payment?.isPaid) {
     pushEvent({
       id: 'milestone_paid',

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { bagIsInCirculation } from '../lib/darkStore';
-import { resolveOrderPhase, summarizeLiveDelays, classifyOrderDelay } from '../lib/delayClassification';
+import { resolveOrderPhase, summarizeLiveDelays, classifyOrderDelay, todayIstDay } from '../lib/delayClassification';
 import { classifyOrderForDispatch, countCanonicalUnassigned } from '../lib/dispatchTracker';
 import { isTestOrderLike } from '../lib/walkIn';
 
@@ -28,6 +28,16 @@ export default function useLiveDelayData(enabled = true) {
   const [ordersState, setOrdersState] = useState({ tick: -1, list: [] });
   const [bagsByOrder, setBagsByOrder] = useState({});
   const [errorState, setErrorState] = useState({ tick: -1, value: null });
+  const [dayKey, setDayKey] = useState(() => todayIstDay());
+
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const id = window.setInterval(() => {
+      const next = todayIstDay();
+      setDayKey((cur) => (cur === next ? cur : next));
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, [enabled]);
 
   const refresh = useCallback(() => {
     setReloadTick((n) => n + 1);
@@ -85,8 +95,8 @@ export default function useLiveDelayData(enabled = true) {
   const error = errorState.tick === reloadTick ? errorState.value : null;
 
   const summary = useMemo(
-    () => summarizeLiveDelays(orders, { bagsByOrder }),
-    [orders, bagsByOrder],
+    () => summarizeLiveDelays(orders, { bagsByOrder, referenceDay: dayKey }),
+    [orders, bagsByOrder, dayKey],
   );
 
   const unassignedCount = useMemo(() => {
@@ -124,7 +134,7 @@ export default function useLiveDelayData(enabled = true) {
         || o.hasShoes
         || o.shoeStage
         || (o.shoePairs && o.shoePairs > 0)
-        || /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/.test(JSON.stringify(o.services || o.bags || '').toLowerCase());
+        || /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/.test(JSON.stringify([o.services, o.bags]).toLowerCase());
       if (!isShoe) continue;
       count += 1;
       const d = classifyOrderDelay(o, { bags: bagsByOrder[o.id] || [] });

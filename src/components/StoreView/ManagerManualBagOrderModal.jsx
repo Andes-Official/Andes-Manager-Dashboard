@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
-import { auth, db, searchOrdersInDatabase } from '../../firebase';
+import { auth, db, maskPhone, searchOrdersInDatabase } from '../../firebase';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, expandBagAliasSet, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, stripBagAliasesFromOrderDoc, WORKFLOW_LANES } from '../../lib/darkStore';
 import BagTimelinePanel from './BagTimelinePanel';
@@ -108,7 +111,9 @@ export default function ManagerManualBagOrderModal({
   onMarkOrderDelivered = null,
   onMarkBagConflict = null,
   onClearBagConflict = null,
+  showRawPhone = false,
 }) {
+  const { openCustomer: navOpenCustomer, openOrderEditor: navOpenOrderEditor } = useOpsNavigation();
   const [selectedBagId, setSelectedBagId] = useState(() => bag?.id || '');
   useEffect(() => {
     setSelectedBagId(bag?.id || '');
@@ -174,6 +179,7 @@ export default function ManagerManualBagOrderModal({
   const stageTouchedRef = useRef(false);
   const startedOnBackdropRef = useRef(false);
   const targetBagInputRef = useRef(null);
+  const targetOrderReqIdRef = useRef(0);
   const [bagNotes, setBagNotes] = useState(() => (Array.isArray(activeBag?.bag_notes) ? activeBag.bag_notes : []));
   const [noteInput, setNoteInput] = useState('');
   const [sendingNote, setSendingNote] = useState(false);
@@ -202,6 +208,9 @@ export default function ManagerManualBagOrderModal({
   const [linkedOrderOpen, setLinkedOrderOpen] = useState(false);
   const [linkedLookupBusy, setLinkedLookupBusy] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState(null);
+
+  useOverlayEscape(Boolean(confirmDialog), () => setConfirmDialog(null));
+  useOverlayEscape(Boolean(bag || order) && !confirmDialog && !saving, () => onClose?.());
 
   useEffect(() => {
     let live = true;
@@ -761,9 +770,10 @@ export default function ManagerManualBagOrderModal({
 
   useEffect(() => {
     if (!targetOrderOpen) return undefined;
+    const reqId = ++targetOrderReqIdRef.current;
     const t = window.setTimeout(async () => {
       const hits = await searchMultiFieldOrders(targetOrderInput);
-      setTargetOrderHits(hits);
+      if (targetOrderReqIdRef.current === reqId) setTargetOrderHits(hits);
     }, 220);
     return () => window.clearTimeout(t);
   }, [targetOrderInput, targetOrderOpen]);
@@ -908,6 +918,16 @@ export default function ManagerManualBagOrderModal({
         assigned_worker_id: isFreeTarget ? null : (form.assigned_worker_id || activeBag.assigned_worker_id || null),
         assigned_worker_name: isFreeTarget ? null : (form.assigned_worker_name || activeBag.assigned_worker_name || null),
         assigned_worker_role: isFreeTarget ? null : (form.assigned_worker_role || activeBag.assigned_worker_role || null),
+        awaiting_crate_return: false,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
       };
       const newBagPayload = {
         ...newBagBase,
@@ -1163,6 +1183,16 @@ export default function ManagerManualBagOrderModal({
         bag_stage: 'at_store_intake',
         service_lane: chosenLane,
         slot_id: cleanSlot || null,
+        awaiting_crate_return: false,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
         current_order_id: freshOrder?.id || savedOrderId,
         current_collection: targetCol,
         current_customer_name: activeBag.current_customer_name || syncedSplit.current_customer_name || freshOrder?.userName || freshOrder?.customerName || '',
@@ -1342,17 +1372,21 @@ export default function ManagerManualBagOrderModal({
           updatedAt: serverTimestamp(),
         };
         if (isConflictReassign) {
+          const remainingJuteIds = Array.isArray(strippedPatch.juteBagIds) ? strippedPatch.juteBagIds : [];
+          const hasSiblingActiveBags = remainingJuteIds.length > 0;
           Object.assign(oldPatch, {
-            status: 'delivered',
-            zoneStatus: 'delivered',
-            deliveredAt: serverTimestamp(),
-            deliveredMarkedAt: serverTimestamp(),
-            deliveryCompletedAt: serverTimestamp(),
-            deliveredMarkedBy: actorEmail,
-            deliveredMarkedByUid: actorUid,
-            deliveredReason: 'conflict_bag_reassigned',
-            juteBagsDelivered: true,
-            juteBagsDeliveredAt: serverTimestamp(),
+            ...(!hasSiblingActiveBags ? {
+              status: 'delivered',
+              zoneStatus: 'delivered',
+              deliveredAt: serverTimestamp(),
+              deliveredMarkedAt: serverTimestamp(),
+              deliveryCompletedAt: serverTimestamp(),
+              deliveredMarkedBy: actorEmail,
+              deliveredMarkedByUid: actorUid,
+              deliveredReason: 'conflict_bag_reassigned',
+              juteBagsDelivered: true,
+              juteBagsDeliveredAt: serverTimestamp(),
+            } : {}),
             deliveredJuteBagIds: arrayUnion(activeBag.id),
             conflictFlag: false,
             conflictStatus: 'resolved',
@@ -2126,11 +2160,14 @@ export default function ManagerManualBagOrderModal({
     }
   };
 
-  if (!bag && !order) return null;
+  if ((!bag && !order) || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <>
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Manage Bag & Order"
       style={{
         position: 'fixed',
         inset: 0,
@@ -2893,7 +2930,7 @@ export default function ManagerManualBagOrderModal({
                                 #{o.globalOrderNumber || o.id} · {o.userName || o.customerName || o.name || 'Customer'}
                               </div>
                               <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {[o.status, o.userMobile || o.phoneNumber, o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
+                                {[o.status, (o.userMobile || o.phoneNumber) ? maskPhone(o.userMobile || o.phoneNumber, showRawPhone) : '', o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
                               </div>
                             </div>
                             <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', whiteSpace: 'nowrap' }}>Select</span>
@@ -3230,7 +3267,7 @@ export default function ManagerManualBagOrderModal({
                             #{o.globalOrderNumber || o.id} · {o.userName || o.customerName || o.name || 'Customer'}
                           </div>
                           <div style={{ fontSize: 10, color: 'var(--ck-text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {[o.status, o.userMobile || o.phoneNumber, o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
+                            {[o.status, (o.userMobile || o.phoneNumber) ? maskPhone(o.userMobile || o.phoneNumber, showRawPhone) : '', o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
                           </div>
                         </div>
                         <span style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', whiteSpace: 'nowrap' }}>Link</span>
@@ -3755,8 +3792,17 @@ export default function ManagerManualBagOrderModal({
             orders={orders}
             linkedBags={linkedBags}
             slotCoOccupants={slotCoOccupants}
+            onOpenCustomer={(payload) => {
+              onClose?.();
+              navOpenCustomer(payload);
+            }}
+            onOpenOrderEditor={(oid) => {
+              onClose?.();
+              (onOpenOrderEditor || navOpenOrderEditor)(oid);
+            }}
             onSelectBag={(nb) => {
               if (!nb?.id) return;
+              formDirtyRef.current = false;
               setSelectedBagId(nb.id);
               onSelectBag?.(nb);
             }}
@@ -3796,7 +3842,7 @@ export default function ManagerManualBagOrderModal({
         style={{
           position: 'fixed',
           inset: 0,
-          zIndex: 9950,
+          zIndex: 9930,
           background: 'var(--ck-backdrop)',
           backdropFilter: 'blur(4px)',
           display: 'flex',
@@ -3846,6 +3892,7 @@ export default function ManagerManualBagOrderModal({
         </div>
       </div>
     )}
-    </>
+    </>,
+    document.body,
   );
 }

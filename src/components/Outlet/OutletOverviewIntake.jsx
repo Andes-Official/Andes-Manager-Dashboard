@@ -96,6 +96,7 @@ const RESPONSIVE_CSS = `
 export default function OutletOverviewIntake({
   activeStore,
   isAdmin = false,
+  isDeveloper = false,
   isViewer = false,
   user,
   onNavigate,
@@ -104,9 +105,10 @@ export default function OutletOverviewIntake({
 }) {
   const { notify } = useConsoleNotice();
   const { openCustomer, openOrderEditor } = useOpsNavigation();
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
-  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
+  const launchDateLabel = activeStore?.launchDateLabel || activeStore?.launchDate || '15 Jan 2027';
 
   // Live store data
   const [orders, setOrders] = useState([]);
@@ -332,6 +334,7 @@ export default function OutletOverviewIntake({
     setCashFallbackOpen(false);
     setCashFallbackUsed(false);
     setCashFallbackReason('');
+    setLastCreatedTag(null);
   };
 
   const handlePrintTag = async (overrideTag = null) => {
@@ -360,6 +363,7 @@ export default function OutletOverviewIntake({
 
   const handleCreateWalkIn = async (e) => {
     e.preventDefault();
+    if (isViewer || submitting) return;
     setError('');
     setSuccessBanner(null);
 
@@ -372,12 +376,12 @@ export default function OutletOverviewIntake({
     }
 
     const cleanDigits = String(phoneInput || '').replace(/\D/g, '').slice(-10);
-    if (phoneInput.trim() && cleanDigits.length < 10) {
-      setError('Enter a valid 10-digit customer mobile number (or leave blank if unavailable).');
+    if (phoneInput.trim() && !/^[6-9]\d{9}$/.test(cleanDigits)) {
+      setError('Enter a valid 10-digit Indian mobile number (or leave blank if unavailable).');
       return;
     }
 
-    const wt = Math.max(0, Math.round((Number(weightKg) || 0) * 100) / 100);
+    const wt = activeCategory.isKg ? Math.max(0, Math.round((Number(weightKg) || 0) * 100) / 100) : 0;
     const pcs = Math.max(0, Math.round(Number(pieces) || 0));
     if (activeCategory.isKg && wt <= 0) {
       setError('Enter weight (kg) greater than 0.');
@@ -515,9 +519,12 @@ export default function OutletOverviewIntake({
       setSuccessBanner({
         orderId,
         orderNumber: `#${orderNum}`,
+        userId: linkedUserId || '',
+        phone: cleanDigits || '',
         customerName: trimmedName,
         amount: effectiveAmount,
         bagCode: cleanBag,
+        tagData,
         paymentLabel: isPassMode ? 'Andes Pass' : isCashMode ? 'Cash Fallback' : isUpiPaidMode ? 'UPI Paid' : 'UPI Due',
       });
       notify.success(`Walk-in #${orderNum} saved`, {
@@ -688,7 +695,8 @@ export default function OutletOverviewIntake({
                     className="ck-link-btn"
                     style={{ fontWeight: 700, color: 'var(--ck-text)' }}
                     onClick={() => openCustomer({
-                      userId: linkedUserId || '',
+                      userId: successBanner.userId || '',
+                      phone: successBanner.phone || '',
                       name: successBanner.customerName,
                       orderId: successBanner.orderId,
                     })}
@@ -703,7 +711,7 @@ export default function OutletOverviewIntake({
                   type="button"
                   className="ck-btn-secondary"
                   style={{ padding: '5px 10px', fontSize: 11.5 }}
-                  onClick={() => handlePrintTag(lastCreatedTag)}
+                  onClick={() => handlePrintTag(successBanner.tagData || lastCreatedTag)}
                 >
                   <Printer size={13} />
                   Print Tag
@@ -1360,7 +1368,7 @@ export default function OutletOverviewIntake({
                               {getOrderCustomerName(o)}
                             </button>
                             <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
-                              {bags[0] ? `Bag ${bags[0]}` : (rawPhone ? maskPhone(rawPhone, isAdmin) : '—')}
+                              {bags[0] ? `Bag ${bags[0]}` : (rawPhone ? maskPhone(rawPhone, showRawPhone) : '—')}
                             </div>
                           </td>
                           <td className="tabular" style={{ whiteSpace: 'nowrap' }}>

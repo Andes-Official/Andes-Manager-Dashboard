@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowDown, ArrowUp, X } from 'lucide-react';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 const MAX_W_MAP = {
   'max-w-sm': '384px',
@@ -36,14 +37,11 @@ export default function SlideOverDrawer({
   onPrev,
   onNext,
 }) {
+  useOverlayEscape(open, () => onClose?.());
+
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || (!onPrev && !onNext)) return undefined;
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose?.();
-        return;
-      }
       const tag = String(document.activeElement?.tagName || '').toLowerCase();
       const editable = document.activeElement?.isContentEditable;
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || editable) return;
@@ -57,7 +55,7 @@ export default function SlideOverDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose, onPrev, onNext]);
+  }, [open, onPrev, onNext]);
 
   if (typeof document === 'undefined') return null;
 

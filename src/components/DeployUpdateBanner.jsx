@@ -68,14 +68,14 @@ export default function DeployUpdateBanner() {
     <div
       role="status"
       title={buildTooltip}
+      className="ck-fixed-bottom-center"
       style={{
         position: 'fixed',
-        bottom: 16,
         left: '50%',
         transform: 'translateX(-50%)',
         zIndex: 10000,
         width: 'min(94vw, 560px)',
-        background: 'var(--ck-elevated)',
+        background: 'var(--ck-surface)',
         color: 'var(--ck-text)',
         border: '1px solid var(--ck-border-strong)',
         borderRadius: 14,

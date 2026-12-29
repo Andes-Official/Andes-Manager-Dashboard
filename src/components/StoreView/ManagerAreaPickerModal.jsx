@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, MapPin, Plus, Search, X } from 'lucide-react';
 import { ALL_PUNE_AREAS, normalizeAreaKey } from '../../lib/puneAreas';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 export default function ManagerAreaPickerModal({
   open,
@@ -18,14 +19,21 @@ export default function ManagerAreaPickerModal({
   const [customArea, setCustomArea] = useState('');
   const [applyAllShelves, setApplyAllShelves] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const wasOpenRef = useRef(false);
+  const startedOnBackdropRef = useRef(false);
+
+  useOverlayEscape(open && !saving, onClose);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setSelected(Array.isArray(initialAreas) ? [...initialAreas] : []);
       setSearch('');
       setCustomArea('');
       setApplyAllShelves(false);
+      setError('');
     }
+    wasOpenRef.current = Boolean(open);
   }, [open, initialAreas]);
 
   const selectedKeys = useMemo(
@@ -72,9 +80,16 @@ export default function ManagerAreaPickerModal({
         backdropFilter: 'blur(6px)',
         padding: 16,
       }}
-      onClick={onClose}
+      onMouseDown={(e) => { startedOnBackdropRef.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        if (startedOnBackdropRef.current && e.target === e.currentTarget && !saving) onClose?.();
+        startedOnBackdropRef.current = false;
+      }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="ck-bento"
         style={{
           width: '100%',
@@ -119,8 +134,9 @@ export default function ManagerAreaPickerModal({
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 240, overflowY: 'auto', padding: 10, background: 'var(--ck-surface-2)', borderRadius: 12, border: '1px solid var(--ck-border)' }}>
             {filteredAreas.list.map((area) => {
-              const isSel = selectedKeys.has(area.name.toLowerCase());
-              const otherOwner = claimedByOther.get(area.name.toLowerCase());
+              const areaKey = normalizeAreaKey(area.name);
+              const isSel = selectedKeys.has(areaKey);
+              const otherOwner = claimedByOther.get(areaKey) || claimedByOther.get(area.name.toLowerCase());
               return (
                 <button
                   key={area.name}
@@ -230,6 +246,11 @@ export default function ManagerAreaPickerModal({
               <span>Also overwrite custom shelf areas on this rack</span>
             </label>
           )}
+          {error && (
+            <div style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', fontSize: 12, fontWeight: 600 }}>
+              {error}
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 18px', borderTop: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
@@ -253,9 +274,12 @@ export default function ManagerAreaPickerModal({
               disabled={saving}
               onClick={async () => {
                 setSaving(true);
+                setError('');
                 try {
                   await onSave(selected, { applyAllShelves });
                   onClose();
+                } catch (err) {
+                  setError(err?.message || 'Could not save areas.');
                 } finally {
                   setSaving(false);
                 }

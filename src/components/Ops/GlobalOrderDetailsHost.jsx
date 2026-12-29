@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { arrayRemove, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   auth,
   cancelOrderAsManager,
@@ -14,6 +14,7 @@ import { buildB2cRow } from '../../lib/orders';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import OrderDetailsDrawer from './OrderDetailsDrawer';
+import { CockpitSkeleton, SlideOverDrawer } from '../ui';
 import { ReasonSheet } from './shared';
 import {
   AssignRiderSheet,
@@ -41,6 +42,7 @@ export default function GlobalOrderDetailsHost({
   onOpenOrderEditor,
   showRawPhone = false,
   isAdmin = false,
+  isDeveloper = false,
   isViewer = false,
 }) {
   const { notify } = useConsoleNotice();
@@ -49,6 +51,8 @@ export default function GlobalOrderDetailsHost({
 
   const [liveOrder, setLiveOrder] = useState(null);
   const [liveVer, setLiveVer] = useState(undefined);
+  const [loadingOrder, setLoadingOrder] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [categoriesMap, setCategoriesMap] = useState({});
   const [pricesCatalog, setPricesCatalog] = useState({});
   const [auditEvents, setAuditEvents] = useState({ bagEvents: [], staffEvents: [] });
@@ -67,25 +71,50 @@ export default function GlobalOrderDetailsHost({
   const [cancelling, setCancelling] = useState(null);
 
   useEffect(() => {
-    fetchServiceCategories().then((c) => setCategoriesMap(c || {})).catch(() => {});
-    fetchPricesCatalog().then((p) => setPricesCatalog(p || {})).catch(() => {});
+    let alive = true;
+    fetchServiceCategories().then((c) => { if (alive) setCategoriesMap(c || {}); }).catch(() => {});
+    fetchPricesCatalog().then((p) => { if (alive) setPricesCatalog(p || {}); }).catch(() => {});
+    return () => { alive = false; };
   }, []);
 
   useEffect(() => {
+    setEditing(null);
+    setEditingPayment(null);
+    setUpgrading(null);
+    setRescheduling(null);
+    setDelaying(null);
+    setAssigning(null);
+    setEditingDetails(null);
+    setChangingStatus(null);
+    setCancelling(null);
+
     if (!orderId) {
       setLiveOrder(null);
       setLiveVer(undefined);
+      setLoadingOrder(false);
+      setLoadError('');
       setAuditEvents({ bagEvents: [], staffEvents: [] });
       setLoadingAudit(false);
       return undefined;
     }
     setLiveOrder(null);
     setLiveVer(undefined);
+    setLoadingOrder(true);
+    setLoadError('');
     let alive = true;
     const unsub = subscribeSingleB2cOrder(orderId, {
-      onOrder: (ord) => { if (alive) setLiveOrder(ord); },
+      onOrder: (ord) => {
+        if (!alive) return;
+        setLiveOrder(ord);
+        setLoadingOrder(false);
+        if (!ord) setLoadError('Order not found or may have been deleted.');
+      },
       onVerification: (ver) => { if (alive) setLiveVer(ver); },
-      onError: () => {},
+      onError: (err) => {
+        if (!alive) return;
+        setLoadingOrder(false);
+        setLoadError(err?.message || 'Could not load order details.');
+      },
     });
     setLoadingAudit(true);
     fetchOrderAuditEvents(orderId)
@@ -110,13 +139,34 @@ export default function GlobalOrderDetailsHost({
     return initialRow || null;
   }, [orderId, liveOrder, liveVer, initialRow, categoriesMap]);
 
-  if (!orderId || !row) return null;
+  if (!orderId) return null;
+
+  if (!row) {
+    return (
+      <SlideOverDrawer
+        open={true}
+        onClose={onClose}
+        title={loadingOrder ? 'Loading order…' : 'Order unavailable'}
+        subtitle={`ID: ${orderId}`}
+        widthClass="max-w-[640px]"
+        zIndex={9400}
+      >
+        {loadingOrder ? (
+          <CockpitSkeleton variant="cards" rows={4} />
+        ) : (
+          <div style={{ padding: '24px 8px', color: 'var(--ck-text-dim)', fontSize: 13 }}>
+            {loadError || 'This order could not be loaded.'}
+          </div>
+        )}
+      </SlideOverDrawer>
+    );
+  }
 
   const handleVerify = async (r) => {
-    if (verifying) return;
+    if (isViewer || verifying) return;
     setVerifying(true);
     try {
-      await saveB2cVerification(r, 'verify', { lines: r.lines });
+      await saveB2cVerification(r, 'verify', { lines: r.lines, pricesCatalog, preservePricing: true });
       notify.success('Order verified');
     } catch (err) {
       notify.error(err, { title: 'Could not verify order', action: 'GlobalOrderDetailsHost.verify' });
@@ -126,7 +176,7 @@ export default function GlobalOrderDetailsHost({
   };
 
   const handleMarkWalkInCollected = async (r) => {
-    if (collectingWalkIn || !r?.id) return;
+    if (isViewer || collectingWalkIn || !r?.id) return;
     setCollectingWalkIn(true);
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
@@ -135,18 +185,64 @@ export default function GlobalOrderDetailsHost({
       const deliveredIds = [...new Set([
         ...(Array.isArray(r.order?.deliveredJuteBagIds) ? r.order.deliveredJuteBagIds : []),
         ...(Array.isArray(r.order?.juteBagIds) ? r.order.juteBagIds : []),
-        ...rawBags.map((b) => b?.id || b?.bagId).filter(Boolean),
-      ])];
+        ...(Array.isArray(r.order?.deliveryJuteBagIds) ? r.order.deliveryJuteBagIds : []),
+        ...(Array.isArray(r.order?.readyBagIds) ? r.order.readyBagIds : []),
+        ...rawBags.map((b) => (typeof b === 'string' ? b : (b?.id || b?.bagId || b?.bag_id))).filter(Boolean),
+      ].map((x) => String(x).trim()).filter(Boolean))];
+
+      const slotRmMap = new Map();
       for (const bid of deliveredIds) {
-        batch.set(doc(db, 'jute_bags', String(bid)), {
+        if (bid.includes('/')) continue;
+        const bagRef = doc(db, 'jute_bags', bid);
+        const snap = await getDoc(bagRef).catch(() => null);
+        const bData = snap?.exists() ? snap.data() : {};
+        const aliases = [bid, bData?.short_code, bData?.pending_short_code]
+          .map((x) => String(x || '').trim())
+          .filter(Boolean);
+        for (const sField of [bData?.slot_id, bData?.conflict_slot_id]) {
+          const sid = String(sField || '').trim();
+          if (sid && !sid.includes('/')) {
+            if (!slotRmMap.has(sid)) slotRmMap.set(sid, new Set());
+            aliases.forEach((a) => slotRmMap.get(sid).add(a));
+          }
+        }
+        batch.set(bagRef, {
           status: 'unassigned',
-          bag_stage: '',
+          bag_stage: null,
           slot_id: null,
           current_order_id: null,
           current_collection: null,
           current_customer_name: null,
+          current_customer_phone: null,
+          order_global_number: null,
+          current_service: null,
+          service_lane: null,
+          cloth_count: null,
+          cloth_count_verified: false,
+          verified_cloth_count: null,
+          weight_kg: null,
+          order_items_summary: null,
+          order_total_pieces: null,
+          order_total_kg: null,
+          service_breakdown: null,
+          bag_notes: null,
+          latest_bag_note: null,
+          area_zone: null,
+          conflict_flag: false,
+          conflict_reason: null,
+          conflict_slot_id: null,
+          awaiting_crate_return: false,
+          delivery_rack_override: null,
+          delivery_rack_override_by: null,
+          lane_overridden_by_manager: false,
           updated_at: serverTimestamp(),
           updated_by: actorEmail,
+        }, { merge: true });
+      }
+      for (const [sid, aliasSet] of slotRmMap.entries()) {
+        batch.set(doc(db, 'dark_store_slots', sid), {
+          bagIds: arrayRemove(...aliasSet),
+          updatedAt: serverTimestamp(),
         }, { merge: true });
       }
       batch.set(doc(db, 'cartdetails', r.id), {
@@ -155,6 +251,10 @@ export default function GlobalOrderDetailsHost({
         deliveredAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         deliveredBy: actorEmail,
+        juteBagIds: [],
+        deliveryJuteBagIds: [],
+        readyBagIds: [],
+        bags: [],
         ...(deliveredIds.length > 0 ? { deliveredJuteBagIds: deliveredIds } : {}),
       }, { merge: true });
       await batch.commit();
@@ -189,7 +289,7 @@ export default function GlobalOrderDetailsHost({
         onEditPayment={(r) => setEditingPayment(r)}
         onEditDetails={(r) => setEditingDetails(r)}
         onAssign={(r) => setAssigning(r)}
-        onManageBags={onManageBags ? (r) => onManageBags(r) : undefined}
+        onManageBags={onManageBags ? (r) => { onClose?.(); onManageBags(r); } : undefined}
         onReschedule={(r) => setRescheduling(r)}
         onChangeStatus={(r) => setChangingStatus(r)}
         onDelay={(r) => setDelaying(r)}
@@ -251,7 +351,7 @@ export default function GlobalOrderDetailsHost({
           title={`Cancel ${cancelling.customer}'s order`}
           confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
-          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails', { isAdmin })}
+          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails', { isAdmin, isDeveloper })}
         />
       )}
     </>

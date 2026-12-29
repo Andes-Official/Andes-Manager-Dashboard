@@ -6,7 +6,8 @@ import {
   MoreHorizontal, Layers, LayoutGrid, Table2, SlidersHorizontal,
 } from 'lucide-react';
 import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase, maskPhone } from '../../firebase';
-import { formatStatusLabel, StatusPill } from '../ui';
+import { ActionMenu, formatStatusLabel, StatusPill } from '../ui';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { resolveOrderRiderDisplay, cleanServiceName, computeCanonicalOrderBill, formatPieces, isPlaceholderPhone, resolveOrderNumberDisplay, classifyPipelineStage } from '../../lib/orders';
@@ -103,6 +104,7 @@ export function EditPaymentSheet({ row, onClose }) {
   const normalizeEditMethod = (rawVal) => {
     const raw = String(rawVal || '').toLowerCase().trim();
     if (!raw || ['pending', 'unpaid', 'none'].includes(raw)) return 'upi';
+    if (raw.includes('wallet')) return 'wallet';
     if (raw.includes('cash') || raw === 'cod') return 'cash';
     if (
       !raw.includes('on delivery')
@@ -121,14 +123,19 @@ export function EditPaymentSheet({ row, onClose }) {
 
   const submit = async (e) => {
     e.preventDefault();
+    const numericAmt = Number(amount);
+    if (!Number.isFinite(numericAmt) || numericAmt < 0) {
+      setError('Enter a valid non-negative amount.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
       await updateB2cPayment(row.id, {
         status,
         method,
-        amount: Number(amount) || 0,
-        notes: notes.trim(),
+        amount: numericAmt,
+        notes: String(notes || '').trim(),
       });
       onClose();
     } catch (err) {
@@ -141,6 +148,7 @@ export function EditPaymentSheet({ row, onClose }) {
   const METHODS = [
     { id: 'upi', label: 'UPI', hint: 'QR / GPay / PhonePe' },
     { id: 'online', label: 'Online', hint: 'App / Website' },
+    { id: 'wallet', label: 'Wallet', hint: 'Andes Wallet' },
     { id: 'cash', label: 'Cash (Fallback)', hint: 'Non-default' },
   ];
 
@@ -176,7 +184,7 @@ export function EditPaymentSheet({ row, onClose }) {
           <div
             role="radiogroup"
             aria-label="Payment method"
-            style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8 }}
           >
             {METHODS.map((m) => {
               const active = method === m.id;
@@ -272,23 +280,31 @@ export function AssignRiderSheet({ row, onClose }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const currentId = row.order?.riderId || '';
+  const activeLegRider = resolveOrderRiderDisplay(row.order);
+  const currentId = activeLegRider.phase === 'delivery'
+    ? (row.order?.deliveryRiderId || row.order?.riderId || '')
+    : (row.order?.pickupRiderId || row.order?.riderId || '');
   const orderArea = useMemo(() => getOrderCanonicalArea(row.order), [row.order]);
   const orderNum = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
 
   useEffect(() => {
+    let alive = true;
     Promise.all([
       fetchActiveRiders().catch(() => []),
       fetchOpenRiderOrderCounts().catch(() => ({})),
     ]).then(([rList, countsMap]) => {
+      if (!alive) return;
       setRiders(rList || []);
       setOpenCounts(countsMap || {});
     });
     const unsubCfg = subscribeStoreConfig(
-      (cfg) => setCap(cfg?.riderDailyOrderCap || 20),
+      (cfg) => { if (alive) setCap(cfg?.riderDailyOrderCap || 20); },
       () => {},
     );
-    return () => unsubCfg();
+    return () => {
+      alive = false;
+      unsubCfg();
+    };
   }, []);
 
   const enrichedRiders = useMemo(() => {
@@ -546,7 +562,8 @@ export function StatusSheet({ row, onClose }) {
 
 /** Change the pickup / delivery dates and time windows of an open order, with no limits. */
 export function EditDetailsSheet({ row, onClose }) {
-  const FIXED_SLOT = CANONICAL_SLOT_24H;
+  const existingPickupSlot = row.pickupSlot || row.order?.pickupSlot || CANONICAL_SLOT_24H;
+  const existingDropSlot = row.dropSlot || row.order?.dropSlot || row.order?.deliverySlot || CANONICAL_SLOT_24H;
   const [pickupDate, setPickupDate] = useState(row.pickupDay || '');
   const [dropDate, setDropDate] = useState(row.dropDay || '');
   const [saving, setSaving] = useState(false);
@@ -558,13 +575,13 @@ export function EditDetailsSheet({ row, onClose }) {
     const parts = [];
     if (pickupDate && pickupDate !== row.pickupDay) {
       patch.pickupDate = pickupDate;
-      patch.pickupSlot = FIXED_SLOT;
-      parts.push(`pickup ${row.pickupDay || '—'} → ${pickupDate} (${FIXED_SLOT})`);
+      patch.pickupSlot = existingPickupSlot;
+      parts.push(`pickup ${row.pickupDay || '—'} → ${pickupDate} (${existingPickupSlot})`);
     }
     if (dropDate && dropDate !== row.dropDay) {
       patch.dropDate = dropDate;
-      patch.dropSlot = FIXED_SLOT;
-      parts.push(`delivery ${row.dropDay || '—'} → ${dropDate} (${FIXED_SLOT})`);
+      patch.dropSlot = existingDropSlot;
+      parts.push(`delivery ${row.dropDay || '—'} → ${dropDate} (${existingDropSlot})`);
     }
     if (!parts.length) { setError('Change pickup or delivery date.'); return; }
     setSaving(true); setError('');
@@ -583,7 +600,7 @@ export function EditDetailsSheet({ row, onClose }) {
       <form onSubmit={save}>
         <div style={{ marginBottom: 14 }}>
           <div className="ops-muted">Order #{row.globalOrderNumber || row.id.slice(-6).toUpperCase()} · Status: {row.orderStatus || '—'}</div>
-          <div className="ops-muted">All pickup and delivery slots run {FIXED_SLOT}. To change amount use Edit Payment; to change items use Edit.</div>
+          <div className="ops-muted">Existing slot windows are preserved. To change amount use Edit Payment; to change items use Edit.</div>
         </div>
         <div className="form-row two-col">
           <div>
@@ -592,7 +609,7 @@ export function EditDetailsSheet({ row, onClose }) {
           </div>
           <div>
             <label className="form-label">Pickup time</label>
-            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)' }} />
+            <input className="form-input" value={existingPickupSlot} readOnly style={{ background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)' }} />
           </div>
         </div>
         <div className="form-row two-col">
@@ -602,7 +619,7 @@ export function EditDetailsSheet({ row, onClose }) {
           </div>
           <div>
             <label className="form-label">Delivery time</label>
-            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)' }} />
+            <input className="form-input" value={existingDropSlot} readOnly style={{ background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)' }} />
           </div>
         </div>
         {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
@@ -1344,9 +1361,10 @@ export function UpgradeSheet({ row, editing, onClose, pricesCatalog = {} }) {
 function UpgradeList({ row, onUpgrade }) {
   const { notify } = useConsoleNotice();
   const upgrades = Array.isArray(row.order?.upgrades) ? row.order.upgrades : [];
-  const allowed = canUpgradeOrder(row.orderStatus);
+  const allowed = canUpgradeOrder(row.orderStatus) && Boolean(onUpgrade);
   const [busyId, setBusyId] = useState(null);
   const [pendingRemove, setPendingRemove] = useState(null);
+  useOverlayEscape(Boolean(pendingRemove), () => setPendingRemove(null));
   if (upgrades.length === 0 && !allowed) return null;
 
   const remove = (u) => {
@@ -1399,16 +1417,16 @@ function UpgradeList({ row, onUpgrade }) {
           </span>
           {allowed && (
             <>
-              <button type="button" className="icon-btn" title="Edit" onClick={() => onUpgrade(row, u)}><Pencil size={13} /></button>
-              <button type="button" className="icon-btn" title="Remove" disabled={busyId === u.id} onClick={() => remove(u)}>
+              <button type="button" className="ck-icon-btn" title="Edit" onClick={() => onUpgrade(row, u)}><Pencil size={13} /></button>
+              <button type="button" className="ck-icon-btn" title="Remove" disabled={busyId === u.id} onClick={() => remove(u)}>
                 {busyId === u.id ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} />}
               </button>
             </>
           )}
         </div>
       ))}
-      {pendingRemove && (
-        <div className="ck-modal-wrap">
+      {pendingRemove && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9720 }}>
           <div className="ck-overlay" onClick={() => setPendingRemove(null)} />
           <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
@@ -1424,7 +1442,8 @@ function UpgradeList({ row, onUpgrade }) {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -1557,7 +1576,7 @@ function PriorityToggle({ row }) {
   );
 }
 
-export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onOpenDetails, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor, showRawPhone = false, compact = true }) {
+export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onOpenDetails, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor, showRawPhone = false, isViewer = false, compact = true }) {
   const { notify } = useConsoleNotice();
   const {
     openCustomer: navOpenCustomer,
@@ -1570,9 +1589,12 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   const [copiedPayId, setCopiedPayId] = useState(false);
   const [pendingChannel, setPendingChannel] = useState(null); // { next, label }
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
+  const actionsBtnRef = useRef(null);
   const [priorityConfirmOpen, setPriorityConfirmOpen] = useState(false);
   const [priorityBusy, setPriorityBusy] = useState(false);
   const [priorityErr, setPriorityErr] = useState('');
+  useOverlayEscape(priorityConfirmOpen && !priorityBusy, () => setPriorityConfirmOpen(false));
+  useOverlayEscape(Boolean(pendingChannel), () => setPendingChannel(null));
   const isPriorityOn =
     row.order?.priority === 'high' ||
     row.order?.priority === true ||
@@ -1610,9 +1632,10 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   }, [row.order?.bags, row.order?.juteBagIds]);
 
   const run = async (action) => {
+    if (isViewer) return;
     setBusy(true);
     try {
-      await saveB2cVerification(row, action, { lines: row.lines });
+      await saveB2cVerification(row, action, { lines: row.lines, preservePricing: true });
     } catch (err) {
       notify.error(err, { title: `Could not ${action} order`, action: `B2CTab.OrderRow.${action}` });
     }
@@ -1700,15 +1723,17 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
     const bill = computeCanonicalOrderBill(row);
     const pStage = classifyPipelineStage(row);
     const isClosedRow = row.isDelivered || isClosedOrder(row.orderStatus) || row.status === 'cancelled';
-    const showVerifyBtn = !isClosedRow && (row.status === 'pending' || row.status === 'changed');
-    const isCash = String(row.payment?.method || '').toLowerCase() === 'cash';
+    const showVerifyBtn = !isViewer && !isClosedRow && (row.status === 'pending' || row.status === 'changed');
+    const payMethodRaw = String(row.payment?.method || '').toLowerCase();
+    const isCash = payMethodRaw === 'cash' || payMethodRaw === 'cod';
+    const methodLabel = isCash ? 'Cash' : payMethodRaw.includes('wallet') ? 'Wallet' : payMethodRaw.includes('online') || payMethodRaw.includes('card') ? 'Online' : 'UPI';
     const moneyText = bill.isPlanCovered
       ? 'Plan covered'
       : bill.weightPending
         ? 'Weight pending'
         : bill.isPaid
-          ? `₹${bill.total.toLocaleString('en-IN')} · ${isCash ? 'Cash paid' : 'UPI paid'}`
-          : `₹${bill.due.toLocaleString('en-IN')} · ${isCash ? 'Cash due' : 'UPI due'}`;
+          ? `₹${bill.total.toLocaleString('en-IN')} · ${methodLabel} paid`
+          : `₹${bill.due.toLocaleString('en-IN')} · ${methodLabel} due`;
     const cardStatusLabel = row.status === 'cancelled'
       ? 'Cancelled'
       : row.isDelivered
@@ -1820,7 +1845,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               >
                 {busy ? 'Saving…' : 'Verify'}
               </button>
-            ) : !isClosedRow && pStage === 'ready' && !isPureStoreOnly && !riderDisplay.riderId && onAssign ? (
+            ) : !isViewer && !isClosedRow && pStage === 'ready' && !isPureStoreOnly && !riderDisplay.riderId && onAssign ? (
               <button
                 type="button"
                 className="ck-btn-primary"
@@ -1829,7 +1854,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               >
                 Assign
               </button>
-            ) : !bill.isPaid && !bill.weightPending && bill.total > 0 && onEditPayment ? (
+            ) : !isViewer && !bill.isPaid && !bill.weightPending && bill.total > 0 && onEditPayment ? (
               <button
                 type="button"
                 className="ck-btn-secondary"
@@ -2040,97 +2065,90 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
           )}
           <div style={{ position: 'relative' }}>
             <button
+              ref={actionsBtnRef}
               type="button"
               className="ck-btn-ghost"
               style={{ padding: '4px 8px', fontSize: 11.5, borderRadius: 7, border: '1px solid var(--ck-border)' }}
               onClick={() => setActionsMenuOpen((v) => !v)}
               aria-expanded={actionsMenuOpen}
+              aria-haspopup="menu"
             >
               Actions <MoreHorizontal size={13} />
             </button>
-            {actionsMenuOpen && (
-              <>
-                <div
-                  style={{ position: 'fixed', inset: 0, zIndex: 25 }}
-                  onClick={() => setActionsMenuOpen(false)}
-                />
-                <div
-                  style={{
-                    position: 'absolute',
-                    right: 0,
-                    top: 'calc(100% + 4px)',
-                    zIndex: 30,
-                    minWidth: 168,
-                    background: 'var(--ck-surface-2)',
-                    border: '1px solid var(--ck-border-strong)',
-                    borderRadius: 10,
-                    padding: 4,
-                    boxShadow: 'var(--ck-shadow-md)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 2,
+            <ActionMenu
+              open={actionsMenuOpen}
+              onClose={() => setActionsMenuOpen(false)}
+              anchorRef={actionsBtnRef}
+              align="right"
+              minWidth={176}
+              zIndex={9860}
+              ariaLabel="Order actions"
+            >
+              {!isViewer && (isPriorityOn || !isClosedOrder(row.orderStatus)) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ck-store-opt"
+                  onClick={() => {
+                    setActionsMenuOpen(false);
+                    setPriorityErr('');
+                    setPriorityConfirmOpen(true);
                   }}
                 >
-                  {(isPriorityOn || !isClosedOrder(row.orderStatus)) && (
-                    <button
-                      type="button"
-                      className="ck-store-opt"
-                      onClick={() => {
-                        setActionsMenuOpen(false);
-                        setPriorityErr('');
-                        setPriorityConfirmOpen(true);
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: isPriorityOn ? 'var(--ck-warn)' : 'var(--ck-text)' }}>
-                        <Zap size={12} /> {isPriorityOn ? 'Unmark Priority' : 'Mark Priority'}
-                      </span>
-                    </button>
-                  )}
-                  {rescheduleLegFor(row.orderStatus) && (
-                    <button
-                      type="button"
-                      className="ck-store-opt"
-                      onClick={() => { setActionsMenuOpen(false); onReschedule(row); }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                        <Calendar size={12} /> Reschedule
-                      </span>
-                    </button>
-                  )}
-                  {!isClosedOrder(row.orderStatus) && (
-                    <button
-                      type="button"
-                      className="ck-store-opt"
-                      onClick={() => { setActionsMenuOpen(false); onEditDetails(row); }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                        <Pencil size={12} /> Edit Dates
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="ck-store-opt"
-                    onClick={() => { setActionsMenuOpen(false); onChangeStatus(row); }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                      <Layers size={12} /> Edit Status
-                    </span>
-                  </button>
-                  {!isClosedOrder(row.orderStatus) && (
-                    <button
-                      type="button"
-                      className="ck-store-opt"
-                      onClick={() => { setActionsMenuOpen(false); onDelay(row); }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}>
-                        <AlertTriangle size={12} /> Mark Delayed
-                      </span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: isPriorityOn ? 'var(--ck-warn)' : 'var(--ck-text)' }}>
+                    <Zap size={12} /> {isPriorityOn ? 'Unmark Priority' : 'Mark Priority'}
+                  </span>
+                </button>
+              )}
+              {!isViewer && onReschedule && rescheduleLegFor(row.orderStatus) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ck-store-opt"
+                  onClick={() => { setActionsMenuOpen(false); onReschedule(row); }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <Calendar size={12} /> Reschedule
+                  </span>
+                </button>
+              )}
+              {!isViewer && onEditDetails && !isClosedOrder(row.orderStatus) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ck-store-opt"
+                  onClick={() => { setActionsMenuOpen(false); onEditDetails(row); }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <Pencil size={12} /> Edit Dates
+                  </span>
+                </button>
+              )}
+              {!isViewer && onChangeStatus && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ck-store-opt"
+                  onClick={() => { setActionsMenuOpen(false); onChangeStatus(row); }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <Layers size={12} /> Edit Status
+                  </span>
+                </button>
+              )}
+              {!isViewer && onDelay && !isClosedOrder(row.orderStatus) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ck-store-opt"
+                  onClick={() => { setActionsMenuOpen(false); onDelay(row); }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}>
+                    <AlertTriangle size={12} /> Mark Delayed
+                  </span>
+                </button>
+              )}
+            </ActionMenu>
           </div>
         </div>
       </div>
@@ -2543,8 +2561,8 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         </div>,
         document.body,
       )}
-      {pendingChannel && (
-        <div className="ck-modal-wrap">
+      {pendingChannel && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9720 }}>
           <div className="ck-overlay" onClick={() => setPendingChannel(null)} />
           <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
@@ -2576,13 +2594,14 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
 }
 
-export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor, isAdmin = false, isDeveloper = false, isCollectedView = false }) {
+export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor, isAdmin = false, isDeveloper = false, isViewer = false, isCollectedView = false, isWalkInView = false }) {
   const { openCustomer, openOrderDetails } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [filter, setFilter] = useState(initialFilter || 'all');
@@ -2667,11 +2686,17 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
 
   const dbSearchRows = useMemo(() => {
     if (!shouldAutoSearchDb || dbSearch.query !== trimmedSearch || !dbSearch.orders.length) return [];
-    return dbSearch.orders.map((o) => ({
-      ...buildB2cRow(o, dbSearch.verifications[o.id], categoriesMap),
-      _fromFullDb: true,
-    }));
-  }, [shouldAutoSearchDb, dbSearch.query, dbSearch.orders, dbSearch.verifications, trimmedSearch, categoriesMap]);
+    return dbSearch.orders
+      .map((o) => ({
+        ...buildB2cRow(o, dbSearch.verifications[o.id], categoriesMap),
+        _fromFullDb: true,
+      }))
+      .filter((r) => {
+        if (isCollectedView && !r.payment?.isPaid) return false;
+        if (isWalkInView && !isWalkInOrder(r.order || r)) return false;
+        return true;
+      });
+  }, [shouldAutoSearchDb, dbSearch.query, dbSearch.orders, dbSearch.verifications, trimmedSearch, categoriesMap, isCollectedView, isWalkInView]);
 
   const allSearchRows = useMemo(() => {
     if (!dbSearchRows.length) return allRows;
@@ -2689,11 +2714,17 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     if (!focusId) return;
     setFilter('all');
     setLeadFilter('all');
+    setRiderFilter('all');
+    setAreaFilter('all');
+    setCategoryFilter('all');
+    setPlanFilter('all');
     const target = rows.find((r) => r.id === focusId);
-    if (target && stage !== 'all') {
-      const targetStage = stageOf(target) === 'cancelled' ? 'placed' : stageOf(target);
-      const desired = target.isSubscription ? `sub-${targetStage}` : targetStage;
-      if (stage !== desired) setStage(desired);
+    if (target) {
+      if (stageOf(target) === 'cancelled') setHideCancelled(false);
+      if (stage !== 'all') {
+        const targetStage = stageOf(target) === 'cancelled' ? 'placed' : stageOf(target);
+        if (stage !== targetStage) setStage(targetStage);
+      }
     }
     requestAnimationFrame(() => document.getElementById(`b2c-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
   }, [focusId, rows.length]);
@@ -3254,6 +3285,9 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 5 }}>
                           <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => openOrderDetails(r)}>Details</button>
+                          {!isViewer && onOpenOrderEditor && (
+                            <button type="button" className="ck-btn-ghost" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => onOpenOrderEditor(r.id)}>Edit</button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -3318,21 +3352,22 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                     key={r.id}
                     row={r}
                     showRawPhone={showRawPhone}
+                    isViewer={isViewer}
                     highlight={r.id === focusId}
                     isJustEdited={r.id === lastEditedId}
                     searchMatch={isSearching ? matchMap.get(r.id) : null}
                     searchTokens={isSearching ? searchTokens : null}
                     onOpenCustomer={openCustomer}
                     onOpenDetails={(row) => openOrderDetails(row)}
-                    onEdit={setEditing}
-                    onCancel={setCancelling}
-                    onEditPayment={setEditingPayment}
-                    onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-                    onReschedule={setRescheduling}
-                    onDelay={setDelaying}
-                    onAssign={setAssigning}
-                    onEditDetails={setEditingDetails}
-                    onChangeStatus={setChangingStatus}
+                    onEdit={isViewer ? undefined : setEditing}
+                    onCancel={isViewer ? undefined : setCancelling}
+                    onEditPayment={isViewer ? undefined : setEditingPayment}
+                    onUpgrade={isViewer ? undefined : (row, upgrade) => setUpgrading({ id: row.id, upgrade })}
+                    onReschedule={isViewer ? undefined : setRescheduling}
+                    onDelay={isViewer ? undefined : setDelaying}
+                    onAssign={isViewer ? undefined : setAssigning}
+                    onEditDetails={isViewer ? undefined : setEditingDetails}
+                    onChangeStatus={isViewer ? undefined : setChangingStatus}
                     onManageBags={onManageBags}
                     onOpenOrderEditor={onOpenOrderEditor}
                   />
@@ -3348,21 +3383,22 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               key={r.id}
               row={r}
               showRawPhone={showRawPhone}
+              isViewer={isViewer}
               highlight={r.id === focusId}
               isJustEdited={r.id === lastEditedId}
               searchMatch={isSearching ? matchMap.get(r.id) : null}
               searchTokens={isSearching ? searchTokens : null}
               onOpenCustomer={openCustomer}
               onOpenDetails={(row) => openOrderDetails(row)}
-              onEdit={setEditing}
-              onCancel={setCancelling}
-              onEditPayment={setEditingPayment}
-              onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-              onReschedule={setRescheduling}
-              onDelay={setDelaying}
-              onAssign={setAssigning}
-              onEditDetails={setEditingDetails}
-              onChangeStatus={setChangingStatus}
+              onEdit={isViewer ? undefined : setEditing}
+              onCancel={isViewer ? undefined : setCancelling}
+              onEditPayment={isViewer ? undefined : setEditingPayment}
+              onUpgrade={isViewer ? undefined : (row, upgrade) => setUpgrading({ id: row.id, upgrade })}
+              onReschedule={isViewer ? undefined : setRescheduling}
+              onDelay={isViewer ? undefined : setDelaying}
+              onAssign={isViewer ? undefined : setAssigning}
+              onEditDetails={isViewer ? undefined : setEditingDetails}
+              onChangeStatus={isViewer ? undefined : setChangingStatus}
               onManageBags={onManageBags}
               onOpenOrderEditor={onOpenOrderEditor}
             />
@@ -3407,7 +3443,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
           title={`Cancel ${cancelling.customer}'s order`}
           confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
-          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails')}
+          onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails', { isAdmin, isDeveloper })}
         />
       )}
     </div>

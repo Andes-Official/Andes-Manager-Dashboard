@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -15,12 +17,13 @@ import {
 } from 'lucide-react';
 import {
   createStoreTransferBatch,
+  db,
   subscribeOutletShelf,
   subscribeStoreTransfers,
   updateStoreTransferBatch,
-  upsertOutletShelfSlot,
 } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { parseBagCode } from '../../lib/darkStore';
 import { formatIst24h, formatIstTime24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill } from '../ui';
@@ -58,7 +61,7 @@ export default function OutletTransfersTab({
   const { notify } = useConsoleNotice();
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
-  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
+  const launchDateLabel = activeStore?.launchDateLabel || activeStore?.launchDate || '15 Jan 2027';
 
   const [batches, setBatches] = useState([]);
   const [shelfSlots, setShelfSlots] = useState([]);
@@ -86,6 +89,8 @@ export default function OutletTransfersTab({
   const [createBagItems, setCreateBagItems] = useState([]);
   const [createError, setCreateError] = useState('');
   const [createSaving, setCreateSaving] = useState(false);
+
+  useOverlayEscape(createOpen && !createSaving, () => setCreateOpen(false));
 
   useEffect(() => {
     setLoading(true);
@@ -260,7 +265,7 @@ export default function OutletTransfersTab({
   };
 
   const handleToggleVerifyBag = async (batch, bagCode) => {
-    if (!batch || drawerBusy) return;
+    if (!batch || drawerBusy || isViewer || batch.locked) return;
     const items = normalizeTransferBags(batch);
     const next = items.map((it) => {
       if (it.bagCode !== bagCode) return it;
@@ -291,7 +296,7 @@ export default function OutletTransfersTab({
   };
 
   const handleVerifyScanSubmit = async (rawVal) => {
-    if (!selectedBatch) return;
+    if (!selectedBatch || isViewer || selectedBatch.locked) return;
     const code = parseBagCode(rawVal).toUpperCase();
     if (!code) return;
     setVerifyScan('');
@@ -419,6 +424,7 @@ export default function OutletTransfersTab({
     try {
       const assignedMap = new Map();
       const avail = [...freeShelfSlots];
+      const batchWrite = writeBatch(db);
       for (const it of pendingItems) {
         const slot = avail.shift();
         if (!slot) break;
@@ -428,7 +434,9 @@ export default function OutletTransfersTab({
           || orderIndex.byBag.get(it.bagCode)
           || null;
         const payMeta = matched ? resolveOrderPaymentMeta(matched) : null;
-        await upsertOutletShelfSlot(storeId, slot.slotId, {
+        batchWrite.set(doc(db, 'outlet_shelf_slots', `${storeId}__${slot.slotId}`), {
+          storeId,
+          slotId: slot.slotId,
           occupied: true,
           status: 'ready',
           bagCode: it.bagCode,
@@ -440,7 +448,8 @@ export default function OutletTransfersTab({
           paymentMethod: payMeta?.method || 'upi',
           transferBatchId: batch.batchId || batch.id,
           shelvedAtMs: Date.now(),
-        });
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
         assignedMap.set(it.bagCode, slot.slotId);
       }
 
@@ -450,11 +459,13 @@ export default function OutletTransfersTab({
           : it
       ));
       const allShelved = nextItems.every((it) => Boolean(it.shelvedSlot));
-      await updateStoreTransferBatch(batch.id, {
+      batchWrite.set(doc(db, 'store_transfers', batch.id), {
         bagItems: nextItems,
         shelvedSlots: nextItems.map((it) => it.shelvedSlot).filter(Boolean),
         status: allShelved ? 'shelved' : 'received',
-      });
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      await batchWrite.commit();
       logOutletActivity(
         'outlet_inbound_shelved',
         `Assigned ${assignedMap.size} bag(s) from ${batch.batchId || batch.id} to pickup shelf`,
@@ -525,15 +536,17 @@ export default function OutletTransfersTab({
           onChange={setDirTab}
           layoutId="outlet-transfers-tabs"
         />
-        <button
-          type="button"
-          className="ck-btn-primary"
-          onClick={() => openCreateModal(dirTab === 'inbound' ? 'inbound_from_kothrud' : 'outbound_to_kothrud')}
-          style={{ minHeight: 40 }}
-        >
-          <Plus size={15} />
-          <span>Create Transfer Batch</span>
-        </button>
+        {!isViewer && (
+          <button
+            type="button"
+            className="ck-btn-primary"
+            onClick={() => openCreateModal(dirTab === 'inbound' ? 'inbound_from_kothrud' : 'outbound_to_kothrud')}
+            style={{ minHeight: 40 }}
+          >
+            <Plus size={15} />
+            <span>Create Transfer Batch</span>
+          </button>
+        )}
       </div>
 
       {/* Batch Cards */}
@@ -550,14 +563,16 @@ export default function OutletTransfersTab({
           <div style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', maxWidth: 380 }}>
             Create an outbound shuttle batch to send bags to Kothrud Dark Store, or receive an inbound batch to assign onto pickup shelf S-01 – S-20.
           </div>
-          <button
-            type="button"
-            className="ck-btn-secondary"
-            onClick={() => openCreateModal('outbound_to_kothrud')}
-          >
-            <Plus size={14} />
-            Create First Batch
-          </button>
+          {!isViewer && (
+            <button
+              type="button"
+              className="ck-btn-secondary"
+              onClick={() => openCreateModal('outbound_to_kothrud')}
+            >
+              <Plus size={14} />
+              Create First Batch
+            </button>
+          )}
         </div>
       ) : (
         <div className="ol-tr-list">
@@ -640,6 +655,7 @@ export default function OutletTransfersTab({
       <SlideOverDrawer
         open={Boolean(selectedBatch)}
         onClose={() => setSelectedBatchId(null)}
+        zIndex={9200}
         title={selectedBatch?.batchId || selectedBatch?.id || 'Transfer Batch'}
         subtitle={
           selectedBatch
@@ -720,7 +736,8 @@ export default function OutletTransfersTab({
                   id="ol-verify-scan"
                   className="ck-input tabular"
                   type="text"
-                  placeholder="Scan bag barcode and press Enter…"
+                  disabled={drawerBusy || isViewer || selectedLocked}
+                  placeholder={selectedLocked ? 'Manifest locked' : 'Scan bag barcode and press Enter…'}
                   value={verifyScan}
                   onChange={(e) => setVerifyScan(e.target.value)}
                   onKeyDown={(e) => {
@@ -734,7 +751,7 @@ export default function OutletTransfersTab({
                 <button
                   type="button"
                   className="ck-btn-primary"
-                  disabled={drawerBusy || !verifyScan.trim()}
+                  disabled={drawerBusy || isViewer || selectedLocked || !verifyScan.trim()}
                   onClick={() => handleVerifyScanSubmit(verifyScan)}
                 >
                   Verify
@@ -780,7 +797,7 @@ export default function OutletTransfersTab({
                   <button
                     type="button"
                     onClick={() => handleToggleVerifyBag(selectedBatch, it.bagCode)}
-                    disabled={drawerBusy || isViewer}
+                    disabled={drawerBusy || isViewer || selectedLocked}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -889,8 +906,8 @@ export default function OutletTransfersTab({
       </SlideOverDrawer>
 
       {/* Create Transfer Batch Modal */}
-      {createOpen && (
-        <div className="ck-modal-wrap" role="dialog" aria-modal="true" aria-label="Create transfer batch">
+      {createOpen && !isViewer && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9700 }} role="dialog" aria-modal="true" aria-label="Create transfer batch">
           <div className="ck-overlay" onClick={() => !createSaving && setCreateOpen(false)} />
           <div className="ck-modal-card" style={{ maxWidth: 500, maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '15px 18px', borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
@@ -1071,7 +1088,8 @@ export default function OutletTransfersTab({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

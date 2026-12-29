@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { CheckCircle2, Loader2, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { computeQrLabelMetrics, DEFAULT_QR_PRINT_DIMS, generateQrDataUrl, normalizeQrPrintDims } from '../lib/darkStore';
 import {
@@ -7,6 +8,7 @@ import {
   readCachedQrPrintDims,
   saveProfileQrPrintDims,
 } from '../lib/qrPrintSettings';
+import { useOverlayEscape } from '../lib/overlayStack';
 
 export default function PrintSettingsModal({ userUid = null, userEmail = '', onClose }) {
   const [widthMm, setWidthMm] = useState(DEFAULT_QR_PRINT_DIMS.widthMm);
@@ -16,6 +18,8 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
   const [busy, setBusy] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [error, setError] = useState('');
+
+  useOverlayEscape(!busy, () => onClose?.());
 
   useEffect(() => {
     let alive = true;
@@ -34,15 +38,10 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
       if (alive) setSampleQr(url);
     });
 
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !busy) onClose?.();
-    };
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       alive = false;
-      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [userUid, busy, onClose]);
+  }, [userUid]);
 
   const previewDims = normalizeQrPrintDims({ widthMm, heightMm, marginMm });
   const metrics = computeQrLabelMetrics(previewDims, 'A7K2');
@@ -79,8 +78,10 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
     }
   };
 
-  return (
-    <div className="ck-modal-wrap" style={{ zIndex: 9999 }} onClick={() => !busy && onClose?.()}>
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div className="ck-modal-wrap" style={{ zIndex: 9950 }} onClick={() => !busy && onClose?.()}>
       <div className="ck-overlay" />
       <div
         role="dialog"
@@ -181,9 +182,9 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
               <input
                 className="ck-input"
                 type="number"
-                step="0.5"
-                min={15}
-                max={210}
+                step="1"
+                min={45}
+                max={80}
                 value={widthMm}
                 onChange={(e) => {
                   setWidthMm(e.target.value);
@@ -198,9 +199,9 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
               <input
                 className="ck-input"
                 type="number"
-                step="0.5"
-                min={15}
-                max={297}
+                step="1"
+                min={45}
+                max={80}
                 value={heightMm}
                 onChange={(e) => {
                   setHeightMm(e.target.value);
@@ -280,11 +281,11 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                background: 'var(--ck-emerald-soft)',
-                border: '1px solid var(--ck-emerald-border)',
+                background: 'var(--ck-ok-soft)',
+                border: '1px solid var(--ck-ok-border)',
                 borderRadius: 10,
                 padding: '8px 12px',
-                color: 'var(--ck-emerald)',
+                color: 'var(--ck-ok)',
                 fontSize: 12,
                 fontWeight: 600,
                 marginBottom: 12,
@@ -298,11 +299,11 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
           {error && (
             <div
               style={{
-                background: 'var(--ck-rose-soft)',
-                border: '1px solid var(--ck-rose-border)',
+                background: 'var(--ck-danger-soft)',
+                border: '1px solid var(--ck-danger-border)',
                 borderRadius: 10,
                 padding: '8px 12px',
-                color: 'var(--ck-rose)',
+                color: 'var(--ck-danger)',
                 fontSize: 12,
                 fontWeight: 600,
                 marginBottom: 12,
@@ -350,6 +351,7 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

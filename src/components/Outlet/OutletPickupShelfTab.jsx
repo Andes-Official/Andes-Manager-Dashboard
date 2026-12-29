@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -12,15 +13,15 @@ import {
   ShieldCheck,
   Undo2,
 } from 'lucide-react';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   db,
   maskPhone,
   subscribeOutletShelf,
-  upsertOutletShelfSlot,
 } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { parseBagCode } from '../../lib/darkStore';
 import { formatIst24h } from '../../lib/timeFormat';
 import { SlideOverDrawer, StatusPill } from '../ui';
@@ -139,14 +140,16 @@ function slotStyleVars(state) {
 export default function OutletPickupShelfTab({
   activeStore,
   isAdmin = false,
+  isDeveloper = false,
   isViewer = false,
   user,
 }) {
   const { notify } = useConsoleNotice();
   const { openCustomer, openOrderEditor, openBag } = useOpsNavigation();
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const storeId = activeStore?.id || 'bhugaon-outlet';
   const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
-  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
+  const launchDateLabel = activeStore?.launchDateLabel || activeStore?.launchDate || '15 Jan 2027';
 
   const [slots, setSlots] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -171,8 +174,11 @@ export default function OutletPickupShelfTab({
   const [vpaCopied, setVpaCopied] = useState(false);
   const [cashFallbackOpen, setCashFallbackOpen] = useState(false);
   const [cashReason, setCashReason] = useState('');
+  const [confirmShelfAction, setConfirmShelfAction] = useState(null); // 'release' | 'handoff' | null
 
   const scanRef = useRef(null);
+
+  useOverlayEscape(Boolean(confirmShelfAction), () => !drawerBusy && setConfirmShelfAction(null));
 
   useEffect(() => {
     const unsubs = [
@@ -330,6 +336,14 @@ export default function OutletPickupShelfTab({
 
   const handlePickOrderToAssign = (oid) => {
     setAssignOrderId(oid);
+    if (!oid) {
+      setAssignCustomer('');
+      setAssignOrderNumber('');
+      setAssignBagCode('');
+      setAssignAmount('');
+      setAssignPayStatus('unpaid');
+      return;
+    }
     const o = orderById.get(oid);
     if (!o) return;
     setAssignCustomer(getOrderCustomerName(o));
@@ -342,7 +356,7 @@ export default function OutletPickupShelfTab({
 
   const handleAssignSlot = async (e) => {
     e.preventDefault();
-    if (!selectedSlot) return;
+    if (!selectedSlot || isViewer) return;
     setDrawerError('');
     const bag = parseBagCode(assignBagCode).toUpperCase();
     const cust = assignCustomer.trim();
@@ -355,7 +369,11 @@ export default function OutletPickupShelfTab({
     const isPaid = isPass || assignPayStatus === 'paid';
     setDrawerBusy(true);
     try {
-      await upsertOutletShelfSlot(storeId, selectedSlot.slotId, {
+      const batch = writeBatch(db);
+      const slotRef = doc(db, 'outlet_shelf_slots', `${storeId}__${selectedSlot.slotId}`);
+      batch.set(slotRef, {
+        storeId,
+        slotId: selectedSlot.slotId,
         occupied: true,
         status: 'ready',
         orderId: assignOrderId || '',
@@ -370,19 +388,21 @@ export default function OutletPickupShelfTab({
         passCovered: isPass,
         cashFallbackUsed: false,
         shelvedAtMs: Date.now(),
-      });
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
       if (assignOrderId) {
-        await setDoc(
+        batch.set(
           doc(db, 'cartdetails', assignOrderId),
           {
-            status: 'ready for delivery',
-            zoneStatus: 'ready for delivery',
+            status: 'ready for pickup',
+            zoneStatus: 'ready for pickup',
             shelfSlotId: selectedSlot.slotId,
             updatedAt: serverTimestamp(),
           },
           { merge: true },
-        ).catch(() => {});
+        );
       }
+      await batch.commit();
       logOutletActivity('outlet_shelf_assigned', `Assigned ${bag || assignOrderNumber || cust} to ${selectedSlot.slotId}`, {
         storeId,
         slotId: selectedSlot.slotId,
@@ -400,11 +420,15 @@ export default function OutletPickupShelfTab({
   };
 
   const handleMarkPaid = async (method) => {
-    if (!selectedSlot || drawerBusy) return;
+    if (!selectedSlot || drawerBusy || isViewer) return;
     setDrawerError('');
     setDrawerBusy(true);
     try {
-      const patch = {
+      const batch = writeBatch(db);
+      const slotRef = doc(db, 'outlet_shelf_slots', `${storeId}__${selectedSlot.slotId}`);
+      batch.set(slotRef, {
+        storeId,
+        slotId: selectedSlot.slotId,
         paymentStatus: 'paid',
         paymentMethod: method,
         upiPaid: method === 'upi',
@@ -412,10 +436,10 @@ export default function OutletPickupShelfTab({
         cashFallbackUsed: method === 'cash',
         ...(method === 'cash' && cashReason.trim() ? { cashFallbackReason: cashReason.trim() } : {}),
         paidAtMs: Date.now(),
-      };
-      await upsertOutletShelfSlot(storeId, selectedSlot.slotId, patch);
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
       if (selectedSlot.orderId) {
-        await setDoc(
+        batch.set(
           doc(db, 'cartdetails', selectedSlot.orderId),
           {
             paymentStatus: 'completed',
@@ -429,8 +453,9 @@ export default function OutletPickupShelfTab({
             updatedAt: serverTimestamp(),
           },
           { merge: true },
-        ).catch(() => {});
+        );
       }
+      await batch.commit();
       logOutletActivity('outlet_shelf_payment_confirmed', `${selectedSlot.slotId} marked paid (${method})`, {
         storeId,
         slotId: selectedSlot.slotId,
@@ -451,7 +476,7 @@ export default function OutletPickupShelfTab({
   };
 
   const handleConfirmHandOff = async () => {
-    if (!selectedSlot || drawerBusy) return;
+    if (!selectedSlot || drawerBusy || isViewer) return;
     if (!selectedSlot.isPaid) {
       setDrawerError('Handoff blocked: confirm UPI Paid, Andes Pass, or Last-Resort Cash Fallback first.');
       return;
@@ -459,8 +484,9 @@ export default function OutletPickupShelfTab({
     setDrawerError('');
     setDrawerBusy(true);
     try {
+      const batch = writeBatch(db);
       if (selectedSlot.orderId) {
-        await setDoc(
+        batch.set(
           doc(db, 'cartdetails', selectedSlot.orderId),
           {
             status: 'delivered',
@@ -470,14 +496,34 @@ export default function OutletPickupShelfTab({
             handedOffAtMs: Date.now(),
             handedOffFromSlot: selectedSlot.slotId,
             handedOffBy: user?.email || '',
+            shelfSlotId: '',
+            juteBagIds: [],
+            readyBagIds: [],
+            deliveryJuteBagIds: [],
+            juteBagsDelivered: true,
+            juteBagsDeliveredAt: serverTimestamp(),
             paymentStatus: 'completed',
             paymentDoneOnDelivery: true,
             updatedAt: serverTimestamp(),
           },
           { merge: true },
-        ).catch(() => {});
+        );
       }
-      await upsertOutletShelfSlot(storeId, selectedSlot.slotId, {
+      if (selectedSlot.bagCode) {
+        batch.set(doc(db, 'jute_bags', String(selectedSlot.bagCode).toUpperCase()), {
+          status: 'unassigned',
+          bag_stage: null,
+          slot_id: null,
+          current_order_id: null,
+          current_customer_name: null,
+          current_customer_phone: null,
+          updated_at: serverTimestamp(),
+        }, { merge: true });
+      }
+      const slotRef = doc(db, 'outlet_shelf_slots', `${storeId}__${selectedSlot.slotId}`);
+      batch.set(slotRef, {
+        storeId,
+        slotId: selectedSlot.slotId,
         occupied: false,
         status: 'empty',
         orderId: '',
@@ -494,7 +540,9 @@ export default function OutletPickupShelfTab({
         lastOrderNumber: selectedSlot.orderNumber || '',
         lastHandedOffAtMs: Date.now(),
         shelvedAtMs: 0,
-      });
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      await batch.commit();
       logOutletActivity(
         'outlet_shelf_handoff',
         `Handed off ${selectedSlot.orderNumber || selectedSlot.bagCode || selectedSlot.slotId} from ${selectedSlot.slotId} (${selectedSlot.payMethod})`,
@@ -503,6 +551,7 @@ export default function OutletPickupShelfTab({
       notify.success(`Handed off ${selectedSlot.slotId}`, {
         message: `${selectedSlot.orderNumber || selectedSlot.bagCode || 'Order'} released to customer.`,
       });
+      setConfirmShelfAction(null);
       setSelectedSlotId(null);
     } catch (err) {
       setDrawerError(err?.message || 'Failed to complete handoff.');
@@ -513,10 +562,20 @@ export default function OutletPickupShelfTab({
   };
 
   const handleReleaseSlot = async () => {
-    if (!selectedSlot || drawerBusy) return;
+    if (!selectedSlot || drawerBusy || isViewer) return;
     setDrawerBusy(true);
     try {
-      await upsertOutletShelfSlot(storeId, selectedSlot.slotId, {
+      const batch = writeBatch(db);
+      if (selectedSlot.orderId) {
+        batch.set(doc(db, 'cartdetails', selectedSlot.orderId), {
+          shelfSlotId: '',
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
+      }
+      const slotRef = doc(db, 'outlet_shelf_slots', `${storeId}__${selectedSlot.slotId}`);
+      batch.set(slotRef, {
+        storeId,
+        slotId: selectedSlot.slotId,
         occupied: false,
         status: 'empty',
         orderId: '',
@@ -529,13 +588,17 @@ export default function OutletPickupShelfTab({
         upiPaid: false,
         passCovered: false,
         cashFallbackUsed: false,
+        cashFallbackReason: '',
         shelvedAtMs: 0,
-      });
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      await batch.commit();
       logOutletActivity('outlet_shelf_released', `Cleared ${selectedSlot.slotId} without marking delivered`, {
         storeId,
         slotId: selectedSlot.slotId,
       });
       notify.info(`Cleared ${selectedSlot.slotId}`, { message: 'Slot freed without marking delivered.' });
+      setConfirmShelfAction(null);
       setSelectedSlotId(null);
     } catch (err) {
       setDrawerError(err?.message || 'Could not clear slot.');
@@ -676,15 +739,7 @@ export default function OutletPickupShelfTab({
               return (
                 <div
                   key={slot.slotId}
-                  role="button"
-                  tabIndex={0}
                   onClick={() => setSelectedSlotId(slot.slotId)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedSlotId(slot.slotId);
-                    }
-                  }}
                   className={isHl ? 'ol-sh-highlight' : undefined}
                   style={{
                     minHeight: 96,
@@ -822,15 +877,7 @@ export default function OutletPickupShelfTab({
                 return (
                   <div
                     key={s.slotId}
-                    role="button"
-                    tabIndex={0}
                     onClick={() => setSelectedSlotId(s.slotId)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedSlotId(s.slotId);
-                      }
-                    }}
                     style={{
                       padding: '10px 11px',
                       borderRadius: 10,
@@ -908,6 +955,7 @@ export default function OutletPickupShelfTab({
       <SlideOverDrawer
         open={Boolean(selectedSlot)}
         onClose={() => setSelectedSlotId(null)}
+        zIndex={9200}
         title={selectedSlot ? `Shelf Slot ${selectedSlot.slotId}` : ''}
         subtitle={
           selectedSlot
@@ -929,7 +977,7 @@ export default function OutletPickupShelfTab({
                   type="button"
                   className="ck-btn-secondary"
                   disabled={drawerBusy || isViewer}
-                  onClick={handleReleaseSlot}
+                  onClick={() => setConfirmShelfAction('release')}
                   title="Clear slot without marking delivered"
                 >
                   <Undo2 size={14} />
@@ -939,7 +987,7 @@ export default function OutletPickupShelfTab({
                   type="button"
                   className="ck-btn-primary"
                   disabled={drawerBusy || isViewer || !selectedSlot.isPaid}
-                  onClick={handleConfirmHandOff}
+                  onClick={() => setConfirmShelfAction('handoff')}
                   style={{ flex: 1, minHeight: 44 }}
                 >
                   <CheckCircle2 size={15} />
@@ -1084,7 +1132,7 @@ export default function OutletPickupShelfTab({
                 />
               </div>
               <div className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
-                {selectedSlot.rawPhone ? maskPhone(selectedSlot.rawPhone, isAdmin) : 'No phone recorded'}
+                {selectedSlot.rawPhone ? maskPhone(selectedSlot.rawPhone, showRawPhone) : 'No phone recorded'}
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, paddingTop: 8, borderTop: '1px solid var(--ck-border)', fontSize: 12 }}>
                 <div>
@@ -1286,6 +1334,36 @@ export default function OutletPickupShelfTab({
           </div>
         )}
       </SlideOverDrawer>
+
+      {confirmShelfAction && selectedSlot && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }} role="alertdialog" aria-modal="true" aria-label="Confirm shelf action">
+          <div className="ck-overlay" onClick={() => !drawerBusy && setConfirmShelfAction(null)} />
+          <div className="ck-modal-card" style={{ maxWidth: 410, padding: 20 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+              {confirmShelfAction === 'handoff'
+                ? `Hand off ${selectedSlot.slotId}?`
+                : `Clear ${selectedSlot.slotId}?`}
+            </div>
+            <p style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', marginTop: 8, lineHeight: 1.5 }}>
+              {confirmShelfAction === 'handoff'
+                ? `Marks ${selectedSlot.orderNumber || selectedSlot.bagCode || 'order'} as delivered, frees any linked bag, and empties ${selectedSlot.slotId}.`
+                : `Empties ${selectedSlot.slotId} without marking the order as delivered.`}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="ck-btn-secondary" disabled={drawerBusy} onClick={() => setConfirmShelfAction(null)}>Cancel</button>
+              <button
+                type="button"
+                className="ck-btn-primary"
+                disabled={drawerBusy}
+                onClick={confirmShelfAction === 'handoff' ? handleConfirmHandOff : handleReleaseSlot}
+              >
+                {drawerBusy ? 'Working…' : confirmShelfAction === 'handoff' ? 'Confirm Hand Off' : 'Clear Slot'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

@@ -182,6 +182,7 @@ export default function DispatchBoardTab({
   onManageBags,
   isAdmin = false,
   isDeveloper = false,
+  isViewer = false,
 }) {
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const { notify } = useConsoleNotice();
@@ -539,30 +540,6 @@ export default function DispatchBoardTab({
   }, [riderFilter, dropdownSummary.breakdown.rows]);
 
   const { counts, breakdown } = summary;
-  const riderLoadChartOption = useMemo(() => {
-    const riderBars = (breakdown.rows || [])
-      .filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY)
-      .slice(0, 12);
-    if (!riderBars.length) return null;
-    return {
-      grid: { left: 10, right: 16, top: 14, bottom: 28, containLabel: true },
-      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      legend: { bottom: 0, itemWidth: 9, itemHeight: 8 },
-      xAxis: {
-        type: 'category',
-        data: riderBars.map((r) => {
-          const nm = r.riderName || 'Rider';
-          return nm.length > 10 ? `${nm.slice(0, 9)}…` : nm;
-        }),
-      },
-      yAxis: { type: 'value', minInterval: 1 },
-      series: [
-        { name: 'Pickups', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => r.pickupsTodayPending || 0), itemStyle: { color: '#2589f5' } },
-        { name: 'Deliveries', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => r.deliveriesTodayPending || 0), itemStyle: { color: '#10b981' } },
-        { name: 'Delayed', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => (r.pickupsDelayed || 0) + (r.deliveriesDelayed || 0)), itemStyle: { color: '#ef4444', borderRadius: [4, 4, 0, 0] } },
-      ],
-    };
-  }, [breakdown.rows]);
   const subFilters = DISPATCH_SUB_FILTERS[activeBucket] || [];
 
   // STRICT 7-KPI SCOREBOARD PARITY (1-to-1 with DISPATCH_BUCKETS)
@@ -680,6 +657,7 @@ export default function DispatchBoardTab({
   });
 
   const renderPrimaryCta = (item, compact = false) => {
+    if (isViewer) return null;
     const isBusy = busyActionId === item.id;
     const pad = compact ? '4px 8px' : '5px 10px';
     const fs = compact ? 11 : 11.5;
@@ -752,12 +730,12 @@ export default function DispatchBoardTab({
     if (phaseLabel === 'D' && item.phase === 'processing') {
       return <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>Pending Ready</span>;
     }
-    if (!item.isDelivered) {
+    if (!item.isDelivered && !isViewer) {
       return (
         <button
           type="button"
           className="ck-link-btn"
-          onClick={() => setAssigningItem(item)}
+          onClick={(e) => { e.stopPropagation(); setAssigningItem(item); }}
           style={{ fontSize: 11.5, fontWeight: 600, color: phaseLabel === 'P' ? 'var(--ck-danger)' : 'var(--ck-accent-2)' }}
         >
           Assign
@@ -1425,7 +1403,12 @@ export default function DispatchBoardTab({
                             style={cellBtnStyle(r.deliveriesTodayTotal + r.deliveriesTodayInStore, 'var(--ck-accent-2)', 'var(--ck-accent-soft)', 'var(--ck-accent-border)')}
                             title="Filter to this rider's deliveries today"
                           >
-                            <span>{r.deliveriesTodayTotal}</span>
+                            <span>
+                              {r.deliveriesTodayTotal}
+                              {r.deliveriesTodayTotal === 0 && r.deliveriesTodayInStore > 0 ? (
+                                <span style={{ fontSize: 10, fontWeight: 600, marginLeft: 2 }}>+{r.deliveriesTodayInStore}s</span>
+                              ) : null}
+                            </span>
                             {(r.deliveriesTodayTotal > 0 || r.deliveriesTodayInStore > 0) && (
                               <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
                                 {r.deliveriesTodayPending}p / {r.deliveriesTodayDone}d{r.deliveriesTodayInStore > 0 ? ` +${r.deliveriesTodayInStore}s` : ''}
@@ -1450,9 +1433,15 @@ export default function DispatchBoardTab({
                             type="button"
                             disabled={r.deliveriesDelayed === 0 && r.processingDelayed === 0}
                             onClick={() => selectRiderAndBucket(r.riderId, 'delivery_delayed')}
-                            style={cellBtnStyle(r.deliveriesDelayed, 'var(--ck-warn)', 'var(--ck-warn-soft)', 'var(--ck-warn-border)')}
+                            style={cellBtnStyle(r.deliveriesDelayed + r.processingDelayed, 'var(--ck-warn)', 'var(--ck-warn-soft)', 'var(--ck-warn-border)')}
+                            title={r.processingDelayed > 0 ? `${r.deliveriesDelayed} delivery leg delayed, ${r.processingDelayed} in store delayed` : 'Filter to delayed deliveries'}
                           >
-                            {r.deliveriesDelayed}
+                            <span>{r.deliveriesDelayed}</span>
+                            {r.processingDelayed > 0 && (
+                              <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                                +{r.processingDelayed}s
+                              </span>
+                            )}
                           </button>
                         </td>
 
@@ -1643,6 +1632,7 @@ export default function DispatchBoardTab({
               <button
                 key={m.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setUserViewMode(m.id)}
                 style={{
                   display: 'inline-flex',
@@ -1791,6 +1781,7 @@ export default function DispatchBoardTab({
                             {item.phone && (
                               <a
                                 href={`tel:${item.phone}`}
+                                onClick={(e) => e.stopPropagation()}
                                 className="tabular"
                                 style={{ fontSize: 11, color: 'var(--ck-text-dim)', textDecoration: 'none' }}
                               >
@@ -2059,7 +2050,7 @@ export default function DispatchBoardTab({
                           <button
                             type="button"
                             className="ck-link-btn"
-                            onClick={() => handleOpenCustomer(item)}
+                            onClick={(e) => { e.stopPropagation(); handleOpenCustomer(item); }}
                             style={{ fontWeight: 600, fontSize: 13, color: 'var(--ck-text)' }}
                           >
                             {item.customerName}
@@ -2067,6 +2058,7 @@ export default function DispatchBoardTab({
                           {item.phone && (
                             <a
                               href={`tel:${item.phone}`}
+                              onClick={(e) => e.stopPropagation()}
                               className="tabular"
                               style={{
                                 display: 'inline-flex',
@@ -2178,6 +2170,7 @@ export default function DispatchBoardTab({
 
                       {/* Zone 3: Footer Actions */}
                       <div
+                        onClick={(e) => e.stopPropagation()}
                         style={{
                           display: 'flex',
                           flexWrap: 'wrap',
@@ -2292,7 +2285,7 @@ export default function DispatchBoardTab({
         </Sheet>
       )}
 
-      {assigningItem && (
+      {assigningItem && !isViewer && (
         <AssignRiderSheet
           row={{
             id: assigningItem.id,
@@ -2300,6 +2293,9 @@ export default function DispatchBoardTab({
             globalOrderNumber: assigningItem.globalOrderNumber,
             customer: assigningItem.customerName,
             address: assigningItem.address,
+            orderStatus: assigningItem.order?.orderStatus || assigningItem.order?.status || assigningItem.statusLabel || '',
+            pickupRider: assigningItem.pickupRiderName || '',
+            riderName: assigningItem.deliveryRiderName || assigningItem.pickupRiderName || '',
           }}
           onClose={() => setAssigningItem(null)}
         />

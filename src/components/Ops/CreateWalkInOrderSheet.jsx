@@ -126,8 +126,9 @@ export default function CreateWalkInOrderSheet({
   freeBags: passedFreeBags = null,
   slots: passedSlots = null,
   recentRows = [],
+  activeStore = null,
 }) {
-  const initialDraft = useMemo(() => readDraft(), []);
+  const initialDraft = useMemo(() => (initialBag?.id ? null : readDraft()), [initialBag?.id]);
 
   // Source & Initial Stage
   const [orderChannelType, setOrderChannelType] = useState(
@@ -144,8 +145,8 @@ export default function CreateWalkInOrderSheet({
   const [customerPhone, setCustomerPhone] = useState(() => initialDraft?.customerPhone || '');
   const [address, setAddress] = useState(() => initialDraft?.address || '');
   const [areaZone, setAreaZone] = useState(() => initialDraft?.areaZone || '');
-  const [areaManuallySet, setAreaManuallySet] = useState(false);
-  const [pinCoords, setPinCoords] = useState(null);
+  const [areaManuallySet, setAreaManuallySet] = useState(() => Boolean(initialDraft?.areaManuallySet));
+  const [pinCoords, setPinCoords] = useState(() => initialDraft?.pinCoords || null);
   const [showMapPin, setShowMapPin] = useState(false);
   const [userId, setUserId] = useState(() => initialDraft?.userId || '');
   const [phoneLookupState, setPhoneLookupState] = useState('');
@@ -291,6 +292,7 @@ export default function CreateWalkInOrderSheet({
           setSubscriptionPlanLabel(hit.subscriptionPlanLabel || '');
           setSubscriptionPlan(hit.subscriptionPlan || null);
           setPassCovered(true);
+          if (customTotal === '') setCustomTotal('0');
         }
         if (hit.hasActivePass) {
           setHasAndesPass(true);
@@ -319,6 +321,8 @@ export default function CreateWalkInOrderSheet({
       customerPhone,
       address,
       areaZone,
+      areaManuallySet,
+      pinCoords,
       userId,
       subscriptionLinked,
       subscriptionId,
@@ -350,6 +354,8 @@ export default function CreateWalkInOrderSheet({
     customerPhone,
     address,
     areaZone,
+    areaManuallySet,
+    pinCoords,
     userId,
     subscriptionLinked,
     subscriptionId,
@@ -411,6 +417,12 @@ export default function CreateWalkInOrderSheet({
     setShowMapPin(false);
     setPhoneLookupState('');
     setShowMembershipOverride(false);
+    setWalkInPhoneWarn(false);
+    setCustQuery('');
+    setShowCustDropdown(false);
+    setBagScanInput('');
+    setBagPickerFilter('');
+    setAutoCreateAccount(true);
     setUserId('');
     setSubscriptionLinked(false);
     setSubscriptionId('');
@@ -539,12 +551,22 @@ export default function CreateWalkInOrderSheet({
 
   // Distinct service choices from catalog
   const serviceOptions = useMemo(() => {
-    const list = Object.values(catalog || {}).map((p) => ({
-      name: p.name,
-      group: groupOf(p.name),
-      rate: p.pricePerKg > 0 ? p.pricePerKg : p.price || 0,
-      isKg: p.pricePerKg > 0 || String(p.unit || '').toLowerCase().includes('kg'),
-    }));
+    const seen = new Set();
+    const list = [];
+    Object.values(catalog || {})
+      .filter((p) => p && p.name && p.active !== false)
+      .forEach((p) => {
+        const key = String(p.name).trim().toLowerCase();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const isKg = p.pricePerKg > 0 || String(p.unit || '').toLowerCase().includes('kg');
+        list.push({
+          name: p.name,
+          group: groupOf(p.name),
+          rate: p.pricePerKg > 0 ? p.pricePerKg : p.price || 0,
+          isKg,
+        });
+      });
 
     const core = [
       { name: 'Wash & Fold', group: 'wash_fold', rate: 59, isKg: true },
@@ -554,9 +576,12 @@ export default function CreateWalkInOrderSheet({
       { name: 'Shoes & Bags', group: 'shoes', rate: 199, isKg: false },
     ];
 
-    const names = new Set(list.map((s) => s.name.toLowerCase()));
     core.forEach((c) => {
-      if (!names.has(c.name.toLowerCase())) list.unshift(c);
+      const k = c.name.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        list.unshift(c);
+      }
     });
 
     return list;
@@ -669,9 +694,11 @@ export default function CreateWalkInOrderSheet({
     isWalkIn: orderChannelType === 'walk_in',
     isStorePickup: orderChannelType === 'walk_in' && Boolean(isStorePickup),
     deliverySelected: orderChannelType === 'walk_in' ? !isStorePickup : Boolean(deliverySelected),
+    passApplied: Boolean(hasAndesPass),
+    passCovered: Boolean(passCovered || subscriptionLinked),
     ratePerKg: serviceOptions.find((o) => o.group === 'wash_fold')?.rate || 59,
     convenienceFee: 0,
-  }), [serviceOptions, orderChannelType, deliverySelected, isStorePickup]);
+  }), [serviceOptions, orderChannelType, deliverySelected, isStorePickup, hasAndesPass, passCovered, subscriptionLinked]);
 
   const [deliveryPolicy, setDeliveryPolicy] = useState(null);
   useEffect(() => {
@@ -731,8 +758,9 @@ export default function CreateWalkInOrderSheet({
     }
 
     const isWalkIn = orderChannelType === 'walk_in';
-    if (!isWalkIn && assignedRiderId && !address.trim()) {
-      setError('Address / location is required when assigning a Delivery Rider.');
+    const needsHomeDelivery = isWalkIn ? !isStorePickup : Boolean(deliverySelected);
+    if (needsHomeDelivery && !address.trim() && (assignedRiderId || isWalkIn)) {
+      setError('Address / location is required for home delivery.');
       return;
     }
 
@@ -758,6 +786,7 @@ export default function CreateWalkInOrderSheet({
     setSaving(true);
     try {
       const created = await createWalkInOrder({
+        storeId: activeStore?.id || '',
         customerName: trimmedName,
         customerPhone: cleanPhone,
         address: address.trim(),
@@ -783,7 +812,7 @@ export default function CreateWalkInOrderSheet({
         dropDate: (isWalkIn ? true : deliverySelected) ? dropDate : null,
         dropSlot: (isWalkIn ? true : deliverySelected) ? resolvedDropSlot : null,
         walkInRequestedTime: isWalkIn ? resolvedDropSlot : null,
-        assignedRider: !isWalkIn && deliverySelected ? selectedRiderObj : null,
+        assignedRider: needsHomeDelivery ? selectedRiderObj : null,
         linkedBags: selectedBags,
         payment: {
           status: paymentStatus,
@@ -1681,6 +1710,23 @@ export default function CreateWalkInOrderSheet({
                   />
                   Store Pickup (Customer collects from store, no rider needed)
                 </label>
+                {!isStorePickup && (
+                  <div className="form-row" style={{ marginBottom: 0, marginTop: 4 }}>
+                    <label className="form-label">Delivery Rider (optional)</label>
+                    <select
+                      className="form-input"
+                      value={assignedRiderId}
+                      onChange={(e) => setAssignedRiderId(e.target.value)}
+                    >
+                      <option value="">-- Assign rider later --</option>
+                      {riders.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} {r.onDuty ? 'On Duty' : 'Off Duty'} {r.activeCount > 0 ? `(${r.activeCount} active)` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="form-row" style={{ marginBottom: 0 }}>

@@ -29,8 +29,20 @@ const IN_STORE_STATUSES = new Set([
 
 function toMs(val) {
   if (!val) return 0;
-  if (typeof val?.toMillis === 'function') return val.toMillis();
-  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val?.toMillis === 'function') {
+    try {
+      const m = val.toMillis();
+      return Number.isFinite(m) ? m : 0;
+    } catch { return 0; }
+  }
+  if (typeof val?.toDate === 'function') {
+    try {
+      const d = val.toDate();
+      return d instanceof Date && !Number.isNaN(d.getTime()) ? d.getTime() : 0;
+    } catch { return 0; }
+  }
+  if (typeof val?.seconds === 'number' && Number.isFinite(val.seconds)) return val.seconds * 1000;
+  if (typeof val?._seconds === 'number' && Number.isFinite(val._seconds)) return val._seconds * 1000;
   if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
   const parsed = Date.parse(String(val));
   return Number.isNaN(parsed) ? 0 : parsed;
@@ -53,9 +65,10 @@ export function haversineMeters(lat1, lng1, lat2, lng2) {
 }
 
 export function getOrderActiveLeg(o) {
-  if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) return null;
-  const st = String(o?.rawStatus || o?.status || o?.zoneStatus || '').toLowerCase().trim();
-  if (CLOSED_STATUSES.has(st) || IN_STORE_STATUSES.has(st)) return null;
+  if (!o || o.deleted === true || o.isDeleted === true || o.archived === true || o.isDelivered === true) return null;
+  const rawSt = String(o?.zoneStatus || o?.status || o?.rawStatus || '').toLowerCase().trim();
+  const st = rawSt.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (CLOSED_STATUSES.has(rawSt) || CLOSED_STATUSES.has(st) || IN_STORE_STATUSES.has(rawSt) || IN_STORE_STATUSES.has(st)) return null;
   if (st.includes('ready for delivery') || st.includes('out for delivery') || st.includes('delivery partner')) {
     return 'delivery';
   }
@@ -157,7 +170,7 @@ export function buildRiderRouteChronology({
   shiftDoc = null,
   orders = [],
   hq = STORE_HQ,
-}) {
+} = {}) {
   const events = [];
   const onDate = (ms) => ms > 0 && istDateKeyFromMs(ms) === dateStr;
 
@@ -195,7 +208,7 @@ export function buildRiderRouteChronology({
     const lng = Number(pt?.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) continue;
     const tsMs = toMs(pt?.tsMs ?? pt?.at ?? pt?.timestamp);
-    if (tsMs > 0 && !onDate(tsMs)) continue;
+    if (dateStr && !onDate(tsMs)) continue;
     const legUpper = String(pt?.leg || '').trim().toUpperCase();
     const ordNo = String(pt?.orderNumber || '').trim();
     const distM = haversineMeters(hq.lat, hq.lng, lat, lng);
