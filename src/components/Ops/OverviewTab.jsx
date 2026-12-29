@@ -172,7 +172,7 @@ function KpiCard({
   );
 }
 
-function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarClick }) {
+function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, passVal, theme, onBarClick }) {
   const hostRef = useRef(null);
   const chartRef = useRef(null);
   const onBarClickRef = useRef(onBarClick);
@@ -215,11 +215,12 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
 
     const isRevenue = metric === 'revenue';
     const categories = isRevenue
-      ? ['Andes Pass', 'B2B Batches', 'B2C Retail']
+      ? ['Andes Pass', 'Subscriptions', 'B2B Batches', 'B2C Retail']
       : ['B2B Batches', 'B2C Retail'];
     const values = isRevenue
       ? [
-        { value: Math.max(0, subVal), itemStyle: { color: '#a78bfa' }, target: 'orders' },
+        { value: Math.max(0, passVal), itemStyle: { color: '#38bdf8' }, target: 'subscribers_pass' },
+        { value: Math.max(0, subVal), itemStyle: { color: '#a78bfa' }, target: 'subscribers' },
         { value: Math.max(0, b2bVal), itemStyle: { color: '#58a6ff' }, target: 'b2b' },
         { value: Math.max(0, b2cVal), itemStyle: { color: '#2589f5' }, target: 'all_orders' },
       ]
@@ -314,14 +315,14 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, theme, onBarCl
         },
       ],
     }, true);
-  }, [metric, b2cVal, b2bVal, subVal, theme]);
+  }, [metric, b2cVal, b2bVal, subVal, passVal, theme]);
 
   return (
     <div
       ref={hostRef}
       style={{
         width: '100%',
-        height: metric === 'revenue' ? 170 : 134,
+        height: metric === 'revenue' ? 198 : 134,
         minWidth: 0,
       }}
       aria-label={`Channel ${metric} horizontal bar chart`}
@@ -336,6 +337,7 @@ export default function OverviewTab({
   range,
   onGo,
   subscriptions = { amount: 0, count: 0, loaded: true },
+  andesPass = { amount: 0, count: 0, loaded: true },
 }) {
   const theme = useConsoleTheme();
   const vpWidth = useViewportWidth();
@@ -373,6 +375,7 @@ export default function OverviewTab({
   }, [rows]);
 
   const subRevenue = Number(subscriptions.amount) || 0;
+  const passRevenue = Number(andesPass.amount) || 0;
   const b2cOrderRevenue = Number(b2c.totalRevenue) || 0;
   const b2cKg = Number(b2c.kg) || 0;
   const b2cClothes = Number(b2c.clothes) || 0;
@@ -381,7 +384,7 @@ export default function OverviewTab({
   const b2bRevenue = Number(b2bSum.totalRevenue) || 0;
   const overallKg = Math.round((b2bKg + b2cKg) * 100) / 100;
   const overallClothes = b2bClothes + b2cClothes;
-  const overallRevenue = b2bRevenue + b2cOrderRevenue + subRevenue;
+  const overallRevenue = b2bRevenue + b2cOrderRevenue + subRevenue + passRevenue;
 
   const delayCounts = useMemo(() => {
     const out = { pickup: 0, processing: 0, delivery: 0, customer: 0, opsTotal: 0 };
@@ -746,16 +749,22 @@ export default function OverviewTab({
         />
         <KpiCard
           icon={IndianRupee}
-          label="UPI Collected"
+          label={t.collectedCash > 0 ? 'Payments Collected' : 'UPI Collected'}
           value={t.collected}
           prefix="₹"
           formatINR
           dotTone={t.due > 0 ? 'amber' : 'ok'}
-          sub={t.due > 0 ? `₹${t.due.toLocaleString('en-IN')} UPI due` : 'All orders settled'}
+          sub={
+            t.collectedCash > 0
+              ? `₹${t.collectedUpi.toLocaleString('en-IN')} UPI · ₹${t.collectedCash.toLocaleString('en-IN')} cash${t.due > 0 ? ` · ₹${t.due.toLocaleString('en-IN')} due` : ''}`
+              : t.due > 0
+                ? `₹${t.due.toLocaleString('en-IN')} due`
+                : 'All orders settled'
+          }
           subTone={t.due > 0 ? 'warn' : 'ok'}
-          formula="sum(payment.amount for live in-scope orders where payment.isPaid)"
+          formula="sum(payment.amount for live non-test in-scope orders where payment.isPaid)"
           source="cartdetails + verification payment status"
-          note="In-scope orders have either pickupDay or dropDay inside the active range."
+          note="Separates UPI/online and Cash payments cleanly; excludes cancelled, rewash, and test orders."
           onClick={() => onGo('all_orders')}
         />
       </section>
@@ -857,9 +866,9 @@ export default function OverviewTab({
               </h2>
               <MetricFormulaEye
                 title="Channel Breakdown"
-                formula="Combined = B2C Retail + B2B Batches + Andes Pass"
-                source="b2cTotals, b2bTotals, subscriptions"
-                note="Click any bar or table row to jump to that channel's ledger."
+                formula="Combined = B2C Retail + B2B Batches + Subscriptions + Andes Pass"
+                source="b2cTotals, b2bTotals, subscriptions, andesPass"
+                note="Monthly laundry plans (Subscriptions) and perks passes (Andes Pass) are tracked separately by their exact purchase date."
               />
             </div>
 
@@ -911,6 +920,7 @@ export default function OverviewTab({
             b2cVal={chartMetric === 'revenue' ? b2cOrderRevenue : b2cKg}
             b2bVal={chartMetric === 'revenue' ? b2bRevenue : b2bKg}
             subVal={subRevenue}
+            passVal={passRevenue}
             theme={theme}
             onBarClick={(target) => onGo(target)}
           />
@@ -958,15 +968,15 @@ export default function OverviewTab({
                     ₹{b2bRevenue.toLocaleString('en-IN')}
                   </td>
                 </tr>
-                <tr onClick={() => onGo('orders')} style={{ cursor: 'pointer' }}>
+                <tr onClick={() => onGo('subscribers')} style={{ cursor: 'pointer' }}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <IndianRupee size={13.5} style={{ color: 'var(--ck-violet)', flexShrink: 0 }} />
                       <div>
-                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Andes Pass / Subscriptions</div>
+                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Subscriptions</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
                           {subscriptions.loaded
-                            ? `${subscriptions.count} plan${subscriptions.count === 1 ? '' : 's'} started`
+                            ? `${subscriptions.count} monthly plan${subscriptions.count === 1 ? '' : 's'} started`
                             : 'Loading…'}
                         </div>
                       </div>
@@ -978,6 +988,28 @@ export default function OverviewTab({
                   </td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
                     {subscriptions.loaded ? `₹${subRevenue.toLocaleString('en-IN')}` : '…'}
+                  </td>
+                </tr>
+                <tr onClick={() => onGo('subscribers_pass')} style={{ cursor: 'pointer' }}>
+                  <td>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <IndianRupee size={13.5} style={{ color: '#38bdf8', flexShrink: 0 }} />
+                      <div>
+                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Andes Pass</div>
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
+                          {andesPass.loaded
+                            ? `${andesPass.count} perk pass${andesPass.count === 1 ? '' : 'es'} started`
+                            : 'Loading…'}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="tabular" style={{ textAlign: 'right', color: 'var(--ck-text-muted)' }}>—</td>
+                  <td className="tabular" style={{ textAlign: 'right', color: 'var(--ck-text-muted)' }}>
+                    {andesPass.loaded ? andesPass.count : '…'}
+                  </td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
+                    {andesPass.loaded ? `₹${passRevenue.toLocaleString('en-IN')}` : '…'}
                   </td>
                 </tr>
                 <tr style={{ background: 'var(--ck-surface-2)' }}>

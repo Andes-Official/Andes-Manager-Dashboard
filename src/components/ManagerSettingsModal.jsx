@@ -39,6 +39,7 @@ export default function ManagerSettingsModal({
   isAdmin = false,
   isDeveloper = false,
   theme = 'dark',
+  initialTab = 'print',
   onToggleTheme,
   onClose,
   onPasswordChanged,
@@ -58,7 +59,15 @@ export default function ManagerSettingsModal({
   // RBAC: Print / Preferences / Lock for ALL staff; Security & Password strictly Admin-only; Maps API Key strictly Developer-only.
   const canEditSecurity = Boolean(isAdmin);
   const canEditMaps = Boolean(isDeveloper);
-  const [tab, setTab] = useState('print');
+  const validTabs = ['print', 'prefs', 'lock', ...(canEditSecurity ? ['password'] : []), ...(canEditMaps ? ['maps'] : [])];
+  const [tab, setTab] = useState(() => (validTabs.includes(initialTab) ? initialTab : 'print'));
+
+  useEffect(() => {
+    if (initialTab && validTabs.includes(initialTab)) {
+      setTab(initialTab);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTab]);
 
   useEffect(() => {
     if (tab === 'password' && !canEditSecurity) setTab('print');

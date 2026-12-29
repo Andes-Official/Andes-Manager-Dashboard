@@ -146,7 +146,7 @@ export default function useRangeData({ from, to }, enabled) {
     );
   }, [b2b, aalayCycleRange, aalayB2b]);
 
-  const b2c = useMemo(() => b2cTotals(b2cRows), [b2cRows]);
+  const b2c = useMemo(() => b2cTotals(b2cRows, { from, to }), [b2cRows, from, to]);
   const b2bSum = useMemo(() => b2bTotals(effectiveB2b), [effectiveB2b]);
 
   return {

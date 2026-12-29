@@ -15,7 +15,9 @@ import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   Flag,
+  LayoutGrid,
   Loader2,
   MessageCircle,
   Phone,
@@ -23,6 +25,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Table2,
   UserX,
   X,
 } from 'lucide-react';
@@ -165,6 +168,8 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
   const [delayCatFilter, setDelayCatFilter] = useState('all');
   const [holdFilter, setHoldFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
+  const [openDispMenuId, setOpenDispMenuId] = useState(null);
   const [busyId, setBusyId] = useState('');
   const [toast, setToast] = useState('');
   const [confirmModal, setConfirmModal] = useState(null);
@@ -472,22 +477,34 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
         </div>
       )}
 
-      {/* Delay Breakdown KPI Strip */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+      {/* Flat Hairline 5-Cell Delay Breakdown Scoreboard */}
+      <div
+        className="ck-bento"
+        style={{
+          padding: 0,
+          overflow: 'hidden',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+        }}
+      >
         {kpiCards.map((c) => (
           <button
             key={c.label}
             type="button"
             onClick={c.onClick}
-            className="ck-card"
             style={{
               textAlign: 'left',
-              padding: '12px 14px',
+              padding: '12px 15px',
+              border: 'none',
+              background: 'var(--ck-surface)',
               cursor: 'pointer',
+              transition: 'background 130ms var(--ck-ease)',
             }}
           >
-            <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)' }}>{c.label}</div>
-            <div style={{ fontSize: 24, fontWeight: 700, color: c.color, marginTop: 4 }}><RollingNumber value={c.value} /></div>
+            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{c.label}</div>
+            <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: c.value > 0 ? c.color : 'var(--ck-text-dim)', marginTop: 4 }}><RollingNumber value={c.value} /></div>
           </button>
         ))}
       </div>
@@ -500,40 +517,84 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
           gap: 10,
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: 12,
+          padding: '10px 12px',
         }}
       >
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div
+          style={{
+            display: 'inline-flex',
+            gap: 3,
+            padding: 3,
+            borderRadius: 10,
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border)',
+            flexWrap: 'wrap',
+          }}
+        >
           <button
             type="button"
-            className={tab === 'delayed' ? 'ck-btn-primary' : 'ck-btn-secondary'}
             onClick={() => setTab('delayed')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'delayed' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'delayed' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'delayed' ? 700 : 500,
+              boxShadow: tab === 'delayed' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
           >
-            <AlertTriangle size={14} /> Operational Delays ({opsDelayedList.length})
+            <AlertTriangle size={13} style={{ color: 'var(--ck-warn)' }} /> Ops Delays ({opsDelayedList.length})
           </button>
           <button
             type="button"
-            className={tab === 'denied' ? 'ck-btn-primary' : 'ck-btn-secondary'}
             onClick={() => setTab('denied')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'denied' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'denied' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'denied' ? 700 : 500,
+              boxShadow: tab === 'denied' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
           >
-            <UserX size={14} /> Customer / External Holds ({deniedList.length})
+            <UserX size={13} style={{ color: 'var(--ck-violet)' }} /> Customer Holds ({deniedList.length})
           </button>
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ position: 'relative' }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--ck-text-muted)' }} />
+            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ck-text-muted)' }} />
             <input
               type="text"
               className="ck-input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Order #, name, phone, bag, rack..."
-              style={{ paddingLeft: 30, minWidth: 220 }}
+              style={{ paddingLeft: 30, minWidth: 210, height: 34 }}
             />
           </div>
-          <button type="button" className="ck-btn-secondary" onClick={() => setReloadTick((n) => n + 1)}>
-            <RefreshCw size={14} /> Refresh
+          <div
+            style={{
+              display: 'inline-flex', padding: 2, borderRadius: 9, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              title="Cards view"
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, border: 'none', cursor: 'pointer', background: viewMode === 'cards' ? 'var(--ck-surface)' : 'transparent', color: viewMode === 'cards' ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}
+            >
+              <LayoutGrid size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              title="Compact table view"
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, border: 'none', cursor: 'pointer', background: viewMode === 'table' ? 'var(--ck-surface)' : 'transparent', color: viewMode === 'table' ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}
+            >
+              <Table2 size={13} />
+            </button>
+          </div>
+          <button type="button" className="ck-btn-secondary" style={{ height: 34, padding: '0 11px', fontSize: 12 }} onClick={() => setReloadTick((n) => n + 1)}>
+            <RefreshCw size={13} /> Refresh
           </button>
         </div>
       </div>
@@ -595,6 +656,92 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
           <div style={{ fontWeight: 700 }}>
             {tab === 'delayed' ? 'No operational delays match this filter.' : 'No orders match this hold filter.'}
           </div>
+        </div>
+      ) : viewMode === 'table' ? (
+        <div className="ck-table-wrap">
+          <table className="ck-table" style={{ minWidth: 880 }}>
+            <thead>
+              <tr>
+                <th>Order #</th>
+                <th>Customer &amp; Area</th>
+                <th>Delay / Hold</th>
+                <th>Scheduled</th>
+                <th>Rider / Bags</th>
+                <th style={{ textAlign: 'right' }}>Attempts</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleList.map(({ order: o, bags, delayInfo }) => {
+                const label = orderLabel(o);
+                const phone = o.userMobile || o.phone || o.mobile || '';
+                const bagCodes = bags.map((b) => bagDisplayCode(b)).filter(Boolean);
+                const attempts = attemptCountOf(o);
+                const isPinned = Boolean(o.priorityPinned || o.isPriority);
+                const tone = delayInfo.isCustomerHold ? 'violet' : delayInfo.category === 'pickup_delay' ? 'danger' : 'warn';
+                const dispOpen = openDispMenuId === `tbl_${o.id}`;
+                return (
+                  <tr key={o.id}>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <button type="button" className="ck-link-btn tabular" style={{ fontWeight: 700 }} onClick={() => openOrderEditor(o.id)}>
+                        {label}
+                      </button>
+                      <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
+                        <StatusPill tone="blue" size="xs" label={delayInfo.priorityTier} />
+                        {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
+                      </div>
+                    </td>
+                    <td>
+                      <button type="button" className="ck-link-btn" style={{ fontWeight: 600 }} onClick={() => openCustomer({ userId: o.userId || o.uid || '', name: o.userName || 'Customer', phone, address: o.address || '', orderId: o.id, order: o })}>
+                        {o.userName || 'Customer'}
+                      </button>
+                      <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{[o.area, phone ? maskPhone(phone, showRawPhone) : ''].filter(Boolean).join(' · ') || '—'}</div>
+                    </td>
+                    <td>
+                      <StatusPill tone={tone} size="xs" label={delayInfo.delayText} />
+                      <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>{formatStatusLabel(effectiveOrderStatus(o) || 'pending')}</div>
+                    </td>
+                    <td className="tabular" style={{ fontSize: 11.5, whiteSpace: 'nowrap', color: 'var(--ck-text-dim)' }}>
+                      <div>P: {formatShortIstDate(delayInfo.pickupDay)}</div>
+                      <div>D: {formatShortIstDate(delayInfo.dropDay)}</div>
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      <div>{o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned'}</div>
+                      {bagCodes.length > 0 && <div style={{ fontSize: 10.5, fontFamily: 'ui-monospace, monospace', color: 'var(--ck-text-muted)' }}>{bagCodes.join(', ')}</div>}
+                    </td>
+                    <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{attempts}</td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }}>
+                      <div style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
+                        {!isPinned && delayInfo.isOperationalDelay && (
+                          <button type="button" className="ck-btn-primary" disabled={busyId === o.id} style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => escalatePriority(o, bags, delayInfo)}>
+                            <Flag size={11} />
+                          </button>
+                        )}
+                        <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => openContact(o)}>
+                          <MessageCircle size={11} /> WA
+                        </button>
+                        <button type="button" className="ck-btn-ghost" style={{ padding: '4px 8px', fontSize: 11, border: '1px solid var(--ck-border)' }} onClick={() => setOpenDispMenuId(dispOpen ? null : `tbl_${o.id}`)}>
+                          Disposition <ChevronDown size={11} />
+                        </button>
+                      </div>
+                      {dispOpen && (
+                        <>
+                          <div style={{ position: 'fixed', inset: 0, zIndex: 25 }} onClick={() => setOpenDispMenuId(null)} />
+                          <div style={{ position: 'absolute', right: 10, top: 'calc(100% - 2px)', zIndex: 30, minWidth: 185, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border-strong)', borderRadius: 10, padding: 4, boxShadow: 'var(--ck-shadow-md)', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><CalendarClock size={12} /> Reschedule</span></button>
+                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><UserX size={12} /> Not at Location</span></button>
+                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><PhoneOff size={12} /> No Contact</span></button>
+                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer / External Holds for review.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><AlertTriangle size={12} /> Rider Denied / Issue</span></button>
+                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><RotateCcw size={12} /> Rewash</span></button>
+                          </div>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div
@@ -734,7 +881,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                   {nextCheck && <span className="tabular">Check: {fmtDay(nextCheck)}</span>}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2, paddingTop: 10, borderTop: '1px solid var(--ck-border)' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2, paddingTop: 10, borderTop: '1px solid var(--ck-border)', position: 'relative' }}>
                   {!isPinned && delayInfo.isOperationalDelay && (
                     <button
                       type="button"
@@ -752,53 +899,77 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                     </a>
                   )}
                   <button type="button" className="ck-btn-secondary" onClick={() => openContact(o)} style={{ fontSize: 11.5, padding: '6px 10px', color: 'var(--ck-accent-2)' }}>
-                    <MessageCircle size={12} /> WhatsApp / Log
+                    <MessageCircle size={12} /> WhatsApp
                   </button>
-                  <button
-                    type="button"
-                    className="ck-btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' })}
-                    style={{ fontSize: 11.5, padding: '6px 9px' }}
-                  >
-                    <CalendarClock size={12} /> Reschedule
-                  </button>
-                  <button
-                    type="button"
-                    className="ck-btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' })}
-                    style={{ fontSize: 11.5, padding: '6px 9px' }}
-                  >
-                    <UserX size={12} /> Not at Location
-                  </button>
-                  <button
-                    type="button"
-                    className="ck-btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' })}
-                    style={{ fontSize: 11.5, padding: '6px 9px' }}
-                  >
-                    <PhoneOff size={12} /> No Contact
-                  </button>
-                  <button
-                    type="button"
-                    className="ck-btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer / External Holds for review.' })}
-                    style={{ fontSize: 11.5, padding: '6px 9px' }}
-                  >
-                    <AlertTriangle size={12} /> Rider Denied
-                  </button>
-                  <button
-                    type="button"
-                    className="ck-btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' })}
-                    style={{ fontSize: 11.5, padding: '6px 9px' }}
-                  >
-                    <RotateCcw size={12} /> Rewash
-                  </button>
+                  <div style={{ position: 'relative', marginLeft: 'auto' }}>
+                    <button
+                      type="button"
+                      className="ck-btn-ghost"
+                      disabled={busyId === o.id}
+                      onClick={() => setOpenDispMenuId(openDispMenuId === o.id ? null : o.id)}
+                      style={{ fontSize: 11.5, padding: '6px 10px', border: '1px solid var(--ck-border-strong)' }}
+                    >
+                      Disposition <ChevronDown size={12} />
+                    </button>
+                    {openDispMenuId === o.id && (
+                      <>
+                        <div style={{ position: 'fixed', inset: 0, zIndex: 25 }} onClick={() => setOpenDispMenuId(null)} />
+                        <div
+                          style={{
+                            position: 'absolute',
+                            right: 0,
+                            bottom: 'calc(100% + 4px)',
+                            zIndex: 30,
+                            minWidth: 190,
+                            background: 'var(--ck-surface-2)',
+                            border: '1px solid var(--ck-border-strong)',
+                            borderRadius: 10,
+                            padding: 4,
+                            boxShadow: 'var(--ck-shadow-md)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="ck-store-opt"
+                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><CalendarClock size={12} /> Reschedule Tomorrow</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ck-store-opt"
+                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><UserX size={12} /> Not at Location</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ck-store-opt"
+                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><PhoneOff size={12} /> No Contact</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ck-store-opt"
+                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer / External Holds for review.' }); }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}><AlertTriangle size={12} /> Rider Denied / Issue</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ck-store-opt"
+                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><RotateCcw size={12} /> Rewash</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
             );

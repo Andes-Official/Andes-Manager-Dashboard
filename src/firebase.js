@@ -1438,10 +1438,43 @@ export async function setOrderChannel(orderId, channel, previous = '') {
   logMgrStaffActivity('order_channel_changed', `Changed channel on ${orderId}${previous ? ` from ${previous}` : ''} to ${channel}`, '', { orderId, channel, previous });
 }
 
-/** Everyone who bought a subscription (managerSubscribers). light = revenue only, without orders or addresses. */
-export async function fetchSubscribers({ light = false } = {}) {
+const isPerksPassEntry = (entry) => {
+  const kind = String(entry?.planKind || entry?.kind || '').trim().toLowerCase();
+  const pid = String(entry?.planId || '').trim().toLowerCase();
+  const label = String(entry?.planLabel || '').trim().toLowerCase();
+  return kind === 'perks' || pid === 'andes_pass' || pid.startsWith('andes_pass') || label.includes('andes pass');
+};
+
+/** Everyone who bought a monthly subscription or Andes Pass (managerSubscribers), strictly separated. */
+export async function fetchSubscribersAndPasses({ light = false } = {}) {
   const res = await httpsCallable(functions, 'managerSubscribers')({ light });
-  return res.data?.subscribers || [];
+  const rawSubs = Array.isArray(res.data?.subscribers) ? res.data.subscribers : [];
+  const rawPasses = Array.isArray(res.data?.passHolders) ? res.data.passHolders : [];
+  const subscribers = rawSubs.filter((s) => !isPerksPassEntry(s));
+  const passByUid = new Map();
+  rawPasses.forEach((p) => {
+    if (p?.uid) passByUid.set(p.uid, p);
+  });
+  // Defensive migration fallback if backend hasn't separated a legacy perks row yet
+  rawSubs.filter(isPerksPassEntry).forEach((s) => {
+    if (s?.uid && !passByUid.has(s.uid)) {
+      passByUid.set(s.uid, {
+        ...s,
+        planLabel: s.planLabel || 'Andes Pass',
+        legacyFromSubscription: true,
+      });
+    }
+  });
+  return {
+    subscribers,
+    passHolders: Array.from(passByUid.values()).sort((a, b) => (b.startMs ?? 0) - (a.startMs ?? 0)),
+  };
+}
+
+/** Everyone who bought a monthly laundry subscription (excludes Andes Pass perks). */
+export async function fetchSubscribers({ light = false } = {}) {
+  const { subscribers } = await fetchSubscribersAndPasses({ light });
+  return subscribers;
 }
 
 /** Statuses a manager can set by hand (cancelling stays on the Cancel button). */

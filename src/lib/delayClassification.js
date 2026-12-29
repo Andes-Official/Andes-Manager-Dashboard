@@ -315,6 +315,9 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
   }
 
   const slaMs = tsValueToMs(order.slaDeadline);
+  const todayRef = todayIstDay(nowMs);
+  const effectiveNowMs =
+    referenceDay === todayRef ? nowMs : Date.parse(`${referenceDay}T12:00:00+05:30`);
   const slaHours = order.ultraFastDelivery ? 24 : 48;
   const bookedDueMs = bookedMs ? bookedMs + slaHours * 3600e3 : null;
   const holdReason = normalizeHoldReason(order, bags);
@@ -322,9 +325,8 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
   // Future stop check (never mark tomorrow/future pickups or non-overdue future deliveries as delayed)
   const isFuturePickup = phase === 'pickup' && Boolean(pickupDay && pickupDay > referenceDay);
   const isFutureDelivery =
-    phase === 'delivery' &&
-    Boolean(dropDay && dropDay > referenceDay) &&
-    !(slaMs && nowMs > slaMs);
+    (phase === 'delivery' || phase === 'processing') &&
+    Boolean(dropDay && dropDay > referenceDay);
 
   if (holdReason) {
     const targetDay = phase === 'pickup' ? pickupDay : dropDay || pickupDay;
@@ -359,11 +361,11 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
   // 1. Pickup Delay (HIGHEST PRIORITY — always sorted first)
   if (phase === 'pickup') {
     const pastPickupDay = Boolean(pickupDay && pickupDay < referenceDay);
-    const pastSlaBeforePickup = Boolean(slaMs && nowMs > slaMs);
+    const pastSlaBeforePickup = Boolean(!pickupDay && slaMs && effectiveNowMs > slaMs);
     if (pastPickupDay || pastSlaBeforePickup) {
       const delayDays = pastPickupDay ? Math.max(1, diffIstDays(pickupDay, referenceDay)) : 0;
-      const delayHours = slaMs && nowMs > slaMs
-        ? Math.max(1, Math.floor((nowMs - slaMs) / 3600e3))
+      const delayHours = slaMs && effectiveNowMs > slaMs
+        ? Math.max(1, Math.floor((effectiveNowMs - slaMs) / 3600e3))
         : delayDays * 24;
       const dayWord = delayDays === 1 ? 'day' : 'days';
       return {
@@ -386,8 +388,8 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
   // 2. Processing Delay
   if (phase === 'processing') {
     const pastDropDay = Boolean(dropDay && dropDay < referenceDay);
-    const pastSla = Boolean(slaMs && nowMs > slaMs);
-    const pastBookedSla = Boolean(!slaMs && bookedDueMs && nowMs > bookedDueMs);
+    const pastSla = Boolean(!dropDay && slaMs && effectiveNowMs > slaMs);
+    const pastBookedSla = Boolean(!dropDay && !slaMs && bookedDueMs && effectiveNowMs > bookedDueMs);
     if (pastDropDay || pastSla || pastBookedSla) {
       let delayDays = 0;
       let delayHours = 0;
@@ -396,7 +398,7 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
         delayHours = delayDays * 24;
       } else {
         const dueMs = pastSla ? slaMs : bookedDueMs;
-        delayHours = Math.max(1, Math.floor((nowMs - dueMs) / 3600e3));
+        delayHours = Math.max(1, Math.floor((effectiveNowMs - dueMs) / 3600e3));
         delayDays = delayHours >= 24 ? Math.floor(delayHours / 24) : 0;
       }
       const dayWord = delayDays === 1 ? 'day' : 'days';
@@ -420,7 +422,7 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
   // 3. Delivery Delay
   if (phase === 'delivery') {
     const pastDropDay = Boolean(dropDay && dropDay < referenceDay);
-    const pastSla = Boolean(slaMs && nowMs > slaMs);
+    const pastSla = Boolean(!dropDay && slaMs && effectiveNowMs > slaMs);
     if (pastDropDay || pastSla) {
       let delayDays = 0;
       let delayHours = 0;
@@ -428,7 +430,7 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
         delayDays = Math.max(1, diffIstDays(dropDay, referenceDay));
         delayHours = delayDays * 24;
       } else {
-        delayHours = Math.max(1, Math.floor((nowMs - slaMs) / 3600e3));
+        delayHours = Math.max(1, Math.floor((effectiveNowMs - slaMs) / 3600e3));
         delayDays = delayHours >= 24 ? Math.floor(delayHours / 24) : 0;
       }
       const dayWord = delayDays === 1 ? 'day' : 'days';

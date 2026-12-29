@@ -22,6 +22,7 @@ import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
   buildB2cRow,
   isSubscriptionRow,
+  isTestOrderLike,
   stageOf,
   isOrderClosed,
   isCancelledOrder,
@@ -61,12 +62,19 @@ const PAGE_SIZE = 150;
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 const leadLabels = Object.fromEntries(LEAD_SOURCE_TYPES.map((l) => [l.id, l.label]));
 
-const STATUS_TABS = [
-  { id: 'all', label: 'All Active & Done' },
-  { id: 'active', label: 'Live Active' },
+const PRIMARY_LIFECYCLE_TABS = [
+  { id: 'all', label: 'All' },
+  { id: 'active', label: 'Active' },
   { id: 'overdue', label: 'Overdue' },
-  { id: 'placed', label: 'New / Placed' },
   { id: 'unassigned', label: 'Unassigned' },
+  { id: 'completed', label: 'Completed' },
+  { id: 'cancelled', label: 'Cancelled' },
+  { id: 'conflicts', label: 'Conflicts' },
+];
+
+const STAGE_SUB_OPTIONS = [
+  { id: 'all', label: 'All Stages' },
+  { id: 'placed', label: 'New / Placed' },
   { id: 'pickup', label: 'Pickup' },
   { id: 'store', label: 'In Progress' },
   { id: 'ready', label: 'Order Ready' },
@@ -272,24 +280,11 @@ function channelStyle(leadSource) {
   }
 }
 
-function isTestOrderLike(row) {
-  const o = row?.order || {};
-  if (o.isTestOrder || o.isTest || o.testOrder || o.isDemo) return true;
-  const name = String(row?.customer || o.userName || o.customerName || '').trim().toLowerCase();
-  const phone = String(row?.phone || o.userMobile || o.phone || '').replace(/\D/g, '');
-  const notes = String(o.customerNote || o.dark_store_note || o.notes || o.note || '').toLowerCase();
-  if (/^(test|qa|dummy|demo)\b|\b(test order|dummy order|qa test)\b/.test(name)) return true;
-  if (/\[test\]|#test|\btest order\b/.test(notes)) return true;
-  if (phone && (/^0{8,}$/.test(phone) || /^9{10}$/.test(phone) || /^123456789/.test(phone))) return true;
-  return false;
-}
-
 function getPaymentPill(row) {
   const isSub = isSubscriptionRow(row);
-  const hasPass = Boolean(row?._hasPass || row?.order?.andesPassApplied || row?.order?.passApplied);
   const amt = Math.round(Number(row?.payment?.amount ?? 0));
-  if (hasPass || (isSub && amt <= 0)) {
-    return { tone: 'violet', label: 'Andes Pass' };
+  if (isSub && amt <= 0) {
+    return { tone: 'violet', label: 'Plan Covered' };
   }
   if (row?.payment?.isPaid || row?.payment?.status === 'paid') {
     const methodRaw = String(row?.payment?.method || '').toLowerCase();
@@ -352,7 +347,7 @@ export default function AllOrdersTab({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [scheduleFilter, setScheduleFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('');
-  const [passOnly, setPassOnly] = useState(false);
+  const [planFilter, setPlanFilter] = useState('all'); // 'all' | 'subscription' | 'pass'
   const [hideCancelled, setHideCancelled] = useState(true);
   const [hideTestOrders, setHideTestOrders] = useState(true);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
@@ -704,6 +699,7 @@ export default function AllOrdersTab({
       conflicts: 0,
     };
     enrichedRows.forEach((r) => {
+      if (hideTestOrders && isTestOrderLike(r)) return;
       const isCanc = isCancelledOrder(r.order || {}) || /cancel/i.test(String(r.orderStatus || ''));
       if (r.order?.conflictFlag) c.conflicts += 1;
       if (isCanc) {
@@ -723,7 +719,7 @@ export default function AllOrdersTab({
       }
     });
     return c;
-  }, [enrichedRows, hideCancelled]);
+  }, [enrichedRows, hideCancelled, hideTestOrders]);
 
   const filteredRows = useMemo(() => {
     let base = enrichedRows;
@@ -784,7 +780,8 @@ export default function AllOrdersTab({
         if (scheduleFilter === 'pickup_future' && d.pickupBucket !== 'pickup_future') return false;
         if (scheduleFilter === 'delivery_future' && d.deliveryBucket !== 'delivery_future' && d.deliveryBucket !== 'delivery_future_in_store') return false;
       }
-      if (passOnly && !r._hasPass && !isSubscriptionRow(r)) return false;
+      if (planFilter === 'subscription' && !isSubscriptionRow(r)) return false;
+      if (planFilter === 'pass' && !r._hasPass) return false;
       if (hideTestOrders && isTestOrderLike(r)) return false;
 
       if (channelFilter === 'subscription') {
@@ -823,7 +820,7 @@ export default function AllOrdersTab({
 
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, passOnly, hideCancelled, hideTestOrders]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, planFilter, hideCancelled, hideTestOrders]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -846,24 +843,79 @@ export default function AllOrdersTab({
   );
 
   const activeExtraFilterCount = useMemo(() => (
-    (categoryFilter !== 'all' ? 1 : 0)
+    (channelFilter !== 'all' ? 1 : 0)
+    + (planFilter !== 'all' ? 1 : 0)
+    + (riderFilter !== 'all' ? 1 : 0)
+    + (areaFilter !== 'all' ? 1 : 0)
+    + (categoryFilter !== 'all' ? 1 : 0)
     + (scheduleFilter !== 'all' ? 1 : 0)
     + (dateFilter ? 1 : 0)
-    + (passOnly ? 1 : 0)
     + (!hideTestOrders ? 1 : 0)
     + (!hideCancelled ? 1 : 0)
     + (groupByRider ? 1 : 0)
-  ), [categoryFilter, scheduleFilter, dateFilter, passOnly, hideTestOrders, hideCancelled, groupByRider]);
+  ), [channelFilter, planFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, hideTestOrders, hideCancelled, groupByRider]);
 
   const resetExtraFilters = () => {
+    setChannelFilter('all');
+    setPlanFilter('all');
+    setRiderFilter('all');
+    setAreaFilter('all');
     setCategoryFilter('all');
     setScheduleFilter('all');
     setDateFilter('');
-    setPassOnly(false);
     setHideTestOrders(true);
     setHideCancelled(true);
     setGroupByRider(false);
   };
+
+  const activeFilterPills = useMemo(() => {
+    const pills = [];
+    if (['placed', 'pickup', 'store', 'ready', 'delivery'].includes(statusTab)) {
+      const lbl = STAGE_SUB_OPTIONS.find((s) => s.id === statusTab)?.label || statusTab;
+      pills.push({ id: 'stage', label: `Stage: ${lbl}`, onClear: () => setStatusTab('all') });
+    }
+    if (scheduleFilter !== 'all') {
+      const schedLabels = {
+        pickup_today: 'Pickups Today',
+        delivery_today: 'Deliveries Today',
+        pickup_delayed: 'Pickups Delayed',
+        delivery_delayed: 'Deliveries Delayed',
+        pickup_future: 'Upcoming Pickups',
+        delivery_future: 'Upcoming Deliveries',
+      };
+      pills.push({ id: 'sched', label: schedLabels[scheduleFilter] || scheduleFilter, onClear: () => setScheduleFilter('all') });
+    }
+    if (channelFilter !== 'all') {
+      const lbl = CHANNEL_FILTERS.find((c) => c.id === channelFilter)?.label || channelFilter;
+      pills.push({ id: 'channel', label: `Source: ${lbl}`, onClear: () => setChannelFilter('all') });
+    }
+    if (planFilter !== 'all') {
+      pills.push({ id: 'plan', label: planFilter === 'pass' ? 'Andes Pass' : 'Monthly Plan', onClear: () => setPlanFilter('all') });
+    }
+    if (riderFilter !== 'all') {
+      pills.push({ id: 'rider', label: `Rider: ${riderFilter === 'unassigned' ? 'Unassigned' : riderFilter}`, onClear: () => setRiderFilter('all') });
+    }
+    if (areaFilter !== 'all') {
+      pills.push({ id: 'area', label: `Area: ${areaFilter === 'no_area' ? 'Unknown' : areaFilter}`, onClear: () => setAreaFilter('all') });
+    }
+    if (categoryFilter !== 'all') {
+      const catLabels = { wash_fold: 'Wash & Fold', wash_iron: 'Wash & Iron', dry_clean: 'Dry Clean', iron: 'Iron Only', shoes: 'Shoes & Bags' };
+      pills.push({ id: 'cat', label: catLabels[categoryFilter] || categoryFilter, onClear: () => setCategoryFilter('all') });
+    }
+    if (dateFilter) {
+      pills.push({ id: 'date', label: `Date: ${fmtDay(dateFilter)}`, onClear: () => setDateFilter('') });
+    }
+    if (groupByRider) {
+      pills.push({ id: 'group', label: 'Grouped by Rider', onClear: () => setGroupByRider(false) });
+    }
+    if (!hideTestOrders) {
+      pills.push({ id: 'tests', label: 'Test Orders Shown', onClear: () => setHideTestOrders(true) });
+    }
+    if (!hideCancelled) {
+      pills.push({ id: 'canc', label: 'Cancelled Included', onClear: () => setHideCancelled(true) });
+    }
+    return pills;
+  }, [statusTab, scheduleFilter, channelFilter, planFilter, riderFilter, areaFilter, categoryFilter, dateFilter, groupByRider, hideTestOrders, hideCancelled]);
 
   const hasChildOverlayOpen = Boolean(
     editing
@@ -883,43 +935,62 @@ export default function AllOrdersTab({
 
   return (
     <div style={{ color: 'var(--ck-text)' }}>
-      {/* Compact Clickable Today & Schedule Top Boxes */}
+      {/* Flat Hairline 6-Column Today & Schedule Scoreboard Strip */}
       <div
-        className="ck-card"
+        className="ck-bento"
         style={{
           marginBottom: 12,
-          padding: '12px 14px',
+          padding: 0,
+          overflow: 'hidden',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            borderBottom: '1px solid var(--ck-border)',
+            background: 'var(--ck-surface)',
+          }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <StatusPill tone="blue" size="xs" label="LIVE" />
-            <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ck-text)' }}>
+            <span className="ck-dot ck-dot-blue" />
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ck-text)' }}>
               Today &amp; Schedule{riderFilter !== 'all' ? ` · ${riderFilter === 'unassigned' ? 'Unassigned' : riderFilter}` : ''}
             </span>
-            <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
-              {enrichedRows.length} loaded ({statusCounts.active} active · {statusCounts.unassigned} unassigned)
+            <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
+              {statusCounts.all} orders{hideTestOrders ? ' (tests hidden)' : ''} · {statusCounts.active} active · {statusCounts.unassigned} unassigned
             </span>
           </div>
           {(onOpenDispatch || navOpenDispatch) && (
             <button
               type="button"
-              className="ck-btn-secondary"
-              style={{ fontSize: 11.5, padding: '5px 10px' }}
+              className="ck-link-btn"
+              style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }}
               onClick={() => triggerDispatch(scheduleFilter !== 'all' ? scheduleFilter : 'pickup_today', riderFilter === 'unassigned' ? UNASSIGNED_RIDER_KEY : (dispatchRiderIndex.byName.get(String(riderFilter).toLowerCase().trim())?.id || 'all'))}
             >
-              Per-Rider Breakdown <ArrowRight size={12} />
+              Per-rider dispatch <ArrowRight size={12} />
             </button>
           )}
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8 }}>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(148px, 1fr))',
+            gap: 1,
+            background: 'var(--ck-border)',
+          }}
+        >
           {[
-            { id: 'pickup_today', label: 'Pickups Today', val: dispatchKpis.pickupTodayTotal, sub: `${dispatchKpis.pickupTodayPending} left · ${dispatchKpis.pickupTodayDone} done`, color: 'var(--ck-accent-2)' },
-            { id: 'delivery_today', label: 'Deliveries Today', val: dispatchKpis.deliveryTodayRiderTotal, sub: `${dispatchKpis.deliveryTodayPending} left · ${dispatchKpis.deliveryTodayDone} done`, color: 'var(--ck-accent-2)' },
-            { id: 'pickup_delayed', label: 'Pickups Delayed', val: dispatchKpis.pickupDelayed, sub: 'Overdue pickups', color: 'var(--ck-danger)' },
-            { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: dispatchKpis.processingDelayed > 0 ? `${dispatchKpis.processingDelayed} in store` : 'Overdue deliveries', color: 'var(--ck-warn)' },
-            { id: 'pickup_future', label: 'Upcoming Pickups', val: dispatchKpis.pickupFuture, sub: 'After today', color: 'var(--ck-violet)' },
-            { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} rdy · ${dispatchKpis.deliveryFutureInStore} store`, color: 'var(--ck-accent-2)' },
+            { id: 'pickup_today', label: 'Pickups Today', val: dispatchKpis.pickupTodayTotal, sub: `${dispatchKpis.pickupTodayPending} left · ${dispatchKpis.pickupTodayDone} done`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
+            { id: 'delivery_today', label: 'Deliveries Today', val: dispatchKpis.deliveryTodayRiderTotal, sub: `${dispatchKpis.deliveryTodayPending} left · ${dispatchKpis.deliveryTodayDone} done`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
+            { id: 'pickup_delayed', label: 'Pickups Delayed', val: dispatchKpis.pickupDelayed, sub: 'Overdue pickups', color: dispatchKpis.pickupDelayed > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', dot: dispatchKpis.pickupDelayed > 0 ? 'ck-dot-rose' : 'ck-dot-neutral' },
+            { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: dispatchKpis.processingDelayed > 0 ? `${dispatchKpis.processingDelayed} in store` : 'Overdue deliveries', color: dispatchKpis.deliveryDelayed > 0 ? 'var(--ck-warn)' : 'var(--ck-text-dim)', dot: dispatchKpis.deliveryDelayed > 0 ? 'ck-dot-amber' : 'ck-dot-neutral' },
+            { id: 'pickup_future', label: 'Upcoming Pickups', val: dispatchKpis.pickupFuture, sub: 'After today', color: 'var(--ck-text)', dot: 'ck-dot-violet' },
+            { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} rdy · ${dispatchKpis.deliveryFutureInStore} store`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
           ].map((b) => {
             const active = scheduleFilter === b.id;
             return (
@@ -929,18 +1000,19 @@ export default function AllOrdersTab({
                 onClick={() => setScheduleFilter(active ? 'all' : b.id)}
                 style={{
                   textAlign: 'left',
-                  padding: '9px 11px',
-                  borderRadius: 11,
-                  border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border)'}`,
+                  padding: '11px 14px',
+                  border: 'none',
+                  borderBottom: `2px solid ${active ? 'var(--ck-accent)' : 'transparent'}`,
                   background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
                   cursor: 'pointer',
-                  transition: 'border-color 140ms var(--ck-ease), background 140ms var(--ck-ease)',
+                  transition: 'background 130ms var(--ck-ease), border-color 130ms var(--ck-ease)',
                 }}
               >
-                <div style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 600, color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>
+                  <span className={`ck-dot ${b.dot}`} />
                   {b.label}
                 </div>
-                <div style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.2, color: active ? 'var(--ck-accent-2)' : b.color, marginTop: 2 }}>
+                <div className="tabular" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.25, color: active ? 'var(--ck-accent-2)' : b.color, marginTop: 4 }}>
                   {dispatchFeed.loading ? '…' : <RollingNumber value={b.val} />}
                 </div>
                 <div className="tabular" style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)', marginTop: 2 }}>
@@ -952,8 +1024,63 @@ export default function AllOrdersTab({
         </div>
       </div>
 
-      {/* Primary Single-Row Filter Bar + Collapsible Secondary Filters Tray */}
+      {/* Simplified Filter Architecture: 1 Lifecycle Bar + 1 Compact Toolbar + Collapsible Tray + Active Pills */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+        {/* 1. Primary Lifecycle Segmented Bar */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            overflowX: 'auto',
+            padding: 3,
+            borderRadius: 11,
+            background: 'var(--ck-surface)',
+            border: '1px solid var(--ck-border)',
+          }}
+        >
+          {PRIMARY_LIFECYCLE_TABS.filter((t) => t.id !== 'conflicts' || statusCounts.conflicts > 0 || statusTab === 'conflicts').map((t) => {
+            const active = statusTab === t.id;
+            const isConflictTab = t.id === 'conflicts';
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setStatusTab(t.id)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 11px',
+                  borderRadius: 8,
+                  border: `1px solid ${active ? (isConflictTab ? 'var(--ck-danger-border)' : 'var(--ck-border-strong)') : 'transparent'}`,
+                  background: active ? (isConflictTab ? 'var(--ck-danger-soft)' : 'var(--ck-surface-2)') : 'transparent',
+                  color: active ? (isConflictTab ? 'var(--ck-danger)' : 'var(--ck-text)') : (isConflictTab ? 'var(--ck-danger)' : 'var(--ck-text-dim)'),
+                  fontSize: 12.5,
+                  fontWeight: active ? 700 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                  transition: 'all 130ms var(--ck-ease)',
+                }}
+              >
+                <span>{t.label}</span>
+                <span
+                  className="tabular"
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: active ? (isConflictTab ? 'var(--ck-danger)' : 'var(--ck-accent-2)') : 'var(--ck-text-muted)',
+                  }}
+                >
+                  {statusCounts[t.id] ?? 0}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 2. Single Compact Row: Search + Stage Sub-Filter + Filters (N) */}
         <div
           style={{
             display: 'flex',
@@ -962,13 +1089,13 @@ export default function AllOrdersTab({
             flexWrap: 'wrap',
           }}
         >
-          <div style={{ flex: '1 1 300px', position: 'relative' }}>
+          <div style={{ flex: '1 1 280px', position: 'relative' }}>
             <div className={`b2c-search-bar ${search ? 'has-query' : ''}`} style={{ marginBottom: 0 }}>
-              <Search size={17} className="b2c-search-icon" />
+              <Search size={16} className="b2c-search-icon" />
               <input
                 type="text"
                 className="b2c-search-input"
-                placeholder="Search #order, customer, phone, area, rider, bag… or type /all for everything"
+                placeholder="Search #order, customer, phone, area, rider, bag… or /all"
                 value={search}
                 onChange={(e) => {
                   const nextVal = e.target.value;
@@ -1046,7 +1173,7 @@ export default function AllOrdersTab({
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     Search everything{search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()
                       ? ` for “${search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()}”`
-                      : ' (Orders, B2B, Customers, Riders & Bags)'}
+                      : ' (Orders, B2B, Customers, Riders, Bags & Settings)'}
                   </span>
                 </span>
                 <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', flexShrink: 0 }}>Enter</span>
@@ -1056,29 +1183,15 @@ export default function AllOrdersTab({
 
           <select
             className="ck-input"
-            value={riderFilter}
-            onChange={(e) => setRiderFilter(e.target.value)}
-            aria-label="Filter by rider"
-            style={{ width: 'auto', minWidth: 168, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
+            value={STAGE_SUB_OPTIONS.some((s) => s.id === statusTab) ? statusTab : 'all'}
+            onChange={(e) => setStatusTab(e.target.value)}
+            aria-label="Filter by detailed stage"
+            style={{ width: 'auto', minWidth: 152, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
           >
-            <option value="all">All Riders ({enrichedRows.length})</option>
-            <option value="unassigned">Unassigned ({statusCounts.unassigned})</option>
-            {riderFilterOptions.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
-
-          <select
-            className="ck-input"
-            value={areaFilter}
-            onChange={(e) => setAreaFilter(e.target.value)}
-            aria-label="Filter by canonical area"
-            style={{ width: 'auto', minWidth: 150, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
-          >
-            <option value="all">All Areas (19)</option>
-            <option value="no_area">Unknown Area</option>
-            {ALL_AREA_NAMES.map((areaName) => (
-              <option key={areaName} value={areaName}>{areaName}</option>
+            {STAGE_SUB_OPTIONS.filter((s) => s.id !== 'conflicts' || statusCounts.conflicts > 0 || statusTab === 'conflicts').map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label} ({statusCounts[s.id] ?? 0})
+              </option>
             ))}
           </select>
 
@@ -1104,8 +1217,8 @@ export default function AllOrdersTab({
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  background: filtersExpanded || activeExtraFilterCount > 0 ? 'rgba(255,255,255,0.22)' : 'var(--ck-accent-soft)',
-                  color: filtersExpanded || activeExtraFilterCount > 0 ? '#ffffff' : 'var(--ck-accent-2)',
+                  background: 'rgba(255,255,255,0.22)',
+                  color: '#ffffff',
                 }}
               >
                 {activeExtraFilterCount}
@@ -1114,97 +1227,177 @@ export default function AllOrdersTab({
           </button>
         </div>
 
+        {/* 3. Collapsible Secondary Filters Tray */}
         {filtersExpanded && (
           <div
             className="ck-surface"
             style={{
-              padding: '10px 12px',
-              display: 'flex',
-              flexWrap: 'wrap',
+              padding: '12px 14px',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(152px, 1fr))',
               gap: 8,
-              alignItems: 'center',
+              alignItems: 'end',
               background: 'var(--ck-surface-2)',
               borderColor: 'var(--ck-border-strong)',
             }}
           >
-            <select
-              className="ck-input"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              aria-label="Filter by category"
-              style={{ width: 'auto', minWidth: 140, height: 34, padding: '0 10px', fontSize: 12, background: 'var(--ck-surface)' }}
-            >
-              <option value="all">All Categories</option>
-              <option value="wash_fold">Wash &amp; Fold</option>
-              <option value="wash_iron">Wash &amp; Iron</option>
-              <option value="dry_clean">Dry Clean</option>
-              <option value="iron">Iron Only</option>
-              <option value="shoes">Shoes &amp; Bags</option>
-            </select>
-            <select
-              className="ck-input"
-              value={scheduleFilter}
-              onChange={(e) => setScheduleFilter(e.target.value)}
-              aria-label="Filter by pickup or delivery schedule"
-              style={{ width: 'auto', minWidth: 162, height: 34, padding: '0 10px', fontSize: 12, background: 'var(--ck-surface)' }}
-            >
-              <option value="all">All Schedule</option>
-              <option value="pickup_today">Pickups Today</option>
-              <option value="delivery_today">Deliveries Today</option>
-              <option value="pickup_delayed">Pickups Delayed</option>
-              <option value="delivery_delayed">Deliveries Delayed</option>
-              <option value="pickup_future">Upcoming Pickups</option>
-              <option value="delivery_future">Upcoming Deliveries</option>
-            </select>
-            <input
-              type="date"
-              className="ck-input"
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value)}
-              aria-label="Filter by date"
-              style={{ width: 'auto', height: 34, padding: '0 10px', fontSize: 12, background: 'var(--ck-surface)' }}
-            />
-            <button
-              type="button"
-              onClick={() => setPassOnly((v) => !v)}
-              className={passOnly ? 'ck-btn-primary' : 'ck-btn-secondary'}
-              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
-            >
-              Sub / Pass
-            </button>
-            <button
-              type="button"
-              onClick={() => setGroupByRider((v) => !v)}
-              className={groupByRider ? 'ck-btn-primary' : 'ck-btn-secondary'}
-              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
-            >
-              <Bike size={13} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setHideTestOrders((v) => !v)}
-              className={hideTestOrders ? 'ck-btn-secondary' : 'ck-btn-primary'}
-              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
-              title="Hide QA, demo, and test orders (ON by default)"
-            >
-              <EyeOff size={13} /> {hideTestOrders ? 'Test: Hidden' : 'Test: Shown'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setHideCancelled((v) => !v)}
-              className={hideCancelled ? 'ck-btn-secondary' : 'ck-btn-primary'}
-              style={{ height: 34, padding: '0 11px', fontSize: 12 }}
-            >
-              {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
-            </button>
-            {activeExtraFilterCount > 0 && (
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span>Source</span>
+              <select
+                className="ck-input"
+                value={channelFilter}
+                onChange={(e) => setChannelFilter(e.target.value)}
+                style={{ height: 34, padding: '0 9px', fontSize: 12, background: 'var(--ck-surface)' }}
+              >
+                <option value="all">All Sources</option>
+                {CHANNEL_FILTERS.filter((c) => c.id !== 'subscription').map((ch) => (
+                  <option key={ch.id} value={ch.id}>{ch.label}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span>Plan / Perks</span>
+              <select
+                className="ck-input"
+                value={planFilter}
+                onChange={(e) => setPlanFilter(e.target.value)}
+                style={{ height: 34, padding: '0 9px', fontSize: 12, background: 'var(--ck-surface)' }}
+              >
+                <option value="all">All Orders</option>
+                <option value="subscription">Monthly Plan (Sub)</option>
+                <option value="pass">Andes Pass Applied</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span>Rider</span>
+              <select
+                className="ck-input"
+                value={riderFilter}
+                onChange={(e) => setRiderFilter(e.target.value)}
+                style={{ height: 34, padding: '0 9px', fontSize: 12, background: 'var(--ck-surface)' }}
+              >
+                <option value="all">All Riders</option>
+                <option value="unassigned">Unassigned ({statusCounts.unassigned})</option>
+                {riderFilterOptions.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span>Area</span>
+              <select
+                className="ck-input"
+                value={areaFilter}
+                onChange={(e) => setAreaFilter(e.target.value)}
+                style={{ height: 34, padding: '0 9px', fontSize: 12, background: 'var(--ck-surface)' }}
+              >
+                <option value="all">All Areas (19)</option>
+                <option value="no_area">Unknown Area</option>
+                {ALL_AREA_NAMES.map((areaName) => (
+                  <option key={areaName} value={areaName}>{areaName}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span>Category</span>
+              <select
+                className="ck-input"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                style={{ height: 34, padding: '0 9px', fontSize: 12, background: 'var(--ck-surface)' }}
+              >
+                <option value="all">All Categories</option>
+                <option value="wash_fold">Wash &amp; Fold</option>
+                <option value="wash_iron">Wash &amp; Iron</option>
+                <option value="dry_clean">Dry Clean</option>
+                <option value="iron">Iron Only</option>
+                <option value="shoes">Shoes &amp; Bags</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span>Schedule Date</span>
+              <input
+                type="date"
+                className="ck-input"
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value)}
+                style={{ height: 34, padding: '0 9px', fontSize: 12, background: 'var(--ck-surface)' }}
+              />
+            </label>
+            <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 6, borderTop: '1px solid var(--ck-border)' }}>
+              <button
+                type="button"
+                onClick={() => setGroupByRider((v) => !v)}
+                className={groupByRider ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                style={{ height: 32, padding: '0 11px', fontSize: 12 }}
+              >
+                <Bike size={13} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHideTestOrders((v) => !v)}
+                className={hideTestOrders ? 'ck-btn-secondary' : 'ck-btn-primary'}
+                style={{ height: 32, padding: '0 11px', fontSize: 12 }}
+                title="Hide QA, demo, and test orders (ON by default)"
+              >
+                <EyeOff size={13} /> {hideTestOrders ? 'Test Orders: Hidden' : 'Test Orders: Shown'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setHideCancelled((v) => !v)}
+                className={hideCancelled ? 'ck-btn-secondary' : 'ck-btn-primary'}
+                style={{ height: 32, padding: '0 11px', fontSize: 12 }}
+              >
+                {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
+              </button>
+              {activeExtraFilterCount > 0 && (
+                <button
+                  type="button"
+                  className="ck-btn-ghost"
+                  onClick={resetExtraFilters}
+                  style={{ height: 32, padding: '0 10px', fontSize: 12, marginLeft: 'auto' }}
+                >
+                  <X size={13} /> Reset all
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 4. Removable Active Filter Pills */}
+        {activeFilterPills.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+            {activeFilterPills.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={p.onClear}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '3px 9px',
+                  borderRadius: 999,
+                  border: '1px solid var(--ck-accent-border)',
+                  background: 'var(--ck-accent-soft)',
+                  color: 'var(--ck-accent-2)',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>{p.label}</span>
+                <X size={11} />
+              </button>
+            ))}
+            {activeFilterPills.length > 1 && (
               <button
                 type="button"
                 className="ck-btn-ghost"
-                onClick={resetExtraFilters}
-                style={{ height: 34, padding: '0 10px', fontSize: 12, marginLeft: 'auto' }}
+                onClick={() => { setStatusTab('all'); resetExtraFilters(); }}
+                style={{ fontSize: 11.5, padding: '3px 8px' }}
               >
-                <X size={13} /> Reset filters
+                Clear all
               </button>
             )}
           </div>
@@ -1212,47 +1405,6 @@ export default function AllOrdersTab({
       </div>
 
       {dbLookup.error && <div className="form-error" style={{ marginBottom: 10 }}>{dbLookup.error}</div>}
-
-      {/* Filter Chips: Lifecycle Status + Source Channel */}
-      <div className="b2c-filter-group" style={{ marginBottom: 14 }}>
-        <div className="b2c-filter-row">
-          <span className="b2c-filter-lbl">Stage</span>
-          <div className="chip-row scroll">
-            {STATUS_TABS.filter((t) => t.id !== 'conflicts' || (statusCounts.conflicts > 0 || statusTab === 'conflicts')).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={`chip ${statusTab === t.id ? 'chip-active' : ''}`}
-                style={
-                  t.id === 'conflicts'
-                    ? statusTab === 'conflicts'
-                      ? { background: 'var(--ck-danger-solid)', borderColor: 'var(--ck-danger-solid)', color: '#ffffff' }
-                      : { background: 'var(--ck-violet-soft)', borderColor: 'var(--ck-violet-border)', color: 'var(--ck-violet)', fontWeight: 800 }
-                    : undefined
-                }
-                onClick={() => setStatusTab(t.id)}
-              >
-                {t.label} ({statusCounts[t.id] ?? 0})
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="b2c-filter-row">
-          <span className="b2c-filter-lbl">Source</span>
-          <div className="chip-row scroll">
-            {CHANNEL_FILTERS.map((ch) => (
-              <button
-                key={ch.id}
-                type="button"
-                className={`chip ${channelFilter === ch.id ? 'chip-active' : ''}`}
-                onClick={() => setChannelFilter(ch.id)}
-              >
-                {ch.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
 
       {loadError && <div className="form-error" style={{ marginBottom: 12 }}>{loadError}</div>}
 
@@ -1443,7 +1595,13 @@ export default function AllOrdersTab({
                           </td>
 
                           <td style={{ whiteSpace: 'nowrap' }}>
-                            <StatusPill tone={payPill.tone} size="xs" label={payPill.label} />
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <StatusPill tone={payPill.tone} size="xs" label={payPill.label} />
+                              {row._hasPass && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
+                              {isSubscriptionRow(row) && Math.round(Number(row?.payment?.amount ?? 0)) > 0 && (
+                                <StatusPill tone="violet" size="xs" label="Plan" />
+                              )}
+                            </div>
                           </td>
 
                           <td style={{ whiteSpace: 'nowrap' }}>
@@ -1592,8 +1750,8 @@ export default function AllOrdersTab({
         }}
       >
         <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
-          Showing {filteredRows.length} of {enrichedRows.length} loaded orders
-          {hideTestOrders ? ' (test orders hidden)' : ''}
+          Showing {filteredRows.length} of {statusCounts.all} orders
+          {hideTestOrders ? ' (tests hidden)' : ''}
         </span>
         {hasMore ? (
           <button

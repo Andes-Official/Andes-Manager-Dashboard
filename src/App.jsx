@@ -27,10 +27,11 @@ import { lazyWithRetry } from './lib/lazyWithRetry';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData, { clearRangeCache } from './hooks/useDayData';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill } from './components/ui';
+import { classifyOrderDelay } from './lib/delayClassification';
 import {
   DEFAULT_STORES,
   firebaseConfig,
-  fetchSubscribers,
+  fetchSubscribersAndPasses,
   subscribeStores,
   subscribeHostels,
   subscribeB2bProperties,
@@ -49,6 +50,7 @@ import {
 
 // Lazy-load heavy tabs & Store View so initial load stays tiny and switching stays fast.
 const StoreViewHub = lazyWithRetry(() => import('./components/StoreView/StoreViewHub'));
+const CameraQrScannerModal = lazyWithRetry(() => import('./components/StoreView/CameraQrScannerModal'));
 const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/CreateWalkInOrderSheet'));
 const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
 const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
@@ -695,6 +697,9 @@ export default function App() {
   const [b2cStage, setB2cStage] = useState(initialUrl.stage);
   const [b2cSearch, setB2cSearch] = useState('');
   const [subsLight, setSubsLight] = useState(null);
+  const [subscribersTabView, setSubscribersTabView] = useState('subscriptions');
+  const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState('print');
   const [adding, setAdding] = useState(false);
   const [createOrderModal, setCreateOrderModal] = useState({ open: false, initialBag: null, bags: null, slots: null });
   const [pendingBagOrder, setPendingBagOrder] = useState(null);
@@ -729,6 +734,7 @@ export default function App() {
     import('./components/Ops/CustomerDrawer').then((m) => m.clearCustomerDrawerCaches?.()).catch(() => {});
     try {
       window.sessionStorage.removeItem('andes_mgr_subs_light_v1');
+      window.sessionStorage.removeItem('andes_mgr_subs_pass_light_v2');
       window.localStorage.removeItem('andes_mgr_subscribers_cache_v1');
     } catch {
       // ignore storage clear failures
@@ -976,15 +982,15 @@ export default function App() {
   useEffect(() => (needB2bProps ? subscribeHostels(setHostels) : undefined), [needB2bProps]);
   useEffect(() => (needB2bProps ? subscribeB2bProperties(setProperties) : undefined), [needB2bProps]);
 
-  /* subscription purchases, cached 5 mins in sessionStorage */
+  /* subscription & Andes Pass purchases (strictly separated), cached 5 mins in sessionStorage */
   useEffect(() => {
     if (!canUseApp || isOutlet) return;
-    const cacheKey = 'andes_mgr_subs_light_v1';
+    const cacheKey = 'andes_mgr_subs_pass_light_v2';
     try {
       const raw = window.sessionStorage.getItem(cacheKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed?.data)) {
+        if (parsed?.data && Array.isArray(parsed.data.subscribers) && Array.isArray(parsed.data.passHolders)) {
           setSubsLight(parsed.data);
           if (Date.now() - (parsed.at || 0) < 5 * 60 * 1000) return;
         }
@@ -992,18 +998,18 @@ export default function App() {
     } catch {
       // ignore cache errors
     }
-    fetchSubscribers({ light: true })
-      .then((rows) => {
-        setSubsLight(rows);
+    fetchSubscribersAndPasses({ light: true })
+      .then((res) => {
+        setSubsLight(res);
         try {
-          window.sessionStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), data: rows }));
+          window.sessionStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), data: res }));
         } catch {
           // ignore
         }
       })
       .catch((err) => {
         console.error(err);
-        setSubsLight((prev) => prev ?? []);
+        setSubsLight((prev) => prev ?? { subscribers: [], passHolders: [] });
       });
   }, [canUseApp, isOutlet]);
 
@@ -1035,6 +1041,20 @@ export default function App() {
     if (rawTarget === 'all_orders') {
       setTab('orders');
       setOrdersSub('all');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'subscribers') {
+      setTab('orders');
+      setOrdersSub('subscribers');
+      setSubscribersTabView('subscriptions');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'subscribers_pass') {
+      setTab('orders');
+      setOrdersSub('subscribers');
+      setSubscribersTabView('andes_pass');
       setFocusId(id);
       return;
     }
@@ -1166,13 +1186,22 @@ export default function App() {
   }, [isOutlet]);
 
   const openQrScanner = () => {
+    setCameraScannerOpen(true);
+  };
+
+  const handleCameraScanResult = useCallback((code) => {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) return;
+    setGlobalCustomer(null);
+    setOrderEditorOpen(false);
+    setPendingBagSearch(clean);
     if (isOutlet) {
       setTab('outlet_shelf');
-      return;
+    } else {
+      setSvSection('scan');
+      setTab('floor');
     }
-    setSvSection('scan');
-    setTab('floor');
-  };
+  }, [isOutlet]);
 
   /* URL Deep-Link Sync: ?store=, ?tab=, ?order=, ?sv=, ?rack=, ?from=, ?to=, ?sub=, ?stage=, ?filter= */
   useEffect(() => {
@@ -1382,6 +1411,7 @@ export default function App() {
 
   const toVerify = data.b2cRows.filter((r) => r.status === 'pending' || r.status === 'changed').length
     + data.b2bEntries.filter((e) => e.status === 'pending').length;
+  const activeOpsDelayCount = data.b2cRows.filter((r) => classifyOrderDelay(r.order || r).isOperationalDelay).length;
 
   const regularRows = data.b2cRows.filter((r) => !isSubscriptionRow(r));
   const subRows = data.b2cRows.filter((r) => isSubscriptionRow(r));
@@ -1390,9 +1420,23 @@ export default function App() {
   const subStageCounts = { placed: 0, pickedup: 0, delivered: 0 };
   subRows.forEach((r) => { const st = stageOf(r); if (subStageCounts[st] !== undefined) subStageCounts[st] += 1; });
 
+  const isPerksEntry = (x) => {
+    const kind = String(x?.planKind || '').trim().toLowerCase();
+    const pid = String(x?.planId || '').trim().toLowerCase();
+    return kind === 'perks' || pid === 'andes_pass' || pid.startsWith('andes_pass');
+  };
+
+  const subsList = Array.isArray(subsLight?.subscribers) ? subsLight.subscribers : [];
+  const passList = Array.isArray(subsLight?.passHolders) ? subsLight.passHolders : [];
+
   const subscriptionRevenue = (() => {
-    const inRange = (subsLight || []).filter((s) => s.startMs && istDay(s.startMs) >= range.from && istDay(s.startMs) <= range.to);
-    return { amount: inRange.reduce((t, s) => t + (s.amount || 0), 0), count: inRange.length, loaded: subsLight !== null };
+    const inRange = subsList.filter((s) => !s.isInternal && !isPerksEntry(s) && s.startMs && istDay(s.startMs) >= range.from && istDay(s.startMs) <= range.to);
+    return { amount: Math.round(inRange.reduce((t, s) => t + (Number(s.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
+  })();
+
+  const andesPassRevenue = (() => {
+    const inRange = passList.filter((p) => !p.isInternal && !p.inheritedFromEmployeeBenefit && !p.revoked && p.startMs && istDay(p.startMs) >= range.from && istDay(p.startMs) <= range.to);
+    return { amount: Math.round(inRange.reduce((t, p) => t + (Number(p.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
   })();
 
   const ordersTabs = [
@@ -1401,7 +1445,7 @@ export default function App() {
     { id: 'pickedup', label: 'Picked Up', count: stageCounts.pickedup },
     { id: 'delivered', label: 'Delivered', count: stageCounts.delivered },
     { id: 'sub_orders', label: 'Subscriptions', count: subRows.length },
-    { id: 'subscribers', label: 'Subscribers', count: subsLight ? subsLight.length : undefined },
+    { id: 'subscribers', label: 'Subscribers & Pass', count: subsLight ? subsList.length + passList.length : undefined },
   ];
 
   const handleOrdersSubChange = (nextSub) => {
@@ -1595,7 +1639,7 @@ export default function App() {
             <div className="ck-nav-label">{isOutlet ? 'Outlet Operations' : 'Dark Store'}</div>
             {navTabs.map(({ id, label, icon: Icon }) => {
               const active = tab === id;
-              const badge = id === 'delays_issues' && toVerify > 0 ? toVerify : null;
+              const badge = id === 'delays_issues' && activeOpsDelayCount > 0 ? activeOpsDelayCount : null;
               return (
                 <button
                   key={id}
@@ -1896,6 +1940,7 @@ export default function App() {
                         range={range}
                         onGo={go}
                         subscriptions={subscriptionRevenue}
+                        andesPass={andesPassRevenue}
                         activeStore={activeStore}
                         permissions={effectivePerms}
                         isAdmin={isAdmin}
@@ -1917,6 +1962,7 @@ export default function App() {
                         />
                       ) : ordersSub === 'subscribers' ? (
                         <SubscribersTab
+                          initialView={subscribersTabView}
                           activeStore={activeStore}
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
@@ -1985,6 +2031,7 @@ export default function App() {
                           setCreateOrderModal({ open: true, initialBag, bags, slots })
                         }
                         onOpenOrderEditor={openOrderEditor}
+                        onOpenCameraScanner={() => setCameraScannerOpen(true)}
                       />
                     ) : tab === 'delays_issues' ? (
                       delaysSub === 'issues' ? (
@@ -2478,6 +2525,64 @@ export default function App() {
               }
               setPendingBagSearch(String(b?.short_code || b?.bagCode || b?.id || '').trim());
             }}
+            isOutlet={isOutlet}
+            isAdmin={isAdmin}
+            isDeveloper={isDeveloper}
+            canSwitchStores={canSwitchStores}
+            canSeeDeletionReports={canSeeDeletionReports}
+            stores={stores}
+            activeStore={activeStore}
+            theme={theme}
+            onNavigateTab={(nextTab, nextSub) => {
+              if (nextTab === 'orders' && nextSub) {
+                setTab('orders');
+                if (nextSub.startsWith('subscribers:')) {
+                  setOrdersSub('subscribers');
+                  setSubscribersTabView(nextSub.split(':')[1] || 'subscriptions');
+                } else {
+                  handleOrdersSubChange(nextSub);
+                }
+                return;
+              }
+              if (nextTab === 'floor' && nextSub) {
+                setTab('floor');
+                setSvSection(nextSub);
+                return;
+              }
+              if (nextTab === 'delays_issues' && nextSub) {
+                setTab('delays_issues');
+                setDelaysSub(nextSub);
+                return;
+              }
+              if (nextTab === 'team_live' && nextSub) {
+                setTab('team_live');
+                setTeamSub(nextSub);
+                return;
+              }
+              go(nextTab);
+            }}
+            onOpenSettings={(setTab = 'print') => {
+              setSettingsInitialTab(setTab);
+              setSettingsModalOpen(true);
+            }}
+            onToggleTheme={toggleTheme}
+            onSelectStore={handleSelectStore}
+            onOpenCreateOrder={() => setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null })}
+            onOpenScanner={openQrScanner}
+            onOpenDeletionReports={() => { setActiveDeletionReport(null); setDeletionModalOpen(true); }}
+            onAddB2b={() => { setTab('b2b'); setAdding(true); }}
+            onSignOut={handleSignOut}
+          />
+        </Suspense>
+      )}
+
+      {/* Camera QR Scanner Modal (Mobile FAB + Topbar + Floor/Scan) */}
+      {cameraScannerOpen && (
+        <Suspense fallback={null}>
+          <CameraQrScannerModal
+            open={cameraScannerOpen}
+            onClose={() => setCameraScannerOpen(false)}
+            onScan={handleCameraScanResult}
           />
         </Suspense>
       )}
@@ -2490,8 +2595,9 @@ export default function App() {
           isAdmin={isAdmin}
           isDeveloper={isDeveloper}
           theme={theme}
+          initialTab={settingsInitialTab}
           onToggleTheme={toggleTheme}
-          onClose={() => setSettingsModalOpen(false)}
+          onClose={() => { setSettingsModalOpen(false); setSettingsInitialTab('print'); }}
           onPasswordChanged={(msg) => {
             setSettingsModalOpen(false);
             handleForcedLogout(msg);

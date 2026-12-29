@@ -1595,11 +1595,55 @@ export const stageOf = (r) => {
   return 'pickedup';
 };
 
-/** Totals for live (non-cancelled) rows plus per-group breakdown. */
-export function b2cTotals(rows) {
+/** Detect test / QA / demo orders consistently across Overview and All Orders. */
+export function isTestOrderLike(row) {
+  const o = row?.order || row || {};
+  if (o.isTestOrder || o.isTest || o.testOrder || o.isDemo) return true;
+  const name = String(row?.customer || o.userName || o.customerName || o.name || '').trim().toLowerCase();
+  const phone = String(row?.phone || o.userMobile || o.customerNumber || o.phoneNumber || o.phone || '').replace(/\D/g, '');
+  const notes = String(o.customerNote || o.dark_store_note || o.notes || o.note || o.internalNote || '').toLowerCase();
+  if (/^(test|qa|dummy|demo)\b|\b(test order|dummy order|qa test|api[\s_-]*connector)\b/.test(name)) return true;
+  if (/\[test\]|#test|\btest order\b/.test(notes)) return true;
+  if (phone && (/^0{8,}$/.test(phone) || /^9{10}$/.test(phone) || /^123456789/.test(phone))) return true;
+  return false;
+}
+
+/** IST YYYY-MM-DD when an order was actually delivered/completed, falling back to dropDay / pickupDay. */
+export function actualDeliveredDayOf(row) {
+  const o = row?.order || row || {};
+  const candidates = [
+    o.deliveredAt,
+    o.deliveryCompletedAt,
+    o.deliveredMarkedAt,
+    o.completedAt,
+    o.juteBagsDeliveredAt,
+  ];
+  for (const val of candidates) {
+    const d = toDate(val);
+    if (d) return istDay(d);
+  }
+  return row?.dropDay || row?.pickupDay || '';
+}
+
+function isCashPaymentRow(r) {
+  const method = String(r?.payment?.method || '').toLowerCase().trim();
+  const label = String(r?.payment?.methodLabel || '').toLowerCase().trim();
+  if (method.includes('upi') || method.includes('phonepe') || method.includes('zoho') || method.includes('razorpay') || method.includes('online')) {
+    return false;
+  }
+  return method === 'cod' || method.includes('cash') || label.startsWith('cash');
+}
+
+/** Totals for live (non-cancelled, non-rewash, non-test) rows plus per-group breakdown. */
+export function b2cTotals(rows, range = null) {
+  const hasRange = Boolean(range?.from && range?.to);
+  const inRange = (d) => !!d && d >= range.from && d <= range.to;
   // A rewash re-handles clothes already counted on its original order.
-  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash);
-  const delayed = rows.filter((r) => r.isDelayed && r.status !== 'cancelled');
+  const allLive = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash && !isTestOrderLike(r));
+  const live = hasRange
+    ? allLive.filter((r) => inRange(r.pickupDay) || (!r.pickupDay && inRange(r.dropDay)))
+    : allLive;
+  const delayed = allLive.filter((r) => r.isDelayed && r.status !== 'cancelled');
   const groups = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, { orders: new Set(), kg: 0, clothes: 0, rows: [] }]));
   live.forEach((r) => r.lines.forEach((l) => {
     const g = groups[l.group] || groups.other;
@@ -1608,9 +1652,12 @@ export function b2cTotals(rows) {
     g.clothes += num(l.qty);
   }));
 
-  // Overview B2C order revenue only counts Regular orders in the Delivered column
-  // (includes delivered, completed, delivered_at_next_door, archived; excludes pending/processing/subscription).
-  const deliveredRegular = live.filter((r) => !isSubscriptionRow(r) && r.isDelivered);
+  // Overview B2C order revenue counts Regular orders delivered in the selected range
+  // (prevents cross-month double counting and excludes pending/processing/subscription/test orders).
+  const deliveredRegular = allLive.filter((r) => {
+    if (isSubscriptionRow(r) || !r.isDelivered) return false;
+    return hasRange ? inRange(actualDeliveredDayOf(r)) : true;
+  });
   const totalRevenue = Math.round(
     deliveredRegular.reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)), 0)
   );
@@ -1674,23 +1721,34 @@ export function b2bTotals(entries) {
 
 /**
  * Pickup -> store receipt and delivery numbers for [from, to]. Each order is
- * counted once, however many attempts the rider made. Rewashes are left out.
+ * counted once, however many attempts the rider made. Rewashes and test orders are left out.
  */
 export function receiptTotals(rows, range) {
   const inRange = (d) => !!d && d >= range.from && d <= range.to;
-  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash);
+  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash && !isTestOrderLike(r));
   const picked = live.filter((r) => r.pickedUp && inRange(r.pickupDay));
   const received = picked.filter((r) => r.receipt);
   const awaiting = picked.filter((r) => !r.receipt);
   const mismatched = received.filter((r) => r.bagDiff !== 0);
   const missingBags = mismatched.reduce((t, r) => t + (r.bagDiff < 0 ? -r.bagDiff : 0), 0);
-  const delivered = live.filter((r) => r.isDelivered && inRange(r.dropDay || r.pickupDay));
-  const inScope = live.filter((r) => inRange(r.pickupDay) || inRange(r.dropDay));
-  const collected = Math.round(inScope.filter((r) => r.payment.isPaid).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const delivered = live.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
+  const inScope = live.filter((r) => inRange(r.pickupDay) || inRange(r.dropDay) || (r.isDelivered && inRange(actualDeliveredDayOf(r))));
+  const paidRows = inScope.filter((r) => r.payment.isPaid);
+  const collectedCash = Math.round(paidRows.filter(isCashPaymentRow).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const collectedUpi = Math.round(paidRows.filter((r) => !isCashPaymentRow(r)).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const collected = collectedUpi + collectedCash;
   const due = Math.round(inScope.filter((r) => !r.payment.isPaid).reduce((t, r) => t + (r.payment.amount || 0), 0));
   return {
-    pickedUp: picked.length, received: received.length, awaiting: awaiting.length,
-    mismatched: mismatched.length, missingBags, delivered: delivered.length, collected, due,
+    pickedUp: picked.length,
+    received: received.length,
+    awaiting: awaiting.length,
+    mismatched: mismatched.length,
+    missingBags,
+    delivered: delivered.length,
+    collected,
+    collectedUpi,
+    collectedCash,
+    due,
   };
 }
 

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle, Plus, Camera, Image as ImageIcon, Trash2, CheckCircle2,
-  Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2
+  Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2, Search
 } from 'lucide-react';
 import {
   subscribeManagerIssues, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, auth, db,
@@ -43,7 +43,8 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
   const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'resolved'
+  const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'critical' | 'resolved'
+  const [searchQuery, setSearchQuery] = useState('');
   const [reporting, setReporting] = useState(false);
   const [viewingPhoto, setViewingPhoto] = useState(null);
 
@@ -335,62 +336,122 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
 
   // Filtered List
   const filteredIssues = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return issues.filter((item) => {
-      if (filter === 'b2b') return item.scope === 'b2b';
-      if (filter === 'b2c') return item.scope === 'b2c';
-      if (filter === 'pending') return item.status !== 'resolved';
-      if (filter === 'resolved') return item.status === 'resolved';
-      return true;
+      if (filter === 'b2b' && item.scope !== 'b2b') return false;
+      if (filter === 'b2c' && item.scope !== 'b2c') return false;
+      if (filter === 'pending' && item.status === 'resolved') return false;
+      if (filter === 'critical' && !((item.severity === 'critical' || item.severity === 'high') && item.status !== 'resolved')) return false;
+      if (filter === 'resolved' && item.status !== 'resolved') return false;
+      if (!q) return true;
+      const hay = `${item.linkedEntity || ''} ${item.issueType || ''} ${item.title || ''} ${item.description || ''} ${item.reportedBy || ''}`.toLowerCase();
+      return hay.includes(q);
     });
-  }, [issues, filter]);
+  }, [issues, filter, searchQuery]);
 
   return (
     <div className="issues-container" style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
-      {/* 1. TOP KPI METRICS */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+      {/* 1. Flat Hairline 4-Cell Scoreboard */}
+      <div
+        className="ck-bento"
+        style={{
+          padding: 0,
+          overflow: 'hidden',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+        }}
+      >
         {[
-          { label: 'Total Issues', value: metrics.total, sub: 'B2B & B2C ops', color: 'var(--ck-accent-2)' },
-          { label: 'Pending Action', value: metrics.pending, sub: 'Awaiting resolution', color: 'var(--ck-warn)' },
-          { label: 'Critical / High', value: metrics.critical, sub: 'Immediate review', color: 'var(--ck-danger)' },
-          { label: 'Resolved', value: metrics.resolved, sub: 'Closed & settled', color: 'var(--ck-ok)' },
+          { id: 'all', label: 'Total Issues', value: metrics.total, sub: 'B2B & B2C ops', color: 'var(--ck-text)' },
+          { id: 'pending', label: 'Pending Action', value: metrics.pending, sub: 'Awaiting resolution', color: metrics.pending > 0 ? 'var(--ck-warn)' : 'var(--ck-text-dim)' },
+          { id: 'critical', label: 'Critical / High', value: metrics.critical, sub: 'Immediate review', color: metrics.critical > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)' },
+          { id: 'resolved', label: 'Resolved', value: metrics.resolved, sub: 'Closed & settled', color: 'var(--ck-ok)' },
         ].map((k) => (
-          <div key={k.label} className="ck-card" style={{ padding: '14px 16px' }}>
-            <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-dim)' }}>{k.label}</div>
-            <div style={{ fontSize: 24, fontWeight: 700, color: k.color, marginTop: 4 }}><RollingNumber value={k.value} /></div>
-            <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>{k.sub}</div>
-          </div>
+          <button
+            key={k.label}
+            type="button"
+            onClick={() => setFilter(k.id)}
+            style={{
+              textAlign: 'left',
+              padding: '13px 16px',
+              border: 'none',
+              borderBottom: `2px solid ${filter === k.id ? 'var(--ck-accent)' : 'transparent'}`,
+              background: filter === k.id ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+              cursor: 'pointer',
+            }}
+          >
+            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{k.label}</div>
+            <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: k.color, marginTop: 4 }}><RollingNumber value={k.value} /></div>
+            <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>{k.sub}</div>
+          </button>
         ))}
       </div>
 
-      {/* 2. CONTROLS BAR: FILTERS & REPORT BUTTON */}
-      <div className="ck-surface" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '11px 14px' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+      {/* 2. Clean 1-Row Filter Bar + Search + Report Button */}
+      <div className="ck-surface" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px' }}>
+        <div
+          style={{
+            display: 'inline-flex',
+            flexWrap: 'wrap',
+            gap: 3,
+            padding: 3,
+            borderRadius: 10,
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border)',
+          }}
+        >
           {[
             { id: 'all', label: `All (${metrics.total})` },
+            { id: 'pending', label: `Pending (${metrics.pending})` },
+            { id: 'critical', label: `Critical (${metrics.critical})` },
             { id: 'b2b', label: `B2B (${issues.filter((i) => i.scope === 'b2b').length})` },
             { id: 'b2c', label: `B2C (${issues.filter((i) => i.scope === 'b2c').length})` },
-            { id: 'pending', label: `Pending (${metrics.pending})` },
             { id: 'resolved', label: `Resolved (${metrics.resolved})` },
           ].map((f) => (
             <button
               key={f.id}
               type="button"
-              className={filter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
-              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
               onClick={() => setFilter(f.id)}
+              style={{
+                padding: '5px 10px',
+                borderRadius: 7,
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: 12,
+                background: filter === f.id ? 'var(--ck-surface)' : 'transparent',
+                color: filter === f.id ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                fontWeight: filter === f.id ? 700 : 500,
+                boxShadow: filter === f.id ? 'var(--ck-shadow-sm)' : 'none',
+              }}
             >
               {f.label}
             </button>
           ))}
         </div>
 
-        <button
-          type="button"
-          className="ck-btn-primary"
-          onClick={() => { setReporting(true); setError(''); }}
-        >
-          <Plus size={15} /> <span>Report New Issue</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ position: 'relative' }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ck-text-muted)' }} />
+            <input
+              type="text"
+              className="ck-input"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search client, order #, details…"
+              style={{ paddingLeft: 30, minWidth: 200, height: 34 }}
+            />
+          </div>
+          <button
+            type="button"
+            className="ck-btn-primary"
+            style={{ height: 34, padding: '0 13px', fontSize: 12 }}
+            onClick={() => { setReporting(true); setError(''); }}
+          >
+            <Plus size={14} /> <span>Report Issue</span>
+          </button>
+        </div>
       </div>
 
       {/* 3. ISSUES LIST */}
