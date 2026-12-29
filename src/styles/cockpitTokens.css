@@ -7,49 +7,50 @@
 
 :root,
 [data-theme="dark"] {
-  --ck-canvas: #0b0c0f;
-  --ck-rail: #0f1115;
-  --ck-surface: #14161a;
-  --ck-surface-2: #1b1e24;
-  --ck-surface-hover: #22262e;
-  --ck-surface-frosted: rgba(15, 17, 21, 0.88);
-  --ck-border: rgba(255, 255, 255, 0.075);
-  --ck-border-strong: rgba(255, 255, 255, 0.14);
-  --ck-text: #f0f1f4;
-  --ck-text-dim: #9ba1ad;
-  --ck-text-muted: #6c727f;
+  /* Calm Revolut / Linear / Resona obsidian-graphite (low halation, zero neon glow) */
+  --ck-canvas: #101115;
+  --ck-rail: #13151a;
+  --ck-surface: #181a20;
+  --ck-surface-2: #1f222a;
+  --ck-surface-hover: #262a34;
+  --ck-surface-frosted: rgba(19, 21, 26, 0.88);
+  --ck-border: rgba(255, 255, 255, 0.065);
+  --ck-border-strong: rgba(255, 255, 255, 0.12);
+  --ck-text: #e3e6ed;
+  --ck-text-dim: #9399a6;
+  --ck-text-muted: #6b7280;
 
   /* Restrained brand accent */
-  --ck-accent: #2589f5;
-  --ck-accent-2: #58a6ff;
-  --ck-accent-hover: #1b7ae0;
-  --ck-accent-soft: rgba(37, 137, 245, 0.11);
-  --ck-accent-border: rgba(37, 137, 245, 0.24);
+  --ck-accent: #2b84ea;
+  --ck-accent-2: #6eaef7;
+  --ck-accent-hover: #2273d4;
+  --ck-accent-soft: rgba(43, 132, 234, 0.11);
+  --ck-accent-border: rgba(43, 132, 234, 0.22);
 
   /* Desaturated semantic status colors */
-  --ck-ok: #3fb980;
-  --ck-ok-soft: rgba(63, 185, 128, 0.11);
-  --ck-ok-border: rgba(63, 185, 128, 0.26);
-  --ck-warn: #e5a93c;
-  --ck-warn-soft: rgba(229, 169, 60, 0.11);
-  --ck-warn-border: rgba(229, 169, 60, 0.26);
-  --ck-danger: #f06a78;
+  --ck-ok: #5ac495;
+  --ck-ok-soft: rgba(52, 168, 118, 0.10);
+  --ck-ok-border: rgba(52, 168, 118, 0.20);
+  --ck-warn: #dfae55;
+  --ck-warn-soft: rgba(217, 158, 56, 0.10);
+  --ck-warn-border: rgba(217, 158, 56, 0.20);
+  --ck-danger: #e47b86;
   --ck-danger-solid: #d93848;
-  --ck-danger-soft: rgba(240, 106, 120, 0.11);
-  --ck-danger-border: rgba(240, 106, 120, 0.26);
-  --ck-violet: #a78bfa;
-  --ck-violet-soft: rgba(167, 139, 250, 0.11);
-  --ck-violet-border: rgba(167, 139, 250, 0.25);
+  --ck-danger-soft: rgba(224, 98, 112, 0.10);
+  --ck-danger-border: rgba(224, 98, 112, 0.20);
+  --ck-violet: #afa0ec;
+  --ck-violet-soft: rgba(155, 132, 232, 0.10);
+  --ck-violet-border: rgba(155, 132, 232, 0.20);
 
-  --ck-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --ck-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28), 0 4px 12px rgba(0, 0, 0, 0.22);
-  --ck-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
-  --ck-shadow-lg: 0 22px 56px rgba(0, 0, 0, 0.58);
-  --ck-shimmer-a: #14161a;
-  --ck-shimmer-b: #1e2128;
+  --ck-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --ck-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24), 0 4px 12px rgba(0, 0, 0, 0.18);
+  --ck-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --ck-shadow-lg: 0 22px 56px rgba(0, 0, 0, 0.52);
+  --ck-shimmer-a: #181a20;
+  --ck-shimmer-b: #22262e;
   --ck-scroll-thumb: rgba(255, 255, 255, 0.12);
-  --ck-scroll-thumb-hover: rgba(88, 166, 255, 0.40);
-  --ck-backdrop: rgba(4, 5, 8, 0.72);
+  --ck-scroll-thumb-hover: rgba(110, 174, 247, 0.36);
+  --ck-backdrop: rgba(6, 7, 10, 0.72);
   --ck-font: 'Inter', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --ck-ease: cubic-bezier(0.22, 0.8, 0.2, 1);
   --ck-rail-w: 224px;
@@ -326,9 +327,9 @@ html.ck-theme-switching *::after {
 
 .ck-btn-primary {
   background: var(--ck-accent);
-  color: #ffffff;
+  color: #f5f7fa;
   border: 1px solid transparent;
-  box-shadow: 0 4px 14px rgba(19, 144, 241, 0.28);
+  box-shadow: none;
 }
 .ck-btn-primary:hover:not(:disabled) {
   background: var(--ck-accent-hover);
@@ -341,7 +342,7 @@ html.ck-theme-switching *::after {
 }
 .ck-btn-secondary:hover:not(:disabled) {
   background: var(--ck-surface-hover);
-  border-color: var(--ck-accent-border);
+  border-color: var(--ck-border-strong);
 }
 
 .ck-btn-ghost {
@@ -356,9 +357,9 @@ html.ck-theme-switching *::after {
 
 .ck-btn-danger {
   background: var(--ck-danger-solid);
-  color: #ffffff;
+  color: #f5f7fa;
   border: 1px solid transparent;
-  box-shadow: 0 4px 14px rgba(225, 29, 72, 0.28);
+  box-shadow: none;
 }
 .ck-btn-danger:hover:not(:disabled) {
   filter: brightness(1.06);
@@ -809,7 +810,7 @@ html.ck-theme-switching *::after {
   bottom: 7px;
   width: 3px;
   border-radius: 999px;
-  background: #1390f1;
+  background: var(--ck-accent);
 }
 [data-theme="light"] .ck-nav-item.is-active {
   background: var(--ck-accent-soft);

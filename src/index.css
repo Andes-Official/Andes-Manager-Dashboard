@@ -415,18 +415,13 @@ html, body {
 }
 
 .widget-card::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
+  content: none;
 }
 
-.widget-blue::after { background: #3b82f6; }
-.widget-purple::after { background: #8b5cf6; }
-.widget-sky::after { background: #0284c7; }
-.widget-red::after { background: #ef4444; }
+.widget-blue::after,
+.widget-purple::after,
+.widget-sky::after,
+.widget-red::after { display: none; }
 
 .widget-header {
   display: flex;
@@ -675,12 +670,12 @@ html, body {
 .col-empty {
   font-size: 12px;
   font-weight: 500;
-  color: var(--ink-soft);
+  color: var(--ck-text-muted);
   padding: 24px;
   text-align: center;
   border: 1px dashed var(--border);
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.4);
+  background: var(--ck-surface-2);
 }
 .list { display: flex; flex-direction: column; gap: 12px; }
 .board-col { display: flex; flex-direction: column; gap: 12px; }
@@ -752,18 +747,18 @@ html, body {
   position: relative;
   display: inline-flex;
   align-items: center;
-  padding: 4px 10px 4px 16px;
-  border-radius: 6px 12px 12px 6px;
-  font-size: 11px;
-  font-weight: 700;
-  background: linear-gradient(135deg, #2563eb, #1d4ed8);
-  color: #fff;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--ck-accent-soft);
+  color: var(--ck-accent-2);
+  border: 1px solid var(--ck-accent-border);
   text-transform: uppercase;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
 }
 .tag::before {
-  content: ''; position: absolute; left: 6px; top: 50%; transform: translateY(-50%);
-  width: 4px; height: 4px; border-radius: 50%; background: rgba(255, 255, 255, .85);
+  content: none;
 }
 
 /* ---- badges ---- */
@@ -789,10 +784,10 @@ html, body {
 .empty-state {
   text-align: center;
   padding: 56px 20px;
-  border: 2px dashed var(--border);
-  border-radius: 18px;
+  border: 1px dashed var(--ck-border-strong);
+  border-radius: 16px;
   margin-top: 20px;
-  background: rgba(255, 255, 255, 0.4);
+  background: var(--ck-surface-2);
 }
 .empty-title { font-family: 'Outfit', sans-serif; font-weight: 700; font-size: 15px; color: var(--navy); }
 .empty-sub { font-size: 13px; color: var(--ink-soft); margin-top: 6px; }
@@ -1157,7 +1152,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
     justify-content: space-between;
     padding: 10px 12px;
     margin: 0 -12px 12px;
-    background: rgba(255, 255, 255, 0.94);
+    background: var(--ck-surface-frosted);
     backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--ck-border);
   }
@@ -1200,10 +1195,10 @@ textarea.form-input { resize: vertical; min-height: 80px; }
     right: 0;
     bottom: 0;
     z-index: 40;
-    background: rgba(255, 255, 255, 0.96);
+    background: var(--ck-surface-frosted);
     backdrop-filter: blur(14px);
     border-top: 1px solid var(--ck-border);
-    box-shadow: 0 -6px 24px rgba(11, 19, 41, 0.08);
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.16);
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
     gap: 4px;
   }
@@ -1404,22 +1399,22 @@ textarea.form-input { resize: vertical; min-height: 80px; }
 .ops-lines td, .ops-lines th { padding: 6px 4px; border-top: 1px solid var(--ck-border); text-align: left; vertical-align: top; }
 .ops-lines th { font-size: 11px; text-transform: uppercase; color: var(--ck-text-dim); }
 .ops-num { text-align: right !important; white-space: nowrap; }
-.ops-was { font-size: 11px; color: #b45309; }
+.ops-was { font-size: 11px; color: var(--ck-warn); }
 .ops-mismatch { color: var(--ck-danger); font-weight: 700; }
 .ops-archive { background: var(--ck-surface); border-radius: 12px; }
 .ops-item-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
 .ops-item-row .ops-qty { width: 80px; flex: none; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.btn-verify, .btn-ghost { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 13px; font-weight: 700; cursor: pointer; }
-.btn-verify { background: #1d4ed8; color: #fff; border: none; }
+.btn-verify, .btn-ghost { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn-verify { background: var(--ck-accent); color: #f5f7fa; border: none; }
 .btn-ghost { background: var(--ck-surface); color: var(--ck-text); border: 1px solid var(--ck-border-strong); }
-.btn-ghost-red { color: var(--ck-danger); border-color: #fecaca; }
+.btn-ghost-red { color: var(--ck-danger); border-color: var(--ck-danger-border); }
 .btn-verify:disabled, .btn-ghost:disabled { opacity: .5; cursor: default; }
 .history { margin-top: 8px; }
 .history-toggle { background: none; border: none; padding: 4px 0; color: var(--ck-accent-2); font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .history-list { list-style: none; padding: 0; margin: 4px 0 0; font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
 .history-reason { font-style: italic; color: var(--ck-text-dim); }
-.history-change { color: #b45309; }
+.history-change { color: var(--ck-warn); }
 @media (max-width: 520px) { .ops-totals { gap: 6px; } .ops-big { font-size: 18px; } }
 
 /* ---- range bar + card layout ---- */
@@ -1438,9 +1433,9 @@ textarea.form-input { resize: vertical; min-height: 80px; }
 .ops-tile-sub { font-size: 12px; color: var(--ink-soft); }
 .ops-tile { min-width: 0; }
 .ops-tile:hover { transform: none; }
-.widget-amber::after { background: #f59e0b; }
-.widget-gray::after { background: #94a3b8; }
-.icon-amber { background: var(--amber-bg); color: #b45309; }
+.widget-amber::after,
+.widget-gray::after { display: none; }
+.icon-amber { background: var(--amber-bg); color: var(--ck-warn); }
 .ops-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; align-items: start; }
 .ops-row:hover { transform: none; border-color: var(--border); }
 .ops-row::before, .ops-row:hover::before { background: var(--gray-border); }

@@ -85,7 +85,7 @@ export default function JuteBagsSection({ canEdit = true }) {
   };
 
   return (
-    <section className="panel inv-section" id="inv-jutebags">
+    <section className="ck-bento inv-section" id="inv-jutebags" style={{ padding: 16 }}>
       <div className="inv-section-head">
         <div className="panel-title" style={{ marginBottom: 0 }}><ShoppingBag size={16} /> Jute bags</div>
         <span className="inv-hint">Live from the rider app</span>
@@ -104,11 +104,11 @@ export default function JuteBagsSection({ canEdit = true }) {
           </div>
 
           <div className="jb-toolbar">
-            <input className="form-input" placeholder="Search bag, order or customer" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <input className="ck-input" placeholder="Search bag, order or customer" value={search} onChange={(e) => setSearch(e.target.value)} />
             <form onSubmit={handleAdd} style={{ display: 'flex', gap: 8, flex: 1, minWidth: 220 }}>
-              <input className="form-input" placeholder="New bag ID, e.g. ANDES-125" value={newId} onChange={(e) => setNewId(e.target.value)} style={{ margin: 0 }} />
-              <button type="submit" className="btn-action-primary" disabled={!newId.trim() || busy === 'add'}>
-                {busy === 'add' ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}<span>Add bag</span>
+              <input className="ck-input" placeholder="New bag ID, e.g. ANDES-125" value={newId} onChange={(e) => setNewId(e.target.value)} style={{ margin: 0, flex: 1 }} />
+              <button type="submit" className="ck-btn-primary" disabled={!newId.trim() || busy === 'add'}>
+                {busy === 'add' ? <Loader2 size={15} className="spin" /> : <Plus size={15} />}<span>Add bag</span>
               </button>
             </form>
           </div>
@@ -149,11 +149,11 @@ export default function JuteBagsSection({ canEdit = true }) {
                   </em>
                   <span className="jb-actions">
                     {inUse && (
-                      <button type="button" className="jb-btn" disabled={!!busy} onClick={() => handleUnassign(b)}>
+                      <button type="button" className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '5px 10px' }} disabled={!!busy} onClick={() => handleUnassign(b)}>
                         {busy === b.id ? <Loader2 size={12} className="spin" /> : <Unlink size={12} />} Unassign
                       </button>
                     )}
-                    <button type="button" className="jb-btn danger" disabled={!!busy || inUse}
+                    <button type="button" className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-rose)' }} disabled={!!busy || inUse}
                       title={inUse ? 'Unassign before deleting' : 'Delete bag'} onClick={() => handleDelete(b)}>
                       <Trash2 size={12} /> Delete
                     </button>

@@ -74,15 +74,19 @@ const stockStatus = (remaining, item) => {
 
 /* ---------------- small UI pieces ---------------- */
 
-function Widget({ tone, icon, label, value, sub }) {
+function Widget({ icon, label, value, sub, alert = false }) {
   return (
-    <div className={`widget-card widget-${tone}`}>
-      <div className="widget-header">
-        <span className="widget-label">{label}</span>
-        <div className={`widget-circle-icon icon-${tone}`}>{icon}</div>
+    <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <span style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>
+          {label}
+        </span>
+        <span style={{ color: alert ? 'var(--ck-rose)' : 'var(--ck-text-muted)', display: 'inline-flex' }}>{icon}</span>
       </div>
-      <div className="widget-value">{value}</div>
-      {sub && <div className="inv-widget-sub">{sub}</div>}
+      <div style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: alert ? 'var(--ck-rose)' : 'var(--ck-text)' }}>
+        {value}
+      </div>
+      {sub && <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>{sub}</div>}
     </div>
   );
 }
@@ -90,7 +94,7 @@ function Widget({ tone, icon, label, value, sub }) {
 function NumInput({ value, onChange, placeholder = '—', ...rest }) {
   return (
     <input
-      className="form-input inv-num" type="number" inputMode="decimal" min="0" step="any"
+      className="ck-input inv-num" type="number" inputMode="decimal" min="0" step="any"
       value={value} placeholder={placeholder}
       onChange={(e) => onChange(e.target.value)}
       onWheel={(e) => e.currentTarget.blur()}
@@ -215,9 +219,9 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
             <span className="inv-add-form">
               <NumInput value={qty} onChange={setQty} placeholder={`Qty (${item.unit})`} autoFocus
                 onKeyDown={(e) => e.key === 'Enter' && addEntry()} />
-              <input className="form-input" value={note} placeholder="Note (optional)" onChange={(e) => setNote(e.target.value)}
+              <input className="ck-input" value={note} placeholder="Note (optional)" onChange={(e) => setNote(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && addEntry()} />
-              <button type="button" className="btn-action-primary" onClick={addEntry} disabled={!(num(qty) > 0)}>Add</button>
+              <button type="button" className="ck-btn-primary" onClick={addEntry} disabled={!(num(qty) > 0)}>Add</button>
             </span>
           )}
         </div>
@@ -228,7 +232,7 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
 
 function StockSection({ section, rows, openings, date, onChange, inputRemainingMode = false }) {
   return (
-    <section className="panel inv-section" id={`inv-${section.key}`}>
+    <section className="ck-bento inv-section" id={`inv-${section.key}`} style={{ padding: 16 }}>
       <div className="inv-section-head">
         <div className="panel-title" style={{ marginBottom: 0 }}>{section.label}</div>
         <span className="inv-hint">
@@ -447,10 +451,10 @@ export default function InventoryTab() {
       {/* date bar */}
       <div className="inv-datebar">
         <div className="inv-date-nav" style={{ flexWrap: 'wrap', gap: 6 }}>
-          <button className="icon-btn" onClick={() => changeDate(shiftDate(date, -1))} title="Previous day"><ChevronLeft size={18} /></button>
-          <input className="form-input inv-date" type="date" value={date} max={todayStr()} onChange={(e) => changeDate(e.target.value)} />
-          <button className="icon-btn" onClick={() => changeDate(shiftDate(date, 1))} disabled={isToday} title="Next day"><ChevronRight size={18} /></button>
-          {!isToday && <button className="chip" onClick={() => changeDate(todayStr())}>Today</button>}
+          <button className="ck-btn-secondary" style={{ width: 34, height: 34, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => changeDate(shiftDate(date, -1))} title="Previous day"><ChevronLeft size={16} /></button>
+          <input className="ck-input inv-date" type="date" value={date} max={todayStr()} onChange={(e) => changeDate(e.target.value)} />
+          <button className="ck-btn-secondary" style={{ width: 34, height: 34, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => changeDate(shiftDate(date, 1))} disabled={isToday} title="Next day"><ChevronRight size={16} /></button>
+          {!isToday && <button className="ck-btn-secondary" onClick={() => changeDate(todayStr())}>Today</button>}
         </div>
         <div className="inv-save-wrap" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {dirty
@@ -458,13 +462,13 @@ export default function InventoryTab() {
             : savedAt
               ? <span className="badge badge-sky">Saved {savedAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
               : <span className="badge badge-gray">Not logged yet</span>}
-          <button className="btn-action-primary" onClick={handleSave} disabled={saving || !dirty}>
-            {saving ? <Loader2 size={16} className="spin" /> : <Save size={16} />}
+          <button className="ck-btn-primary" onClick={handleSave} disabled={saving || !dirty}>
+            {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
             <span>Save day</span>
           </button>
           <button
             type="button"
-            className="btn-ghost"
+            className="ck-btn-secondary"
             title="Reset all inputs for this day"
             onClick={handleClearDay}
             disabled={saving}
@@ -478,17 +482,33 @@ export default function InventoryTab() {
       {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
       {!prevLog && <div className="inv-note">No earlier log found, so inventory starts at 0. Use the <b>+</b> button on a row to log today's stock.</div>}
 
-      {/* summary: 3 widgets (Low stock, Cleanliness, Electricity) */}
-      <div className="overview-widgets-grid ops-grid-3">
-        <Widget tone="red" icon={<AlertTriangle size={18} />} label="Low stock" value={lowItems.length}
-          sub={lowItems.length ? lowItems.slice(0, 3).join(', ') + (lowItems.length > 3 ? ` +${lowItems.length - 3}` : '') : 'All stocked'} />
-        <Widget tone="sky" icon={<Sparkles size={18} />} label="Cleanliness" value={`${cleanDone}/${CLEANLINESS_AREAS.length}`} sub="areas cleaned" />
-        <Widget tone="blue" icon={<Zap size={18} />} label="Electricity" value={units === null ? '—' : `${units} units`} sub={units !== null ? 'Units consumed' : 'Readings pending'} />
+      {/* summary: unified 3-cell hairline KPI strip */}
+      <div
+        className="ck-bento"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+          overflow: 'hidden',
+          marginBottom: 12,
+        }}
+      >
+        <div style={{ background: 'var(--ck-surface)' }}>
+          <Widget alert={lowItems.length > 0} icon={<AlertTriangle size={16} />} label="Low stock" value={lowItems.length}
+            sub={lowItems.length ? lowItems.slice(0, 3).join(', ') + (lowItems.length > 3 ? ` +${lowItems.length - 3}` : '') : 'All stocked'} />
+        </div>
+        <div style={{ background: 'var(--ck-surface)' }}>
+          <Widget icon={<Sparkles size={16} />} label="Cleanliness" value={`${cleanDone}/${CLEANLINESS_AREAS.length}`} sub="areas cleaned" />
+        </div>
+        <div style={{ background: 'var(--ck-surface)' }}>
+          <Widget icon={<Zap size={16} />} label="Electricity" value={units === null ? '—' : `${units} units`} sub={units !== null ? 'Units consumed' : 'Readings pending'} />
+        </div>
       </div>
 
       {/* section jump chips */}
       <div className="chip-row scroll inv-chips">
-        {chips.map(([k, l]) => <button key={k} className="chip" onClick={() => jump(k)}>{l}</button>)}
+        {chips.map(([k, l]) => <button key={k} className="ck-btn-secondary" style={{ fontSize: 12, padding: '6px 12px' }} onClick={() => jump(k)}>{l}</button>)}
       </div>
 
       {/* Chemicals & Stain removers (Manager enters remaining, used is auto-calculated) */}
@@ -499,7 +519,7 @@ export default function InventoryTab() {
       ))}
 
       {/* 3. Electricity log */}
-      <section className="panel inv-section" id="inv-electricity">
+      <section className="ck-bento inv-section" id="inv-electricity" style={{ padding: 16 }}>
         <div className="panel-title"><Zap size={16} /> Electricity log</div>
         <div className="form-row three-col" style={{ marginBottom: 0 }}>
           <div>
@@ -520,14 +540,14 @@ export default function InventoryTab() {
       </section>
 
       {/* 4. Cleanliness log */}
-      <section className="panel inv-section" id="inv-cleanliness">
+      <section className="ck-bento inv-section" id="inv-cleanliness" style={{ padding: 16 }}>
         <div className="inv-section-head">
           <div className="panel-title" style={{ marginBottom: 0 }}>Cleanliness log</div>
           <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" className="chip" onClick={() => edit((l) => { CLEANLINESS_AREAS.forEach((a) => { l.cleanliness[a.key] = true; }); return l; })}>
+            <button type="button" className="ck-btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => edit((l) => { CLEANLINESS_AREAS.forEach((a) => { l.cleanliness[a.key] = true; }); return l; })}>
               Mark all cleaned
             </button>
-            <button type="button" className="chip" onClick={() => edit((l) => { l.cleanliness = {}; return l; })}>
+            <button type="button" className="ck-btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => edit((l) => { l.cleanliness = {}; return l; })}>
               Reset all
             </button>
           </div>
@@ -548,18 +568,18 @@ export default function InventoryTab() {
         <JuteBagsSection />
       </div>
 
-      <section className="panel inv-section">
+      <section className="ck-bento inv-section" style={{ padding: 16 }}>
         <label className="form-label">Notes for the day</label>
-        <textarea className="form-input" rows={2} placeholder="Anything else to report"
+        <textarea className="ck-input" rows={2} style={{ width: '100%' }} placeholder="Anything else to report"
           value={log.notes} onChange={(e) => { const v = e.target.value; edit((l) => { l.notes = v; return l; }); }} />
       </section>
 
       {/* history */}
-      <section className="panel inv-section" id="inv-history">
+      <section className="ck-bento inv-section" id="inv-history" style={{ padding: 16 }}>
         <div className="inv-section-head">
           <div className="panel-title" style={{ marginBottom: 0 }}>Recent days</div>
           {logs.length > 0 && (
-            <button type="button" className="btn-ghost btn-ghost-red" onClick={handleClearAll} disabled={saving} style={{ fontSize: 12 }}>
+            <button type="button" className="ck-btn-secondary" onClick={handleClearAll} disabled={saving} style={{ fontSize: 12, color: 'var(--ck-rose)' }}>
               <Trash2 size={13} />
               <span>Clear all saved logs</span>
             </button>
@@ -591,7 +611,7 @@ export default function InventoryTab() {
       {/* sticky mobile save */}
       {dirty && (
         <div className="inv-mobile-save">
-          <button className="btn-primary" onClick={handleSave} disabled={saving} style={{ width: '100%' }}>
+          <button className="ck-btn-primary" onClick={handleSave} disabled={saving} style={{ width: '100%' }}>
             {saving ? <><Loader2 size={16} className="spin" /> Saving…</> : <><Save size={16} /> Save {fmtDay(date)}</>}
           </button>
         </div>

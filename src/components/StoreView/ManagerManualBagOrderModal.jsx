@@ -2087,10 +2087,10 @@ export default function ManagerManualBagOrderModal({
         ) : null}
 
         {activeBag?.conflict_flag && (
-          <div style={{ border: '1.5px solid #c026d3', background: 'rgba(192,38,211,0.12)', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
               <div>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, textTransform: 'uppercase', color: '#e879f9' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-violet)' }}>
                   <AlertTriangle size={15} /> Conflicted Bag Detected
                 </div>
                 <div style={{ marginTop: 4, fontSize: 12, fontWeight: 600, color: 'var(--ck-text)' }}>
@@ -2101,13 +2101,13 @@ export default function ManagerManualBagOrderModal({
                   {activeBag.conflict_slot_id ? ` · Slot ${activeBag.conflict_slot_id}` : ''}
                 </div>
                 {activeBag.conflict_reason && (
-                  <div style={{ marginTop: 2, fontSize: 11.5, fontWeight: 700, color: '#e879f9' }}>
+                  <div style={{ marginTop: 2, fontSize: 11.5, fontWeight: 600, color: 'var(--ck-violet)' }}>
                     Reason: {activeBag.conflict_reason}
                   </div>
                 )}
               </div>
-              <span style={{ background: '#a21caf', color: '#fafafa', borderRadius: 999, padding: '2px 10px', fontSize: 10, fontWeight: 800, textTransform: 'uppercase' }}>
-                CONFLICT
+              <span style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-violet-border)', color: 'var(--ck-violet)', borderRadius: 999, padding: '2px 10px', fontSize: 10, fontWeight: 700, textTransform: 'uppercase' }}>
+                Conflict
               </span>
             </div>
             {canEdit && (
@@ -2118,7 +2118,7 @@ export default function ManagerManualBagOrderModal({
                     disabled={saving}
                     onClick={() => onClearBagConflict(activeBag)}
                     className="ck-btn-secondary"
-                    style={{ borderColor: 'rgba(232,121,249,0.5)', color: '#e879f9', fontSize: 11.5, padding: '6px 10px' }}
+                    style={{ borderColor: 'var(--ck-violet-border)', color: 'var(--ck-violet)', fontSize: 11.5, padding: '6px 10px' }}
                   >
                     Clear Conflict
                   </button>
@@ -2138,8 +2138,8 @@ export default function ManagerManualBagOrderModal({
                   type="button"
                   disabled={saving}
                   onClick={() => { setError(''); setScanOpFeedback(null); setBagOpMode('move_order'); }}
-                  className="ck-btn-primary"
-                  style={{ background: '#a21caf', boxShadow: 'none', fontSize: 11.5, padding: '6px 10px' }}
+                  className="ck-btn-secondary"
+                  style={{ borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', fontSize: 11.5, padding: '6px 10px' }}
                 >
                   Reassign to Another Order (Auto-Delivered)
                 </button>
@@ -2276,7 +2276,7 @@ export default function ManagerManualBagOrderModal({
                       disabled={saving}
                       onClick={() => onMarkBagConflict(activeBag)}
                       className="ck-btn-secondary"
-                      style={{ borderColor: 'rgba(232,121,249,0.5)', background: 'rgba(192,38,211,0.14)', color: '#e879f9', padding: '5px 9px', fontSize: 11 }}
+                      style={{ borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', padding: '5px 9px', fontSize: 11 }}
                     >
                       <AlertTriangle size={11} /> Mark as Conflict
                     </button>

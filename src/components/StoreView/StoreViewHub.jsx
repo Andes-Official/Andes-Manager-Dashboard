@@ -2846,32 +2846,33 @@ export default function StoreViewHub({
       {section === 'floor' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {conflictBags.length > 0 && (
-            <div style={{ border: '1px solid rgba(217, 70, 239, 0.42)', background: 'rgba(192, 38, 211, 0.09)', borderRadius: 12, padding: 12 }}>
+            <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#e879f9' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--ck-violet)' }}>
                   <AlertTriangle size={14} />
                   <span>{conflictBags.length} Conflicted Bag{conflictBags.length === 1 ? '' : 's'} Need Resolution</span>
                 </div>
-                <span style={{ fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 600 }}>Missing physically on rack or mismatched with an order</span>
+                <span style={{ fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 500 }}>Missing physically on rack or mismatched with an order</span>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                 {conflictBags.map((cb) => (
-                  <div key={cb.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--ck-surface)', border: '1px solid rgba(232,121,249,0.5)', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
-                    <strong style={{ fontFamily: 'monospace', color: '#e879f9' }}>{bagDisplayCode(cb)}</strong>
+                  <div key={cb.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--ck-surface)', border: '1px solid var(--ck-violet-border)', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
+                    <strong style={{ fontFamily: 'monospace', color: 'var(--ck-violet)' }}>{bagDisplayCode(cb)}</strong>
                     {(cb.conflict_slot_id || cb.slot_id) && (
-                      <span style={{ background: 'rgba(192,38,211,0.18)', color: '#e879f9', padding: '1px 6px', borderRadius: 6, fontWeight: 800, fontSize: 10, fontFamily: 'monospace' }}>
+                      <span style={{ background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', padding: '1px 6px', borderRadius: 6, fontWeight: 700, fontSize: 10, fontFamily: 'monospace' }}>
                         {cb.conflict_slot_id || cb.slot_id}
                       </span>
                     )}
                     {(cb.conflict_order_number || cb.conflict_order_id || cb.current_order_id) && (
-                      <span style={{ color: 'var(--ck-text-dim)', fontWeight: 700 }}>
+                      <span style={{ color: 'var(--ck-text-dim)', fontWeight: 600 }}>
                         #{cb.conflict_order_number || cb.conflict_order_id || cb.current_order_id}
                       </span>
                     )}
                     <button
                       type="button"
                       onClick={() => setOverrideTarget({ bag: cb })}
-                      style={{ border: 'none', background: '#a21caf', color: '#fafafa', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
+                      className="ck-btn-secondary"
+                      style={{ borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 700 }}
                     >
                       Inspect
                     </button>
@@ -2994,15 +2995,15 @@ export default function StoreViewHub({
                       position: 'absolute', left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`,
                       borderRadius: 10, border: `1.5px ${isCrate ? 'dashed' : 'solid'} ${tileBorder}`,
                       background: tileBg,
-                      boxShadow: active ? '0 0 0 3px rgba(19, 144, 241, 0.32)' : 'none',
+                      boxShadow: active ? '0 0 0 2px var(--ck-accent-soft)' : 'none',
                       cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 3,
                     }}
                   >
-                    <strong className="tabular" style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? 'var(--ck-danger)' : conflictCount > 0 ? '#e879f9' : hasOverdue ? 'var(--ck-warn)' : used > 0 ? 'var(--ck-accent-2)' : 'var(--ck-text)', lineHeight: 1.1, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <strong className="tabular" style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? 'var(--ck-danger)' : conflictCount > 0 ? 'var(--ck-violet)' : hasOverdue ? 'var(--ck-warn)' : used > 0 ? 'var(--ck-accent-2)' : 'var(--ck-text)', lineHeight: 1.1, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       {isCrate ? (r.code === 'CR2' ? 'Crate 2' : r.code === 'CR1' ? 'Crate 1' : r.code) : r.code}
                       {r.excluded ? ' · OFF' : ''}
                       {!r.excluded && conflictCount > 0 && (
-                        <span style={{ background: '#a21caf', color: '#fafafa', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
+                        <span style={{ background: 'var(--ck-violet)', color: '#101115', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
                           {conflictCount}
                         </span>
                       )}
@@ -3012,7 +3013,7 @@ export default function StoreViewHub({
                     </span>
                     {!r.excluded && cap > 0 && (
                       <div className="sv-cap-bar" style={{ maxWidth: '88%', background: 'var(--ck-border-strong)' }}>
-                        <div className="sv-cap-fill" style={{ width: `${pct}%`, background: conflictCount > 0 ? '#c026d3' : hasOverdue ? 'var(--ck-warn)' : 'var(--ck-accent)' }} />
+                        <div className="sv-cap-fill" style={{ width: `${pct}%`, background: conflictCount > 0 ? 'var(--ck-violet)' : hasOverdue ? 'var(--ck-warn)' : 'var(--ck-accent)' }} />
                       </div>
                     )}
                   </button>
@@ -3206,7 +3207,7 @@ export default function StoreViewHub({
                                   background: sel
                                     ? 'var(--ck-accent)'
                                     : hasConflict
-                                      ? 'rgba(192, 38, 211, 0.10)'
+                                      ? 'var(--ck-violet-soft)'
                                       : blocked
                                         ? 'var(--ck-danger-soft)'
                                         : isMaxed
@@ -3216,13 +3217,13 @@ export default function StoreViewHub({
                                             : isOccupied
                                               ? 'var(--ck-accent-soft)'
                                               : 'var(--ck-surface)',
-                                  color: sel ? '#fafafa' : hasConflict ? '#e879f9' : blocked ? 'var(--ck-danger)' : 'var(--ck-text)',
+                                  color: sel ? '#f5f7fa' : hasConflict ? 'var(--ck-violet)' : blocked ? 'var(--ck-danger)' : 'var(--ck-text)',
                                   borderRadius: 10, padding: 8, textAlign: 'left', cursor: 'pointer',
                                 }}
                               >
-                                <div className="tabular" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 800, fontFamily: 'monospace' }}>
+                                <div className="tabular" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, fontFamily: 'monospace' }}>
                                   <span>{sl.slotId}</span>
-                                  <span style={{ color: sel ? '#fafafa' : hasConflict ? '#e879f9' : blocked || isMaxed ? 'var(--ck-danger)' : isShared ? 'var(--ck-warn)' : isOccupied ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>
+                                  <span style={{ color: sel ? '#f5f7fa' : hasConflict ? 'var(--ck-violet)' : blocked || isMaxed ? 'var(--ck-danger)' : isShared ? 'var(--ck-warn)' : isOccupied ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>
                                     {hasConflict ? `CF · ${sBags.length}/${cap}` : blocked ? 'OFF' : isMaxed ? `${sBags.length}/3 · Full` : isShared ? `${sBags.length}/${cap} · Shared` : `${sBags.length}/${cap}`}
                                   </span>
                                 </div>
@@ -3244,10 +3245,10 @@ export default function StoreViewHub({
                                         style={{
                                           fontSize: 10,
                                           fontFamily: 'monospace',
-                                          fontWeight: 800,
-                                          background: isCancelledBag ? 'var(--ck-danger-solid)' : b.conflict_flag ? '#a21caf' : staleInfo.isStale ? 'var(--ck-warn)' : b.priority_pinned ? 'var(--ck-danger-solid)' : sel ? 'rgba(255,255,255,0.2)' : 'var(--ck-surface-hover)',
-                                          color: isCancelledBag || b.conflict_flag || b.priority_pinned || sel ? '#fafafa' : staleInfo.isStale ? '#09090b' : 'var(--ck-text)',
-                                          border: !sel && !isCancelledBag && !b.conflict_flag && !staleInfo.isStale && !b.priority_pinned ? '1px solid var(--ck-border-strong)' : 'none',
+                                          fontWeight: 700,
+                                          background: isCancelledBag ? 'var(--ck-danger-solid)' : b.conflict_flag ? 'var(--ck-violet-soft)' : staleInfo.isStale ? 'var(--ck-warn-soft)' : b.priority_pinned ? 'var(--ck-danger-soft)' : sel ? 'rgba(255,255,255,0.2)' : 'var(--ck-surface-hover)',
+                                          color: isCancelledBag || sel ? '#f5f7fa' : b.conflict_flag ? 'var(--ck-violet)' : staleInfo.isStale ? 'var(--ck-warn)' : b.priority_pinned ? 'var(--ck-danger)' : 'var(--ck-text)',
+                                          border: b.conflict_flag ? '1px solid var(--ck-violet-border)' : staleInfo.isStale ? '1px solid var(--ck-warn-border)' : b.priority_pinned ? '1px solid var(--ck-danger-border)' : (!sel && !isCancelledBag ? '1px solid var(--ck-border-strong)' : 'none'),
                                           padding: '1px 5px',
                                           borderRadius: 4,
                                           display: 'inline-flex',
@@ -3256,8 +3257,8 @@ export default function StoreViewHub({
                                         }}
                                       >
                                         {isCancelledBag ? 'STOP · ' : b.conflict_flag ? '! ' : ''}{bagDisplayCode(b)}
-                                        {isCancelledBag && <span style={{ fontSize: 8.5, background: 'rgba(0,0,0,0.35)', color: '#fafafa', padding: '0 3px', borderRadius: 3 }}>CANCELLED</span>}
-                                        {!isCancelledBag && staleInfo.isStale && <span style={{ fontSize: 8.5, background: 'rgba(0,0,0,0.2)', color: '#09090b', padding: '0 3px', borderRadius: 3 }}>24h+</span>}
+                                        {isCancelledBag && <span style={{ fontSize: 8.5, background: 'rgba(0,0,0,0.3)', color: '#f5f7fa', padding: '0 3px', borderRadius: 3 }}>CANCELLED</span>}
+                                        {!isCancelledBag && staleInfo.isStale && <span style={{ fontSize: 8.5, opacity: 0.85, padding: '0 2px' }}>24h+</span>}
                                       </span>
                                     );
                                   })}
@@ -3315,7 +3316,7 @@ export default function StoreViewHub({
                         key={b.id}
                         onClick={() => setOverrideTarget({ bag: b })}
                         {...bindBagHover(b)}
-                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '1px solid rgba(217, 70, 239, 0.45)' : staleInfo.isStale ? '1.5px solid var(--ck-warn-border)' : '1px solid var(--ck-border)', background: b.conflict_flag ? 'rgba(192, 38, 211, 0.09)' : staleInfo.isStale ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)', marginBottom: 6, cursor: 'pointer' }}
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '1px solid var(--ck-violet-border)' : staleInfo.isStale ? '1px solid var(--ck-warn-border)' : '1px solid var(--ck-border)', background: b.conflict_flag ? 'var(--ck-violet-soft)' : staleInfo.isStale ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)', marginBottom: 6, cursor: 'pointer' }}
                       >
                         <div style={{ minWidth: 0 }}>
                           <strong style={{ fontFamily: 'monospace', fontSize: 13, color: 'var(--ck-text)' }}>{bagDisplayCode(b)}</strong>{' '}
@@ -3325,11 +3326,14 @@ export default function StoreViewHub({
                             </span>
                           )}
                           {b.conflict_flag && (
-                            <span style={{ fontSize: 10, fontWeight: 800, background: '#a21caf', color: '#fafafa', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                              <AlertTriangle size={10} /> CONFLICT
+                            <span style={{ fontSize: 10, fontWeight: 700, background: 'var(--ck-violet-soft)', border: '1px solid var(--ck-violet-border)', color: 'var(--ck-violet)', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <AlertTriangle size={10} /> Conflict
                             </span>
                           )}
-                          <span style={{ fontSize: 10, fontWeight: 700, background: laneMeta(b.service_lane).color, color: '#fafafa', padding: '2px 6px', borderRadius: 5 }}>{laneMeta(b.service_lane).label}</span>{' '}
+                          <span style={{ fontSize: 10, fontWeight: 600, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', color: 'var(--ck-text-dim)', padding: '2px 6px', borderRadius: 5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: 99, background: laneMeta(b.service_lane).color }} />
+                            {laneMeta(b.service_lane).label}
+                          </span>{' '}
                           <span style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>{stageMeta(b.bag_stage).label}</span>
                           {(b.assigned_worker_name || b.assigned_worker_id) && (
                             <span className="ck-pill ck-pill-xs ck-pill-blue" style={{ marginLeft: 6 }}>
@@ -3373,13 +3377,13 @@ export default function StoreViewHub({
                             )}
                           </div>
                           {b.conflict_flag && b.conflict_reason && (
-                            <div style={{ fontSize: 11, fontWeight: 700, color: '#e879f9', marginTop: 2 }}>
+                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ck-violet)', marginTop: 2 }}>
                               Conflict: {b.conflict_reason}
                             </div>
                           )}
                         </div>
                         <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
-                          <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }} onClick={() => setOverrideTarget({ bag: b })}>
+                          <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11 }} onClick={() => setOverrideTarget({ bag: b })}>
                             <Edit3 size={12} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
                           </button>
                           {canEditOrdersBags && (
@@ -3390,11 +3394,11 @@ export default function StoreViewHub({
                                 </button>
                               )}
                               {b.conflict_flag ? (
-                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'rgba(232,121,249,0.5)', background: 'rgba(192,38,211,0.14)', color: '#e879f9' }} onClick={() => handleClearBagConflict(b)}>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)' }} onClick={() => handleClearBagConflict(b)}>
                                   Clear Conflict
                                 </button>
                               ) : (
-                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'rgba(232,121,249,0.5)', background: 'rgba(192,38,211,0.14)', color: '#e879f9' }} onClick={() => handleMarkBagConflict(b)}>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)' }} onClick={() => handleMarkBagConflict(b)}>
                                   <AlertTriangle size={12} /> Conflict
                                 </button>
                               )}
@@ -5663,8 +5667,9 @@ export default function StoreViewHub({
       )}
 
       {historyModalWorker && (
-        <div className="modal-overlay" style={{ zIndex: 9800, background: 'var(--ck-backdrop)' }} onClick={() => setHistoryModalWorker(null)}>
-          <div className="modal-card" style={{ maxWidth: 640, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)' }} onClick={(e) => e.stopPropagation()}>
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setHistoryModalWorker(null)}>
+          <div className="ck-overlay" />
+          <div role="dialog" aria-modal="true" aria-label={`${historyModalWorker.name} Shift History`} className="ck-modal-card" style={{ maxWidth: 640, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-head" style={{ background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)' }}>
               <div>
                 <h3 style={{ margin: 0, color: 'var(--ck-text)' }}>{historyModalWorker.name} · Shift History (30d)</h3>
@@ -5715,10 +5720,14 @@ export default function StoreViewHub({
       )}
 
       {pinResetModal && canResetWorkerPins && (
-        <div className="modal-overlay" style={{ background: 'var(--ck-backdrop)' }} onClick={() => setPinResetModal(null)}>
+        <div className="ck-modal-wrap" onClick={() => setPinResetModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 420, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)' }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reset Worker PIN"
+            className="ck-modal-card"
+            style={{ maxWidth: 420, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => { e.preventDefault(); executeResetWorkerPin(); }}
           >
@@ -5752,10 +5761,14 @@ export default function StoreViewHub({
       )}
 
       {moveBagModal && (
-        <div className="modal-overlay" style={{ background: 'var(--ck-backdrop)' }} onClick={() => setMoveBagModal(null)}>
+        <div className="ck-modal-wrap" onClick={() => setMoveBagModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 380, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)' }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Move Bag"
+            className="ck-modal-card"
+            style={{ maxWidth: 380, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
@@ -5788,10 +5801,14 @@ export default function StoreViewHub({
       )}
 
       {pinBagModal && (
-        <div className="modal-overlay" style={{ background: 'var(--ck-backdrop)' }} onClick={() => setPinBagModal(null)}>
+        <div className="ck-modal-wrap" onClick={() => setPinBagModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 400, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)' }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pin Priority"
+            className="ck-modal-card"
+            style={{ maxWidth: 400, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
@@ -5822,10 +5839,14 @@ export default function StoreViewHub({
       )}
 
       {createBagsModal && (
-        <div className="modal-overlay" style={{ background: 'var(--ck-backdrop)' }} onClick={() => setCreateBagsModal(null)}>
+        <div className="ck-modal-wrap" onClick={() => setCreateBagsModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 400, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)' }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add New Jute Bags"
+            className="ck-modal-card"
+            style={{ maxWidth: 400, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
@@ -5880,10 +5901,14 @@ export default function StoreViewHub({
       )}
 
       {reassignQrModal && (
-        <div className="modal-overlay" style={{ background: 'var(--ck-backdrop)' }} onClick={() => setReassignQrModal(null)}>
+        <div className="ck-modal-wrap" onClick={() => setReassignQrModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 380, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)' }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reassign 4-Char QR ID"
+            className="ck-modal-card"
+            style={{ maxWidth: 380, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();

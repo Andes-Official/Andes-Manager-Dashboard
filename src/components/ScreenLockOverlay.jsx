@@ -108,7 +108,7 @@ export default function ScreenLockOverlay({ userEmail = '' }) {
           <AndesLogo size={40} />
         </div>
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--ck-text)', fontSize: 16, fontWeight: 700 }}>
-          <Lock size={15} style={{ color: '#1390f1' }} />
+          <Lock size={15} style={{ color: 'var(--ck-accent-2)' }} />
           <span>Console Locked</span>
         </div>
         <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginTop: 4 }}>
@@ -135,8 +135,8 @@ export default function ScreenLockOverlay({ userEmail = '' }) {
               padding: '6px 8px',
               borderRadius: 7,
               border: 'none',
-              background: mode === 'pin' ? '#1390f1' : 'transparent',
-              color: mode === 'pin' ? '#ffffff' : 'var(--ck-text-dim)',
+              background: mode === 'pin' ? 'var(--ck-elevated)' : 'transparent',
+              color: mode === 'pin' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
               fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer',
@@ -151,8 +151,8 @@ export default function ScreenLockOverlay({ userEmail = '' }) {
               padding: '6px 8px',
               borderRadius: 7,
               border: 'none',
-              background: mode === 'dev' ? '#1390f1' : 'transparent',
-              color: mode === 'dev' ? '#ffffff' : 'var(--ck-text-dim)',
+              background: mode === 'dev' ? 'var(--ck-elevated)' : 'transparent',
+              color: mode === 'dev' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
               fontSize: 12,
               fontWeight: 600,
               cursor: 'pointer',
@@ -178,8 +178,8 @@ export default function ScreenLockOverlay({ userEmail = '' }) {
                       width: 14,
                       height: 14,
                       borderRadius: 999,
-                      border: `2px solid ${filled ? '#1390f1' : 'var(--ck-border-strong)'}`,
-                      background: filled ? '#1390f1' : 'transparent',
+                      border: `2px solid ${filled ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                      background: filled ? 'var(--ck-accent)' : 'transparent',
                       transition: 'all 140ms ease',
                     }}
                   />

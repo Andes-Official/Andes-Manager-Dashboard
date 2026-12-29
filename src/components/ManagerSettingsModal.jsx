@@ -499,7 +499,7 @@ export default function ManagerSettingsModal({
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--ck-text)' }}>Appearance</div>
                   <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 2 }}>
-                    {theme === 'dark' ? 'Pitch-black carbon dark mode active.' : 'Gallery light mode active.'}
+                    {theme === 'dark' ? 'Graphite dark mode active.' : 'Gallery light mode active.'}
                   </div>
                 </div>
                 <button type="button" className="ck-btn-secondary" onClick={onToggleTheme}>

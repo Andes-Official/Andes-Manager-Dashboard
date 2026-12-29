@@ -62,37 +62,22 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
   };
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 9999,
-        background: 'rgba(15, 23, 42, 0.58)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
-      }}
-      onClick={() => !busy && onClose?.()}
-    >
+    <div className="ck-modal-wrap" style={{ zIndex: 9999 }} onClick={() => !busy && onClose?.()}>
+      <div className="ck-overlay" />
       <div
-        style={{
-          background: '#ffffff',
-          borderRadius: 16,
-          width: '100%',
-          maxWidth: 440,
-          overflow: 'hidden',
-          boxShadow: '0 24px 60px rgba(15, 23, 42, 0.28)',
-          border: '1px solid #e2e8f0',
-        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Change Password"
+        className="ck-modal-card"
+        style={{ width: '100%', maxWidth: 440, overflow: 'hidden' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
           style={{
-            background: 'linear-gradient(135deg, #0b1329 0%, #1d4ed8 100%)',
-            color: '#ffffff',
-            padding: '16px 20px',
+            background: 'var(--ck-surface-2)',
+            borderBottom: '1px solid var(--ck-border)',
+            color: 'var(--ck-text)',
+            padding: '15px 18px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -105,19 +90,21 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
                 width: 34,
                 height: 34,
                 borderRadius: 10,
-                background: 'rgba(255,255,255,0.16)',
+                background: 'var(--ck-surface-3)',
+                border: '1px solid var(--ck-border)',
+                color: 'var(--ck-text-dim)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
               }}
             >
-              <KeyRound size={17} />
+              <KeyRound size={16} />
             </span>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 15, fontWeight: 700 }}>Change Password</div>
+              <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}>Change Password</div>
               {userEmail && (
-                <div style={{ fontSize: 12, color: '#dbeafe', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {userEmail}
                 </div>
               )}
@@ -127,17 +114,8 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
             type="button"
             disabled={busy}
             onClick={() => onClose?.()}
-            style={{
-              background: 'rgba(255,255,255,0.14)',
-              border: 'none',
-              borderRadius: 8,
-              color: '#ffffff',
-              padding: 6,
-              cursor: busy ? 'not-allowed' : 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+            className="ck-btn-secondary"
+            style={{ width: 32, height: 32, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
             aria-label="Close"
           >
             <X size={16} />
@@ -151,19 +129,19 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
               display: 'flex',
               alignItems: 'flex-start',
               gap: 10,
-              background: '#fffbeb',
-              border: '1px solid #f59e0b',
+              background: 'var(--ck-amber-soft)',
+              border: '1px solid var(--ck-amber-border)',
               borderRadius: 12,
               padding: '10px 12px',
               marginBottom: 16,
-              color: '#78350f',
+              color: 'var(--ck-text-dim)',
               fontSize: 12,
               lineHeight: 1.45,
             }}
           >
-            <AlertTriangle size={16} style={{ color: '#d97706', flexShrink: 0, marginTop: 2 }} />
+            <AlertTriangle size={16} style={{ color: 'var(--ck-amber)', flexShrink: 0, marginTop: 2 }} />
             <div>
-              <div style={{ fontWeight: 700, color: '#92400e', marginBottom: 2 }}>
+              <div style={{ fontWeight: 700, color: 'var(--ck-amber)', marginBottom: 2 }}>
                 All active sessions will be signed out
               </div>
               <div>
@@ -172,18 +150,18 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
             </div>
           </div>
 
-          <div className="form-row">
-            <label className="form-label">Current Password</label>
+          <div style={{ marginBottom: 12 }}>
+            <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>Current Password</label>
             <div style={{ position: 'relative' }}>
-              <Lock size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
+              <Lock size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ck-text-muted)' }} />
               <input
-                className="form-input"
+                className="ck-input"
                 type={showCurrent ? 'text' : 'password'}
                 autoComplete="current-password"
                 placeholder="Enter current password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
-                style={{ paddingLeft: 32, paddingRight: 36 }}
+                style={{ width: '100%', paddingLeft: 32, paddingRight: 36 }}
                 required
               />
               <button
@@ -197,7 +175,7 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
                   transform: 'translateY(-50%)',
                   background: 'transparent',
                   border: 'none',
-                  color: '#64748b',
+                  color: 'var(--ck-text-muted)',
                   cursor: 'pointer',
                   padding: 2,
                 }}
@@ -208,18 +186,18 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
             </div>
           </div>
 
-          <div className="form-row">
-            <label className="form-label">New Password</label>
+          <div style={{ marginBottom: 12 }}>
+            <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>New Password</label>
             <div style={{ position: 'relative' }}>
-              <KeyRound size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
+              <KeyRound size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ck-text-muted)' }} />
               <input
-                className="form-input"
+                className="ck-input"
                 type={showNew ? 'text' : 'password'}
                 autoComplete="new-password"
                 placeholder="At least 6 characters"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                style={{ paddingLeft: 32, paddingRight: 36 }}
+                style={{ width: '100%', paddingLeft: 32, paddingRight: 36 }}
                 minLength={6}
                 required
               />
@@ -234,7 +212,7 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
                   transform: 'translateY(-50%)',
                   background: 'transparent',
                   border: 'none',
-                  color: '#64748b',
+                  color: 'var(--ck-text-muted)',
                   cursor: 'pointer',
                   padding: 2,
                 }}
@@ -245,22 +223,34 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
             </div>
           </div>
 
-          <div className="form-row" style={{ marginBottom: 14 }}>
-            <label className="form-label">Confirm New Password</label>
+          <div style={{ marginBottom: 14 }}>
+            <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>Confirm New Password</label>
             <input
-              className="form-input"
+              className="ck-input"
               type={showNew ? 'text' : 'password'}
               autoComplete="new-password"
               placeholder="Re-enter new password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
+              style={{ width: '100%' }}
               minLength={6}
               required
             />
           </div>
 
           {error && (
-            <div className="form-error" style={{ marginBottom: 12 }}>
+            <div
+              style={{
+                background: 'var(--ck-rose-soft)',
+                border: '1px solid var(--ck-rose-border)',
+                borderRadius: 10,
+                padding: '8px 12px',
+                color: 'var(--ck-rose)',
+                fontSize: 12,
+                fontWeight: 600,
+                marginBottom: 12,
+              }}
+            >
               {error}
             </div>
           )}
@@ -270,28 +260,20 @@ export default function ChangePasswordModal({ userEmail = '', onClose, onPasswor
               type="button"
               disabled={busy}
               onClick={() => onClose?.()}
-              style={{
-                padding: '9px 14px',
-                borderRadius: 10,
-                border: '1px solid #cbd5e1',
-                background: '#ffffff',
-                color: '#334155',
-                fontSize: 13,
-                fontWeight: 600,
-                cursor: busy ? 'not-allowed' : 'pointer',
-              }}
+              className="ck-btn-secondary"
+              style={{ fontSize: 12.5 }}
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="btn-primary"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              className="ck-btn-primary"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}
             >
               {busy ? (
                 <>
-                  <Loader2 size={15} className="spin" /> Updating & signing out…
+                  <Loader2 size={14} className="spin" /> Updating & signing out…
                 </>
               ) : (
                 'Update Password'

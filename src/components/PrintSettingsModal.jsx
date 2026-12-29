@@ -80,37 +80,22 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
   };
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 9999,
-        background: 'rgba(15, 23, 42, 0.58)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
-      }}
-      onClick={() => !busy && onClose?.()}
-    >
+    <div className="ck-modal-wrap" style={{ zIndex: 9999 }} onClick={() => !busy && onClose?.()}>
+      <div className="ck-overlay" />
       <div
-        style={{
-          background: '#ffffff',
-          borderRadius: 16,
-          width: '100%',
-          maxWidth: 460,
-          overflow: 'hidden',
-          boxShadow: '0 24px 60px rgba(15, 23, 42, 0.28)',
-          border: '1px solid #e2e8f0',
-        }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Default QR Print Settings"
+        className="ck-modal-card"
+        style={{ width: '100%', maxWidth: 460, overflow: 'hidden' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
           style={{
-            background: 'linear-gradient(135deg, #0b1329 0%, #1d4ed8 100%)',
-            color: '#ffffff',
-            padding: '16px 20px',
+            background: 'var(--ck-surface-2)',
+            borderBottom: '1px solid var(--ck-border)',
+            color: 'var(--ck-text)',
+            padding: '15px 18px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -123,19 +108,21 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                 width: 34,
                 height: 34,
                 borderRadius: 10,
-                background: 'rgba(255,255,255,0.16)',
+                background: 'var(--ck-surface-3)',
+                border: '1px solid var(--ck-border)',
+                color: 'var(--ck-text-dim)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
               }}
             >
-              <SlidersHorizontal size={17} />
+              <SlidersHorizontal size={16} />
             </span>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 15, fontWeight: 700 }}>Default QR Print Settings</div>
+              <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}>Default QR Print Settings</div>
               {userEmail && (
-                <div style={{ fontSize: 12, color: '#dbeafe', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   Saved for {userEmail}
                 </div>
               )}
@@ -145,17 +132,8 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
             type="button"
             disabled={busy}
             onClick={() => onClose?.()}
-            style={{
-              background: 'rgba(255,255,255,0.14)',
-              border: 'none',
-              borderRadius: 8,
-              color: '#ffffff',
-              padding: 6,
-              cursor: busy ? 'not-allowed' : 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+            className="ck-btn-secondary"
+            style={{ width: 32, height: 32, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
             aria-label="Close"
           >
             <X size={16} />
@@ -163,8 +141,8 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
         </div>
 
         <form onSubmit={handleSave} style={{ padding: 20 }}>
-          <p style={{ margin: '0 0 12px', fontSize: 12, color: '#475569', lineHeight: 1.5 }}>
-            Default printer size is <strong style={{ color: '#0f172a' }}>60 × 60 mm</strong> (1 mm margin). Any change you save stays set on your profile across logins.
+          <p style={{ margin: '0 0 12px', fontSize: 12, color: 'var(--ck-text-dim)', lineHeight: 1.5 }}>
+            Default printer size is <strong style={{ color: 'var(--ck-text)' }}>60 × 60 mm</strong> (1 mm margin). Any change you save stays set on your profile across logins.
           </p>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
@@ -178,15 +156,17 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                   key={p.label}
                   type="button"
                   onClick={() => applyPreset(p)}
+                  className="ck-btn-secondary"
                   style={{
                     padding: '5px 10px',
-                    borderRadius: 8,
-                    border: active ? '1px solid #1d4ed8' : '1px solid #cbd5e1',
-                    background: active ? '#1d4ed8' : '#f8fafc',
-                    color: active ? '#ffffff' : '#334155',
                     fontSize: 11,
-                    fontWeight: 700,
-                    cursor: 'pointer',
+                    ...(active
+                      ? {
+                          background: 'var(--ck-accent-soft)',
+                          borderColor: 'var(--ck-accent)',
+                          color: 'var(--ck-accent-2)',
+                        }
+                      : {}),
                   }}
                 >
                   {p.label}
@@ -197,9 +177,9 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 14 }}>
             <div>
-              <label className="form-label">Width (mm)</label>
+              <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>Width (mm)</label>
               <input
-                className="form-input"
+                className="ck-input"
                 type="number"
                 step="0.5"
                 min={15}
@@ -209,14 +189,14 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                   setWidthMm(e.target.value);
                   setSavedNotice('');
                 }}
-                style={{ margin: 0 }}
+                style={{ width: '100%', margin: 0, fontVariantNumeric: 'tabular-nums' }}
                 required
               />
             </div>
             <div>
-              <label className="form-label">Height (mm)</label>
+              <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>Height (mm)</label>
               <input
-                className="form-input"
+                className="ck-input"
                 type="number"
                 step="0.5"
                 min={15}
@@ -226,14 +206,14 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                   setHeightMm(e.target.value);
                   setSavedNotice('');
                 }}
-                style={{ margin: 0 }}
+                style={{ width: '100%', margin: 0, fontVariantNumeric: 'tabular-nums' }}
                 required
               />
             </div>
             <div>
-              <label className="form-label">Margin (mm)</label>
+              <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>Margin (mm)</label>
               <input
-                className="form-input"
+                className="ck-input"
                 type="number"
                 step="0.5"
                 min={0}
@@ -243,14 +223,15 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                   setMarginMm(e.target.value);
                   setSavedNotice('');
                 }}
-                style={{ margin: 0 }}
+                style={{ width: '100%', margin: 0, fontVariantNumeric: 'tabular-nums' }}
                 required
               />
             </div>
           </div>
 
-          <div style={{ background: '#f1f5f9', borderRadius: 12, padding: 16, display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: 14 }}>
+          <div style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: 16, display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: 14 }}>
             <div
+              data-preserve-theme="true"
               style={{
                 width: boxW,
                 height: boxH,
@@ -261,7 +242,7 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                 alignItems: 'center',
                 justifyContent: 'center',
                 gap: Math.max(1, Math.round(metrics.gapMm * scalePxPerMm)),
-                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.1)',
+                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.16)',
                 overflow: 'hidden',
               }}
             >
@@ -288,7 +269,7 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                 A7K2
               </div>
             </div>
-            <div style={{ marginTop: 8, fontSize: 11, fontWeight: 600, color: '#64748b' }}>
+            <div style={{ marginTop: 8, fontSize: 11, fontWeight: 500, color: 'var(--ck-text-muted)' }}>
               Preview: {previewDims.widthMm} × {previewDims.heightMm} mm (QR {metrics.qrMm} mm, no borders)
             </div>
           </div>
@@ -299,11 +280,11 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                background: '#eff6ff',
-                border: '1px solid #bfdbfe',
+                background: 'var(--ck-emerald-soft)',
+                border: '1px solid var(--ck-emerald-border)',
                 borderRadius: 10,
                 padding: '8px 12px',
-                color: '#1d4ed8',
+                color: 'var(--ck-emerald)',
                 fontSize: 12,
                 fontWeight: 600,
                 marginBottom: 12,
@@ -315,7 +296,18 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
           )}
 
           {error && (
-            <div className="form-error" style={{ marginBottom: 12 }}>
+            <div
+              style={{
+                background: 'var(--ck-rose-soft)',
+                border: '1px solid var(--ck-rose-border)',
+                borderRadius: 10,
+                padding: '8px 12px',
+                color: 'var(--ck-rose)',
+                fontSize: 12,
+                fontWeight: 600,
+                marginBottom: 12,
+              }}
+            >
               {error}
             </div>
           )}
@@ -325,19 +317,8 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
               type="button"
               disabled={busy}
               onClick={() => applyPreset(DEFAULT_QR_PRINT_DIMS)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                padding: '8px 12px',
-                borderRadius: 10,
-                border: '1px solid #cbd5e1',
-                background: '#ffffff',
-                color: '#334155',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: busy ? 'not-allowed' : 'pointer',
-              }}
+              className="ck-btn-secondary"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}
             >
               <RotateCcw size={13} /> Reset 60×60
             </button>
@@ -346,28 +327,20 @@ export default function PrintSettingsModal({ userUid = null, userEmail = '', onC
                 type="button"
                 disabled={busy}
                 onClick={() => onClose?.()}
-                style={{
-                  padding: '9px 14px',
-                  borderRadius: 10,
-                  border: '1px solid #cbd5e1',
-                  background: '#ffffff',
-                  color: '#334155',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  cursor: busy ? 'not-allowed' : 'pointer',
-                }}
+                className="ck-btn-secondary"
+                style={{ fontSize: 12.5 }}
               >
                 Close
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="btn-primary"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                className="ck-btn-primary"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}
               >
                 {busy ? (
                   <>
-                    <Loader2 size={15} className="spin" /> Saving…
+                    <Loader2 size={14} className="spin" /> Saving…
                   </>
                 ) : (
                   'Save Default'

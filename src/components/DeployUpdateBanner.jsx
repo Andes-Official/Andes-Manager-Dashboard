@@ -75,12 +75,12 @@ export default function DeployUpdateBanner() {
         transform: 'translateX(-50%)',
         zIndex: 10000,
         width: 'min(94vw, 560px)',
-        background: '#121214',
-        color: '#f4f4f5',
-        border: '1px solid rgba(255, 255, 255, 0.14)',
-        borderRadius: 16,
+        background: 'var(--ck-elevated)',
+        color: 'var(--ck-text)',
+        border: '1px solid var(--ck-border-strong)',
+        borderRadius: 14,
         padding: '12px 14px',
-        boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72)',
+        boxShadow: 'var(--ck-shadow-lg)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -90,27 +90,27 @@ export default function DeployUpdateBanner() {
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 240px', minWidth: 0 }}>
-        <RefreshCw size={15} className={reloading ? 'spin' : ''} style={{ color: '#1390f1', flexShrink: 0 }} />
+        <RefreshCw size={15} className={reloading ? 'spin' : ''} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
         <div style={{ minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, color: '#ffffff' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
             <span>{reloading ? 'Updating Manager Cockpit…' : 'New version available'}</span>
             {nextBuildId && (
               <span
                 style={{
                   borderRadius: 5,
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  background: '#09090b',
+                  border: '1px solid var(--ck-border)',
+                  background: 'var(--ck-surface-2)',
                   padding: '1px 6px',
                   fontFamily: 'ui-monospace, monospace',
                   fontSize: 10,
-                  color: '#d4d4d8',
+                  color: 'var(--ck-text-dim)',
                 }}
               >
                 {CURRENT_BUILD_ID ? `${CURRENT_BUILD_ID} -> ` : ''}{nextBuildId}
               </span>
             )}
           </div>
-          <div style={{ fontSize: 11, color: '#a1a1aa', marginTop: 2 }}>
+          <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
             Your session stays signed in. Refresh when ready.
           </div>
         </div>
@@ -124,19 +124,8 @@ export default function DeployUpdateBanner() {
               setReloading(true);
               window.location.reload();
             }}
-            style={{
-              background: '#1390f1',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: 10,
-              padding: '7px 12px',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-            }}
+            className="ck-btn-primary"
+            style={{ padding: '7px 12px', fontSize: 12 }}
           >
             <RefreshCw size={12} /> Refresh now
           </button>
@@ -144,19 +133,8 @@ export default function DeployUpdateBanner() {
             type="button"
             onClick={() => setDismissed(true)}
             aria-label="Dismiss update notice"
-            style={{
-              background: 'transparent',
-              color: '#a1a1aa',
-              border: '1px solid rgba(255, 255, 255, 0.14)',
-              borderRadius: 9,
-              padding: '6px 8px',
-              fontSize: 11,
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+            className="ck-btn-secondary"
+            style={{ padding: '6px 8px', fontSize: 11 }}
           >
             <X size={13} />
           </button>
