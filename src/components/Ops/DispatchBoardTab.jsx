@@ -100,7 +100,7 @@ function getBucketMeta(item, activeBucket, referenceDay = '', istToday = '') {
       return { label: `Picked up ${dayTag}`, dotClass: 'ck-dot-ok', fg: 'var(--ck-ok)' };
     }
     if (item.isCustomerHold) {
-      return { label: `Hold · ${item.holdSubReasonLabel || 'Customer'}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
+      return { label: `Customer Delayed · ${item.holdSubReasonLabel || 'Customer'}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
     }
     return { label: `Pickup ${dayTag}`, dotClass: 'ck-dot-blue', fg: 'var(--ck-text-dim)' };
   }
@@ -116,7 +116,7 @@ function getBucketMeta(item, activeBucket, referenceDay = '', istToday = '') {
       return { label: `In Store · Due ${dayTag}`, dotClass: 'ck-dot-neutral', fg: 'var(--ck-text-dim)' };
     }
     if (item.isCustomerHold) {
-      return { label: `Hold · ${item.holdSubReasonLabel || 'Customer'}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
+      return { label: `Customer Delayed · ${item.holdSubReasonLabel || 'Customer'}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
     }
     return { label: `Delivery ${dayTag}`, dotClass: 'ck-dot-blue', fg: 'var(--ck-text-dim)' };
   }
@@ -577,7 +577,7 @@ export default function DispatchBoardTab({
       id: 'delivery_today',
       label: referenceDay === istToday ? 'Deliveries Today' : `Deliveries (${formatShortIstDate(referenceDay)})`,
       value: counts.deliveryTodayRiderTotal,
-      sub: `${counts.deliveryTodayActiveNonHold} active · ${counts.deliveryTodayDone} done${counts.deliveryTodayHolds > 0 ? ` · ${counts.deliveryTodayHolds} hold` : ''}${counts.deliveryTodayInStore > 0 ? ` · +${counts.deliveryTodayInStore} store` : ''}${counts.deliveryTodayCleanup > 0 ? ` · ${counts.deliveryTodayCleanup} cleanup` : ''}`,
+      sub: `${counts.deliveryTodayActiveNonHold} active · ${counts.deliveryTodayDone} done${counts.deliveryTodayHolds > 0 ? ` · ${counts.deliveryTodayHolds} cust. delayed` : ''}${counts.deliveryTodayInStore > 0 ? ` · +${counts.deliveryTodayInStore} store` : ''}${counts.deliveryTodayCleanup > 0 ? ` · ${counts.deliveryTodayCleanup} cleanup` : ''}`,
       dotClass: 'ck-dot-blue',
       accentText: 'var(--ck-text-muted)',
       formula: 'delivery_today_pending + (includeDoneToday ? delivery_today_done : 0)',
@@ -593,7 +593,7 @@ export default function DispatchBoardTab({
       accentText: 'var(--ck-danger)',
       formula: "count(phase === 'pickup' && category === 'pickup_delay' && !walkInDropOff)",
       source: 'delayClassification.classifyOrderDelay()',
-      note: 'Customer holds and store walk-ins are excluded from P0 overdue pickup counts.',
+      note: 'Customer delayed and store walk-ins are excluded from P0 overdue pickup counts.',
     },
     {
       id: 'delivery_delayed',
@@ -1245,10 +1245,10 @@ export default function DispatchBoardTab({
                 color: 'var(--ck-violet)',
                 marginLeft: 4,
               }}
-              title="Customer holds are excluded from operational delayed counts"
+              title="Customer delayed orders are excluded from operational delayed counts"
             >
               <span className="ck-dot ck-dot-violet" />
-              {counts.customerHoldCount} Hold{counts.customerHoldCount === 1 ? '' : 's'}
+              {counts.customerHoldCount} Customer Delayed
             </span>
           )}
         </div>

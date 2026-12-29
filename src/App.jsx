@@ -27,8 +27,8 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData, { clearRangeCache } from './hooks/useDayData';
+import useLiveDelayData from './hooks/useLiveDelayData';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill } from './components/ui';
-import { classifyOrderDelay } from './lib/delayClassification';
 import {
   DEFAULT_STORES,
   firebaseConfig,
@@ -119,7 +119,7 @@ const TEAM_INNER_TABS = [
 const TEAM_SUB_IDS = new Set(TEAM_INNER_TABS.map((t) => t.id));
 
 const DELAYS_INNER_TABS = [
-  { id: 'delays', label: 'Delayed & On Hold', icon: AlertTriangle },
+  { id: 'delays', label: 'Delayed Orders', icon: AlertTriangle },
   { id: 'issues', label: 'Issues', icon: AlertCircle },
 ];
 
@@ -242,7 +242,7 @@ function parseUrlState() {
     const filterParam = sp.get('filter') || 'all';
 
     let tab = fallback.tab;
-    let ordersSub = rawSub === 'placed' || rawSub === 'pickedup' || rawSub === 'delivered' || rawSub === 'sub_orders' || rawSub === 'subscribers' ? rawSub : 'all';
+    let ordersSub = ['placed', 'pickedup', 'delivered', 'walkins', 'collected', 'sub_orders', 'subscribers'].includes(rawSub) ? rawSub : 'all';
     let delaysSub = rawSub === 'issues' ? 'issues' : 'delays';
     let teamSub = TEAM_SUB_IDS.has(rawSub) ? rawSub : 'live_board';
     let sv = FLOOR_SECTION_IDS.has(rawSv) ? rawSv : 'floor';
@@ -747,6 +747,7 @@ export default function App() {
   const [tab, setTab] = useState(initialUrl.tab);
   const [ordersSub, setOrdersSub] = useState(initialUrl.ordersSub);
   const [delaysSub, setDelaysSub] = useState(initialUrl.delaysSub);
+  const [delaysIntent, setDelaysIntent] = useState({ tab: 'delayed', cat: 'all', nonce: 0 });
   const [teamSub, setTeamSub] = useState(initialUrl.teamSub);
   const [svSection, setSvSection] = useState(initialUrl.sv);
   const [svRack, setSvRack] = useState(initialUrl.rack);
@@ -932,6 +933,7 @@ export default function App() {
     || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers')
   );
   const data = useRangeData(range, needsRangeData);
+  const liveDelays = useLiveDelayData(canUseApp && !isOutlet);
 
   /* auth listener + real-time session revocation watcher */
   useEffect(() => {
@@ -1090,6 +1092,10 @@ export default function App() {
       const st = target ? stageOf(target) : null;
       const filterStageMap = {
         pickedup: 'pickedup',
+        picked_only: 'pickedup',
+        at_store: 'pickedup',
+        ready: 'pickedup',
+        out_for_delivery: 'pickedup',
         awaiting: 'pickedup',
         bagdiff: 'pickedup',
         delivered: 'delivered',
@@ -1103,6 +1109,35 @@ export default function App() {
       } else {
         setOrdersSub(base);
         setB2cStage(base);
+      }
+      return;
+    }
+    if (rawTarget === 'walkins') {
+      setTab('orders');
+      setOrdersSub('walkins');
+      setB2cFilter('all');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'collected') {
+      setTab('orders');
+      setOrdersSub('collected');
+      setB2cFilter('all');
+      setFocusId(id);
+      return;
+    }
+    if (rawTarget === 'delays_issues') {
+      setTab('delays_issues');
+      setDelaysSub('delays');
+      setFocusId(id);
+      if (filter === 'customer_delayed') {
+        setDelaysIntent({ tab: 'denied', cat: 'all', nonce: Date.now() });
+      } else if (filter === 'walkins') {
+        setDelaysIntent({ tab: 'walkins', cat: 'all', nonce: Date.now() });
+      } else if (filter === 'pickup_delay' || filter === 'processing_delay' || filter === 'delivery_delay') {
+        setDelaysIntent({ tab: 'delayed', cat: filter, nonce: Date.now() });
+      } else {
+        setDelaysIntent({ tab: 'delayed', cat: 'all', nonce: Date.now() });
       }
       return;
     }
@@ -1479,14 +1514,9 @@ export default function App() {
 
   const toVerify = data.b2cRows.filter((r) => r.status === 'pending' || r.status === 'changed').length
     + data.b2bEntries.filter((e) => e.status === 'pending').length;
-  const activeOpsDelayCount = data.b2cRows.filter((r) => classifyOrderDelay(r.order || r).isOperationalDelay).length;
+  const activeOpsDelayCount = liveDelays.counts.opsTotal;
 
-  const regularRows = data.b2cRows.filter((r) => !isSubscriptionRow(r));
-  const subRows = data.b2cRows.filter((r) => isSubscriptionRow(r));
-  const stageCounts = { placed: 0, pickedup: 0, delivered: 0 };
-  regularRows.forEach((r) => { const st = stageOf(r); if (stageCounts[st] !== undefined) stageCounts[st] += 1; });
-  const subStageCounts = { placed: 0, pickedup: 0, delivered: 0 };
-  subRows.forEach((r) => { const st = stageOf(r); if (subStageCounts[st] !== undefined) subStageCounts[st] += 1; });
+  const { riderRows, walkInRows, subRows, stageCounts, walkInActiveCount, subActiveCount, subStageCounts } = data.partition;
 
   const isPerksEntry = (x) => {
     const kind = String(x?.planKind || '').trim().toLowerCase();
@@ -1512,13 +1542,15 @@ export default function App() {
     { id: 'placed', label: 'Placed', count: stageCounts.placed },
     { id: 'pickedup', label: 'Picked Up', count: stageCounts.pickedup },
     { id: 'delivered', label: 'Delivered', count: stageCounts.delivered },
-    { id: 'sub_orders', label: 'Subscriptions', count: subRows.length },
+    { id: 'walkins', label: 'Walk-Ins', count: walkInActiveCount },
+    { id: 'sub_orders', label: 'Subscriptions', count: subActiveCount },
     { id: 'subscribers', label: 'Subscribers & Pass', count: subsLight ? subsList.length + passList.length : undefined },
   ];
 
   const handleOrdersSubChange = (nextSub) => {
     setOrdersSub(nextSub);
     setFocusId(null);
+    setB2cFilter('all');
     if (nextSub === 'placed' || nextSub === 'pickedup' || nextSub === 'delivered') {
       setB2cStage(nextSub);
     } else if (nextSub === 'sub_orders') {
@@ -2006,6 +2038,9 @@ export default function App() {
                         b2c={data.b2c}
                         b2bSum={data.b2bSum}
                         rows={data.b2cRows}
+                        partition={data.partition}
+                        receipt={data.receipt}
+                        liveDelays={liveDelays}
                         range={range}
                         onGo={go}
                         subscriptions={subscriptionRevenue}
@@ -2038,9 +2073,79 @@ export default function App() {
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
                         />
+                      ) : ordersSub === 'collected' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                          <div
+                            className="ck-bento"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: 10,
+                              padding: '11px 14px',
+                              borderRadius: 12,
+                              borderColor: 'var(--ck-accent-border)',
+                              background: 'var(--ck-accent-soft)',
+                            }}
+                          >
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              <div className="tabular" style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+                                Payments Collected · {rangeLabel(range)} · {data.collectedPaymentRows.length} paid order{data.collectedPaymentRows.length === 1 ? '' : 's'}
+                              </div>
+                              <div className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
+                                ₹{data.receipt.collected.toLocaleString('en-IN')} total (₹{data.receipt.collectedUpi.toLocaleString('en-IN')} UPI · ₹{data.receipt.collectedCash.toLocaleString('en-IN')} Cash) · Excludes pending, unweighed, cancelled &amp; test orders
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="ck-btn-secondary"
+                              style={{ padding: '5px 10px', fontSize: 12 }}
+                              onClick={() => handleOrdersSubChange('all')}
+                            >
+                              <X size={13} /> Clear
+                            </button>
+                          </div>
+                          <B2CTab
+                            rows={data.collectedPaymentRows}
+                            allRows={data.collectedPaymentRows}
+                            search={b2cSearch}
+                            onClearSearch={() => setB2cSearch('')}
+                            focusId={focusId}
+                            range={range}
+                            initialFilter="all"
+                            stage="all"
+                            onStageChange={() => {}}
+                            onManageBags={openOrderBagsModal}
+                            onOpenOrderEditor={openOrderEditor}
+                            activeStore={activeStore}
+                            permissions={effectivePerms}
+                            isAdmin={isAdmin}
+                            isDeveloper={isDeveloper}
+                            isCollectedView={true}
+                          />
+                        </div>
+                      ) : ordersSub === 'walkins' ? (
+                        <B2CTab
+                          rows={walkInRows}
+                          allRows={data.b2cRows}
+                          search={b2cSearch}
+                          onClearSearch={() => setB2cSearch('')}
+                          focusId={focusId}
+                          range={range}
+                          initialFilter={b2cFilter}
+                          stage="all"
+                          onStageChange={() => {}}
+                          onManageBags={openOrderBagsModal}
+                          onOpenOrderEditor={openOrderEditor}
+                          activeStore={activeStore}
+                          permissions={effectivePerms}
+                          isAdmin={isAdmin}
+                          isDeveloper={isDeveloper}
+                        />
                       ) : (
                         <B2CTab
-                          rows={ordersSub === 'sub_orders' ? subRows : regularRows}
+                          rows={ordersSub === 'sub_orders' ? subRows : riderRows}
                           allRows={data.b2cRows}
                           search={b2cSearch}
                           onClearSearch={() => setB2cSearch('')}
@@ -2116,6 +2221,8 @@ export default function App() {
                       ) : (
                         <DelayedOnHoldTab
                           staffUser={user}
+                          liveDelays={liveDelays}
+                          initialIntent={delaysIntent}
                           activeStore={activeStore}
                           permissions={effectivePerms}
                           isAdmin={isAdmin}

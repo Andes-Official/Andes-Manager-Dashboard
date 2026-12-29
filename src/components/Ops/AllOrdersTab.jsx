@@ -23,6 +23,8 @@ import {
   buildB2cRow,
   isSubscriptionRow,
   isTestOrderLike,
+  isPaymentCollected,
+  isWalkInOrder,
   stageOf,
   isOrderClosed,
   isCancelledOrder,
@@ -34,7 +36,6 @@ import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
 import {
   buildCanonicalRiderIndex,
   classifyOrderForDispatch,
-  isPureStoreWalkIn,
   summarizeDispatch,
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
@@ -349,6 +350,7 @@ export default function AllOrdersTab({
   const [scheduleFilter, setScheduleFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('');
   const [planFilter, setPlanFilter] = useState('all'); // 'all' | 'subscription' | 'pass'
+  const [paymentFilter, setPaymentFilter] = useState('all'); // 'all' | 'collected' | 'unpaid'
   const [hideCancelled, setHideCancelled] = useState(true);
   const [hideTestOrders, setHideTestOrders] = useState(true);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
@@ -783,6 +785,8 @@ export default function AllOrdersTab({
       }
       if (planFilter === 'subscription' && !isSubscriptionRow(r)) return false;
       if (planFilter === 'pass' && !r._hasPass) return false;
+      if (paymentFilter === 'collected' && !isPaymentCollected(r)) return false;
+      if (paymentFilter === 'unpaid' && isPaymentCollected(r)) return false;
       if (hideTestOrders && isTestOrderLike(r)) return false;
 
       if (channelFilter === 'subscription') {
@@ -821,7 +825,7 @@ export default function AllOrdersTab({
 
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, planFilter, hideCancelled, hideTestOrders]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, planFilter, paymentFilter, hideCancelled, hideTestOrders]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -846,6 +850,7 @@ export default function AllOrdersTab({
   const activeExtraFilterCount = useMemo(() => (
     (channelFilter !== 'all' ? 1 : 0)
     + (planFilter !== 'all' ? 1 : 0)
+    + (paymentFilter !== 'all' ? 1 : 0)
     + (riderFilter !== 'all' ? 1 : 0)
     + (areaFilter !== 'all' ? 1 : 0)
     + (categoryFilter !== 'all' ? 1 : 0)
@@ -854,11 +859,12 @@ export default function AllOrdersTab({
     + (!hideTestOrders ? 1 : 0)
     + (!hideCancelled ? 1 : 0)
     + (groupByRider ? 1 : 0)
-  ), [channelFilter, planFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, hideTestOrders, hideCancelled, groupByRider]);
+  ), [channelFilter, planFilter, paymentFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, hideTestOrders, hideCancelled, groupByRider]);
 
   const resetExtraFilters = () => {
     setChannelFilter('all');
     setPlanFilter('all');
+    setPaymentFilter('all');
     setRiderFilter('all');
     setAreaFilter('all');
     setCategoryFilter('all');
@@ -893,6 +899,9 @@ export default function AllOrdersTab({
     if (planFilter !== 'all') {
       pills.push({ id: 'plan', label: planFilter === 'pass' ? 'Andes Pass' : 'Monthly Plan', onClear: () => setPlanFilter('all') });
     }
+    if (paymentFilter !== 'all') {
+      pills.push({ id: 'payment', label: paymentFilter === 'collected' ? 'Payment: Collected' : 'Payment: Not Collected', onClear: () => setPaymentFilter('all') });
+    }
     if (riderFilter !== 'all') {
       pills.push({ id: 'rider', label: `Rider: ${riderFilter === 'unassigned' ? 'Unassigned' : riderFilter}`, onClear: () => setRiderFilter('all') });
     }
@@ -916,7 +925,7 @@ export default function AllOrdersTab({
       pills.push({ id: 'canc', label: 'Cancelled Included', onClear: () => setHideCancelled(true) });
     }
     return pills;
-  }, [statusTab, scheduleFilter, channelFilter, planFilter, riderFilter, areaFilter, categoryFilter, dateFilter, groupByRider, hideTestOrders, hideCancelled]);
+  }, [statusTab, scheduleFilter, channelFilter, planFilter, paymentFilter, riderFilter, areaFilter, categoryFilter, dateFilter, groupByRider, hideTestOrders, hideCancelled]);
 
   const hasChildOverlayOpen = Boolean(
     editing
@@ -1276,6 +1285,19 @@ export default function AllOrdersTab({
               </select>
             </label>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span>Payment</span>
+              <select
+                className="ck-input"
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value)}
+                style={{ height: 34, padding: '0 9px', fontSize: 12, background: 'var(--ck-surface)' }}
+              >
+                <option value="all">All Payments</option>
+                <option value="collected">Collected Only</option>
+                <option value="unpaid">Not Collected / Pending</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
               <span>Rider</span>
               <select
                 className="ck-input"
@@ -1594,8 +1616,8 @@ export default function AllOrdersTab({
                               )}
                               {row._area && row.phone && <span>·</span>}
                               {row.phone && <span className="tabular">{maskPhone(row.phone, showRawPhone)}</span>}
-                              {isPureStoreWalkIn(row.order) && (
-                                <StatusPill tone="neutral" size="xs" label="Walk-In" />
+                              {isWalkInOrder(row.order) && (
+                                <StatusPill tone="blue" size="xs" label="Walk-In" />
                               )}
                             </div>
                           </td>

@@ -16,10 +16,9 @@ import {
 } from 'lucide-react';
 import { db } from '../../firebase';
 import { fmtKg } from './shared';
-import { isCancelledOrder, receiptTotals } from '../../lib/orders';
-import { classifyOrderDelay } from '../../lib/delayClassification';
+import { partitionRangeOrders, receiptTotals } from '../../lib/orders';
+import { classifyOrderDelay, summarizeLiveDelays } from '../../lib/delayClassification';
 import { bagIsInCirculation } from '../../lib/darkStore';
-import { isPureStoreWalkIn } from '../../lib/dispatchTracker';
 import { CockpitChart, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 
 const todayIst = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -56,24 +55,6 @@ function useConsoleTheme() {
   }, []);
 
   return theme;
-}
-
-function classifyPipelineStage(r) {
-  if (!r) return null;
-  if (r.status === 'cancelled' || isCancelledOrder(r.order || {})) return null;
-  if (r.rewash?.isRewash) return null;
-  if (r.isDelivered) return 'delivered';
-  const st = String(r.effectiveOrderStatus || r.orderStatus || r.order?.zoneStatus || r.order?.status || '')
-    .toLowerCase()
-    .replace(/[_-]+/g, ' ')
-    .trim();
-  if (/out for delivery|delivery partner|dispatched for delivery/.test(st)) return 'out_for_delivery';
-  if (/ready for delivery|ready for dispatch|ready for pickup|\border ready\b|^ready$/.test(st)) return 'ready';
-  if (/reached laundry|reached store|at store|in store|washing|drying|ironing|folding|processing|tagging|sorting|quality check|\bqc\b|partial/.test(st)) return 'at_store';
-  if (r.pickedUp || /picked up|order picked/.test(st)) {
-    return r.receipt ? 'at_store' : 'picked_up';
-  }
-  return 'placed';
 }
 
 const DOT_CLASS = {
@@ -334,6 +315,9 @@ export default function OverviewTab({
   b2c = {},
   b2bSum = {},
   rows = [],
+  partition = null,
+  receipt = null,
+  liveDelays = null,
   range,
   onGo,
   subscriptions = { amount: 0, count: 0, loaded: true },
@@ -347,33 +331,23 @@ export default function OverviewTab({
   const [chartMetric, setChartMetric] = useState('revenue');
   const [pipelineView, setPipelineView] = useState('grid'); // 'grid' | 'chart'
 
-  const t = useMemo(() => receiptTotals(rows, range || { from: '', to: '' }), [rows, range]);
+  const effectivePartition = useMemo(
+    () => partition || partitionRangeOrders(rows, range),
+    [partition, rows, range],
+  );
+  const t = useMemo(
+    () => receipt || receiptTotals(rows, range || { from: '', to: '' }),
+    [receipt, rows, range],
+  );
   const bagText = t.missingBags > 0 ? ` · ${t.missingBags} bag${t.missingBags === 1 ? '' : 's'} missing` : '';
 
-  const walkInCount = useMemo(
-    () => (rows || []).filter((r) => isPureStoreWalkIn(r.order || r)).length,
-    [rows],
-  );
+  const walkInCount = effectivePartition.walkInActiveCount;
 
-  // Live Shift Pipeline counts derived strictly from `rows` (zero extra Firestore reads)
-  const pipeline = useMemo(() => {
-    const counts = {
-      placed: 0,
-      picked_up: 0,
-      at_store: 0,
-      ready: 0,
-      out_for_delivery: 0,
-      delivered: 0,
-    };
-    for (const r of rows || []) {
-      const stage = classifyPipelineStage(r);
-      if (stage && counts[stage] !== undefined) {
-        counts[stage] += 1;
-      }
-    }
-    const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-    return { counts, total };
-  }, [rows]);
+  // Live Shift Pipeline counts derived from the single partition shared with Orders tabs
+  const pipeline = useMemo(() => ({
+    counts: effectivePartition.pipelineCounts,
+    total: effectivePartition.pipelineCounts.total,
+  }), [effectivePartition.pipelineCounts]);
 
   const subRevenue = Number(subscriptions.amount) || 0;
   const passRevenue = Number(andesPass.amount) || 0;
@@ -388,16 +362,9 @@ export default function OverviewTab({
   const overallRevenue = b2bRevenue + b2cOrderRevenue + subRevenue + passRevenue;
 
   const delayCounts = useMemo(() => {
-    const out = { pickup: 0, processing: 0, delivery: 0, customer: 0, opsTotal: 0 };
-    for (const r of rows || []) {
-      const info = classifyOrderDelay(r.order || r);
-      if (info.category === 'pickup_delay') { out.pickup += 1; out.opsTotal += 1; }
-      else if (info.category === 'processing_delay') { out.processing += 1; out.opsTotal += 1; }
-      else if (info.category === 'delivery_delay') { out.delivery += 1; out.opsTotal += 1; }
-      else if (info.category === 'customer_delay') { out.customer += 1; }
-    }
-    return out;
-  }, [rows]);
+    if (liveDelays?.counts) return liveDelays.counts;
+    return summarizeLiveDelays((rows || []).map((r) => r.order || r)).counts;
+  }, [liveDelays, rows]);
 
   const footwearInRows = useMemo(() => {
     let count = 0;
@@ -649,28 +616,28 @@ export default function OverviewTab({
       label: 'Picked Up',
       count: pipeline.counts.picked_up,
       dotClass: 'ck-dot-blue',
-      action: () => onGo('b2c', null, 'pickedup'),
+      action: () => onGo('b2c', null, 'picked_only'),
     },
     {
       id: 'at_store',
       label: 'At Store',
       count: pipeline.counts.at_store,
       dotClass: 'ck-dot-violet',
-      action: () => onGo('b2c', null, 'pickedup'),
+      action: () => onGo('b2c', null, 'at_store'),
     },
     {
       id: 'ready',
       label: 'Ready',
       count: pipeline.counts.ready,
       dotClass: 'ck-dot-amber',
-      action: () => onGo('all_orders'),
+      action: () => onGo('b2c', null, 'ready'),
     },
     {
       id: 'out_for_delivery',
       label: 'Out for Delivery',
       count: pipeline.counts.out_for_delivery,
       dotClass: 'ck-dot-blue',
-      action: () => onGo('all_orders'),
+      action: () => onGo('b2c', null, 'out_for_delivery'),
     },
     {
       id: 'delivered',
@@ -744,10 +711,16 @@ export default function OverviewTab({
               <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{pipeline.total}</strong> in range
             </span>
             <span style={{ color: 'var(--ck-border-strong)' }}>·</span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              onClick={() => onGo('walkins')}
+              className="ck-link-btn"
+              title="Open Walk-In Orders tab"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--ck-text-muted)', textDecoration: 'none' }}
+            >
               <Store size={12} style={{ color: 'var(--ck-text-dim)' }} />
               <strong className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{walkInCount}</strong> walk-in{walkInCount === 1 ? '' : 's'}
-            </span>
+            </button>
           </div>
         </div>
 
@@ -878,11 +851,17 @@ export default function OverviewTab({
           label="Deliveries Completed"
           value={t.delivered}
           dotTone="blue"
-          sub={walkInCount > 0 ? `Plus ${walkInCount} store walk-in${walkInCount === 1 ? '' : 's'}` : 'Completed in range'}
+          sub={
+            t.walkInsDelivered > 0
+              ? `Plus ${t.walkInsDelivered} walk-in${t.walkInsDelivered === 1 ? '' : 's'} collected`
+              : walkInCount > 0
+                ? `Plus ${walkInCount} store walk-in${walkInCount === 1 ? '' : 's'}`
+                : 'Completed in range'
+          }
           subTone="neutral"
-          formula="count(live orders where isDelivered && (dropDay || pickupDay) in range)"
+          formula="count(rider orders where isDelivered && actualDeliveredDay in range)"
           source="cartdetails via receiptTotals()"
-          note="Includes rider deliveries completed in the active date window; excludes cancelled and rewash orders."
+          note="Matches Delivered pipeline stage 1-to-1; walk-in pickups are tracked in their own Walk-Ins tab."
           onClick={() => onGo('b2c', null, 'delivered')}
         />
         <KpiCard
@@ -897,13 +876,13 @@ export default function OverviewTab({
               ? `₹${t.collectedUpi.toLocaleString('en-IN')} UPI · ₹${t.collectedCash.toLocaleString('en-IN')} cash${t.due > 0 ? ` · ₹${t.due.toLocaleString('en-IN')} due` : ''}`
               : t.due > 0
                 ? `₹${t.due.toLocaleString('en-IN')} due`
-                : 'All orders settled'
+                : 'All settled orders paid'
           }
           subTone={t.due > 0 ? 'warn' : 'ok'}
-          formula="sum(payment.amount for live non-test in-scope orders where payment.isPaid)"
-          source="cartdetails + verification payment status"
-          note="Separates UPI/online and Cash payments cleanly; excludes cancelled, rewash, and test orders."
-          onClick={() => onGo('all_orders')}
+          formula="sum(payment.amount for isPaymentCollected(row) && paymentCollectedDay in range)"
+          source="orders.js · getCollectedPaymentRows()"
+          note="Includes delivered paid orders, server-verified prepaid online orders, and weighed paid orders. Pending & unweighed orders are excluded."
+          onClick={() => onGo('collected')}
         />
       </section>
 
@@ -930,24 +909,39 @@ export default function OverviewTab({
                 {delayCounts.opsTotal > 0
                   ? `${delayCounts.opsTotal} Operational Delay${delayCounts.opsTotal === 1 ? '' : 's'}`
                   : 'Action Required'}
-                {delayCounts.customer > 0 ? ` · ${delayCounts.customer} Customer Hold${delayCounts.customer === 1 ? '' : 's'}` : ''}
+                {delayCounts.customer > 0 ? ` · ${delayCounts.customer} Customer Delayed` : ''}
                 {t.mismatched > 0 ? ` · ${t.mismatched} Bag Mismatch${t.mismatched === 1 ? '' : 'es'}` : ''}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
                 {delayCounts.pickup > 0 && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <button
+                    type="button"
+                    onClick={() => onGo('delays_issues', null, 'pickup_delay')}
+                    className="ck-link-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--ck-text-dim)', textDecoration: 'none' }}
+                  >
                     <span className="ck-dot ck-dot-rose" /> Pickup: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.pickup}</strong>
-                  </span>
+                  </button>
                 )}
                 {delayCounts.processing > 0 && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <button
+                    type="button"
+                    onClick={() => onGo('delays_issues', null, 'processing_delay')}
+                    className="ck-link-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--ck-text-dim)', textDecoration: 'none' }}
+                  >
                     <span className="ck-dot ck-dot-amber" /> Processing: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.processing}</strong>
-                  </span>
+                  </button>
                 )}
                 {delayCounts.delivery > 0 && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <button
+                    type="button"
+                    onClick={() => onGo('delays_issues', null, 'delivery_delay')}
+                    className="ck-link-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--ck-text-dim)', textDecoration: 'none' }}
+                  >
                     <span className="ck-dot ck-dot-amber" /> Delivery: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.delivery}</strong>
-                  </span>
+                  </button>
                 )}
                 {t.mismatched > 0 && (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -955,9 +949,14 @@ export default function OverviewTab({
                   </span>
                 )}
                 {delayCounts.customer > 0 && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span className="ck-dot ck-dot-violet" /> Hold: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.customer}</strong>
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onGo('delays_issues', null, 'customer_delayed')}
+                    className="ck-link-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--ck-text-dim)', textDecoration: 'none' }}
+                  >
+                    <span className="ck-dot ck-dot-violet" /> Customer Delayed: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{delayCounts.customer}</strong>
+                  </button>
                 )}
               </div>
             </div>
@@ -1313,15 +1312,27 @@ export default function OverviewTab({
               </div>
             </div>
 
-            <div>
+            <button
+              type="button"
+              onClick={() => onGo('walkins')}
+              style={{
+                textAlign: 'left',
+                border: 'none',
+                background: 'transparent',
+                padding: 0,
+                cursor: 'pointer',
+                fontFamily: 'var(--ck-font)',
+              }}
+              title="Open Walk-In Orders tab"
+            >
               <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Store Walk-Ins</div>
               <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
                 <RollingNumber value={walkInCount} />
               </div>
-              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 1 }}>
-                Counter &amp; self-pickup
+              <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', marginTop: 1 }}>
+                View Walk-Ins →
               </div>
-            </div>
+            </button>
           </div>
 
           <div style={{ display: 'flex', gap: 8, paddingTop: 10, borderTop: '1px solid var(--ck-border)', flexWrap: 'wrap' }}>

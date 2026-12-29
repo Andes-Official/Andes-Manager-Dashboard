@@ -18,13 +18,24 @@ import {
   normalizeAreaKey,
   resolveActivatedArea,
 } from './puneAreas.js';
+import { isPureStoreWalkIn } from './walkIn.js';
 import { bagDisplayCode } from './darkStore.js';
 
 export const UNASSIGNED_RIDER_KEY = '__unassigned__';
 
+const TERMINAL_STATUS_VALUES = new Set(['delivered', 'delivered_at_next_door', 'completed']);
+
 const PURE_STORE_ADDRESS_RE = /^(store\s*walk[-\s]*in|walk[-\s]*in|andes(\s+laundry(\s+store)?)?|dark\s*store|self\s*pickup|store\s*pickup|counter|shop|unknown|n\/a|-)$/i;
 
-const TERMINAL_STATUS_VALUES = new Set(['delivered', 'delivered_at_next_door', 'completed']);
+export function isWalkInDropOff(order) {
+  if (!order) return false;
+  return (
+    Boolean(order.isWalkIn)
+    || String(order.orderSource || '').toLowerCase() === 'walk_in'
+    || String(order.id || '').startsWith('walkin_')
+  );
+}
+export { isPureStoreWalkIn };
 
 function lifecycleRank(raw) {
   const s = String(raw || '').toLowerCase().trim();
@@ -59,25 +70,6 @@ function dayDiffIst(fromDay, toDay) {
   return Math.round((b - a) / 86400e3);
 }
 
-export function isWalkInDropOff(order) {
-  if (!order) return false;
-  return (
-    Boolean(order.isWalkIn)
-    || String(order.orderSource || '').toLowerCase() === 'walk_in'
-    || String(order.id || '').startsWith('walkin_')
-  );
-}
-
-export function isPureStoreWalkIn(order) {
-  if (!order) return false;
-  if (order.isStorePickup === true || order.storeSelfPickup === true || order.deliverySelected === false) {
-    return true;
-  }
-  if (!isWalkInDropOff(order)) return false;
-  const addr = extractAddress(order).trim();
-  return !addr || PURE_STORE_ADDRESS_RE.test(addr);
-}
-
 export const DISPATCH_BUCKETS = [
   { id: 'pickup_today', label: 'Pickups Today' },
   { id: 'delivery_today', label: 'Deliveries Today' },
@@ -100,7 +92,7 @@ export const DISPATCH_SUB_FILTERS = {
     { id: 'pending', label: 'Out / Ready' },
     { id: 'done', label: 'Delivered' },
     { id: 'in_store', label: 'In Store (Due Today)' },
-    { id: 'holds', label: 'Customer Holds' },
+    { id: 'holds', label: 'Customer Delayed' },
     { id: 'cleanup', label: 'Manual Cleanups' },
   ],
   delivery_delayed: [
@@ -464,7 +456,7 @@ export function classifyOrderForDispatch(
   let deliveryBucket = null;
   let walkInBucket = null;
 
-  if (pureStoreWalkIn) {
+  if (pureStoreWalkIn || (walkInDropOff && !isDelivered && !deliveryRider.isAssigned)) {
     if (isDelivered) {
       if (actualDeliveredDay === referenceDay && !isManualBackdatedCleanup) {
         walkInBucket = 'walkin_collected_today';
@@ -658,7 +650,7 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
   };
 
   for (const item of classifiedOrders) {
-    if (!item || item.isPureStoreWalkIn) continue;
+    if (!item || item.isPureStoreWalkIn || item.walkInBucket) continue;
 
     // Pickup bucket attribution -> ALWAYS pickupRiderKey
     if (item.pickupBucket) {
@@ -801,7 +793,7 @@ export function summarizeDispatch(
   let customerHoldCount = 0;
 
   for (const item of baseFiltered) {
-    if (item.isPureStoreWalkIn) {
+    if (item.isPureStoreWalkIn || item.walkInBucket) {
       if (item.walkInBucket === 'walkin_ready') walkInReady += 1;
       else if (item.walkInBucket === 'walkin_in_store') walkInInStore += 1;
       else if (item.walkInBucket === 'walkin_collected_today') walkInCollectedToday += 1;
@@ -899,14 +891,14 @@ export function filterDispatchItems(
 
   const out = baseFiltered.filter((item) => {
     if (bucket === 'store_walkins') {
-      if (!item.isPureStoreWalkIn) return false;
+      if (!item.isPureStoreWalkIn && !item.walkInBucket) return false;
       if (subFilter === 'ready') return item.walkInBucket === 'walkin_ready';
       if (subFilter === 'in_store') return item.walkInBucket === 'walkin_in_store';
       if (subFilter === 'collected') return item.walkInBucket === 'walkin_collected_today';
       return item.walkInBucket === 'walkin_ready' || item.walkInBucket === 'walkin_in_store';
     }
     if (bucket === 'pickup_today') {
-      if (item.isPureStoreWalkIn || !pOk(item)) return false;
+      if (item.isPureStoreWalkIn || item.walkInBucket || !pOk(item)) return false;
       if (subFilter === 'pending') return item.pickupBucket === 'pickup_today_pending';
       if (subFilter === 'done') return item.pickupBucket === 'pickup_today_done';
       return (
@@ -915,7 +907,7 @@ export function filterDispatchItems(
       );
     }
     if (bucket === 'delivery_today') {
-      if (item.isPureStoreWalkIn || !dOk(item)) return false;
+      if (item.isPureStoreWalkIn || item.walkInBucket || !dOk(item)) return false;
       if (subFilter === 'pending' || subFilter === 'active') {
         return item.deliveryBucket === 'delivery_today_pending' && !item.isCustomerHold;
       }
@@ -938,10 +930,10 @@ export function filterDispatchItems(
       );
     }
     if (bucket === 'pickup_delayed') {
-      return !item.isPureStoreWalkIn && pOk(item) && item.pickupBucket === 'pickup_delayed';
+      return !item.isPureStoreWalkIn && !item.walkInBucket && pOk(item) && item.pickupBucket === 'pickup_delayed';
     }
     if (bucket === 'delivery_delayed') {
-      if (item.isPureStoreWalkIn || !dOk(item)) return false;
+      if (item.isPureStoreWalkIn || item.walkInBucket || !dOk(item)) return false;
       if (subFilter === 'delivery_only' || subFilter === 'delivery_leg') {
         return item.deliveryBucket === 'delivery_delayed';
       }
@@ -951,17 +943,17 @@ export function filterDispatchItems(
       return item.deliveryBucket === 'delivery_delayed' || item.deliveryBucket === 'delivery_in_store_delayed';
     }
     if (bucket === 'pickup_future') {
-      return !item.isPureStoreWalkIn && pOk(item) && item.pickupBucket === 'pickup_future';
+      return !item.isPureStoreWalkIn && !item.walkInBucket && pOk(item) && item.pickupBucket === 'pickup_future';
     }
     if (bucket === 'delivery_future') {
-      if (item.isPureStoreWalkIn || !dOk(item)) return false;
+      if (item.isPureStoreWalkIn || item.walkInBucket || !dOk(item)) return false;
       if (subFilter === 'ready') return item.deliveryBucket === 'delivery_future';
       if (subFilter === 'in_store') return item.deliveryBucket === 'delivery_future_in_store';
       return item.deliveryBucket === 'delivery_future' || item.deliveryBucket === 'delivery_future_in_store';
     }
     // 'all'
     if (hasRiderFilter) {
-      if (item.isPureStoreWalkIn) return false;
+      if (item.isPureStoreWalkIn || item.walkInBucket) return false;
       return (Boolean(item.pickupBucket) && pOk(item)) || (Boolean(item.deliveryBucket) && dOk(item));
     }
     return item.hasRelevantBucket;

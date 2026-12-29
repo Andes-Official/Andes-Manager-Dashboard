@@ -3,6 +3,8 @@
  * for Andes Manager Dashboard.
  */
 
+import { isTestOrderLike, isWalkInOrder } from './walkIn.js';
+
 export const TERMINAL_ORDER_STATUSES = new Set([
   'delivered',
   'delivered_at_next_door',
@@ -187,7 +189,7 @@ function diffIstDays(olderDay, newerDay) {
   return Math.max(0, Math.round((b - a) / 86400e3));
 }
 
-function normalizeHoldReason(order, bags = []) {
+function normalizeHoldReason(order, bags = [], { isWalkIn = false } = {}) {
   if (!order) return '';
   const raw = String(
     order.holdReason ||
@@ -223,8 +225,10 @@ function normalizeHoldReason(order, bags = []) {
     return 'customer_denied';
   }
 
-  if (order.deliverySkip?.at || order.pickupSkip?.at) {
-    const skipReason = String(order.deliverySkip?.reason || order.pickupSkip?.reason || '').toLowerCase();
+  if (order.deliverySkip?.at || (!isWalkIn && order.pickupSkip?.at)) {
+    const skipReason = String(
+      order.deliverySkip?.reason || (!isWalkIn ? order.pickupSkip?.reason : '') || '',
+    ).toLowerCase();
     if (skipReason.includes('no contact') || skipReason.includes('unreachable')) return 'no_contact';
     if (skipReason.includes('resched')) return 'rescheduled';
     return 'not_at_location';
@@ -239,51 +243,82 @@ function normalizeHoldReason(order, bags = []) {
   return '';
 }
 
-export function resolveOrderPhase(order) {
-  if (!order) return 'pickup';
-  const raw = String(order.rawStatus || order.status || order.zoneStatus || '')
-    .toLowerCase()
-    .trim();
-  const norm = raw.replace(/_/g, ' ');
-
-  if (TERMINAL_ORDER_STATUSES.has(raw) || TERMINAL_ORDER_STATUSES.has(norm) || /cancel|deliver|complet|archiv/.test(raw)) {
-    if (raw.includes('ready for delivery') || raw.includes('delivery partner') || raw.includes('out for delivery')) {
-      return 'delivery';
-    }
-    if (raw === 'delivered_at_next_door' || /delivered|completed|cancelled|canceled|archived|abandoned|rejected|refunded/.test(raw)) {
-      return 'terminal';
-    }
+function isTerminalStatusText(raw, norm) {
+  if (!raw && !norm) return false;
+  if (TERMINAL_ORDER_STATUSES.has(raw) || TERMINAL_ORDER_STATUSES.has(norm)) return true;
+  if (raw === 'delivered_at_next_door' || norm === 'delivered at next door') return true;
+  if (
+    norm.includes('ready for delivery') ||
+    norm.includes('delivery partner') ||
+    norm.includes('out for delivery') ||
+    norm.includes('ready for dispatch') ||
+    norm.includes('ready for pickup')
+  ) {
+    return false;
   }
+  return /\b(cancel|cancelled|canceled|deliver|delivered|complet|completed|archiv|archived|abandoned|rejected|refunded)\b/.test(norm);
+}
 
+function singleStatusPhase(rawInput) {
+  const raw = String(rawInput || '').toLowerCase().trim();
+  if (!raw) return null;
+  const norm = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (isTerminalStatusText(raw, norm)) return 'terminal';
   if (
     DELIVERY_ORDER_STATUSES.has(raw) ||
     norm.includes('ready for delivery') ||
+    norm.includes('ready for dispatch') ||
+    norm.includes('ready for pickup') ||
+    norm.includes('order ready') ||
+    norm === 'ready' ||
     norm.includes('delivery partner') ||
     norm.includes('out for delivery') ||
     norm.includes('rescheduled return')
   ) {
     return 'delivery';
   }
-
   if (
     PROCESSING_ORDER_STATUSES.has(raw) ||
     norm.includes('picked up') ||
     norm.includes('reached store') ||
     norm.includes('reached laundry') ||
     norm.includes('at store') ||
+    norm.includes('in store') ||
     norm.includes('processing') ||
     norm.includes('washing') ||
     norm.includes('drying') ||
     norm.includes('ironing') ||
-    norm.includes('folding')
+    norm.includes('folding') ||
+    norm.includes('tagging') ||
+    norm.includes('sorting') ||
+    norm.includes('packing')
   ) {
     return 'processing';
   }
-
   return 'pickup';
 }
 
-export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDay(), nowMs = Date.now() } = {}) {
+export function resolveOrderPhase(order) {
+  if (!order) return 'pickup';
+  if (order.isDelivered === true) return 'terminal';
+  const phases = [
+    singleStatusPhase(order.status),
+    singleStatusPhase(order.rawStatus),
+    singleStatusPhase(order.zoneStatus),
+  ].filter(Boolean);
+  if (phases.includes('terminal')) return 'terminal';
+  if (phases.includes('delivery')) return 'delivery';
+  if (phases.includes('processing')) return 'processing';
+  return 'pickup';
+}
+
+export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
+  const isBagArray = Array.isArray(optsOrBags);
+  const bags = isBagArray ? optsOrBags : (Array.isArray(optsOrBags?.bags) ? optsOrBags.bags : []);
+  const opts = isBagArray ? (maybeOpts || {}) : (optsOrBags || {});
+  const referenceDay = opts.referenceDay || todayIstDay();
+  const nowMs = opts.nowMs ?? Date.now();
+
   const bookedMs = resolveBookedMs(order);
   const pickupDay = resolvePickupDay(order);
   const dropDay = resolveDropDay(order);
@@ -293,6 +328,8 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
     isDelayed: false,
     isOperationalDelay: false,
     isCustomerHold: false,
+    isCustomerDelayed: false,
+    isWalkIn: false,
     phase,
     category: 'on_time',
     categoryLabel: 'On Time',
@@ -314,13 +351,14 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
     return base;
   }
 
+  const walkIn = isWalkInOrder(order);
   const slaMs = tsValueToMs(order.slaDeadline);
   const todayRef = todayIstDay(nowMs);
   const effectiveNowMs =
     referenceDay === todayRef ? nowMs : Date.parse(`${referenceDay}T12:00:00+05:30`);
   const slaHours = order.ultraFastDelivery ? 24 : 48;
   const bookedDueMs = bookedMs ? bookedMs + slaHours * 3600e3 : null;
-  const holdReason = normalizeHoldReason(order, bags);
+  const holdReason = normalizeHoldReason(order, bags, { isWalkIn: walkIn });
 
   // Future stop check (never mark tomorrow/future pickups or non-overdue future deliveries as delayed)
   const isFuturePickup = phase === 'pickup' && Boolean(pickupDay && pickupDay > referenceDay);
@@ -331,22 +369,46 @@ export function classifyOrderDelay(order, { bags = [], referenceDay = todayIstDa
   if (holdReason) {
     const targetDay = phase === 'pickup' ? pickupDay : dropDay || pickupDay;
     const delayDays = targetDay && targetDay < referenceDay ? diffIstDays(targetDay, referenceDay) : 0;
-    const subReasonLabel = HOLD_SUB_REASONS[holdReason] || 'Customer Hold';
+    const subReasonLabel = HOLD_SUB_REASONS[holdReason] || 'Customer Delayed';
     return {
       ...base,
       isDelayed: false,
       isOperationalDelay: false,
       isCustomerHold: true,
+      isCustomerDelayed: true,
+      isWalkIn: walkIn,
       category: 'customer_delay',
-      categoryLabel: 'Customer Hold',
+      categoryLabel: 'Customer Delayed',
       subReason: holdReason,
       subReasonLabel,
       delayDays,
       delayHours: delayDays * 24,
-      delayText: `Customer Hold · ${subReasonLabel}${delayDays >= 1 ? ` (${delayDays}d)` : ''}`,
+      delayText: `Customer Delayed · ${subReasonLabel}${delayDays >= 1 ? ` (${delayDays}d)` : ''}`,
       priorityRank: 4,
       priorityTier: 'HOLD',
-      priorityLabel: `Hold · ${subReasonLabel}`,
+      priorityLabel: `Customer Delayed · ${subReasonLabel}`,
+      isFutureStop: isFuturePickup || isFutureDelivery,
+    };
+  }
+
+  // Walk-in orders NEVER enter operational delays (pickup_delay / processing_delay / delivery_delay).
+  if (walkIn) {
+    const overdueDays = dropDay && dropDay < referenceDay ? diffIstDays(dropDay, referenceDay) : 0;
+    return {
+      ...base,
+      isWalkIn: true,
+      isDelayed: false,
+      isOperationalDelay: false,
+      isCustomerHold: false,
+      isCustomerDelayed: false,
+      category: 'walk_in',
+      categoryLabel: 'Walk-In',
+      delayDays: overdueDays,
+      delayHours: overdueDays * 24,
+      delayText: overdueDays >= 1 ? `Walk-In · Due ${overdueDays}d ago` : 'Walk-In Order',
+      priorityRank: 5,
+      priorityTier: 'WALK-IN',
+      priorityLabel: 'Walk-In',
       isFutureStop: isFuturePickup || isFutureDelivery,
     };
   }
@@ -556,11 +618,12 @@ export function evaluateStaleRackBag(bag, linkedOrder = null, { referenceDay = t
 
   if (isRescheduledOrHold || isFutureDrop) {
     return {
+      ...empty,
       isStale: false,
       dwellHours,
       dwellLabel,
       isDeliveryRack: true,
-      exemptReason: isRescheduledOrHold ? 'Rescheduled / Customer Hold' : 'Future Delivery Date',
+      exemptReason: isRescheduledOrHold ? 'Rescheduled / Customer Delayed' : 'Future Delivery Date',
       warningText: '',
     };
   }
@@ -577,4 +640,61 @@ export function evaluateStaleRackBag(bag, linkedOrder = null, { referenceDay = t
   }
 
   return { ...empty, dwellHours, dwellLabel, isDeliveryRack: true };
+}
+
+/**
+ * Single source of truth for live delays, Customer Delayed, and Walk-In lists/counts.
+ * Shared across App.jsx sidebar badge, OverviewTab red alert banner, and DelayedOnHoldTab.
+ */
+export function summarizeLiveDelays(
+  orders = [],
+  { bagsByOrder = {}, referenceDay = todayIstDay(), nowMs = Date.now(), excludeTestOrders = true } = {},
+) {
+  const classifiedOrders = [];
+  for (const o of orders || []) {
+    if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) continue;
+    if (resolveOrderPhase(o) === 'terminal') continue;
+    if (excludeTestOrders && isTestOrderLike(o)) continue;
+    const bags = bagsByOrder[o.id] || [];
+    const delayInfo = classifyOrderDelay(o, { bags, referenceDay, nowMs });
+    classifiedOrders.push({ order: o, bags, delayInfo });
+  }
+
+  const opsDelayedList = classifiedOrders
+    .filter((x) => x.delayInfo.isOperationalDelay)
+    .sort(compareDelayedOrders);
+  const customerDelayedList = classifiedOrders
+    .filter((x) => x.delayInfo.isCustomerHold)
+    .sort(compareDelayedOrders);
+  const walkInList = classifiedOrders
+    .filter((x) => x.delayInfo.isWalkIn && !x.delayInfo.isCustomerHold)
+    .sort((a, b) => (
+      (b.delayInfo.delayDays - a.delayInfo.delayDays) ||
+      ((b.delayInfo.phase === 'delivery' ? 1 : 0) - (a.delayInfo.phase === 'delivery' ? 1 : 0)) ||
+      ((a.delayInfo.bookedMs || 0) - (b.delayInfo.bookedMs || 0))
+    ));
+
+  let pickup = 0;
+  let processing = 0;
+  let delivery = 0;
+  for (const item of opsDelayedList) {
+    if (item.delayInfo.category === 'pickup_delay') pickup += 1;
+    else if (item.delayInfo.category === 'processing_delay') processing += 1;
+    else if (item.delayInfo.category === 'delivery_delay') delivery += 1;
+  }
+
+  return {
+    classifiedOrders,
+    opsDelayedList,
+    customerDelayedList,
+    walkInList,
+    counts: {
+      pickup,
+      processing,
+      delivery,
+      customer: customerDelayedList.length,
+      walkIn: walkInList.length,
+      opsTotal: pickup + processing + delivery,
+    },
+  };
 }

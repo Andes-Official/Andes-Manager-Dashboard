@@ -1,16 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   arrayUnion,
-  collection,
   doc,
   increment,
-  limit,
-  onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   Timestamp,
-  where,
 } from 'firebase/firestore';
 import {
   AlertTriangle,
@@ -26,34 +21,22 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Store,
   Table2,
   UserX,
   X,
 } from 'lucide-react';
 import { db, maskPhone } from '../../firebase';
-import { bagDisplayCode, bagIsInCirculation, effectiveOrderStatus } from '../../lib/darkStore';
+import { bagDisplayCode, effectiveOrderStatus } from '../../lib/darkStore';
 import {
-  classifyOrderDelay,
-  compareDelayedOrders,
   formatShortIstDate,
   formatShortIstDateTime,
 } from '../../lib/delayClassification';
+import useLiveDelayData from '../../hooks/useLiveDelayData';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
-import { CockpitChart, MetricFormulaEye, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { CockpitChart, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
-
-const CLOSED_QUERY_STATUSES = [
-  'delivered',
-  'Delivered',
-  'completed',
-  'Completed',
-  'cancelled',
-  'Cancelled',
-  'canceled',
-  'delivered_at_next_door',
-  'archived',
-];
 
 const DELAY_CATEGORY_FILTERS = [
   { id: 'all', label: 'All Ops Delays' },
@@ -63,13 +46,20 @@ const DELAY_CATEGORY_FILTERS = [
 ];
 
 const HOLD_FILTERS = [
-  { id: 'all', label: 'All Holds' },
+  { id: 'all', label: 'All Customer Delayed' },
   { id: 'rescheduled', label: 'Rescheduled' },
   { id: 'not_at_location', label: 'Not at Location' },
   { id: 'no_contact', label: 'No Contact' },
   { id: 'customer_denied', label: 'Customer Denied' },
   { id: 'rider_denied', label: 'Rider Denied / Issue' },
   { id: 'rewash', label: 'Rewash' },
+];
+
+const WALKIN_FILTERS = [
+  { id: 'all', label: 'All Walk-Ins' },
+  { id: 'past_due', label: 'Past Due Date' },
+  { id: 'ready', label: 'Ready at Counter' },
+  { id: 'in_store', label: 'In Store' },
 ];
 
 const WA_TEMPLATES = [
@@ -109,11 +99,6 @@ const fmtDateTime = (d) =>
   d ? d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
 const fmtDay = (d) => (d ? d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' }) : '');
-
-function isTerminal(raw) {
-  const st = `${raw.zoneStatus || ''} ${raw.status || ''}`.toLowerCase();
-  return st.includes('delivered') || st.includes('completed') || st.includes('cancel');
-}
 
 function orderLabel(raw) {
   if (raw.globalOrderNumber && Number(raw.globalOrderNumber) > 0) return `#${raw.globalOrderNumber}`;
@@ -158,16 +143,34 @@ function formatOverdueHours(order, delayInfo) {
   return days >= 1 ? `+${days * 24}h` : '';
 }
 
-export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDeveloper = false }) {
+export default function DelayedOnHoldTab({
+  staffUser,
+  isAdmin = false,
+  isDeveloper = false,
+  liveDelays = null,
+  initialIntent = null,
+}) {
   const { openCustomer, openOrderEditor, openBag, openRider } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
-  const [orders, setOrders] = useState([]);
-  const [bagsByOrder, setBagsByOrder] = useState({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [tab, setTab] = useState('delayed'); // delayed | denied
+  const internalDelays = useLiveDelayData(!liveDelays);
+  const activeDelays = liveDelays || internalDelays;
+  const {
+    loading,
+    error: feedError,
+    refresh,
+    bagsByOrder,
+    opsDelayedList,
+    customerDelayedList,
+    walkInList,
+    counts: stats,
+  } = activeDelays;
+
+  const [actionError, setActionError] = useState(null);
+  const error = actionError || feedError;
+  const [tab, setTab] = useState('delayed'); // delayed | denied | walkins
   const [delayCatFilter, setDelayCatFilter] = useState('all');
   const [holdFilter, setHoldFilter] = useState('all');
+  const [walkInFilter, setWalkInFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [openDispMenuId, setOpenDispMenuId] = useState(null);
@@ -177,99 +180,34 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
   const [contactModal, setContactModal] = useState(null);
   const [contactTemplate, setContactTemplate] = useState('ready_delivery');
   const [contactText, setContactText] = useState('');
-  const [reloadTick, setReloadTick] = useState(0);
 
   const actorName = staffUser?.name || staffUser?.displayName || staffUser?.email?.split('@')[0] || 'Manager';
 
   useEffect(() => {
-    setLoading(true);
-    setError(null);
-    const qOrders = query(
-      collection(db, 'cartdetails'),
-      where('status', 'not-in', CLOSED_QUERY_STATUSES),
-      limit(400),
-    );
-    const unsubOrders = onSnapshot(
-      qOrders,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .filter((r) => !isTerminal(r));
-        setOrders(list);
-        setLoading(false);
-      },
-      (err) => {
-        setError(err);
-        setLoading(false);
-      },
-    );
-    const unsubBags = onSnapshot(
-      collection(db, 'jute_bags'),
-      (snap) => {
-        const map = {};
-        snap.docs.forEach((d) => {
-          const data = { id: d.id, ...d.data() };
-          if (!bagIsInCirculation(data)) return;
-          const oid = String(data.current_order_id || '').trim();
-          if (oid) {
-            if (!map[oid]) map[oid] = [];
-            map[oid].push(data);
-          }
-        });
-        setBagsByOrder(map);
-      },
-      () => {},
-    );
-    return () => {
-      unsubOrders();
-      unsubBags();
-    };
-  }, [reloadTick]);
+    if (!initialIntent?.nonce) return;
+    if (initialIntent.tab === 'denied') {
+      setTab('denied');
+      setHoldFilter('all');
+    } else if (initialIntent.tab === 'walkins') {
+      setTab('walkins');
+      setWalkInFilter('all');
+    } else if (initialIntent.tab === 'delayed') {
+      setTab('delayed');
+      setDelayCatFilter(initialIntent.cat || 'all');
+    }
+  }, [initialIntent?.nonce, initialIntent?.tab, initialIntent?.cat]);
 
   const showToast = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(''), 4000);
   };
 
-  const classifiedOrders = useMemo(
-    () =>
-      orders.map((o) => {
-        const bags = bagsByOrder[o.id] || [];
-        const delayInfo = classifyOrderDelay(o, { bags });
-        return { order: o, bags, delayInfo };
-      }),
-    [orders, bagsByOrder],
-  );
-
-  const stats = useMemo(() => {
-    let pickup = 0;
-    let processing = 0;
-    let delivery = 0;
-    let customer = 0;
-    for (const item of classifiedOrders) {
-      if (item.delayInfo.category === 'pickup_delay') pickup += 1;
-      else if (item.delayInfo.category === 'processing_delay') processing += 1;
-      else if (item.delayInfo.category === 'delivery_delay') delivery += 1;
-      else if (item.delayInfo.category === 'customer_delay') customer += 1;
-    }
-    return { pickup, processing, delivery, customer, opsTotal: pickup + processing + delivery };
-  }, [classifiedOrders]);
-
-  const opsDelayedList = useMemo(
-    () => classifiedOrders.filter((x) => x.delayInfo.isOperationalDelay).sort(compareDelayedOrders),
-    [classifiedOrders],
-  );
-  const deniedList = useMemo(
-    () => classifiedOrders.filter((x) => x.delayInfo.isCustomerHold).sort(compareDelayedOrders),
-    [classifiedOrders],
-  );
-
   const delayCharts = useMemo(() => {
     const catData = [
       { name: 'Pickup (P0)', value: stats.pickup, color: '#ef4444' },
       { name: 'Processing', value: stats.processing, color: '#f59e0b' },
       { name: 'Delivery', value: stats.delivery, color: '#fb923c' },
-      { name: 'Customer Hold', value: stats.customer, color: '#a78bfa' },
+      { name: 'Customer Delayed', value: stats.customer, color: '#a78bfa' },
     ].filter((x) => x.value > 0);
     const aging = { '<24h': 0, '1–2d': 0, '2–4d': 0, '4d+': 0 };
     for (const item of opsDelayedList) {
@@ -313,7 +251,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
   }, [stats, opsDelayedList]);
 
   const visibleList = useMemo(() => {
-    const base = tab === 'delayed' ? opsDelayedList : deniedList;
+    const base = tab === 'delayed' ? opsDelayedList : tab === 'denied' ? customerDelayedList : walkInList;
     const q = search.trim().toLowerCase();
     return base.filter(({ order: o, bags, delayInfo }) => {
       if (tab === 'delayed' && delayCatFilter !== 'all' && delayInfo.category !== delayCatFilter) {
@@ -322,12 +260,17 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
       if (tab === 'denied' && holdFilter !== 'all' && delayInfo.subReason !== holdFilter) {
         return false;
       }
+      if (tab === 'walkins') {
+        if (walkInFilter === 'past_due' && !(delayInfo.delayDays >= 1)) return false;
+        if (walkInFilter === 'ready' && delayInfo.phase !== 'delivery') return false;
+        if (walkInFilter === 'in_store' && delayInfo.phase === 'delivery') return false;
+      }
       if (!q) return true;
       const bagText = bags.map((b) => `${bagDisplayCode(b)} ${b.slot_id || ''}`).join(' ');
       const hay = `${orderLabel(o)} ${o.id} ${o.userName || ''} ${o.userMobile || o.phone || ''} ${o.area || ''} ${o.deliveryRiderName || o.riderName || ''} ${delayInfo.delayText} ${bagText}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [tab, opsDelayedList, deniedList, delayCatFilter, holdFilter, search]);
+  }, [tab, opsDelayedList, customerDelayedList, walkInList, delayCatFilter, holdFilter, walkInFilter, search]);
 
   const escalatePriority = async (order, bags, delayInfo) => {
     const oid = String(order.id || '').trim();
@@ -359,7 +302,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
       }
       showToast(`Escalated ${orderLabel(order)} (${delayInfo.priorityTier} · ${delayInfo.categoryLabel})`);
     } catch (err) {
-      setError(err);
+      setActionError(err);
       showToast(formatActionableError(err, `Escalate ${orderLabel(order)}`));
     } finally {
       setBusyId('');
@@ -452,7 +395,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
       }
       showToast(`Updated ${label} · ${holdActionLabel(action)}`);
     } catch (err) {
-      setError(err);
+      setActionError(err);
       showToast(formatActionableError(err, `Update ${label}`));
     } finally {
       setBusyId('');
@@ -496,7 +439,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
       }
       setContactModal(null);
     } catch (err) {
-      setError(err);
+      setActionError(err);
       showToast(formatActionableError(err, `Log attempt for ${label}`));
     }
   };
@@ -505,7 +448,8 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
     { label: 'Pickup Delayed (P0)', value: stats.pickup, color: 'var(--ck-danger)', onClick: () => { setTab('delayed'); setDelayCatFilter('pickup_delay'); } },
     { label: 'Processing Delayed', value: stats.processing, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('processing_delay'); } },
     { label: 'Delivery Delayed', value: stats.delivery, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('delivery_delay'); } },
-    { label: 'Customer / Ext. Hold', value: stats.customer, color: 'var(--ck-violet)', onClick: () => { setTab('denied'); setHoldFilter('all'); } },
+    { label: 'Customer Delayed', value: stats.customer, color: 'var(--ck-violet)', onClick: () => { setTab('denied'); setHoldFilter('all'); } },
+    { label: 'Walk-In Orders', value: stats.walkIn || 0, color: 'var(--ck-accent-2)', onClick: () => { setTab('walkins'); setWalkInFilter('all'); } },
     { label: 'Ops Delayed Total', value: stats.opsTotal, color: 'var(--ck-accent-2)', onClick: () => { setTab('delayed'); setDelayCatFilter('all'); } },
   ];
 
@@ -563,12 +507,12 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
       {(stats.opsTotal > 0 || stats.customer > 0) && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 10 }}>
           <CockpitChart
-            title="Delay & Hold Split"
+            title="Delay & Customer Delayed Split"
             explainer={{
               title: 'Order Delay Priority Tree',
-              formula: 'P0 Pickup (1) > P0/P1 Processing (2) > P1 Delivery (3) > Customer Hold (4)',
-              algorithm: '24h SLA for Ultra-Fast, 48h for Standard. Customer holds (rescheduled, unavailable, denied, rewash) stay isolated from ops delays.',
-              source: 'delayClassification.js · classifyOrderDelay()',
+              formula: 'P0 Pickup (1) > P0/P1 Processing (2) > P1 Delivery (3) > Customer Delayed (4) > Walk-Ins (separate tab)',
+              algorithm: '24h SLA for Ultra-Fast, 48h for Standard. Customer Delayed orders and Walk-Ins stay isolated from ops delays.',
+              source: 'delayClassification.js · summarizeLiveDelays()',
             }}
             height={160}
             option={delayCharts.splitOption}
@@ -630,7 +574,20 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
               boxShadow: tab === 'denied' ? 'var(--ck-shadow-sm)' : 'none',
             }}
           >
-            <UserX size={13} style={{ color: 'var(--ck-violet)' }} /> Customer Holds ({deniedList.length})
+            <UserX size={13} style={{ color: 'var(--ck-violet)' }} /> Customer Delayed ({customerDelayedList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('walkins')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'walkins' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'walkins' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'walkins' ? 700 : 500,
+              boxShadow: tab === 'walkins' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
+          >
+            <Store size={13} style={{ color: 'var(--ck-accent-2)' }} /> Walk-Ins ({walkInList.length})
           </button>
         </div>
 
@@ -668,7 +625,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
               <Table2 size={13} />
             </button>
           </div>
-          <button type="button" className="ck-btn-secondary" style={{ height: 34, padding: '0 11px', fontSize: 12 }} onClick={() => setReloadTick((n) => n + 1)}>
+          <button type="button" className="ck-btn-secondary" style={{ height: 34, padding: '0 11px', fontSize: 12 }} onClick={() => refresh()}>
             <RefreshCw size={13} /> Refresh
           </button>
         </div>
@@ -688,7 +645,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
             </button>
           ))}
         </div>
-      ) : (
+      ) : tab === 'denied' ? (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {HOLD_FILTERS.map((f) => (
             <button
@@ -702,20 +659,34 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
             </button>
           ))}
         </div>
+      ) : (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {WALKIN_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setWalkInFilter(f.id)}
+              className={walkInFilter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       )}
 
       {error && (
         <ErrorAlertCard
           error={error}
-          context="Delayed & On Hold"
-          onRetry={() => setReloadTick((n) => n + 1)}
-          onDismiss={() => setError(null)}
+          context="Delayed Orders & Customer Delayed"
+          onRetry={() => { setActionError(null); refresh(); }}
+          onDismiss={() => setActionError(null)}
         />
       )}
 
       {loading ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 32, justifyContent: 'center', color: 'var(--ck-text-dim)' }}>
-          <Loader2 size={18} className="spin" /> Loading delayed &amp; on-hold orders...
+          <Loader2 size={18} className="spin" /> Loading delayed, customer-delayed &amp; walk-in orders...
         </div>
       ) : visibleList.length === 0 ? (
         <div
@@ -729,7 +700,11 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
         >
           <CheckCircle2 size={22} style={{ margin: '0 auto 8px', color: 'var(--ck-accent-2)' }} />
           <div style={{ fontWeight: 700 }}>
-            {tab === 'delayed' ? 'No operational delays match this filter.' : 'No orders match this hold filter.'}
+            {tab === 'delayed'
+              ? 'No operational delays match this filter.'
+              : tab === 'denied'
+                ? 'No customer-delayed orders match this filter.'
+                : 'No walk-in orders match this filter.'}
           </div>
         </div>
       ) : viewMode === 'table' ? (
@@ -753,7 +728,13 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                 const bagCodes = bags.map((b) => bagDisplayCode(b)).filter(Boolean);
                 const attempts = attemptCountOf(o);
                 const isPinned = Boolean(o.priorityPinned || o.isPriority);
-                const tone = delayInfo.isCustomerHold ? 'violet' : delayInfo.category === 'pickup_delay' ? 'danger' : 'warn';
+                const tone = delayInfo.isWalkIn && !delayInfo.isCustomerHold
+                  ? 'blue'
+                  : delayInfo.isCustomerHold
+                    ? 'violet'
+                    : delayInfo.category === 'pickup_delay'
+                      ? 'danger'
+                      : 'warn';
                 const dispOpen = openDispMenuId === `tbl_${o.id}`;
                 return (
                   <tr key={o.id}>
@@ -762,7 +743,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                         {label}
                       </button>
                       <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
-                        <StatusPill tone="blue" size="xs" label={delayInfo.priorityTier} />
+                        <StatusPill tone={delayInfo.isWalkIn ? 'blue' : 'blue'} size="xs" label={delayInfo.priorityTier} />
                         {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
                       </div>
                     </td>
@@ -781,7 +762,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                       <div>D: {formatShortIstDate(delayInfo.dropDay)}</div>
                     </td>
                     <td style={{ fontSize: 12 }}>
-                      <div>{o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned'}</div>
+                      <div>{delayInfo.isWalkIn ? 'Store Counter' : (o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned')}</div>
                       {bagCodes.length > 0 && <div style={{ fontSize: 10.5, fontFamily: 'ui-monospace, monospace', color: 'var(--ck-text-muted)' }}>{bagCodes.join(', ')}</div>}
                     </td>
                     <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{attempts}</td>
@@ -806,7 +787,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                             <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><CalendarClock size={12} /> Reschedule</span></button>
                             <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><UserX size={12} /> Not at Location</span></button>
                             <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><PhoneOff size={12} /> No Contact</span></button>
-                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer / External Holds for review.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><AlertTriangle size={12} /> Rider Denied / Issue</span></button>
+                            <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><AlertTriangle size={12} /> Rider Denied / Issue</span></button>
                             <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><RotateCcw size={12} /> Rewash</span></button>
                           </div>
                         </>
@@ -838,11 +819,13 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
             const readyWeekly = attempts >= 3 && (delayInfo.subReason === 'no_contact' || delayInfo.subReason === 'not_at_location');
             const isPinned = Boolean(o.priorityPinned || o.isPriority);
             const overdueHrs = delayInfo.isOperationalDelay ? formatOverdueHours(o, delayInfo) : '';
-            const tone = delayInfo.isCustomerHold
-              ? 'violet'
-              : delayInfo.category === 'pickup_delay'
-                ? 'danger'
-                : 'warn';
+            const tone = delayInfo.isWalkIn && !delayInfo.isCustomerHold
+              ? 'blue'
+              : delayInfo.isCustomerHold
+                ? 'violet'
+                : delayInfo.category === 'pickup_delay'
+                  ? 'danger'
+                  : 'warn';
 
             return (
               <div
@@ -912,7 +895,9 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                   <StatusPill tone="neutral" size="xs" label={formatStatusLabel(effectiveOrderStatus(o) || 'pending')} />
                   <span>
                     Rider:{' '}
-                    {(o.deliveryRiderName || o.pickupRiderName || o.riderName) ? (
+                    {delayInfo.isWalkIn ? (
+                      <strong style={{ color: 'var(--ck-text)' }}>Store Counter</strong>
+                    ) : (o.deliveryRiderName || o.pickupRiderName || o.riderName) ? (
                       <button
                         type="button"
                         className="ck-link-btn"
@@ -1030,7 +1015,7 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
                           <button
                             type="button"
                             className="ck-store-opt"
-                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer / External Holds for review.' }); }}
+                            onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}
                           >
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}><AlertTriangle size={12} /> Rider Denied / Issue</span>
                           </button>

@@ -5,6 +5,10 @@
 import { buildCompactServiceBreakdown, buildOrderServiceBreakdownFromLines } from './orderBagDetails';
 import { effectiveOrderStatus } from './darkStore';
 import { formatSlot24h } from './timeFormat';
+import { isWalkInOrder, isPureStoreWalkIn, isTestOrderLike } from './walkIn.js';
+import { classifyOrderDelay } from './delayClassification.js';
+
+export { isWalkInOrder, isPureStoreWalkIn, isTestOrderLike };
 
 export const SERVICE_GROUPS = [
   { id: 'wash_iron', label: 'Wash & Iron', byKg: true },
@@ -350,9 +354,6 @@ export function getOrderLeadSource(order) {
 /** Rider-recorded order weight, newest field first. */
 const orderWeight = (o) => num(o.riderRecordedWeightKg ?? o.clothesWeightKg ?? o.internalWeightKg ?? o.weightKg ?? o.weight);
 
-const PURE_STORE_ADDR_RE =
-  /^(store\s*walk[-\s]*in|walk[-\s]*in|andes(\s+laundry(\s+store)?)?|dark\s*store|self\s*pickup|store\s*pickup|counter|shop|unknown|n\/a|-)$/i;
-
 export const DEFAULT_DELIVERY_POLICY = {
   mode: 'threshold',
   minOrderValue: 149,
@@ -363,32 +364,6 @@ export const DEFAULT_DELIVERY_POLICY = {
   subscriberMinOrderValue: 0,
   passPlanOrderFreeDelivery: true,
 };
-
-export function isWalkInOrder(order) {
-  if (!order) return false;
-  const id = String(order.id ?? order.orderId ?? '').toLowerCase().trim();
-  if (id.startsWith('walkin_')) return true;
-  if (order.isWalkIn === true || order.walkIn === true) return true;
-  const src = String(order.leadSource || order.orderSource || order.source || order.channel || '').toLowerCase().trim();
-  return src === 'walk_in' || src === 'walk-in' || src === 'walkin' || src === 'walk in' || src === 'store_walk_in';
-}
-
-export function isPureStoreWalkIn(order) {
-  if (!isWalkInOrder(order)) return false;
-  if (order.isStorePickup === true) return true;
-  if (order.deliverySelected === false) return true;
-  if (order.deliverySelected === true) return false;
-  const addr = [
-    order.location?.userEnteredAddress,
-    order.location?.address,
-    typeof order.deliveryAddress === 'string'
-      ? order.deliveryAddress
-      : order.deliveryAddress?.address || order.deliveryAddress?.addressLine,
-    order.address,
-    order.formattedAddress,
-  ].find((c) => typeof c === 'string' && c.trim());
-  return !addr || PURE_STORE_ADDR_RE.test(addr.trim());
-}
 
 /** Mirrors backend `delivery_policy.ts` fee resolution. */
 export function resolveDeliveryFeeForOrder(order, itemSubtotal = 0, policy = null) {
@@ -562,22 +537,19 @@ export function isOrderClosed(status) {
 const DELAYED_CLEARED_BEFORE = '2026-11-17';
 
 export function getOrderDelay(order, referenceDay = istDay(new Date())) {
-  if (!order || isOrderClosed(order.status)) return 0;
+  if (!order || isOrderClosed(effectiveOrderStatus(order)) || isWalkInOrder(order)) return 0;
 
-  const drop = getDropDay(order);
-  const pickup = pickupDay(order);
-  const targetDay = drop || pickup;
-  if (!targetDay) return 0;
+  const info = classifyOrderDelay(order, { referenceDay });
+  if (!info.isOperationalDelay) return 0;
 
-  if (targetDay >= referenceDay) return 0;
+  const targetDay = info.category === 'pickup_delay'
+    ? info.pickupDay
+    : (info.dropDay || info.pickupDay);
   // Backlog cleared on 2026-11-17: orders due before this day are no longer
   // flagged as delayed. Order status is untouched.
-  if (targetDay < DELAYED_CLEARED_BEFORE) return 0;
+  if (targetDay && targetDay < DELAYED_CLEARED_BEFORE) return 0;
 
-  const targetMs = new Date(`${targetDay}T12:00:00+05:30`).getTime();
-  const refMs = new Date(`${referenceDay}T12:00:00+05:30`).getTime();
-  const diffDays = Math.round((refMs - targetMs) / 86400000);
-  return diffDays > 0 ? diffDays : 0;
+  return Math.max(1, info.delayDays || Math.ceil((info.delayHours || 0) / 24));
 }
 
 /** Canonical in-store statuses across Manager Dashboard, Store App & Admin Portal. */
@@ -713,10 +685,21 @@ export function resolveOrderRiderDisplay(order, ridersByKey = null) {
 /** Statuses that mean the rider has collected the bags (or the order is further along). */
 const PICKED_STATUSES = new Set([
   ...IN_STORE_STATUSES,
-  'ready for delivery', 'delivery partner on the way', 'out for delivery',
+  'ready for delivery', 'ready_for_delivery', 'ready for dispatch', 'ready_for_dispatch',
+  'ready for pickup', 'ready_for_pickup', 'order ready', 'ready',
+  'rescheduled_return', 'rescheduled return',
+  'partial', 'partially delivered', 'partially_delivered',
+  'qc', 'quality check', 'quality_check',
+  'delivery partner on the way', 'delivery_partner_on_the_way',
+  'dispatched for delivery', 'dispatched_for_delivery',
+  'out for delivery', 'out_for_delivery',
   'delivered', 'delivered_at_next_door', 'completed',
 ]);
-export const hasBeenPickedUp = (status) => PICKED_STATUSES.has(String(status || '').toLowerCase().trim());
+export const hasBeenPickedUp = (status) => {
+  const s = String(status || '').toLowerCase().trim();
+  const norm = s.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return PICKED_STATUSES.has(s) || PICKED_STATUSES.has(norm);
+};
 
 /** Bags the rider recorded at pickup: the intake bags, else the bags on the order. */
 function pickedBagCount(order) {
@@ -1586,27 +1569,53 @@ export function isSubscriptionRow(r) {
   );
 }
 
-/** Which tab a B2C order sits in: only a pending order is "placed"; delivered ones have their own tab. */
+/**
+ * Canonical 6-stage Shift Pipeline classifier shared across Overview, App, and B2CTab.
+ * Returns null for cancelled or rewash orders.
+ */
+export function classifyPipelineStage(r) {
+  if (!r) return null;
+  if (
+    r.status === 'cancelled' ||
+    isCancelledOrder(r.order || {}) ||
+    /cancel/i.test(String(r.effectiveOrderStatus || r.orderStatus || ''))
+  ) {
+    return null;
+  }
+  if (r.rewash?.isRewash) return null;
+  if (r.isDelivered) return 'delivered';
+  const st = String(r.effectiveOrderStatus || r.orderStatus || r.order?.zoneStatus || r.order?.status || '')
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/out for delivery|delivery partner|dispatched for delivery/.test(st)) return 'out_for_delivery';
+  if (/ready for delivery|ready for dispatch|ready for pickup|\border ready\b|^ready$|rescheduled return/.test(st)) return 'ready';
+  if (/reached laundry|reached store|at store|in store|washing|drying|ironing|folding|processing|tagging|sorting|packing|quality check|\bqc\b|partial/.test(st)) return 'at_store';
+  if (r.pickedUp || /picked up|order picked/.test(st)) {
+    return r.receipt ? 'at_store' : 'picked_up';
+  }
+  return 'placed';
+}
+
+/**
+ * Which tab a B2C order sits in: exact coarsening of classifyPipelineStage().
+ * 'confirmed', 'pickup partner on the way', 'out for pickup', 'assigned', 'pending', 'placed' -> 'placed'.
+ */
 export const stageOf = (r) => {
-  const s = String(r?.orderStatus || '').toLowerCase().trim().replace(/_/g, ' ');
-  if (/cancel/.test(s) || r?.status === 'cancelled') return 'cancelled';
+  if (
+    r?.status === 'cancelled' ||
+    isCancelledOrder(r?.order || {}) ||
+    /cancel/i.test(String(r?.effectiveOrderStatus || r?.orderStatus || ''))
+  ) {
+    return 'cancelled';
+  }
   if (r?.isDelivered) return 'delivered';
-  if (['', 'pending'].includes(s)) return 'placed';
+  const p = classifyPipelineStage(r);
+  if (!p || p === 'placed') return 'placed';
+  if (p === 'delivered') return 'delivered';
   return 'pickedup';
 };
-
-/** Detect test / QA / demo orders consistently across Overview and All Orders. */
-export function isTestOrderLike(row) {
-  const o = row?.order || row || {};
-  if (o.isTestOrder || o.isTest || o.testOrder || o.isDemo) return true;
-  const name = String(row?.customer || o.userName || o.customerName || o.name || '').trim().toLowerCase();
-  const phone = String(row?.phone || o.userMobile || o.customerNumber || o.phoneNumber || o.phone || '').replace(/\D/g, '');
-  const notes = String(o.customerNote || o.dark_store_note || o.notes || o.note || o.internalNote || '').toLowerCase();
-  if (/^(test|qa|dummy|demo)\b|\b(test order|dummy order|qa test|api[\s_-]*connector)\b/.test(name)) return true;
-  if (/\[test\]|#test|\btest order\b/.test(notes)) return true;
-  if (phone && (/^0{8,}$/.test(phone) || /^9{10}$/.test(phone) || /^123456789/.test(phone))) return true;
-  return false;
-}
 
 /** IST YYYY-MM-DD when an order was actually delivered/completed, falling back to dropDay / pickupDay. */
 export function actualDeliveredDayOf(row) {
@@ -1623,6 +1632,159 @@ export function actualDeliveredDayOf(row) {
     if (d) return istDay(d);
   }
   return row?.dropDay || row?.pickupDay || '';
+}
+
+/**
+ * Strict stage-specific date-range membership.
+ * Never leaks yesterday's pending/picked-up orders into tomorrow via dropDay.
+ * Delivered orders match strictly on actualDeliveredDayOf(row).
+ */
+export function isRowInDateRange(row, range) {
+  if (!range?.from || !range?.to) return true;
+  const inRange = (d) => Boolean(d && d >= range.from && d <= range.to);
+  const st = stageOf(row);
+  if (st === 'delivered') return inRange(actualDeliveredDayOf(row));
+  if (st === 'cancelled') return inRange(row.pickupDay);
+  if (st === 'placed') return inRange(row.pickupDay);
+  return row.pickupDay ? inRange(row.pickupDay) : inRange(row.dropDay);
+}
+
+/**
+ * Single source of truth partitioning date-range orders into Rider orders, Walk-Ins,
+ * Subscriptions, Pipeline counts, and Orders tab badge counts.
+ */
+export function partitionRangeOrders(mappedRows = [], range = null) {
+  const inRangeRows = range?.from && range?.to
+    ? mappedRows.filter((r) => isRowInDateRange(r, range))
+    : [...mappedRows];
+  const nonTest = inRangeRows.filter((r) => !isTestOrderLike(r));
+  const walkInRows = nonTest.filter((r) => isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
+  const riderRows = nonTest.filter((r) => !isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
+  const subRows = nonTest.filter((r) => isSubscriptionRow(r) && !r.rewash?.isRewash);
+
+  const pipelineCounts = {
+    placed: 0,
+    picked_up: 0,
+    at_store: 0,
+    ready: 0,
+    out_for_delivery: 0,
+    delivered: 0,
+    total: 0,
+  };
+  for (const r of riderRows) {
+    const p = classifyPipelineStage(r);
+    if (p && pipelineCounts[p] !== undefined) {
+      pipelineCounts[p] += 1;
+    }
+  }
+  pipelineCounts.total =
+    pipelineCounts.placed +
+    pipelineCounts.picked_up +
+    pipelineCounts.at_store +
+    pipelineCounts.ready +
+    pipelineCounts.out_for_delivery +
+    pipelineCounts.delivered;
+
+  const stageCounts = {
+    placed: pipelineCounts.placed,
+    pickedup:
+      pipelineCounts.picked_up +
+      pipelineCounts.at_store +
+      pipelineCounts.ready +
+      pipelineCounts.out_for_delivery,
+    delivered: pipelineCounts.delivered,
+  };
+
+  const walkInActiveCount = walkInRows.filter((r) => stageOf(r) !== 'cancelled').length;
+  const subStageCounts = { placed: 0, pickedup: 0, delivered: 0 };
+  for (const r of subRows) {
+    const st = stageOf(r);
+    if (subStageCounts[st] !== undefined) subStageCounts[st] += 1;
+  }
+  const subActiveCount = subRows.filter((r) => stageOf(r) !== 'cancelled').length;
+
+  return {
+    inRangeRows: nonTest,
+    riderRows,
+    walkInRows,
+    subRows,
+    pipelineCounts,
+    stageCounts,
+    walkInActiveCount,
+    subActiveCount,
+    subStageCounts,
+  };
+}
+
+/** True when an order has server-verified prepaid online payment proof. */
+export function hasVerifiedOnlinePayment(row) {
+  const o = row?.order || {};
+  return Boolean(
+    o.paymentVerifiedByServer === true ||
+    o.reconciledByWebhook === true ||
+    (row?.payment?.paymentId && String(row.payment.paymentId).trim()),
+  );
+}
+
+/**
+ * Financial truth: whether money has genuinely been collected for this order.
+ * Excludes pending, unweighed (without verified online prepayment), cancelled, rewash, test, and ₹0 orders.
+ */
+export function isPaymentCollected(row) {
+  if (!row) return false;
+  if (
+    row.status === 'cancelled' ||
+    isCancelledOrder(row.order || {}) ||
+    row.rewash?.isRewash ||
+    isTestOrderLike(row)
+  ) {
+    return false;
+  }
+  if (!row.payment?.isPaid || num(row.payment?.amount) <= 0) return false;
+  if (row.isDelivered === true) return true;
+  if (hasVerifiedOnlinePayment(row)) return true;
+  if (row.weightPending === true) return false;
+  if (stageOf(row) === 'placed') return false;
+  return true;
+}
+
+/** IST YYYY-MM-DD when payment was collected. */
+export function paymentCollectedDayOf(row) {
+  const candidates = [
+    row?.payment?.updatedAt,
+    row?.order?.paidAt,
+    row?.order?.paymentUpdatedAt,
+    row?.order?.paymentRecordedAt,
+  ];
+  for (const val of candidates) {
+    const d = toDate(val);
+    if (d) return istDay(d);
+  }
+  if (row?.isDelivered) return actualDeliveredDayOf(row);
+  return row?.pickupDay || '';
+}
+
+/** True only for weighed, non-cancelled active/delivered orders with unpaid amount > 0. */
+export function isConfirmedUnpaidDue(row) {
+  if (!row) return false;
+  if (
+    row.status === 'cancelled' ||
+    isCancelledOrder(row.order || {}) ||
+    row.rewash?.isRewash ||
+    isTestOrderLike(row)
+  ) {
+    return false;
+  }
+  if (row.payment?.isPaid === true || num(row.payment?.amount) <= 0) return false;
+  if (row.weightPending === true) return false;
+  if (stageOf(row) === 'placed') return false;
+  return true;
+}
+
+/** Settled collected-payment rows whose collection date falls inside range. */
+export function getCollectedPaymentRows(rows = [], range = null) {
+  const inRange = (d) => !range?.from || !range?.to || (Boolean(d) && d >= range.from && d <= range.to);
+  return (rows || []).filter((r) => isPaymentCollected(r) && inRange(paymentCollectedDayOf(r)));
 }
 
 function isCashPaymentRow(r) {
@@ -1720,24 +1882,29 @@ export function b2bTotals(entries) {
 }
 
 /**
- * Pickup -> store receipt and delivery numbers for [from, to]. Each order is
- * counted once, however many attempts the rider made. Rewashes and test orders are left out.
+ * Pickup -> store receipt, delivery, walk-in, and financial collection numbers for [from, to].
+ * Each order is counted once. Rewashes and test orders are left out.
+ * Rider counts exclude walk-ins so Overview matches Orders -> Placed/Picked Up/Delivered 1-to-1.
  */
 export function receiptTotals(rows, range) {
   const inRange = (d) => !!d && d >= range.from && d <= range.to;
   const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash && !isTestOrderLike(r));
-  const picked = live.filter((r) => r.pickedUp && inRange(r.pickupDay));
+  const riderLive = live.filter((r) => !isWalkInOrder(r.order || r));
+  const walkInLive = live.filter((r) => isWalkInOrder(r.order || r));
+  const picked = riderLive.filter((r) => r.pickedUp && inRange(r.pickupDay));
   const received = picked.filter((r) => r.receipt);
   const awaiting = picked.filter((r) => !r.receipt);
   const mismatched = received.filter((r) => r.bagDiff !== 0);
   const missingBags = mismatched.reduce((t, r) => t + (r.bagDiff < 0 ? -r.bagDiff : 0), 0);
-  const delivered = live.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
-  const inScope = live.filter((r) => inRange(r.pickupDay) || inRange(r.dropDay) || (r.isDelivered && inRange(actualDeliveredDayOf(r))));
-  const paidRows = inScope.filter((r) => r.payment.isPaid);
+  const delivered = riderLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
+  const walkInsInRange = walkInLive.filter((r) => isRowInDateRange(r, range));
+  const walkInsDelivered = walkInLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
+  const paidRows = getCollectedPaymentRows(rows, range);
   const collectedCash = Math.round(paidRows.filter(isCashPaymentRow).reduce((t, r) => t + (r.payment.amount || 0), 0));
   const collectedUpi = Math.round(paidRows.filter((r) => !isCashPaymentRow(r)).reduce((t, r) => t + (r.payment.amount || 0), 0));
   const collected = collectedUpi + collectedCash;
-  const due = Math.round(inScope.filter((r) => !r.payment.isPaid).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const dueRows = live.filter((r) => isConfirmedUnpaidDue(r) && isRowInDateRange(r, range));
+  const due = Math.round(dueRows.reduce((t, r) => t + (r.payment.amount || 0), 0));
   return {
     pickedUp: picked.length,
     received: received.length,
@@ -1745,10 +1912,14 @@ export function receiptTotals(rows, range) {
     mismatched: mismatched.length,
     missingBags,
     delivered: delivered.length,
+    walkInsTotal: walkInsInRange.length,
+    walkInsDelivered: walkInsDelivered.length,
     collected,
     collectedUpi,
     collectedCash,
+    collectedCount: paidRows.length,
     due,
+    dueCount: dueRows.length,
   };
 }
 

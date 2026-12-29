@@ -2921,7 +2921,7 @@ export async function createWalkInOrder({
     verifiedAt: serverTimestamp(),
     verifiedBy: actorEmail,
     payment: {
-      status: payment.status || 'paid',
+      status: isPaid ? 'paid' : 'unpaid',
       method: payment.method || 'cod',
       amount: finalPrice,
       notes: String(payment.notes || '').trim() || ch.reasonLabel,

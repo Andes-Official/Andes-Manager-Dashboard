@@ -1769,6 +1769,13 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             </span>
           )}
 
+          {isWalkIn && (
+            <span style={{ ...quietChipStyle, color: 'var(--ck-accent-2)', borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)' }}>
+              <span className="ck-dot ck-dot-blue" />
+              Walk-In
+            </span>
+          )}
+
           {orderBagIds.map((bid) => (
             <button
               key={bid}
@@ -2419,7 +2426,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   );
 }
 
-export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor, isAdmin = false, isDeveloper = false }) {
+export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor, isAdmin = false, isDeveloper = false, isCollectedView = false }) {
   const { openCustomer } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [filter, setFilter] = useState(initialFilter || 'all');
@@ -2538,20 +2545,16 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
 
   const counts = useMemo(() => {
-    const inRange = (r) => !range?.from || !range?.to
-      || (r.pickupDay >= range.from && r.pickupDay <= range.to)
-      || (r.dropDay && r.dropDay >= range.from && r.dropDay <= range.to);
     return Object.fromEntries(
       B2C_STATUS_FILTERS.map((f) => [
         f.id,
         rows.filter((r) => {
           if (!inStage(r) && r.id !== lastEditedId) return false;
-          if (f.id !== 'delayed' && f.id !== 'overdue' && !inRange(r) && r.id !== lastEditedId) return false;
           return matchesFilter(r, f.id, lastEditedId, { showCancelled: !hideCancelled });
         }).length,
       ]),
     );
-  }, [rows, lastEditedId, stage, range?.from, range?.to, hideCancelled]);
+  }, [rows, lastEditedId, stage, hideCancelled]);
 
   const delayedCount = useMemo(() => rows.filter((r) => r.isDelayed && !matchesFilter(r, 'cancelled')).length, [rows]);
 
@@ -2580,15 +2583,11 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   }, [isSearching, allSearchRows, searchIndex, searchTokens, dbSearch.query, trimmedSearch]);
 
   const leadCounts = useMemo(() => {
-    const inRange = (r) => !range?.from || !range?.to
-      || (r.pickupDay >= range.from && r.pickupDay <= range.to)
-      || (r.dropDay && r.dropDay >= range.from && r.dropDay <= range.to);
     const relevantRows = isSearching
       ? (searchMatchedRows?.rows || [])
       : rows.filter((r) => {
           if (!inStage(r) && r.id !== lastEditedId) return false;
           if (!matchesFilter(r, filter, lastEditedId)) return false;
-          if (filter !== 'delayed' && filter !== 'overdue' && !inRange(r) && r.id !== lastEditedId) return false;
           return true;
         });
     const c = { all: relevantRows.length };
@@ -2598,7 +2597,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       c[src] = (c[src] || 0) + 1;
     });
     return c;
-  }, [isSearching, searchMatchedRows, rows, filter, stage, lastEditedId, range?.from, range?.to]);
+  }, [isSearching, searchMatchedRows, rows, filter, stage, lastEditedId]);
 
   const riderFilterOptions = useMemo(() => {
     const names = new Set();
@@ -2668,16 +2667,10 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       if (leadFilter !== 'all' && (r.leadSource || 'other') !== leadFilter) return false;
       if (!matchesAreaAndRider(r, filter)) return false;
 
-      if (filter !== 'delayed' && filter !== 'overdue' && range?.from && range?.to) {
-        const inRange = (r.pickupDay >= range.from && r.pickupDay <= range.to) ||
-                        (r.dropDay && r.dropDay >= range.from && r.dropDay <= range.to);
-        if (!inRange && r.id !== lastEditedId) return false;
-      }
-
       return true;
     });
     return { list: out, matchMap: matches, hiddenCancelledMatches: 0 };
-  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, riderFilter, areaFilter, categoryFilter, planFilter, hideCancelled, range, lastEditedId, stage]);
+  }, [rows, isSearching, searchMatchedRows, filter, leadFilter, riderFilter, areaFilter, categoryFilter, planFilter, hideCancelled, lastEditedId, stage]);
 
   const activeExtraFilterCount = (
     (leadFilter !== 'all' ? 1 : 0)
@@ -2794,7 +2787,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 border: '1px solid var(--ck-border)',
               }}
             >
-              {B2C_STATUS_FILTERS.map((f) => {
+              {(isCollectedView ? B2C_STATUS_FILTERS.filter((f) => f.id === 'all') : B2C_STATUS_FILTERS).map((f) => {
                 const active = filter === f.id;
                 return (
                   <button
@@ -2824,7 +2817,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                   </button>
                 );
               })}
-              {(filter === 'awaiting' || filter === 'bagdiff') && (
+              {['awaiting', 'bagdiff', 'picked_only', 'at_store', 'out_for_delivery'].includes(filter) && (
                 <button
                   type="button"
                   onClick={() => setFilter('all')}
@@ -2834,7 +2827,13 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                     fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
                   }}
                 >
-                  {filter === 'awaiting' ? 'Awaiting clothes/bill' : 'Bag/weight mismatch'} <X size={11} />
+                  {{
+                    awaiting: 'Awaiting clothes/bill',
+                    bagdiff: 'Bag/weight mismatch',
+                    picked_only: 'Picked Up (Transit)',
+                    at_store: 'At Store',
+                    out_for_delivery: 'Out for Delivery',
+                  }[filter]} <X size={11} />
                 </button>
               )}
             </div>

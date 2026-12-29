@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
+import { classifyPipelineStage } from '../../lib/orders';
 import {
   X,
   CheckCircle2,
@@ -516,9 +517,20 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCance
     return !isCancelled && !!(isObject && rowOrStatus.isDelayed);
   }
 
+  if (filter === 'picked_only') {
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'picked_up';
+  }
+
+  if (filter === 'at_store') {
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'at_store';
+  }
+
+  if (filter === 'out_for_delivery') {
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'out_for_delivery';
+  }
+
   if (filter === 'ready') {
-    const st = String(isObject ? (rowOrStatus.effectiveOrderStatus || rowOrStatus.orderStatus || '') : '').toLowerCase();
-    return !isCancelled && st.includes('ready for delivery');
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'ready';
   }
 
   if (filter === 'in_progress') {

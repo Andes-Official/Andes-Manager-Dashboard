@@ -10,15 +10,15 @@ export const MANAGER_EXPLAINERS = {
     items: [
       {
         id: 'shift_pipeline',
-        title: 'Shift Pipeline Classification',
+        title: 'Shift Pipeline & Stage Parity',
         formula: 'Placed -> Picked Up -> At Store -> Ready -> Out for Delivery -> Delivered',
-        algorithm: 'Each non-cancelled, non-rewash order in the active date range is placed into exactly one stage using its effectiveOrderStatus and storeReceipt presence.',
+        algorithm: 'Partitions non-test rider orders strictly by stage date (pickupDay for Placed/Picked Up, actualDeliveredDay for Delivered). Walk-in orders live in their own Walk-Ins tab so Overview matches Orders 1-to-1.',
         rules: [
-          'Cancelled and rewash orders are excluded from stage counts.',
-          'Picked Up moves to At Store as soon as a store receipt is saved or status reaches store/processing.',
-          'Computed strictly in-memory from loaded orders (zero extra database reads).',
+          'Cancelled, rewash, test, and walk-in orders are excluded from rider pipeline counts.',
+          'Confirmed and out-for-pickup orders remain in Placed until actually picked up.',
+          'Tomorrow / future date filters never pull in yesterday\'s orders via dropDay.',
         ],
-        source: 'OverviewTab.jsx · classifyPipelineStage()',
+        source: 'orders.js · classifyPipelineStage(), isRowInDateRange(), partitionRangeOrders()',
       },
       {
         id: 'bag_mismatch',
@@ -45,9 +45,13 @@ export const MANAGER_EXPLAINERS = {
       {
         id: 'payments_split',
         title: 'Payments Collected (UPI vs Cash)',
-        formula: 'sum(payment.amount) where isPaid && !cancelled && !rewash && !test',
-        algorithm: 'Splits settled order collections cleanly into UPI/Online and Cash while keeping pending dues visible.',
-        source: 'cartdetails + managerVerifications',
+        formula: 'sum(payment.amount) where isPaymentCollected(row) && paymentCollectedDay in range',
+        algorithm: 'Counts genuinely collected money only: delivered paid orders, server-verified prepaid online orders, or weighed counter/in-store paid orders. Excludes pending, unweighed (without verified online proof), cancelled, rewash, test, and ₹0 plan-covered orders.',
+        rules: [
+          'Clicking Payments Collected opens the exact list of settled orders summed in the tile.',
+          'Pending / unweighed dues are also excluded from the due total until finalized.',
+        ],
+        source: 'orders.js · isPaymentCollected(), getCollectedPaymentRows(), receiptTotals()',
       },
     ],
   },
@@ -169,19 +173,21 @@ export const MANAGER_EXPLAINERS = {
   },
   delays_issues: {
     tabLabel: 'Delays & Issues',
-    summary: 'SLA delay priority tree, customer hold exemptions, and operational issue tracking.',
+    summary: 'Live SLA delay priority tree, walk-in isolation, Customer Delayed tracking, and issue queue.',
     items: [
       {
         id: 'delay_tree',
         title: 'Order Delay Priority Tree',
-        formula: 'P0 Pickup (1) > P0/P1 Processing (2) > P1 Delivery (3) > Customer Hold (4) > Normal (5)',
-        algorithm: 'Classifies every active order into a single severity tier so overdue pickups always sort before processing or delivery delays.',
+        formula: 'P0 Pickup (1) > P0/P1 Processing (2) > P1 Delivery (3) > Customer Delayed (4) > Walk-In (separate tab)',
+        algorithm: 'One shared live snapshot powers the sidebar badge, Overview alert bar, and Delays & Issues tab so counts are always identical. Walk-in orders never appear in Delivery Delayed or Ops Delays.',
         rules: [
           'SLA baseline: 24h for Ultra-Fast orders, 48h for Standard orders when no explicit drop date is set.',
-          'Customer Holds (Rescheduled, Not Available, Unreachable, Customer Denied, Rider Denied, Rewash) are isolated from operational delays.',
+          'Customer Delayed (Rescheduled, Not Available, Unreachable, Customer Denied, Rider Denied, Rewash) is isolated from operational delays.',
+          'Walk-In orders sit in their own dedicated Walk-Ins tab in both Orders and Delays & Issues.',
+          'Terminal orders (delivered/cancelled via status, rawStatus, or zoneStatus) and test orders are excluded immediately.',
           'Orders with pickupDay or dropDay in the future are never marked overdue.',
         ],
-        source: 'delayClassification.js · classifyOrderDelay() & compareDelayedOrders()',
+        source: 'delayClassification.js · classifyOrderDelay() & summarizeLiveDelays()',
       },
       {
         id: 'issues_queue',

@@ -95,7 +95,7 @@ for (const [label, order, expected] of [
   ],
 ]) {
   test(`classifyOrderDelay: ${label}`, () => {
-    const res = classifyOrderDelay(order, [], { referenceDay: REF_DAY, nowMs: NOW_MS });
+    const res = classifyOrderDelay(order, { bags: [], referenceDay: REF_DAY, nowMs: NOW_MS });
     for (const [k, v] of Object.entries(expected)) {
       assert.equal(res[k], v, `expected ${k}=${v} got ${res[k]}`);
     }
@@ -103,10 +103,10 @@ for (const [label, order, expected] of [
 }
 
 test('compareDelayedOrders sorts P0 pickup before processing before delivery before holds', () => {
-  const pickup = { delayInfo: classifyOrderDelay({ status: 'Placed', pickupDate: '2026-12-28' }, [], { referenceDay: REF_DAY, nowMs: NOW_MS }) };
-  const proc = { delayInfo: classifyOrderDelay({ status: 'Washing', dropDate: '2026-12-26' }, [], { referenceDay: REF_DAY, nowMs: NOW_MS }) };
-  const deliv = { delayInfo: classifyOrderDelay({ status: 'Ready for Delivery', dropDate: '2026-12-25' }, [], { referenceDay: REF_DAY, nowMs: NOW_MS }) };
-  const hold = { delayInfo: classifyOrderDelay({ status: 'Ready for Delivery', dropDate: '2026-12-24', customerDenied: true }, [], { referenceDay: REF_DAY, nowMs: NOW_MS }) };
+  const pickup = { delayInfo: classifyOrderDelay({ status: 'Placed', pickupDate: '2026-12-28' }, { bags: [], referenceDay: REF_DAY, nowMs: NOW_MS }) };
+  const proc = { delayInfo: classifyOrderDelay({ status: 'Washing', dropDate: '2026-12-26' }, { bags: [], referenceDay: REF_DAY, nowMs: NOW_MS }) };
+  const deliv = { delayInfo: classifyOrderDelay({ status: 'Ready for Delivery', dropDate: '2026-12-25' }, { bags: [], referenceDay: REF_DAY, nowMs: NOW_MS }) };
+  const hold = { delayInfo: classifyOrderDelay({ status: 'Ready for Delivery', dropDate: '2026-12-24', customerDenied: true }, { bags: [], referenceDay: REF_DAY, nowMs: NOW_MS }) };
   const sorted = [hold, deliv, proc, pickup].sort(compareDelayedOrders);
   assert.deepEqual(
     sorted.map((x) => x.delayInfo.priorityRank),
