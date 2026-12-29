@@ -294,17 +294,9 @@ export function resolveOrderPaymentMeta(order) {
 export function matchesOutletOrder(order, storeId = 'bhugaon-outlet') {
   if (!order) return false;
   const target = String(storeId || 'bhugaon-outlet').trim();
-  if (order.storeId && String(order.storeId).trim() === target) return true;
-  if (order.storeId && String(order.storeId).trim() !== target) return false;
-
-  // Fallback for legacy outlet records missing explicit storeId (only on primary Bhugaon outlet)
-  if (target === 'bhugaon-outlet') {
-    if (order.storeType === 'outlet') return true;
-    if (String(order.channel || '').toLowerCase() === 'outlet') return true;
-    if (String(order.orderSource || '').toLowerCase() === 'store_walkin') return true;
-    if (String(order.fulfillmentType || '').toLowerCase() === 'store_pickup') return true;
-  }
-  return false;
+  const orderStoreId = String(order.storeId || '').trim();
+  // Strict explicit storeId match only: never leak Kothrud walk-in or pickup orders into Bhugaon.
+  return Boolean(orderStoreId) && orderStoreId === target;
 }
 
 /**

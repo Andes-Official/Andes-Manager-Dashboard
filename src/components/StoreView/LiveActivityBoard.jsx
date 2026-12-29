@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import {
   AlertTriangle,
@@ -24,6 +26,11 @@ import {
 } from 'lucide-react';
 import { db } from '../../firebase';
 import { bagDisplayCode, effectiveOrderStatus, isTerminalOrderStatus, stageMeta } from '../../lib/darkStore';
+import {
+  MAP_THEME_OPTIONS,
+  applyLeafletEsriBasemap,
+  readIsDarkTheme,
+} from '../../lib/mapThemes';
 import {
   formatBreakPolicySummary,
   formatHhmm12,
@@ -213,46 +220,46 @@ function workerCanHandleBag(worker, bag) {
   return false;
 }
 
-// Strictly blue / indigo / amber / rose / slate palette (no alternate status hue)
+// Carbon / Andes Blue semantic column tokens (zero navy, zero forest green)
 const WORKER_COLUMNS = [
   {
     id: 'working',
     title: 'Currently Working',
     subtitle: 'Active floor processing',
-    accent: '#1d4ed8',
-    headerBg: '#dbeafe',
-    headerBorder: '#93c5fd',
-    headerText: '#1e3a8a',
+    accent: 'var(--ck-accent)',
+    headerBg: 'var(--ck-accent-soft)',
+    headerBorder: 'var(--ck-accent-border)',
+    headerText: 'var(--ck-accent-2)',
     icon: UserCheck,
   },
   {
     id: 'idle',
     title: 'Signed In / Idle',
     subtitle: 'Checked in or between blocks',
-    accent: '#0284c7',
-    headerBg: '#e0f2fe',
-    headerBorder: '#bae6fd',
-    headerText: '#075985',
+    accent: '#38bdf8',
+    headerBg: 'rgba(56, 189, 248, 0.12)',
+    headerBorder: 'rgba(56, 189, 248, 0.28)',
+    headerText: 'var(--ck-accent-2)',
     icon: Clock,
   },
   {
     id: 'on_break',
     title: 'On Break',
     subtitle: 'Timed break active',
-    accent: '#d97706',
-    headerBg: '#fef3c7',
-    headerBorder: '#fde68a',
-    headerText: '#92400e',
+    accent: 'var(--ck-warn)',
+    headerBg: 'var(--ck-warn-soft)',
+    headerBorder: 'var(--ck-warn-border)',
+    headerText: 'var(--ck-warn)',
     icon: Coffee,
   },
   {
     id: 'signed_out',
     title: 'Signed Out / Off Shift',
     subtitle: 'Checked out or off floor',
-    accent: '#475569',
-    headerBg: '#e2e8f0',
-    headerBorder: '#cbd5e1',
-    headerText: '#334155',
+    accent: 'var(--ck-text-muted)',
+    headerBg: 'var(--ck-surface-2)',
+    headerBorder: 'var(--ck-border-strong)',
+    headerText: 'var(--ck-text-dim)',
     icon: UserX,
   },
 ];
@@ -262,43 +269,238 @@ const RIDER_COLUMNS = [
     id: 'pickup',
     title: 'On Pickup',
     subtitle: 'Active pickup legs',
-    accent: '#0284c7',
-    headerBg: '#e0f2fe',
-    headerBorder: '#bae6fd',
-    headerText: '#075985',
+    accent: '#38bdf8',
+    headerBg: 'rgba(56, 189, 248, 0.12)',
+    headerBorder: 'rgba(56, 189, 248, 0.28)',
+    headerText: 'var(--ck-accent-2)',
     icon: Truck,
   },
   {
     id: 'delivery',
     title: 'Out for Delivery',
     subtitle: 'Ready & dispatch legs',
-    accent: '#4f46e5',
-    headerBg: '#eef2ff',
-    headerBorder: '#c7d2fe',
-    headerText: '#3730a3',
+    accent: 'var(--ck-violet)',
+    headerBg: 'var(--ck-violet-soft)',
+    headerBorder: 'var(--ck-violet-border)',
+    headerText: 'var(--ck-violet)',
     icon: Package,
   },
   {
     id: 'available',
     title: 'Available / On Duty',
     subtitle: 'Online for assignment',
-    accent: '#1d4ed8',
-    headerBg: '#dbeafe',
-    headerBorder: '#93c5fd',
-    headerText: '#1e3a8a',
+    accent: 'var(--ck-accent)',
+    headerBg: 'var(--ck-accent-soft)',
+    headerBorder: 'var(--ck-accent-border)',
+    headerText: 'var(--ck-accent-2)',
     icon: UserCheck,
   },
   {
     id: 'offline',
     title: 'Off Duty / Signed Out',
     subtitle: 'Inactive right now',
-    accent: '#475569',
-    headerBg: '#e2e8f0',
-    headerBorder: '#cbd5e1',
-    headerText: '#334155',
+    accent: 'var(--ck-text-muted)',
+    headerBg: 'var(--ck-surface-2)',
+    headerBorder: 'var(--ck-border-strong)',
+    headerText: 'var(--ck-text-dim)',
     icon: UserX,
   },
 ];
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function WorkerGpsLeafletTrailMap({ trail = [], activePt = null, onSelectPin, selectedDate }) {
+  const containerRef = useRef(null);
+  const mapRef = useRef(null);
+  const tileLayersRef = useRef([]);
+  const overlaysRef = useRef([]);
+  const [mapTheme, setMapTheme] = useState('auto');
+  const [isDark, setIsDark] = useState(() => readIsDarkTheme());
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
+    const obs = new MutationObserver(() => {
+      setIsDark(readIsDarkTheme());
+    });
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return undefined;
+    const initialLat = activePt?.lat ?? STORE_HQ.lat;
+    const initialLng = activePt?.lng ?? STORE_HQ.lng;
+    const map = L.map(containerRef.current, {
+      center: [initialLat, initialLng],
+      zoom: 15,
+      zoomControl: true,
+      attributionControl: true,
+    });
+    mapRef.current = map;
+    applyLeafletEsriBasemap(L, map, mapTheme, isDark, tileLayersRef);
+    const resizeTimer = window.setTimeout(() => {
+      try { map.invalidateSize(); } catch { /* ignore */ }
+    }, 120);
+    return () => {
+      window.clearTimeout(resizeTimer);
+      overlaysRef.current = [];
+      tileLayersRef.current = [];
+      try { map.remove(); } catch { /* ignore */ }
+      mapRef.current = null;
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    applyLeafletEsriBasemap(L, map, mapTheme, isDark, tileLayersRef);
+  }, [mapTheme, isDark]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    overlaysRef.current.forEach((layer) => {
+      try { map.removeLayer(layer); } catch { /* ignore */ }
+    });
+    overlaysRef.current = [];
+
+    const hqIcon = L.divIcon({
+      className: 'ck-gps-hq-pin',
+      html: `<div style="width:22px;height:22px;border-radius:999px;background:#18181b;border:2px solid #38bdf8;color:#38bdf8;font-size:9px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.45);">HQ</div>`,
+      iconSize: [22, 22],
+      iconAnchor: [11, 11],
+    });
+    const hqMarker = L.marker([STORE_HQ.lat, STORE_HQ.lng], { icon: hqIcon })
+      .bindPopup(`<strong>Andes Store HQ</strong><br/><span style="font-size:11px;">Reference origin</span>`)
+      .addTo(map);
+    overlaysRef.current.push(hqMarker);
+
+    const latLngs = trail.map((p) => [p.lat, p.lng]);
+    if (latLngs.length >= 2) {
+      const polyline = L.polyline(latLngs, {
+        color: '#1390f1',
+        weight: 3.5,
+        opacity: 0.9,
+        lineJoin: 'round',
+        lineCap: 'round',
+      }).addTo(map);
+      overlaysRef.current.push(polyline);
+    }
+
+    trail.forEach((p, idx) => {
+      const isSelected = activePt === p;
+      const bg = isSelected ? '#1390f1' : '#121214';
+      const border = isSelected ? '#fafafa' : '#38bdf8';
+      const text = isSelected ? '#fafafa' : '#38bdf8';
+      const size = isSelected ? 28 : 22;
+      const pinIcon = L.divIcon({
+        className: 'ck-gps-trail-pin',
+        html: `<div style="width:${size}px;height:${size}px;border-radius:999px;background:${bg};border:2px solid ${border};color:${text};font-size:${isSelected ? 12 : 10}px;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:${isSelected ? '0 0 0 4px rgba(19,144,241,0.38),' : ''}0 2px 8px rgba(0,0,0,0.5);">${idx + 1}</div>`,
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+      });
+      const marker = L.marker([p.lat, p.lng], {
+        icon: pinIcon,
+        zIndexOffset: isSelected ? 500 : idx,
+      })
+        .bindPopup(
+          `<div style="font-size:12px;line-height:1.4;"><strong>#${idx + 1} · ${escapeHtml(p.label)}</strong><br/>` +
+          `Time: ${escapeHtml(fmtTime(p.tsMs))} · ±${Math.round(p.accuracy)}m<br/>` +
+          `${escapeHtml(fmtDistance(p.distFromHqM))} from HQ</div>`,
+        )
+        .addTo(map);
+      marker.on('click', () => onSelectPin?.(idx));
+      overlaysRef.current.push(marker);
+    });
+
+    if (latLngs.length >= 2) {
+      const bounds = L.latLngBounds(latLngs);
+      bounds.extend([STORE_HQ.lat, STORE_HQ.lng]);
+      map.fitBounds(bounds, { padding: [30, 30], maxZoom: 16 });
+    } else if (latLngs.length === 1) {
+      map.setView(latLngs[0], 15);
+    } else {
+      map.setView([STORE_HQ.lat, STORE_HQ.lng], 15);
+    }
+  }, [trail, activePt, onSelectPin]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !activePt) return;
+    try {
+      map.panTo([activePt.lat, activePt.lng], { animate: true, duration: 0.35 });
+    } catch { /* ignore */ }
+  }, [activePt]);
+
+  return (
+    <div
+      className="ck-surface"
+      style={{
+        borderRadius: 12,
+        overflow: 'hidden',
+        border: '1px solid var(--ck-border-strong)',
+        background: 'var(--ck-surface-2)',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexWrap: 'wrap',
+          padding: '8px 10px',
+          borderBottom: '1px solid var(--ck-border)',
+          background: 'var(--ck-surface)',
+        }}
+      >
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
+          <MapPin size={12} style={{ color: 'var(--ck-accent-2)' }} />
+          <span>Interactive Esri Map · {selectedDate}</span>
+        </div>
+        <div style={{ display: 'inline-flex', gap: 3, padding: 2, borderRadius: 8, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)' }}>
+          {MAP_THEME_OPTIONS.map((opt) => {
+            const active = mapTheme === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setMapTheme(opt.id)}
+                style={{
+                  border: 'none',
+                  borderRadius: 6,
+                  padding: '3px 8px',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: active ? 'var(--ck-accent)' : 'transparent',
+                  color: active ? '#fafafa' : 'var(--ck-text-dim)',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div
+        ref={containerRef}
+        aria-label="Worker GPS trail interactive map"
+        style={{ width: '100%', height: 260, background: isDark ? '#09090b' : '#f4f4f6' }}
+      />
+    </div>
+  );
+}
 
 function getOrderFullAddress(order, bag = null) {
   if (!order && !bag) return '';
@@ -936,54 +1138,54 @@ export default function LiveActivityBoard({
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Control Header */}
-      <div className="panel" style={{ padding: 16 }}>
+      <div className="ck-bento" style={{ padding: 16 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 15, fontWeight: 900, color: '#0f172a' }}>
+              <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--ck-text)' }}>
                 Live Worker &amp; Rider Activity Board (Trello View)
               </span>
               {isToday ? (
-                <span className="sv-badge-blue" style={{ background: '#dbeafe', color: '#1d4ed8', fontWeight: 900 }}>
+                <span className="ck-pill ck-pill-xs ck-pill-blue">
                   ● LIVE TODAY
                 </span>
               ) : (
-                <span style={{ fontSize: 11, fontWeight: 800, background: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: 99 }}>
+                <span className="ck-pill ck-pill-xs ck-pill-warn">
                   History · {selectedDate}
                 </span>
               )}
               {!canEdit && (
-                <span style={{ fontSize: 10, fontWeight: 800, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 8px', borderRadius: 99 }}>
+                <span className="ck-pill ck-pill-xs ck-pill-neutral">
                   VIEW-ONLY
                 </span>
               )}
-              {loadingHistory && <span style={{ fontSize: 11, color: '#64748b' }}>Loading date…</span>}
+              {loadingHistory && <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>Loading date…</span>}
             </div>
-            <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
+            <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginTop: 2 }}>
               Click any worker or rider card to inspect orders completed, actions timeline, pending/missed work, and break compliance.
             </div>
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <button type="button" className="jb-btn" onClick={handleExportCsv}>
+            <button type="button" className="ck-btn-secondary" style={{ padding: '6px 11px', fontSize: 12 }} onClick={handleExportCsv}>
               <Download size={12} /> EOD CSV
             </button>
             <button
               type="button"
-              className="jb-btn"
-              style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+              className="ck-btn-secondary"
+              style={{ padding: '6px 11px', fontSize: 12, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
               onClick={handleExportExcel}
             >
               <Download size={12} /> EOD Excel
             </button>
-            <button type="button" className="btn-action-primary" onClick={handleExportPdf}>
+            <button type="button" className="ck-btn-primary" style={{ padding: '6px 12px', fontSize: 12 }} onClick={handleExportPdf}>
               <FileText size={13} /> EOD PDF Report
             </button>
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
-          <div style={{ display: 'flex', borderRadius: 10, border: '1px solid #cbd5e1', background: '#f8fafc', padding: 2 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--ck-border)' }}>
+          <div style={{ display: 'flex', borderRadius: 10, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)', padding: 2 }}>
             {[
               { id: 'workers', label: `Store Workers (${filteredWorkers.length})` },
               { id: 'riders', label: `Delivery Riders (${filteredRiders.length})` },
@@ -999,10 +1201,10 @@ export default function LiveActivityBoard({
                   borderRadius: 8,
                   padding: '5px 11px',
                   fontSize: 12,
-                  fontWeight: 800,
+                  fontWeight: 700,
                   cursor: 'pointer',
-                  background: boardType === opt.id ? '#1d4ed8' : 'transparent',
-                  color: boardType === opt.id ? '#ffffff' : '#475569',
+                  background: boardType === opt.id ? 'var(--ck-accent)' : 'transparent',
+                  color: boardType === opt.id ? '#fafafa' : 'var(--ck-text-dim)',
                 }}
               >
                 {opt.label}
@@ -1011,10 +1213,10 @@ export default function LiveActivityBoard({
           </div>
 
           <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
-            <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+            <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ck-text-muted)', pointerEvents: 'none' }} />
             <input
-              className="form-input"
-              style={{ margin: 0, paddingLeft: 30, fontSize: 12 }}
+              className="ck-input"
+              style={{ paddingLeft: 30, fontSize: 12, paddingTop: 7, paddingBottom: 7 }}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search worker, rider, area, status…"
@@ -1023,8 +1225,8 @@ export default function LiveActivityBoard({
 
           {boardType !== 'riders' && (
             <select
-              className="form-input"
-              style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+              className="ck-input"
+              style={{ width: 'auto', fontSize: 12, fontWeight: 700, paddingTop: 7, paddingBottom: 7 }}
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
             >
@@ -1035,7 +1237,7 @@ export default function LiveActivityBoard({
             </select>
           )}
 
-          <div style={{ display: 'inline-flex', borderRadius: 10, border: '1px solid #cbd5e1', background: '#f8fafc', padding: 2 }}>
+          <div style={{ display: 'inline-flex', borderRadius: 10, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)', padding: 2 }}>
             <button
               type="button"
               onClick={() => onDateChange?.(shiftDateIst(0))}
@@ -1044,10 +1246,10 @@ export default function LiveActivityBoard({
                 borderRadius: 7,
                 padding: '4px 9px',
                 fontSize: 11,
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                background: selectedDate === shiftDateIst(0) ? '#0b1329' : 'transparent',
-                color: selectedDate === shiftDateIst(0) ? '#ffffff' : '#475569',
+                background: selectedDate === shiftDateIst(0) ? 'var(--ck-accent)' : 'transparent',
+                color: selectedDate === shiftDateIst(0) ? '#fafafa' : 'var(--ck-text-dim)',
               }}
             >
               Today
@@ -1060,41 +1262,41 @@ export default function LiveActivityBoard({
                 borderRadius: 7,
                 padding: '4px 9px',
                 fontSize: 11,
-                fontWeight: 800,
+                fontWeight: 700,
                 cursor: 'pointer',
-                background: selectedDate === shiftDateIst(-1) ? '#0b1329' : 'transparent',
-                color: selectedDate === shiftDateIst(-1) ? '#ffffff' : '#475569',
+                background: selectedDate === shiftDateIst(-1) ? 'var(--ck-accent)' : 'transparent',
+                color: selectedDate === shiftDateIst(-1) ? '#fafafa' : 'var(--ck-text-dim)',
               }}
             >
               Yesterday
             </button>
           </div>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 10, padding: '5px 10px', fontSize: 12, fontWeight: 700, color: '#334155' }}>
-            <Calendar size={13} color="#1d4ed8" />
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)', borderRadius: 10, padding: '5px 10px', fontSize: 12, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
+            <Calendar size={13} style={{ color: 'var(--ck-accent-2)' }} />
             <span>Date:</span>
             <input
               type="date"
               value={selectedDate}
               onChange={(e) => e.target.value && onDateChange?.(e.target.value)}
-              style={{ border: 'none', background: 'transparent', fontFamily: 'monospace', fontWeight: 800, color: '#0f172a', outline: 'none' }}
+              style={{ border: 'none', background: 'transparent', fontFamily: 'monospace', fontWeight: 700, color: 'var(--ck-text)', outline: 'none' }}
             />
           </label>
         </div>
 
-        {/* Operational KPI Strip (strictly blue/indigo/amber/slate palette) */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid #e2e8f0' }}>
+        {/* Operational KPI Strip */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8, marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--ck-border)' }}>
           {[
-            { label: 'Working Now', val: filteredWorkers.filter((c) => c.column === 'working' || c.column === 'idle').length, bg: '#eff6ff', border: '#bfdbfe', color: '#1e3a8a' },
-            { label: 'On Break', val: filteredWorkers.filter((c) => c.column === 'on_break').length, bg: '#fffbeb', border: '#fde68a', color: '#92400e' },
-            { label: 'Off Shift', val: filteredWorkers.filter((c) => c.column === 'signed_out').length, bg: '#f1f5f9', border: '#cbd5e1', color: '#334155' },
-            { label: 'Worked Hours', val: fmtDuration(filteredWorkers.reduce((s, c) => s + c.workedMins, 0)), bg: '#eef2ff', border: '#c7d2fe', color: '#3730a3' },
-            { label: 'Bags Done', val: filteredWorkers.reduce((s, c) => s + c.bagsDone, 0), bg: '#e0f2fe', border: '#bae6fd', color: '#075985' },
-            { label: 'GPS Pings', val: filteredWorkers.reduce((s, c) => s + (c.gpsTrail?.length || 0), 0), bg: '#eff6ff', border: '#93c5fd', color: '#1e40af' },
+            { label: 'Working Now', val: filteredWorkers.filter((c) => c.column === 'working' || c.column === 'idle').length, bg: 'var(--ck-accent-soft)', border: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)' },
+            { label: 'On Break', val: filteredWorkers.filter((c) => c.column === 'on_break').length, bg: 'var(--ck-warn-soft)', border: 'var(--ck-warn-border)', color: 'var(--ck-warn)' },
+            { label: 'Off Shift', val: filteredWorkers.filter((c) => c.column === 'signed_out').length, bg: 'var(--ck-surface-2)', border: 'var(--ck-border-strong)', color: 'var(--ck-text-dim)' },
+            { label: 'Worked Hours', val: fmtDuration(filteredWorkers.reduce((s, c) => s + c.workedMins, 0)), bg: 'var(--ck-violet-soft)', border: 'var(--ck-violet-border)', color: 'var(--ck-violet)' },
+            { label: 'Bags Done', val: filteredWorkers.reduce((s, c) => s + c.bagsDone, 0), bg: 'var(--ck-accent-soft)', border: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)' },
+            { label: 'GPS Pings', val: filteredWorkers.reduce((s, c) => s + (c.gpsTrail?.length || 0), 0), bg: 'var(--ck-surface-2)', border: 'var(--ck-accent-border)', color: 'var(--ck-text)' },
           ].map((k) => (
             <div key={k.label} style={{ background: k.bg, border: `1px solid ${k.border}`, color: k.color, borderRadius: 10, padding: '8px 10px' }}>
-              <div style={{ fontSize: 9.5, fontWeight: 800, textTransform: 'uppercase', opacity: 0.75 }}>{k.label}</div>
-              <div style={{ fontSize: 16, fontWeight: 900, marginTop: 2 }}>{k.val}</div>
+              <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', opacity: 0.8 }}>{k.label}</div>
+              <div className="tabular" style={{ fontSize: 16, fontWeight: 800, marginTop: 2 }}>{k.val}</div>
             </div>
           ))}
         </div>
@@ -1104,10 +1306,10 @@ export default function LiveActivityBoard({
       {(boardType === 'workers' || boardType === 'both') && (
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, padding: '0 4px', flexWrap: 'wrap', gap: 6 }}>
-            <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#475569' }}>
+            <span style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-dim)' }}>
               Store Floor Workers Kanban ({filteredWorkers.length})
             </span>
-            <span style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+            <span className="tabular" style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-muted)' }}>
               Orders Completed: {filteredWorkers.reduce((s, c) => s + c.ordersCompleted, 0)} · Bags Processed: {filteredWorkers.reduce((s, c) => s + c.bagsDone, 0)}
             </span>
           </div>
@@ -1117,23 +1319,23 @@ export default function LiveActivityBoard({
               const ColIcon = col.icon;
               const colCards = filteredWorkers.filter((c) => c.column === col.id);
               return (
-                <div key={col.id} style={{ background: '#e2e8f0', borderRadius: 16, padding: 10, border: '1px solid #cbd5e1', display: 'flex', flexDirection: 'column', minHeight: 280 }}>
+                <div key={col.id} className="ck-surface" style={{ background: 'var(--ck-rail)', borderRadius: 16, padding: 10, border: '1px solid var(--ck-border)', display: 'flex', flexDirection: 'column', minHeight: 280 }}>
                   <div style={{ background: col.headerBg, border: `1px solid ${col.headerBorder}`, color: col.headerText, borderRadius: 12, padding: '8px 10px', marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                       <ColIcon size={14} />
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12, fontWeight: 900 }}>{col.title}</div>
+                        <div style={{ fontSize: 12, fontWeight: 800 }}>{col.title}</div>
                         <div style={{ fontSize: 10, opacity: 0.8 }}>{col.subtitle}</div>
                       </div>
                     </div>
-                    <span style={{ background: col.accent, color: '#fff', borderRadius: 99, padding: '2px 8px', fontSize: 11, fontWeight: 900 }}>
+                    <span className="tabular" style={{ background: col.accent, color: '#fafafa', borderRadius: 99, padding: '2px 8px', fontSize: 11, fontWeight: 800 }}>
                       {colCards.length}
                     </span>
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {colCards.length === 0 ? (
-                      <div style={{ background: 'rgba(255,255,255,0.55)', border: '1px dashed #94a3b8', borderRadius: 12, padding: 16, textAlign: 'center', fontSize: 11, fontWeight: 600, color: '#64748b' }}>
+                      <div style={{ background: 'var(--ck-surface)', border: '1px dashed var(--ck-border-strong)', borderRadius: 12, padding: 16, textAlign: 'center', fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
                         No workers here
                       </div>
                     ) : (
@@ -1143,44 +1345,44 @@ export default function LiveActivityBoard({
                           <button
                             key={c.id}
                             type="button"
+                            className="ck-card ck-bento-interactive"
                             onClick={() => setSelectedEntity({ type: 'worker', id: c.id })}
                             style={{
                               position: 'relative',
                               overflow: 'hidden',
                               textAlign: 'left',
                               width: '100%',
-                              background: '#ffffff',
-                              border: '1px solid #cbd5e1',
+                              background: 'var(--ck-surface)',
+                              border: '1px solid var(--ck-border)',
                               borderRadius: 12,
                               padding: '12px 12px 10px',
                               cursor: 'pointer',
-                              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
                             }}
                           >
-                            <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 4, background: col.accent }} />
+                            <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 3, background: col.accent }} />
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                               <div>
-                                <div style={{ fontSize: 13, fontWeight: 900, color: '#0f172a' }}>{c.name}</div>
+                                <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--ck-text)' }}>{c.name}</div>
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 3 }}>
-                                  <span style={{ fontSize: 10, fontWeight: 700, background: '#f1f5f9', color: '#334155', borderRadius: 5, padding: '1px 6px' }}>{c.roleLabel}</span>
-                                  {c.isInactive && <span style={{ fontSize: 9.5, fontWeight: 800, background: '#e2e8f0', color: '#475569', borderRadius: 5, padding: '1px 6px' }}>Inactive</span>}
-                                  {c.signedOutWarn && <span style={{ fontSize: 9.5, fontWeight: 800, background: '#ffe4e6', color: '#9f1239', borderRadius: 5, padding: '1px 6px' }}>Sign-Out Warn</span>}
+                                  <span className="ck-pill ck-pill-xs ck-pill-neutral">{c.roleLabel}</span>
+                                  {c.isInactive && <span className="ck-pill ck-pill-xs ck-pill-neutral">Inactive</span>}
+                                  {c.signedOutWarn && <span className="ck-pill ck-pill-xs ck-pill-danger">Sign-Out Warn</span>}
                                 </div>
                               </div>
-                              <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#475569' }}>{fmtDuration(c.workedMins)}</span>
+                              <span className="tabular" style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>{fmtDuration(c.workedMins)}</span>
                             </div>
 
                             {c.schedule && (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 6, fontSize: 10, fontWeight: 700, color: '#475569' }}>
-                                <Clock size={10} color="#1d4ed8" />
+                              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 6, fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
+                                <Clock size={10} style={{ color: 'var(--ck-accent-2)' }} />
                                 <span>{c.schedule.overviewRangeLabel}</span>
                                 {c.schedule.isMultiShift && (
-                                  <span style={{ background: '#e0e7ff', color: '#3730a3', borderRadius: 5, padding: '1px 5px', fontSize: 9.5, fontWeight: 900 }}>
+                                  <span className="ck-pill ck-pill-xs ck-pill-violet">
                                     {c.schedule.shiftCount} Shifts
                                   </span>
                                 )}
                                 {(c.worker?.linked_staff_email || c.worker?.linked_staff_uid) && (
-                                  <span style={{ background: '#e0f2fe', color: '#0369a1', borderRadius: 5, padding: '1px 5px', fontSize: 9.5, fontWeight: 900 }}>
+                                  <span className="ck-pill ck-pill-xs ck-pill-sky">
                                     Staff Linked
                                   </span>
                                 )}
@@ -1188,49 +1390,36 @@ export default function LiveActivityBoard({
                             )}
 
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '2px 7px' }}>
+                              <span className="ck-pill ck-pill-xs ck-pill-blue">
                                 <CheckCircle2 size={10} /> {c.ordersCompleted} orders
                               </span>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 6, padding: '2px 7px' }}>
+                              <span className="ck-pill ck-pill-xs ck-pill-violet">
                                 <Package size={10} /> {c.bagsDone} bags
                               </span>
                               {c.isNoBreak ? (
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 700, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', borderRadius: 6, padding: '2px 7px' }}>
+                                <span className="ck-pill ck-pill-xs ck-pill-neutral">
                                   No breaks
                                 </span>
                               ) : (col.id === 'on_break' || c.totalBreakMins > 0) && (
-                                <span
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 4,
-                                    fontSize: 10.5,
-                                    fontWeight: 800,
-                                    background: c.breakOverdue ? '#ffe4e6' : '#fef3c7',
-                                    color: c.breakOverdue ? '#9f1239' : '#92400e',
-                                    border: `1px solid ${c.breakOverdue ? '#fecdd3' : '#fde68a'}`,
-                                    borderRadius: 6,
-                                    padding: '2px 7px',
-                                  }}
-                                >
+                                <span className={`ck-pill ck-pill-xs ${c.breakOverdue ? 'ck-pill-danger' : 'ck-pill-warn'}`}>
                                   <Coffee size={10} /> {c.totalBreakMins}m / {c.breakAllowance}m{c.breakOverdue ? ' OVER' : ''}
                                 </span>
                               )}
                             </div>
 
                             {c.pendingItems.length > 0 && (
-                              <div style={{ marginTop: 7, display: 'flex', alignItems: 'center', gap: 5, background: '#fff1f2', borderRadius: 6, padding: '4px 7px', fontSize: 10, fontWeight: 700, color: '#9f1239' }}>
+                              <div style={{ marginTop: 7, display: 'flex', alignItems: 'center', gap: 5, background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', borderRadius: 6, padding: '4px 7px', fontSize: 10, fontWeight: 700, color: 'var(--ck-danger)' }}>
                                 <AlertTriangle size={10} style={{ flexShrink: 0 }} />
                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.pendingItems[0]}</span>
                               </div>
                             )}
 
-                            <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10, color: '#64748b' }}>
+                            <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--ck-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10, color: 'var(--ck-text-muted)' }}>
                               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {lastEv ? `${fmtTime(lastEv.time)} · ${lastEv.title}` : c.subStatus}
                               </span>
                               {c.gpsTrail?.length > 0 && (
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: '#1d4ed8', fontWeight: 800, flexShrink: 0 }}>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--ck-accent-2)', fontWeight: 700, flexShrink: 0 }}>
                                   <MapPin size={10} /> {c.lastPingMs ? fmtAgo(c.lastPingMs, nowMs) : c.gpsTrail.length}
                                 </span>
                               )}
@@ -1251,10 +1440,10 @@ export default function LiveActivityBoard({
       {(boardType === 'riders' || boardType === 'both') && (
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, padding: '0 4px', flexWrap: 'wrap', gap: 6 }}>
-            <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#475569' }}>
+            <span style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-dim)' }}>
               Delivery Riders Kanban ({filteredRiders.length})
             </span>
-            <span style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+            <span className="tabular" style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-muted)' }}>
               Completed on {selectedDate}: {filteredRiders.reduce((s, r) => s + r.ordersCompleted, 0)} · Open Legs: {filteredRiders.reduce((s, r) => s + r.pendingCount, 0)}
             </span>
           </div>
@@ -1264,23 +1453,23 @@ export default function LiveActivityBoard({
               const ColIcon = col.icon;
               const colCards = filteredRiders.filter((c) => c.column === col.id);
               return (
-                <div key={col.id} style={{ background: '#e2e8f0', borderRadius: 16, padding: 10, border: '1px solid #cbd5e1', display: 'flex', flexDirection: 'column', minHeight: 240 }}>
+                <div key={col.id} className="ck-surface" style={{ background: 'var(--ck-rail)', borderRadius: 16, padding: 10, border: '1px solid var(--ck-border)', display: 'flex', flexDirection: 'column', minHeight: 240 }}>
                   <div style={{ background: col.headerBg, border: `1px solid ${col.headerBorder}`, color: col.headerText, borderRadius: 12, padding: '8px 10px', marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                       <ColIcon size={14} />
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12, fontWeight: 900 }}>{col.title}</div>
+                        <div style={{ fontSize: 12, fontWeight: 800 }}>{col.title}</div>
                         <div style={{ fontSize: 10, opacity: 0.8 }}>{col.subtitle}</div>
                       </div>
                     </div>
-                    <span style={{ background: col.accent, color: '#fff', borderRadius: 99, padding: '2px 8px', fontSize: 11, fontWeight: 900 }}>
+                    <span className="tabular" style={{ background: col.accent, color: '#fafafa', borderRadius: 99, padding: '2px 8px', fontSize: 11, fontWeight: 800 }}>
                       {colCards.length}
                     </span>
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {colCards.length === 0 ? (
-                      <div style={{ background: 'rgba(255,255,255,0.55)', border: '1px dashed #94a3b8', borderRadius: 12, padding: 16, textAlign: 'center', fontSize: 11, fontWeight: 600, color: '#64748b' }}>
+                      <div style={{ background: 'var(--ck-surface)', border: '1px dashed var(--ck-border-strong)', borderRadius: 12, padding: 16, textAlign: 'center', fontSize: 11, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
                         No riders here
                       </div>
                     ) : (
@@ -1288,54 +1477,54 @@ export default function LiveActivityBoard({
                         <button
                           key={r.id}
                           type="button"
+                          className="ck-card ck-bento-interactive"
                           onClick={() => setSelectedEntity({ type: 'rider', id: r.id })}
                           style={{
                             position: 'relative',
                             overflow: 'hidden',
                             textAlign: 'left',
                             width: '100%',
-                            background: '#ffffff',
-                            border: '1px solid #cbd5e1',
+                            background: 'var(--ck-surface)',
+                            border: '1px solid var(--ck-border)',
                             borderRadius: 12,
                             padding: '12px 12px 10px',
                             cursor: 'pointer',
-                            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
                           }}
                         >
-                          <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 4, background: col.accent }} />
+                          <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 3, background: col.accent }} />
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                             <div>
-                              <div style={{ fontSize: 13, fontWeight: 900, color: '#0f172a' }}>{r.name}</div>
-                              <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>
+                              <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--ck-text)' }}>{r.name}</div>
+                              <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', marginTop: 2 }}>
                                 {r.areas.length > 0 ? r.areas.join(', ') : 'No assigned areas'}
                               </div>
                             </div>
-                            {r.phone && <span style={{ fontFamily: 'monospace', fontSize: 10, color: '#475569' }}>{r.phone}</span>}
+                            {r.phone && <span className="tabular" style={{ fontFamily: 'monospace', fontSize: 10, color: 'var(--ck-text-muted)' }}>{r.phone}</span>}
                           </div>
 
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '2px 7px' }}>
+                            <span className="ck-pill ck-pill-xs ck-pill-blue">
                               <CheckCircle2 size={10} /> {r.ordersCompleted} done
                             </span>
-                            <span style={{ fontSize: 10.5, fontWeight: 800, background: r.dailyLoad >= riderDailyOrderCap ? '#fff1f2' : '#eef2ff', color: r.dailyLoad >= riderDailyOrderCap ? '#be123c' : '#3730a3', border: `1px solid ${r.dailyLoad >= riderDailyOrderCap ? '#fecdd3' : '#c7d2fe'}`, borderRadius: 6, padding: '2px 7px' }}>
+                            <span className={`ck-pill ck-pill-xs ${r.dailyLoad >= riderDailyOrderCap ? 'ck-pill-danger' : 'ck-pill-violet'}`}>
                               {r.dailyLoad} / {riderDailyOrderCap} cap
                             </span>
-                            <span style={{ fontSize: 10.5, fontWeight: 800, background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', borderRadius: 6, padding: '2px 7px' }}>
+                            <span className="ck-pill ck-pill-xs ck-pill-warn">
                               {r.assignedOpenOrders.length} open
                             </span>
                             {r.riderShift?.check_in_at && (
-                              <span style={{ fontSize: 10, fontWeight: 700, background: '#e0f2fe', color: '#075985', border: '1px solid #bae6fd', borderRadius: 6, padding: '2px 6px' }}>
+                              <span className="ck-pill ck-pill-xs ck-pill-sky">
                                 In {fmtTime(r.riderShift.check_in_at_ms || r.riderShift.check_in_at)}
                               </span>
                             )}
                             {r.activeBags.length > 0 && (
-                              <span style={{ fontSize: 10.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 6, padding: '2px 7px' }}>
+                              <span className="ck-pill ck-pill-xs ck-pill-violet">
                                 {r.activeBags.length} bags out
                               </span>
                             )}
                           </div>
 
-                          <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', fontSize: 10, color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid var(--ck-border)', fontSize: 10, color: 'var(--ck-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {r.timeline[0] ? `${fmtTime(r.timeline[0].time)} · ${r.timeline[0].title}` : r.subStatus}
                           </div>
                         </button>
@@ -1351,19 +1540,19 @@ export default function LiveActivityBoard({
 
       {/* Floor Slot Overrides & Bag Audit Feed */}
       {boardType === 'audit' && (
-        <div className="sv-panel" style={{ padding: 14 }}>
+        <div className="ck-bento" style={{ padding: 14 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 900, color: '#0f172a' }}>
+              <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--ck-text)' }}>
                 Rack Full Overrides, Bag Swaps &amp; QR Paste Audits ({selectedDate})
               </div>
-              <div style={{ fontSize: 11, color: '#64748b' }}>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
                 Tracks every emergency rack override (&ldquo;Rack Full&rdquo;), undo, swap, split, move, and new QR paste across Store App, Rider App, and dashboards.
               </div>
             </div>
           </div>
           {auditEvents.length === 0 ? (
-            <div style={{ padding: '18px 0', textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>
+            <div style={{ padding: '18px 0', textAlign: 'center', color: 'var(--ck-text-muted)', fontSize: 12 }}>
               No rack overrides or bag audit events logged for {selectedDate}.
             </div>
           ) : (
@@ -1385,8 +1574,8 @@ export default function LiveActivityBoard({
                       flexWrap: 'wrap',
                       gap: 8,
                       borderRadius: 10,
-                      border: `1px solid ${isUndo ? '#c7d2fe' : isRackFull ? '#fde68a' : '#e2e8f0'}`,
-                      background: isUndo ? '#eef2ff' : isRackFull ? '#fffbeb' : '#f8fafc',
+                      border: `1px solid ${isUndo ? 'var(--ck-violet-border)' : isRackFull ? 'var(--ck-warn-border)' : 'var(--ck-border)'}`,
+                      background: isUndo ? 'var(--ck-violet-soft)' : isRackFull ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)',
                       padding: '8px 12px',
                       fontSize: 12,
                     }}
@@ -1394,50 +1583,43 @@ export default function LiveActivityBoard({
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span
-                          style={{
-                            borderRadius: 6,
-                            padding: '2px 7px',
-                            fontSize: 10,
-                            fontWeight: 900,
-                            textTransform: 'uppercase',
-                            background: isUndo ? '#e0e7ff' : isRackFull ? '#fef3c7' : '#dbeafe',
-                            color: isUndo ? '#3730a3' : isRackFull ? '#92400e' : '#1e40af',
-                          }}
+                          className={`ck-pill ck-pill-xs ${isUndo ? 'ck-pill-violet' : isRackFull ? 'ck-pill-warn' : 'ck-pill-blue'}`}
+                          style={{ textTransform: 'uppercase' }}
                         >
                           {badgeLabel}
                         </span>
                         <button
                           type="button"
                           onClick={() => matchedBag && onInspectBag?.(matchedBag)}
-                          className="jb-btn"
-                          style={{ fontFamily: 'monospace', fontWeight: 900 }}
+                          className="ck-btn-secondary"
+                          style={{ fontFamily: 'monospace', fontWeight: 800, padding: '3px 8px', fontSize: 11 }}
                         >
                           {ev.bag_code || (matchedBag ? bagDisplayCode(matchedBag) : ev.bag_id || 'Bag')}
                         </button>
                         {ev.previous_slot_id && ev.slot_id && (
-                          <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#0f172a' }}>
+                          <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: 'var(--ck-text)' }}>
                             {ev.previous_slot_id} &rarr; {ev.slot_id}
                           </span>
                         )}
                         {!ev.previous_slot_id && ev.slot_id && (
-                          <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: '#1d4ed8' }}>
+                          <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 800, color: 'var(--ck-accent-2)' }}>
                             Rack {ev.slot_id}
                           </span>
                         )}
                         {occ.length > 0 && (
-                          <span style={{ borderRadius: 6, background: '#fff1f2', border: '1px solid #fecdd3', color: '#9f1239', fontSize: 10, fontWeight: 800, padding: '1px 6px' }}>
+                          <span className="ck-pill ck-pill-xs ck-pill-danger">
                             Had {occ.length} bag{occ.length === 1 ? '' : 's'} already
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: 11, color: '#475569' }}>
-                        By <strong>{ev.worker_name || ev.actor_id || ev.by || 'Staff'}</strong>
+                      <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
+                        By <strong style={{ color: 'var(--ck-text)' }}>{ev.worker_name || ev.actor_id || ev.by || 'Staff'}</strong>
                         {ev.actor_app ? ` (${ev.actor_app})` : ev.portal ? ` (${ev.portal})` : ''}
                         {ev.order_id ? ` · Order #${ev.order_id}` : ''}
                         {ev.replaced_bag_id ? ` · Replaced ${ev.replaced_bag_id}` : ''}
                       </div>
                     </div>
-                    <span style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: '#64748b' }}>
+                    <span className="tabular" style={{ fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: 'var(--ck-text-muted)' }}>
                       {fmtTime(ev.timestamp || ev.at)}
                     </span>
                   </div>
@@ -1451,40 +1633,40 @@ export default function LiveActivityBoard({
       {/* Detail Slide-over Drawer */}
       {activeEntity && (
         <div
-          style={{ position: 'fixed', inset: 0, zIndex: 9800, background: 'rgba(11, 19, 41, 0.55)', backdropFilter: 'blur(2px)', display: 'flex', justifyContent: 'flex-end' }}
+          style={{ position: 'fixed', inset: 0, zIndex: 9800, background: 'var(--ck-backdrop)', backdropFilter: 'blur(4px)', display: 'flex', justifyContent: 'flex-end' }}
           onClick={() => setSelectedEntity(null)}
         >
           <div
-            style={{ width: '100%', maxWidth: 560, height: '100%', background: '#ffffff', display: 'flex', flexDirection: 'column', boxShadow: '-12px 0 40px rgba(11, 19, 41, 0.25)' }}
+            style={{ width: '100%', maxWidth: 560, height: '100%', background: 'var(--ck-surface)', borderLeft: '1px solid var(--ck-border-strong)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--ck-shadow-lg)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, padding: 18, borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, padding: 18, borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ width: 32, height: 32, borderRadius: 9, background: '#0b1329', color: '#60a5fa', display: 'grid', placeItems: 'center' }}>
+                  <span style={{ width: 32, height: 32, borderRadius: 9, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', display: 'grid', placeItems: 'center' }}>
                     {activeEntity.type === 'worker' ? <User size={16} /> : <Truck size={16} />}
                   </span>
-                  <strong style={{ fontSize: 16, color: '#0f172a' }}>{activeEntity.name}</strong>
-                  <span className="sv-badge-blue">{activeEntity.type === 'worker' ? activeEntity.roleLabel : 'Delivery Rider'}</span>
+                  <strong style={{ fontSize: 16, color: 'var(--ck-text)' }}>{activeEntity.name}</strong>
+                  <span className="ck-pill ck-pill-xs ck-pill-blue">{activeEntity.type === 'worker' ? activeEntity.roleLabel : 'Delivery Rider'}</span>
                   {!canEdit && (
-                    <span style={{ fontSize: 10, fontWeight: 800, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 7px', borderRadius: 99 }}>
+                    <span className="ck-pill ck-pill-xs ck-pill-neutral">
                       VIEW-ONLY
                     </span>
                   )}
                 </div>
-                <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 4 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 4 }}>
                   {activeEntity.type === 'worker'
                     ? `${activeEntity.subStatus} · Break: ${activeEntity.breakPolicyText}`
                     : `${activeEntity.subStatus}${activeEntity.areas.length ? ` · Areas: ${activeEntity.areas.join(', ')}` : ''}`}
                 </div>
               </div>
-              <button type="button" onClick={() => setSelectedEntity(null)} style={{ border: 'none', background: '#e2e8f0', borderRadius: 8, padding: 6, cursor: 'pointer', color: '#334155' }}>
+              <button type="button" onClick={() => setSelectedEntity(null)} className="ck-btn-ghost" style={{ borderRadius: 8, padding: 6 }} aria-label="Close">
                 <X size={17} />
               </button>
             </div>
 
             {activeEntity.type === 'worker' && (
-              <div style={{ display: 'flex', gap: 6, padding: '8px 18px 0', borderBottom: '1px solid #e2e8f0', background: '#ffffff' }}>
+              <div style={{ display: 'flex', gap: 6, padding: '8px 18px 0', borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface)' }}>
                 {[
                   { id: 'overview', label: 'Overview & Timeline' },
                   { id: 'location', label: `Location History (${activeEntity.gpsTrail?.length || 0})` },
@@ -1500,9 +1682,9 @@ export default function LiveActivityBoard({
                       cursor: 'pointer',
                       padding: '8px 10px',
                       fontSize: 12,
-                      fontWeight: 800,
-                      borderBottom: `2px solid ${drawerTab === t.id ? '#1d4ed8' : 'transparent'}`,
-                      color: drawerTab === t.id ? '#1e3a8a' : '#64748b',
+                      fontWeight: 700,
+                      borderBottom: `2px solid ${drawerTab === t.id ? 'var(--ck-accent)' : 'transparent'}`,
+                      color: drawerTab === t.id ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
                     }}
                   >
                     {t.label}
@@ -1515,35 +1697,35 @@ export default function LiveActivityBoard({
               {activeEntity.type === 'worker' && drawerTab === 'location' ? (() => {
                 const trail = activeEntity.gpsTrail || [];
                 const activePt = selectedPinIdx >= 0 && selectedPinIdx < trail.length ? trail[selectedPinIdx] : (trail.length > 0 ? trail[trail.length - 1] : null);
-                const centerLat = activePt ? activePt.lat : STORE_HQ.lat;
-                const centerLng = activePt ? activePt.lng : STORE_HQ.lng;
-                const bbox = `${(centerLng - 0.006).toFixed(5)},${(centerLat - 0.0045).toFixed(5)},${(centerLng + 0.006).toFixed(5)},${(centerLat + 0.0045).toFixed(5)}`;
-                const osmSrc = `https://www.openstreetmap.org/export/embed.html?bbox=${encodeURIComponent(bbox)}&layer=mapnik&marker=${encodeURIComponent(`${centerLat},${centerLng}`)}`;
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                       <div>
-                        <div style={{ fontWeight: 900, fontSize: 13, color: '#0f172a' }}>GPS Trail · {selectedDate}</div>
-                        <div style={{ fontSize: 11, color: '#64748b' }}>Check-in, breaks, check-out &amp; 15m background pings</div>
+                        <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--ck-text)' }}>GPS Trail · {selectedDate}</div>
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>Check-in, breaks, check-out &amp; 15m background pings</div>
                       </div>
                       {trail.length >= 2 && (
                         <a
                           href={`https://www.google.com/maps/dir/${trail.slice(-10).map((p) => `${p.lat},${p.lng}`).join('/')}`}
                           target="_blank"
                           rel="noreferrer"
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: '#0b1329', color: '#60a5fa', borderRadius: 9, padding: '6px 10px', fontSize: 11, fontWeight: 800, textDecoration: 'none' }}
+                          className="ck-btn-secondary"
+                          style={{ padding: '6px 10px', fontSize: 11, textDecoration: 'none', borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
                         >
                           <Navigation size={11} /> Full Route in Maps
                         </a>
                       )}
                     </div>
 
-                    <div style={{ borderRadius: 12, overflow: 'hidden', border: '1px solid #cbd5e1', background: '#f1f5f9' }}>
-                      <iframe title="Worker GPS Preview" src={osmSrc} style={{ width: '100%', height: 220, border: 'none', display: 'block' }} />
-                    </div>
+                    <WorkerGpsLeafletTrailMap
+                      trail={trail}
+                      activePt={activePt}
+                      onSelectPin={setSelectedPinIdx}
+                      selectedDate={selectedDate}
+                    />
 
                     {trail.length === 0 ? (
-                      <div style={{ border: '1px dashed #cbd5e1', borderRadius: 10, padding: 20, textAlign: 'center', color: '#64748b' }}>
+                      <div style={{ border: '1px dashed var(--ck-border-strong)', borderRadius: 10, padding: 20, textAlign: 'center', color: 'var(--ck-text-muted)' }}>
                         No GPS points recorded for {activeEntity.name} on {selectedDate}.
                       </div>
                     ) : (
@@ -1562,19 +1744,19 @@ export default function LiveActivityBoard({
                                 gap: 8,
                                 padding: '8px 10px',
                                 borderRadius: 10,
-                                border: `1px solid ${isSel ? '#2563eb' : '#e2e8f0'}`,
-                                background: isSel ? '#eff6ff' : '#f8fafc',
+                                border: `1px solid ${isSel ? 'var(--ck-accent)' : 'var(--ck-border)'}`,
+                                background: isSel ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
                               }}
                             >
                               <div>
-                                <div style={{ fontWeight: 800, color: '#0f172a' }}>
-                                  #{idx + 1} · {p.label} <span style={{ fontFamily: 'monospace', color: '#475569', fontSize: 11 }}>{fmtTime(p.tsMs)}</span>
+                                <div style={{ fontWeight: 700, color: 'var(--ck-text)' }}>
+                                  #{idx + 1} · {p.label} <span className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text-dim)', fontSize: 11 }}>{fmtTime(p.tsMs)}</span>
                                 </div>
-                                <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 2 }}>
+                                <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
                                   ±{Math.round(p.accuracy)}m · {fmtDistance(p.distFromHqM)} from HQ
                                 </div>
                               </div>
-                              <a href={p.mapsUrl} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 800, color: '#1d4ed8', textDecoration: 'none' }}>
+                              <a href={p.mapsUrl} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--ck-accent-2)', textDecoration: 'none' }}>
                                 <ExternalLink size={11} /> Pin
                               </a>
                             </div>
@@ -1587,30 +1769,30 @@ export default function LiveActivityBoard({
               })() : activeEntity.type === 'worker' && drawerTab === 'history' ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {loadingWorkerHistory ? (
-                    <div style={{ padding: 24, textAlign: 'center', color: '#64748b' }}>Loading past 30 days…</div>
+                    <div style={{ padding: 24, textAlign: 'center', color: 'var(--ck-text-muted)' }}>Loading past 30 days…</div>
                   ) : (
                     <>
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, textAlign: 'center' }}>
-                        <div style={{ border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 10, padding: 8 }}>
-                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#64748b' }}>DAYS</div>
-                          <div style={{ fontSize: 16, fontWeight: 900 }}>{workerHistoryRows.length}</div>
+                        <div style={{ border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--ck-text-muted)' }}>DAYS</div>
+                          <div className="tabular" style={{ fontSize: 16, fontWeight: 800, color: 'var(--ck-text)' }}>{workerHistoryRows.length}</div>
                         </div>
-                        <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 10, padding: 8 }}>
-                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#1d4ed8' }}>HOURS</div>
-                          <div style={{ fontSize: 15, fontWeight: 900, color: '#1e3a8a' }}>{fmtDuration(workerHistoryRows.reduce((s, r) => s + (Number(r.worked_minutes) || 0), 0))}</div>
+                        <div style={{ border: '1px solid var(--ck-accent-border)', background: 'var(--ck-accent-soft)', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--ck-accent-2)' }}>HOURS</div>
+                          <div className="tabular" style={{ fontSize: 15, fontWeight: 800, color: 'var(--ck-text)' }}>{fmtDuration(workerHistoryRows.reduce((s, r) => s + (Number(r.worked_minutes) || 0), 0))}</div>
                         </div>
-                        <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 10, padding: 8 }}>
-                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#4338ca' }}>BAGS</div>
-                          <div style={{ fontSize: 16, fontWeight: 900, color: '#312e81' }}>{workerHistoryRows.reduce((s, r) => s + (Number(r.bags_processed) || 0), 0)}</div>
+                        <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--ck-violet)' }}>BAGS</div>
+                          <div className="tabular" style={{ fontSize: 16, fontWeight: 800, color: 'var(--ck-text)' }}>{workerHistoryRows.reduce((s, r) => s + (Number(r.bags_processed) || 0), 0)}</div>
                         </div>
-                        <div style={{ border: '1px solid #bae6fd', background: '#e0f2fe', borderRadius: 10, padding: 8 }}>
-                          <div style={{ fontSize: 9.5, fontWeight: 800, color: '#0369a1' }}>GPS</div>
-                          <div style={{ fontSize: 16, fontWeight: 900, color: '#075985' }}>{workerHistoryRows.reduce((s, r) => s + (Array.isArray(r.location_pings) ? r.location_pings.length : 0), 0)}</div>
+                        <div style={{ border: '1px solid var(--ck-accent-border)', background: 'rgba(56,189,248,0.12)', borderRadius: 10, padding: 8 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--ck-accent-2)' }}>GPS</div>
+                          <div className="tabular" style={{ fontSize: 16, fontWeight: 800, color: 'var(--ck-text)' }}>{workerHistoryRows.reduce((s, r) => s + (Array.isArray(r.location_pings) ? r.location_pings.length : 0), 0)}</div>
                         </div>
                       </div>
-                      <div style={{ fontSize: 11, color: '#64748b' }}>Click any date to jump to that day&apos;s Location History.</div>
+                      <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>Click any date to jump to that day&apos;s Location History.</div>
                       {workerHistoryRows.length === 0 ? (
-                        <div style={{ padding: 20, textAlign: 'center', color: '#94a3b8' }}>No shift history found.</div>
+                        <div style={{ padding: 20, textAlign: 'center', color: 'var(--ck-text-muted)' }}>No shift history found.</div>
                       ) : (
                         workerHistoryRows.map((r) => {
                           const pingsCount = Array.isArray(r.location_pings) ? r.location_pings.length : 0;
@@ -1624,19 +1806,20 @@ export default function LiveActivityBoard({
                                   setDrawerTab('location');
                                 }
                               }}
-                              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 10, padding: '9px 12px', cursor: 'pointer', textAlign: 'left' }}
+                              className="ck-bento-interactive"
+                              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 10, padding: '9px 12px', cursor: 'pointer', textAlign: 'left' }}
                             >
                               <div>
-                                <div style={{ fontFamily: 'monospace', fontWeight: 900, color: '#0f172a' }}>
-                                  {r.date} <span style={{ fontFamily: 'sans-serif', fontSize: 10, fontWeight: 700, color: '#64748b' }}>· {WORKER_ROLE_LABELS[inferWorkerRoleId(r.storeRole)] || r.storeRole || 'floor'}</span>
+                                <div className="tabular" style={{ fontFamily: 'monospace', fontWeight: 800, color: 'var(--ck-text)' }}>
+                                  {r.date} <span style={{ fontFamily: 'sans-serif', fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)' }}>· {WORKER_ROLE_LABELS[inferWorkerRoleId(r.storeRole)] || r.storeRole || 'floor'}</span>
                                 </div>
-                                <div style={{ fontSize: 10.5, color: '#475569', marginTop: 2 }}>
+                                <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', marginTop: 2 }}>
                                   In {fmtTime(r.first_check_in_at || r.check_in_at)} · Out {r.check_out_at ? fmtTime(r.check_out_at) : (r.status === 'checked_out_stale' ? 'Auto-closed' : 'Active')}
                                 </div>
                               </div>
                               <div style={{ textAlign: 'right' }}>
-                                <div style={{ fontWeight: 900, color: '#1d4ed8' }}>{fmtDuration(r.worked_minutes || 0)}</div>
-                                <div style={{ fontSize: 10, color: '#64748b' }}>{r.bags_processed || 0} bags · {pingsCount} GPS</div>
+                                <div className="tabular" style={{ fontWeight: 800, color: 'var(--ck-accent-2)' }}>{fmtDuration(r.worked_minutes || 0)}</div>
+                                <div className="tabular" style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>{r.bags_processed || 0} bags · {pingsCount} GPS</div>
                               </div>
                             </button>
                           );
@@ -1648,16 +1831,16 @@ export default function LiveActivityBoard({
               ) : (
                 <>
                   {activeEntity.type === 'worker' && activeEntity.schedule?.isMultiShift && (
-                    <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 12, padding: 10 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 900, color: '#312e81', marginBottom: 6 }}>
+                    <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 10 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 800, color: 'var(--ck-violet)', marginBottom: 6 }}>
                         <span>Daily Multi-Shift Plan</span>
                         <span>{activeEntity.schedule.overviewRangeLabel} ({activeEntity.schedule.shiftCount} Shifts)</span>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         {activeEntity.schedule.shifts.map((s) => (
-                          <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', background: '#ffffff', border: '1px solid #c7d2fe', borderRadius: 7, padding: '5px 8px', fontSize: 11, fontWeight: 700, color: '#1e293b' }}>
+                          <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 7, padding: '5px 8px', fontSize: 11, fontWeight: 700, color: 'var(--ck-text)' }}>
                             <span>Shift {s.number} · {s.label}</span>
-                            <span style={{ color: '#3730a3' }}>{formatHhmm12(s.start)} – {formatHhmm12(s.end)} · {s.breakText}</span>
+                            <span style={{ color: 'var(--ck-violet)' }}>{formatHhmm12(s.start)} – {formatHhmm12(s.end)} · {s.breakText}</span>
                           </div>
                         ))}
                       </div>
@@ -1665,48 +1848,48 @@ export default function LiveActivityBoard({
                   )}
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8 }}>
-                    <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 10, padding: 10 }}>
-                      <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Orders Done</div>
-                      <div style={{ fontSize: 20, fontWeight: 900, color: '#1e3a8a', marginTop: 2 }}>{activeEntity.ordersCompleted}</div>
+                    <div style={{ border: '1px solid var(--ck-accent-border)', background: 'var(--ck-accent-soft)', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Orders Done</div>
+                      <div className="tabular" style={{ fontSize: 20, fontWeight: 800, color: 'var(--ck-text)', marginTop: 2 }}>{activeEntity.ordersCompleted}</div>
                     </div>
-                    <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 10, padding: 10 }}>
-                      <div style={{ fontSize: 10, fontWeight: 800, color: '#4338ca', textTransform: 'uppercase' }}>Bags / Scans</div>
-                      <div style={{ fontSize: 20, fontWeight: 900, color: '#312e81', marginTop: 2 }}>{activeEntity.bagsDone}</div>
+                    <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-violet)', textTransform: 'uppercase' }}>Bags / Scans</div>
+                      <div className="tabular" style={{ fontSize: 20, fontWeight: 800, color: 'var(--ck-text)', marginTop: 2 }}>{activeEntity.bagsDone}</div>
                     </div>
                     {activeEntity.type === 'worker' ? (
                       <>
-                        <div style={{ border: '1px solid #e2e8f0', background: '#f8fafc', borderRadius: 10, padding: 10 }}>
-                          <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Net Worked</div>
-                          <div style={{ fontSize: 17, fontWeight: 900, color: '#0f172a', marginTop: 2 }}>{fmtDuration(activeEntity.workedMins)}</div>
+                        <div style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 10, padding: 10 }}>
+                          <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Net Worked</div>
+                          <div className="tabular" style={{ fontSize: 17, fontWeight: 800, color: 'var(--ck-text)', marginTop: 2 }}>{fmtDuration(activeEntity.workedMins)}</div>
                         </div>
-                        <div style={{ border: `1px solid ${activeEntity.breakOverdue ? '#fecdd3' : activeEntity.isNoBreak ? '#cbd5e1' : '#fde68a'}`, background: activeEntity.breakOverdue ? '#fff1f2' : activeEntity.isNoBreak ? '#f1f5f9' : '#fffbeb', borderRadius: 10, padding: 10 }}>
-                          <div style={{ fontSize: 10, fontWeight: 800, color: activeEntity.breakOverdue ? '#9f1239' : activeEntity.isNoBreak ? '#475569' : '#92400e', textTransform: 'uppercase' }}>Break Used</div>
-                          <div style={{ fontSize: 17, fontWeight: 900, color: '#0f172a', marginTop: 2 }}>
+                        <div style={{ border: `1px solid ${activeEntity.breakOverdue ? 'var(--ck-danger-border)' : activeEntity.isNoBreak ? 'var(--ck-border)' : 'var(--ck-warn-border)'}`, background: activeEntity.breakOverdue ? 'var(--ck-danger-soft)' : activeEntity.isNoBreak ? 'var(--ck-surface-2)' : 'var(--ck-warn-soft)', borderRadius: 10, padding: 10 }}>
+                          <div style={{ fontSize: 10, fontWeight: 700, color: activeEntity.breakOverdue ? 'var(--ck-danger)' : activeEntity.isNoBreak ? 'var(--ck-text-dim)' : 'var(--ck-warn)', textTransform: 'uppercase' }}>Break Used</div>
+                          <div className="tabular" style={{ fontSize: 17, fontWeight: 800, color: 'var(--ck-text)', marginTop: 2 }}>
                             {activeEntity.isNoBreak ? 'No breaks' : `${activeEntity.totalBreakMins}m / ${activeEntity.breakAllowance}m`}
                           </div>
                         </div>
                       </>
                     ) : (
                   <>
-                    <div style={{ border: '1px solid #fde68a', background: '#fffbeb', borderRadius: 10, padding: 10 }}>
-                      <div style={{ fontSize: 10, fontWeight: 800, color: '#92400e', textTransform: 'uppercase' }}>Pending</div>
-                      <div style={{ fontSize: 20, fontWeight: 900, color: '#78350f', marginTop: 2 }}>{activeEntity.pendingCount}</div>
+                    <div style={{ border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-warn)', textTransform: 'uppercase' }}>Pending</div>
+                      <div className="tabular" style={{ fontSize: 20, fontWeight: 800, color: 'var(--ck-text)', marginTop: 2 }}>{activeEntity.pendingCount}</div>
                     </div>
-                    <div style={{ border: '1px solid #e2e8f0', background: '#f8fafc', borderRadius: 10, padding: 10 }}>
-                      <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Duty</div>
-                      <div style={{ fontSize: 14, fontWeight: 900, color: '#0f172a', marginTop: 4 }}>{activeEntity.onDuty ? 'On Duty' : 'Off Duty'}</div>
+                    <div style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 10, padding: 10 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Duty</div>
+                      <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--ck-text)', marginTop: 4 }}>{activeEntity.onDuty ? 'On Duty' : 'Off Duty'}</div>
                     </div>
                   </>
                 )}
               </div>
 
               {activeEntity.type === 'worker' && canEdit && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
                   {onEditWorkerBreak && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
+                      className="ck-btn-secondary"
+                      style={{ borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', padding: '6px 11px', fontSize: 11.5 }}
                       onClick={() => onEditWorkerBreak(activeEntity.worker)}
                     >
                       <Coffee size={12} /> Edit Break Time / Window
@@ -1715,7 +1898,8 @@ export default function LiveActivityBoard({
                   {isToday && activeEntity.column === 'signed_out' && activeEntity.shift?.check_out_at && onReopenShift && (
                     <button
                       type="button"
-                      className="btn-action-primary"
+                      className="ck-btn-primary"
+                      style={{ padding: '6px 11px', fontSize: 11.5 }}
                       onClick={() => onReopenShift(activeEntity.worker)}
                     >
                       <RotateCcw size={12} /> Allow Re-Check-In
@@ -1724,8 +1908,8 @@ export default function LiveActivityBoard({
                   {activeEntity.signedOutWarn && onDismissSignOutWarning && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ borderColor: '#fecdd3', color: '#9f1239' }}
+                      className="ck-btn-secondary"
+                      style={{ borderColor: 'var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', padding: '6px 11px', fontSize: 11.5 }}
                       onClick={() => onDismissSignOutWarning(activeEntity.worker)}
                     >
                       Dismiss Sign-Out Warn
@@ -1735,35 +1919,35 @@ export default function LiveActivityBoard({
               )}
 
               {activeEntity.type === 'rider' && (
-                <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ border: '1px solid var(--ck-accent-border)', background: 'var(--ck-accent-soft)', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                    <span className="tabular" style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-accent-2)' }}>
                       Shift &amp; Daily Load ({activeEntity.dailyLoad} / {riderDailyOrderCap})
                     </span>
-                    <span style={{ fontSize: 10.5, fontWeight: 800, padding: '2px 8px', borderRadius: 999, background: activeEntity.riderShift?.status === 'checked_in' ? '#1d4ed8' : '#e2e8f0', color: activeEntity.riderShift?.status === 'checked_in' ? '#ffffff' : '#334155' }}>
+                    <span className={`ck-pill ck-pill-xs ${activeEntity.riderShift?.status === 'checked_in' ? 'ck-pill-blue' : 'ck-pill-neutral'}`}>
                       {activeEntity.riderShift?.status === 'checked_in' ? 'Checked In' : activeEntity.riderShift?.status === 'checked_out' ? 'Checked Out' : 'No Shift Logged'}
                     </span>
                   </div>
-                  <div style={{ width: '100%', height: 7, borderRadius: 999, background: '#dbeafe', overflow: 'hidden' }}>
+                  <div style={{ width: '100%', height: 7, borderRadius: 999, background: 'var(--ck-surface-2)', overflow: 'hidden' }}>
                     <div
                       style={{
                         height: '100%',
                         width: `${Math.min(100, Math.round((activeEntity.dailyLoad / Math.max(1, riderDailyOrderCap)) * 100))}%`,
-                        background: activeEntity.dailyLoad >= riderDailyOrderCap ? '#be123c' : activeEntity.dailyLoad >= riderDailyOrderCap * 0.8 ? '#d97706' : '#1d4ed8',
+                        background: activeEntity.dailyLoad >= riderDailyOrderCap ? 'var(--ck-danger-solid)' : activeEntity.dailyLoad >= riderDailyOrderCap * 0.8 ? 'var(--ck-warn)' : 'var(--ck-accent)',
                       }}
                     />
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 11, color: '#334155', fontWeight: 700 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 700 }}>
                     <span>Check-In: {activeEntity.riderShift ? fmtTime(activeEntity.riderShift.check_in_at_ms || activeEntity.riderShift.check_in_at) : '—'}</span>
                     <span>Check-Out: {activeEntity.riderShift ? fmtTime(activeEntity.riderShift.check_out_at_ms || activeEntity.riderShift.check_out_at) : '—'}</span>
-                    {activeEntity.phone && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Phone size={11} color="#1d4ed8" /> {activeEntity.phone}</span>}
+                    {activeEntity.phone && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Phone size={11} style={{ color: 'var(--ck-accent-2)' }} /> {activeEntity.phone}</span>}
                   </div>
                 </div>
               )}
 
               {activeEntity.type === 'worker' && activeEntity.activeQueueEntries?.length > 0 && (
-                <div style={{ border: '1px solid #bfdbfe', background: '#eff6ff', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  <div style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                <div style={{ border: '1px solid var(--ck-accent-border)', background: 'var(--ck-accent-soft)', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-accent-2)' }}>
                     Currently Assigned &amp; Active Queue ({activeEntity.activeQueueEntries.length})
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
@@ -1776,8 +1960,8 @@ export default function LiveActivityBoard({
                           textAlign: 'left',
                           width: '100%',
                           borderRadius: 9,
-                          border: `1px solid ${explicit ? '#1d4ed8' : '#bfdbfe'}`,
-                          background: '#ffffff',
+                          border: `1px solid ${explicit ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                          background: 'var(--ck-surface)',
                           padding: '8px 10px',
                           cursor: 'pointer',
                           display: 'flex',
@@ -1787,20 +1971,20 @@ export default function LiveActivityBoard({
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                            <strong style={{ fontFamily: 'monospace', color: '#0b1329' }}>{bagDisplayCode(qb)}</strong>
-                            {qb.slot_id && <span style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 800, background: '#1e3a8a', color: '#dbeafe', padding: '1px 6px', borderRadius: 5 }}>{qb.slot_id}</span>}
-                            {explicit && <span style={{ fontSize: 9.5, fontWeight: 900, background: '#1d4ed8', color: '#fff', padding: '1px 6px', borderRadius: 5 }}>ASSIGNED</span>}
-                            {area && <span style={{ fontSize: 9.5, fontWeight: 800, background: '#e0f2fe', color: '#075985', padding: '1px 6px', borderRadius: 5 }}>{area}</span>}
+                            <strong style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>{bagDisplayCode(qb)}</strong>
+                            {qb.slot_id && <span className="ck-pill ck-pill-xs ck-pill-blue" style={{ fontFamily: 'monospace' }}>{qb.slot_id}</span>}
+                            {explicit && <span className="ck-pill ck-pill-xs ck-pill-sky">ASSIGNED</span>}
+                            {area && <span className="ck-pill ck-pill-xs ck-pill-neutral">{area}</span>}
                           </div>
-                          <span style={{ fontSize: 10, fontWeight: 700, color: '#475569' }}>{stageMeta(qb.bag_stage).label}</span>
+                          <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)' }}>{stageMeta(qb.bag_stage).label}</span>
                         </div>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: '#1e293b' }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text)' }}>
                           {qb.current_customer_name || qo?.userName || qo?.customerName || 'Customer'}
                           {qo?.globalOrderNumber ? ` · Order #${qo.globalOrderNumber}` : qb.current_order_id ? ` · ${qb.current_order_id.slice(0, 8)}` : ''}
                         </div>
                         {fullAddress && (
-                          <div style={{ fontSize: 10.5, color: '#475569', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
-                            <MapPin size={10} color="#1d4ed8" style={{ marginTop: 2, flexShrink: 0 }} />
+                          <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
+                            <MapPin size={10} style={{ color: 'var(--ck-accent-2)', marginTop: 2, flexShrink: 0 }} />
                             <span>{fullAddress}</span>
                           </div>
                         )}
@@ -1811,12 +1995,12 @@ export default function LiveActivityBoard({
               )}
 
               {activeEntity.type === 'rider' && (
-                <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  <div style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#3730a3' }}>
+                <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-violet)' }}>
                     ALL Assigned Open Orders ({activeEntity.assignedOpenOrders?.length || 0})
                   </div>
                   {(activeEntity.assignedOpenOrders || []).length === 0 ? (
-                    <div style={{ fontSize: 11.5, color: '#475569' }}>No open orders assigned to this rider.</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>No open orders assigned to this rider.</div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
                       {activeEntity.assignedOpenOrders.map(({ order: o, leg, bags: ordBags, fullAddress, area, isOverdue }) => (
@@ -1824,8 +2008,8 @@ export default function LiveActivityBoard({
                           key={o.id}
                           style={{
                             borderRadius: 9,
-                            border: `1px solid ${isOverdue ? '#fda4af' : '#c7d2fe'}`,
-                            background: isOverdue ? '#fff1f2' : '#ffffff',
+                            border: `1px solid ${isOverdue ? 'var(--ck-danger-border)' : 'var(--ck-border-strong)'}`,
+                            background: isOverdue ? 'var(--ck-danger-soft)' : 'var(--ck-surface)',
                             padding: '8px 10px',
                             display: 'flex',
                             flexDirection: 'column',
@@ -1834,19 +2018,19 @@ export default function LiveActivityBoard({
                         >
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                              <strong style={{ fontFamily: 'monospace', color: '#0b1329' }}>#{o.globalOrderNumber || o.id.slice(0, 8)}</strong>
-                              <span style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', background: leg === 'delivery' ? '#4338ca' : '#0284c7', color: '#fff', padding: '1px 6px', borderRadius: 5 }}>{leg}</span>
-                              {area && <span style={{ fontSize: 9.5, fontWeight: 800, background: '#dbeafe', color: '#1e3a8a', padding: '1px 6px', borderRadius: 5 }}>{area}</span>}
-                              {isOverdue && <span style={{ fontSize: 9.5, fontWeight: 900, background: '#be123c', color: '#fff', padding: '1px 6px', borderRadius: 5 }}>OVERDUE</span>}
+                              <strong style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>#{o.globalOrderNumber || o.id.slice(0, 8)}</strong>
+                              <span className={`ck-pill ck-pill-xs ${leg === 'delivery' ? 'ck-pill-violet' : 'ck-pill-sky'}`} style={{ textTransform: 'uppercase' }}>{leg}</span>
+                              {area && <span className="ck-pill ck-pill-xs ck-pill-blue">{area}</span>}
+                              {isOverdue && <span className="ck-pill ck-pill-xs ck-pill-danger">OVERDUE</span>}
                             </div>
-                            <span style={{ fontSize: 10, fontWeight: 700, color: '#475569' }}>{o.status}</span>
+                            <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)' }}>{o.status}</span>
                           </div>
-                          <div style={{ fontSize: 11, fontWeight: 700, color: '#1e293b' }}>
+                          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text)' }}>
                             {o.userName || o.customerName || 'Customer'}{o.userMobile || o.phoneNumber ? ` · ${o.userMobile || o.phoneNumber}` : ''}
                           </div>
                           {fullAddress && (
-                            <div style={{ fontSize: 10.5, color: '#475569', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
-                              <MapPin size={10} color="#1d4ed8" style={{ marginTop: 2, flexShrink: 0 }} />
+                            <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'flex-start', gap: 4 }}>
+                              <MapPin size={10} style={{ color: 'var(--ck-accent-2)', marginTop: 2, flexShrink: 0 }} />
                               <span>{fullAddress}</span>
                             </div>
                           )}
@@ -1858,9 +2042,9 @@ export default function LiveActivityBoard({
                                   type="button"
                                   onClick={() => onInspectBag?.(b)}
                                   style={{
-                                    border: '1px solid #1e3a8a',
-                                    background: '#1e3a8a',
-                                    color: '#dbeafe',
+                                    border: '1px solid var(--ck-accent-border)',
+                                    background: 'var(--ck-accent-soft)',
+                                    color: 'var(--ck-accent-2)',
                                     borderRadius: 5,
                                     padding: '1px 6px',
                                     fontFamily: 'monospace',
@@ -1882,29 +2066,29 @@ export default function LiveActivityBoard({
               )}
 
               {/* Pending / Missed */}
-              <div style={{ border: '1px solid #fecdd3', background: '#fff1f2', borderRadius: 12, padding: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#9f1239', marginBottom: 6 }}>
+              <div style={{ border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', borderRadius: 12, padding: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-danger)', marginBottom: 6 }}>
                   <AlertTriangle size={13} /> What They Have NOT Done / Pending &amp; Missed ({activeEntity.pendingItems.length})
                 </div>
                 {activeEntity.pendingItems.length === 0 ? (
-                  <div style={{ fontWeight: 700, color: '#1d4ed8' }}>No missed steps or overdue alerts recorded.</div>
+                  <div style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }}>No missed steps or overdue alerts recorded.</div>
                 ) : (
-                  <ul style={{ margin: 0, paddingLeft: 18, color: '#881337', fontWeight: 600, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--ck-text)', fontWeight: 600, display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {activeEntity.pendingItems.map((msg, idx) => <li key={idx}>{msg}</li>)}
                   </ul>
                 )}
 
                 {activeEntity.type === 'worker' && activeEntity.rolePendingBags?.length > 0 && (
-                  <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid #fecdd3' }}>
-                    <div style={{ fontSize: 10, fontWeight: 800, color: '#9f1239', marginBottom: 5 }}>QUEUED BAGS FOR THIS ROLE (CLICK TO INSPECT):</div>
+                  <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--ck-danger-border)' }}>
+                    <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-danger)', marginBottom: 5 }}>QUEUED BAGS FOR THIS ROLE (CLICK TO INSPECT):</div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                       {activeEntity.rolePendingBags.map((b) => (
                         <button
                           key={b.id}
                           type="button"
                           onClick={() => onInspectBag?.(b)}
-                          className="jb-btn"
-                          style={{ fontFamily: 'monospace', fontWeight: 800 }}
+                          className="ck-btn-secondary"
+                          style={{ fontFamily: 'monospace', fontWeight: 800, padding: '4px 8px', fontSize: 11 }}
                         >
                           {bagDisplayCode(b)}{b.slot_id ? ` [${b.slot_id}]` : ''}
                         </button>
@@ -1915,34 +2099,34 @@ export default function LiveActivityBoard({
               </div>
 
               {/* Completed Timeline */}
-              <div style={{ border: '1px solid #e2e8f0', background: '#ffffff', borderRadius: 12, padding: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a', marginBottom: 8 }}>
+              <div style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 12, padding: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-accent-2)', marginBottom: 8 }}>
                   <Layers size={13} /> What They Have Done — {selectedDate} ({activeEntity.timeline.length})
                 </div>
                 {activeEntity.timeline.length === 0 ? (
-                  <div style={{ padding: '12px 0', textAlign: 'center', color: '#94a3b8' }}>No events recorded on {selectedDate}.</div>
+                  <div style={{ padding: '12px 0', textAlign: 'center', color: 'var(--ck-text-muted)' }}>No events recorded on {selectedDate}.</div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     {activeEntity.timeline.map((ev) => {
                       const loc = ev.location;
                       const mapUrl = loc?.lat != null && loc?.lng != null ? (loc.mapsUrl || `https://www.google.com/maps?q=${loc.lat},${loc.lng}`) : '';
                       return (
-                        <div key={ev.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, background: '#f8fafc', border: '1px solid #f1f5f9', borderRadius: 10, padding: '8px 10px' }}>
+                        <div key={ev.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: '8px 10px' }}>
                           <div style={{ minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span style={{ fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase', padding: '1px 5px', borderRadius: 4, background: ev.kind === 'shift' ? '#dbeafe' : '#eef2ff', color: ev.kind === 'shift' ? '#1e40af' : '#3730a3' }}>
+                              <span className={`ck-pill ck-pill-xs ${ev.kind === 'shift' ? 'ck-pill-blue' : 'ck-pill-violet'}`} style={{ textTransform: 'uppercase' }}>
                                 {ev.kind}
                               </span>
-                              <strong style={{ color: '#0f172a' }}>{ev.title}</strong>
+                              <strong style={{ color: 'var(--ck-text)' }}>{ev.title}</strong>
                             </div>
-                            {ev.detail && <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>{ev.detail}</div>}
+                            {ev.detail && <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>{ev.detail}</div>}
                             {mapUrl && (
-                              <a href={mapUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 4, fontSize: 10.5, fontWeight: 700, color: '#2563eb', textDecoration: 'none' }}>
+                              <a href={mapUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 4, fontSize: 10.5, fontWeight: 700, color: 'var(--ck-accent-2)', textDecoration: 'none' }}>
                                 <ExternalLink size={10} /> GPS ({Number(loc.lat).toFixed(4)}, {Number(loc.lng).toFixed(4)})
                               </a>
                             )}
                           </div>
-                          <span style={{ fontFamily: 'monospace', fontSize: 10.5, fontWeight: 700, color: '#64748b', flexShrink: 0 }}>{fmtTime(ev.time)}</span>
+                          <span className="tabular" style={{ fontFamily: 'monospace', fontSize: 10.5, fontWeight: 700, color: 'var(--ck-text-muted)', flexShrink: 0 }}>{fmtTime(ev.time)}</span>
                         </div>
                       );
                     })}

@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase, maskPhone } from '../../firebase';
 import { formatStatusLabel, StatusPill } from '../ui';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { resolveOrderRiderDisplay } from '../../lib/orders';
 import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
@@ -186,7 +187,7 @@ export function EditPaymentSheet({ row, onClose }) {
             style={{
               border: 'none',
               background: 'transparent',
-              color: '#64748b',
+              color: 'var(--ck-text-dim)',
               fontSize: 12,
               fontWeight: 600,
               padding: 0,
@@ -205,9 +206,9 @@ export function EditPaymentSheet({ row, onClose }) {
                 gap: 8,
                 padding: '9px 12px',
                 borderRadius: 10,
-                border: '1px solid #fde68a',
-                background: '#fffbeb',
-                color: '#92400e',
+                border: '1px solid var(--ck-warn-border)',
+                background: 'var(--ck-warn-soft)',
+                color: 'var(--ck-warn)',
                 fontSize: 12,
                 fontWeight: 600,
                 cursor: 'pointer',
@@ -344,7 +345,7 @@ export function AssignRiderSheet({ row, onClose }) {
         <div className="ops-muted" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span>Now with: <strong>{typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'}</strong></span>
           {orderArea && (
-            <span style={{ borderRadius: 6, background: '#dbeafe', color: '#1e3a8a', padding: '1px 7px', fontSize: 11, fontWeight: 800 }}>
+            <span style={{ borderRadius: 6, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', padding: '1px 7px', fontSize: 11, fontWeight: 800 }}>
               Area: {orderArea}
             </span>
           )}
@@ -372,8 +373,8 @@ export function AssignRiderSheet({ row, onClose }) {
                     width: '100%',
                     padding: '10px 12px',
                     borderRadius: 11,
-                    border: selected ? '2px solid #1d4ed8' : r.isFull ? '1px solid #fecdd3' : r.areaMatch ? '1px solid #93c5fd' : '1px solid #cbd5e1',
-                    background: selected ? '#eff6ff' : r.isFull ? '#fff1f2' : '#ffffff',
+                    border: selected ? '1.5px solid var(--ck-accent)' : r.isFull ? '1px solid var(--ck-danger-border)' : r.areaMatch ? '1px solid var(--ck-accent-border)' : '1px solid var(--ck-border-strong)',
+                    background: selected ? 'var(--ck-accent-soft)' : r.isFull ? 'var(--ck-danger-soft)' : 'var(--ck-surface-2)',
                     opacity: disabled ? 0.65 : 1,
                     cursor: disabled ? 'not-allowed' : 'pointer',
                     display: 'flex',
@@ -383,39 +384,39 @@ export function AssignRiderSheet({ row, onClose }) {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 13, color: '#0f172a' }}>{r.name}</strong>
-                      <span style={{ borderRadius: 999, padding: '1px 7px', fontSize: 10, fontWeight: 800, background: r.onDuty ? '#dbeafe' : '#f1f5f9', color: r.onDuty ? '#1e40af' : '#64748b' }}>
+                      <strong style={{ fontSize: 13, color: 'var(--ck-text)' }}>{r.name}</strong>
+                      <span style={{ borderRadius: 999, padding: '1px 7px', fontSize: 10, fontWeight: 800, background: r.onDuty ? 'var(--ck-accent-soft)' : 'var(--ck-surface)', border: `1px solid ${r.onDuty ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`, color: r.onDuty ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>
                         {r.onDuty ? 'On Duty' : 'Off Duty'}
                       </span>
                       {(rType === 'b2b' || rType === 'both') && (
-                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 9.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', textTransform: 'uppercase' }}>
+                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 9.5, fontWeight: 800, background: 'var(--ck-violet-soft)', border: '1px solid var(--ck-violet-border)', color: 'var(--ck-violet)', textTransform: 'uppercase' }}>
                           {rType === 'both' ? 'B2C+B2B' : 'B2B'}
                         </span>
                       )}
                       {r.areaMatch && (
-                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 10, fontWeight: 900, background: '#1d4ed8', color: '#ffffff' }}>
+                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 10, fontWeight: 900, background: 'var(--ck-accent)', color: '#ffffff' }}>
                           AREA MATCH
                         </span>
                       )}
                       {r.isCurrent && (
-                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 10, fontWeight: 800, background: '#e2e8f0', color: '#334155' }}>
+                        <span style={{ borderRadius: 6, padding: '1px 6px', fontSize: 10, fontWeight: 800, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', color: 'var(--ck-text-dim)' }}>
                           Current
                         </span>
                       )}
                     </div>
-                    <span style={{ borderRadius: 7, padding: '2px 8px', fontSize: 10.5, fontWeight: 900, background: r.isFull ? '#be123c' : r.load >= cap * 0.8 ? '#fef3c7' : '#eff6ff', color: r.isFull ? '#ffffff' : r.load >= cap * 0.8 ? '#92400e' : '#1e3a8a' }}>
+                    <span className="tabular" style={{ borderRadius: 7, padding: '2px 8px', fontSize: 10.5, fontWeight: 900, background: r.isFull ? 'var(--ck-danger-solid)' : r.load >= cap * 0.8 ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)', border: r.isFull ? '1px solid transparent' : `1px solid ${r.load >= cap * 0.8 ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}`, color: r.isFull ? '#ffffff' : r.load >= cap * 0.8 ? 'var(--ck-warn)' : 'var(--ck-accent-2)' }}>
                       {r.load} / {cap} today{r.isFull ? ' · FULL' : ''}
                     </span>
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                     {r.areas.length > 0 ? (
                       r.areas.map((a) => (
-                        <span key={a} style={{ borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 700, background: orderArea && normalizeAreaKey(a) === normalizeAreaKey(orderArea) ? '#bfdbfe' : '#f1f5f9', color: orderArea && normalizeAreaKey(a) === normalizeAreaKey(orderArea) ? '#1e3a8a' : '#475569' }}>
+                        <span key={a} style={{ borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 700, background: orderArea && normalizeAreaKey(a) === normalizeAreaKey(orderArea) ? 'var(--ck-accent-soft)' : 'var(--ck-surface)', border: `1px solid ${orderArea && normalizeAreaKey(a) === normalizeAreaKey(orderArea) ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`, color: orderArea && normalizeAreaKey(a) === normalizeAreaKey(orderArea) ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)' }}>
                           {a}
                         </span>
                       ))
                     ) : (
-                      <span style={{ fontSize: 10.5, color: '#b45309', fontWeight: 700 }}>No assigned areas</span>
+                      <span style={{ fontSize: 10.5, color: 'var(--ck-warn)', fontWeight: 700 }}>No assigned areas</span>
                     )}
                   </div>
                 </button>
@@ -426,11 +427,11 @@ export function AssignRiderSheet({ row, onClose }) {
       </div>
 
       {confirmOpen && selectedRider && (
-        <div style={{ marginBottom: 12, borderRadius: 12, border: '1.5px solid #1d4ed8', background: '#eff6ff', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ fontSize: 12.5, fontWeight: 800, color: '#0b1329' }}>
+        <div style={{ marginBottom: 12, borderRadius: 12, border: '1px solid var(--ck-accent-border)', background: 'var(--ck-accent-soft)', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--ck-text)' }}>
             {currentId ? 'Confirm Reassignment' : 'Confirm Assignment'}
           </div>
-          <div style={{ fontSize: 12, color: '#1e3a8a', lineHeight: 1.4 }}>
+          <div style={{ fontSize: 12, color: 'var(--ck-accent-2)', lineHeight: 1.4 }}>
             {currentId
               ? `Reassign Order ${orderNum} (${row.customer}) to ${selectedRider.name}${selectedRider.onDuty ? '' : ' (currently off duty)'}? The previous rider will be notified.`
               : `Assign Order ${orderNum} (${row.customer}) to ${selectedRider.name}${selectedRider.onDuty ? '' : ' (currently off duty)'}?`}
@@ -461,18 +462,17 @@ export function StatusSheet({ row, onClose }) {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [confirmMsg, setConfirmMsg] = useState('');
 
-  const save = async () => {
-    if (!status) { setError('Pick the new status.'); return; }
-    if (/cancel/.test(current) && !window.confirm('This order is cancelled. Changing the status will not undo any refund. Continue?')) return;
-    if (status === 'delivered' && !window.confirm('Mark this order as delivered? It will be finished, payment will be marked as paid, and the rider is told it was completed.')) return;
+  const executeSave = async () => {
+    setConfirmMsg('');
     setSaving(true); setError('');
     try {
       await changeOrderStatus(row.id, status, reason.trim());
       if (status === 'delivered' && !row.payment?.isPaid) {
         const safeMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
           ? row.payment.method
-          : 'cod';
+          : 'upi';
         await updateB2cPayment(row.id, {
           status: 'paid',
           method: safeMethod,
@@ -488,6 +488,19 @@ export function StatusSheet({ row, onClose }) {
     }
   };
 
+  const save = async () => {
+    if (!status) { setError('Pick the new status.'); return; }
+    if (/cancel/.test(current)) {
+      setConfirmMsg('This order is cancelled. Changing the status will not undo any refund. Continue?');
+      return;
+    }
+    if (status === 'delivered') {
+      setConfirmMsg('Mark this order as delivered? It will be finished, payment will be marked as paid, and the rider is told it was completed.');
+      return;
+    }
+    await executeSave();
+  };
+
   return (
     <Sheet title={`Change status — ${row.customer}`} onClose={onClose}>
       <div style={{ marginBottom: 14 }}>
@@ -496,7 +509,7 @@ export function StatusSheet({ row, onClose }) {
       </div>
       <div className="form-row">
         <label className="form-label">New status</label>
-        <select className="form-input" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select className="form-input" value={status} onChange={(e) => { setStatus(e.target.value); setConfirmMsg(''); }}>
           <option value="">Select a status</option>
           {MANUAL_STATUSES.map((s) => (
             <option key={s} value={s} disabled={s === current}>{s}{s === current ? ' (current)' : ''}</option>
@@ -507,10 +520,23 @@ export function StatusSheet({ row, onClose }) {
         <label className="form-label">Reason (optional)</label>
         <input className="form-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Rider app was stuck" />
       </div>
+      {confirmMsg && (
+        <div style={{ marginBottom: 12, borderRadius: 12, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ck-warn)', lineHeight: 1.45 }}>{confirmMsg}</div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="ck-btn-secondary" disabled={saving} onClick={() => setConfirmMsg('')}>Back</button>
+            <button type="button" className="ck-btn-primary" disabled={saving} onClick={executeSave}>
+              {saving ? <Loader2 size={14} className="spin" /> : null} Confirm Change
+            </button>
+          </div>
+        </div>
+      )}
       {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
-      <button className="btn-primary" type="button" disabled={saving} style={{ width: '100%' }} onClick={save}>
-        {saving ? <Loader2 size={16} className="spin" /> : null} Change status
-      </button>
+      {!confirmMsg && (
+        <button className="btn-primary" type="button" disabled={saving} style={{ width: '100%' }} onClick={save}>
+          {saving ? <Loader2 size={16} className="spin" /> : null} Change status
+        </button>
+      )}
     </Sheet>
   );
 }
@@ -563,7 +589,7 @@ export function EditDetailsSheet({ row, onClose }) {
           </div>
           <div>
             <label className="form-label">Pickup time</label>
-            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: '#f8fafc', color: '#475569' }} />
+            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)' }} />
           </div>
         </div>
         <div className="form-row two-col">
@@ -573,7 +599,7 @@ export function EditDetailsSheet({ row, onClose }) {
           </div>
           <div>
             <label className="form-label">Delivery time</label>
-            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: '#f8fafc', color: '#475569' }} />
+            <input className="form-input" value={FIXED_SLOT} readOnly style={{ background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)' }} />
           </div>
         </div>
         {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
@@ -756,7 +782,7 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
 
   if (!open) {
     return (
-      <button type="button" className="chip" style={{ marginBottom: 14, background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700 }} onClick={() => { setOpen(true); setCategory(categories[0] || ''); }}>
+      <button type="button" className="chip" style={{ marginBottom: 14, background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', borderColor: 'var(--ck-accent-border)', fontWeight: 700 }} onClick={() => { setOpen(true); setCategory(categories[0] || ''); }}>
         + Add service
       </button>
     );
@@ -766,9 +792,9 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
   const pickedGroup = picked ? groupOf(picked.name, { [picked.name.toLowerCase()]: picked.category }) : null;
   const duplicate = picked && existing.some((l) => l.name.toLowerCase() === picked.name.toLowerCase());
   return (
-    <div style={{ marginBottom: 14, padding: 12, borderRadius: 10, border: '1px solid #bfdbfe', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div style={{ marginBottom: 14, padding: 12, borderRadius: 10, border: '1px solid var(--ck-accent-border)', background: 'var(--ck-surface-2)', display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-        <span style={{ fontSize: 10.5, fontWeight: 800, color: '#1e3a8a', textTransform: 'uppercase' }}>Quick add:</span>
+        <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Quick add:</span>
         {quickPresets.map((preset) => {
           const already = existing.some((l) => String(l.name || '').toLowerCase() === preset.name.toLowerCase());
           if (already) return null;
@@ -783,9 +809,9 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
               style={{
                 padding: '4px 9px',
                 borderRadius: 999,
-                border: '1px solid #bfdbfe',
-                background: '#eff6ff',
-                color: '#1e3a8a',
+                border: '1px solid var(--ck-accent-border)',
+                background: 'var(--ck-accent-soft)',
+                color: 'var(--ck-accent-2)',
                 fontSize: 11,
                 fontWeight: 700,
                 cursor: 'pointer',
@@ -839,7 +865,7 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
         <button type="button" className="btn-ghost" onClick={() => setOpen(false)}>Cancel</button>
         {duplicate && <span className="ops-muted">Already on this order. Change its count above.</span>}
       </div>
-      <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 8, display: 'grid', gridTemplateColumns: '1fr auto auto auto', gap: 6, alignItems: 'end' }}>
+      <div style={{ borderTop: '1px solid var(--ck-border)', paddingTop: 8, display: 'grid', gridTemplateColumns: '1fr auto auto auto', gap: 6, alignItems: 'end' }}>
         <input className="form-input" value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder="Custom service name" />
         <select className="form-input" value={customUnit} onChange={(e) => setCustomUnit(e.target.value)} style={{ width: 88 }}>
           <option value="pc">Per pc</option>
@@ -867,7 +893,7 @@ function AddServicePicker({ pricesCatalog, existing, onAdd }) {
             setCustomRate('');
             setOpen(false);
           }}
-          style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #1d4ed8', background: '#1e3a8a', color: '#ffffff', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+          style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid transparent', background: 'var(--ck-accent)', color: '#ffffff', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
         >
           Add custom
         </button>
@@ -1002,7 +1028,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
         </p>
 
         {/* Total Summary Strip */}
-        <div className="b2c-metrics-grid" style={{ marginBottom: 14, background: '#f8fafc', padding: 10, borderRadius: 10 }}>
+        <div className="b2c-metrics-grid" style={{ marginBottom: 14, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', padding: 10, borderRadius: 10 }}>
           <div className="b2c-metric-cell">
             <span className="b2c-metric-val">{totalKg > 0 ? fmtKg(totalKg) : '0 kg'}</span>
             <span className="b2c-metric-lbl">Total Weight</span>
@@ -1024,9 +1050,9 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
           const unitRate = Number(calcItem?.rate ?? l.rate) || 0;
           const lineAmt = Number(calcItem?.amount) || 0;
           return (
-            <div key={i} style={{ marginBottom: 10, padding: 10, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div key={i} style={{ marginBottom: 10, padding: 10, borderRadius: 10, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 13, fontWeight: 800, color: '#0b1329' }}>
+                <span style={{ fontSize: 13, fontWeight: 800, color: 'var(--ck-text)' }}>
                   {l.name} <span className="ops-muted" style={{ fontWeight: 600 }}>({groupLabel[l.group] || l.group}) · ₹{unitRate}/{pieceOnly ? 'pc' : 'kg'} = ₹{lineAmt}</span>
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1037,9 +1063,9 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
                       style={{
                         padding: '2px 7px',
                         borderRadius: 6,
-                        border: '1px solid #bfdbfe',
-                        background: '#eff6ff',
-                        color: '#1d4ed8',
+                        border: '1px solid var(--ck-accent-border)',
+                        background: 'var(--ck-accent-soft)',
+                        color: 'var(--ck-accent-2)',
                         fontSize: 10.5,
                         fontWeight: 700,
                         cursor: 'pointer',
@@ -1054,9 +1080,9 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
                     style={{
                       padding: '2px 8px',
                       borderRadius: 6,
-                      border: '1px solid #93c5fd',
-                      background: '#eff6ff',
-                      color: '#1e3a8a',
+                      border: '1px solid var(--ck-accent-border)',
+                      background: 'var(--ck-accent-soft)',
+                      color: 'var(--ck-accent-2)',
                       fontSize: 10.5,
                       fontWeight: 800,
                       cursor: 'pointer',
@@ -1126,7 +1152,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
             <span>₹{priceInfo.subtotal}</span>
           </div>
           {priceInfo.campaignDiscount > 0 && (
-            <div className="b2c-price-calc-row" style={{ color: '#c2410c' }}>
+            <div className="b2c-price-calc-row" style={{ color: 'var(--ck-warn)' }}>
               <span>{priceInfo.campaignLabel} (free units, already ₹0 above):</span>
               <span>₹{priceInfo.campaignDiscount}</span>
             </div>
@@ -1138,21 +1164,21 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
             </div>
           )}
           {priceInfo.discounts > 0 && (
-            <div className="b2c-price-calc-row" style={{ color: '#0369a1' }}>
+            <div className="b2c-price-calc-row" style={{ color: 'var(--ck-accent-2)' }}>
               <span>Discounts Applied:</span>
               <span>-₹{priceInfo.discounts}</span>
             </div>
           )}
           {priceInfo.subscriptionDiscount > 0 && (
-            <div className="b2c-price-calc-row" style={{ color: '#7c3aed' }}>
+            <div className="b2c-price-calc-row" style={{ color: 'var(--ck-violet)' }}>
               <span>Subscription plan covers:</span>
               <span>-₹{priceInfo.subscriptionDiscount}</span>
             </div>
           )}
           <div className="b2c-price-calc-total">
             <span>Calculated Total:</span>
-            <span style={{ fontSize: 17, color: '#0369a1' }}>
-              ₹{priceInfo.total} <span style={{ fontSize: 12, fontWeight: 400, color: '#64748b' }}>(was ₹{row.payment.amount})</span>
+            <span className="tabular" style={{ fontSize: 17, color: 'var(--ck-accent-2)' }}>
+              ₹{priceInfo.total} <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--ck-text-muted)' }}>(was ₹{row.payment.amount})</span>
             </span>
           </div>
         </div>
@@ -1177,7 +1203,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
 
         {(row.order?.riderId || row.order?.pickupRiderId || row.order?.deliveryRiderId) && (
           <div className="form-row" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 700, color: '#1e3a8a' }}>
+            <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
               {resolveOrderRiderDisplay(row.order).label}
             </span>
             <button
@@ -1313,22 +1339,34 @@ export function UpgradeSheet({ row, editing, onClose, pricesCatalog = {} }) {
 
 // Upgrades given on this order, with edit / remove while still allowed.
 function UpgradeList({ row, onUpgrade }) {
+  const { notify } = useConsoleNotice();
   const upgrades = Array.isArray(row.order?.upgrades) ? row.order.upgrades : [];
   const allowed = canUpgradeOrder(row.orderStatus);
   const [busyId, setBusyId] = useState(null);
+  const [pendingRemove, setPendingRemove] = useState(null);
   if (upgrades.length === 0 && !allowed) return null;
 
-  const remove = async (u) => {
-    if (!window.confirm(`Remove upgrade "${u.count} → ${u.toService}"?`)) return;
+  const remove = (u) => {
+    setPendingRemove(u);
+  };
+
+  const executeRemove = async () => {
+    if (!pendingRemove) return;
+    const u = pendingRemove;
+    setPendingRemove(null);
     setBusyId(u.id);
-    try { await upgradeB2cOrder(row.id, 'remove', { id: u.id }); } catch (err) { alert(err.message); }
+    try {
+      await upgradeB2cOrder(row.id, 'remove', { id: u.id });
+    } catch (err) {
+      notify.error(err, { title: 'Could not remove upgrade', action: 'B2CTab.UpgradeList.remove' });
+    }
     setBusyId(null);
   };
 
   return (
-    <div className="ops-upgrades" style={{ margin: '10px 0', padding: '10px 12px', borderRadius: 12, background: '#f5f3ff', border: '1px solid #ddd6fe' }}>
+    <div className="ops-upgrades" style={{ margin: '10px 0', padding: '10px 12px', borderRadius: 12, background: 'var(--ck-violet-soft)', border: '1px solid var(--ck-violet-border)' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <strong style={{ color: '#5b21b6', display: 'flex', alignItems: 'center', gap: 6 }}>
+        <strong style={{ color: 'var(--ck-violet)', display: 'flex', alignItems: 'center', gap: 6 }}>
           <ArrowUpCircle size={15} /> Upgrades {upgrades.length > 0 && `(${upgrades.length})`}
         </strong>
         {allowed ? (
@@ -1340,7 +1378,7 @@ function UpgradeList({ row, onUpgrade }) {
         )}
       </div>
       {upgrades.map((u) => (
-        <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 13 }}>
+        <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 13, color: 'var(--ck-text)' }}>
           <span style={{ flex: 1 }}>
             <strong>{u.count}{u.itemType ? ` ${u.itemType}` : ' clothes'}</strong>: {u.fromService} → <strong>{u.toService}</strong>
             {u.note && <span className="ops-muted"> · {u.note}</span>}
@@ -1356,6 +1394,25 @@ function UpgradeList({ row, onUpgrade }) {
           )}
         </div>
       ))}
+      {pendingRemove && (
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setPendingRemove(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Remove free upgrade?
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+                Remove upgrade “<strong style={{ color: 'var(--ck-text)' }}>{pendingRemove.count} → {pendingRemove.toService}</strong>”?
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingRemove(null)}>Cancel</button>
+                <button type="button" className="ck-btn-danger" onClick={executeRemove}>Remove</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1452,29 +1509,29 @@ function PriorityToggle({ row }) {
         disabled={busy}
         onClick={() => { setErr(''); setConfirmOpen(true); }}
         title={on ? 'Remove priority' : 'Mark as priority'}
-        style={on ? { background: '#fef3c7', borderColor: '#f59e0b', color: '#92400e', fontWeight: 700 } : undefined}
+        style={on ? { background: 'var(--ck-warn-soft)', borderColor: 'var(--ck-warn-border)', color: 'var(--ck-warn)', fontWeight: 700 } : undefined}
       >
         {busy ? <Loader2 size={12} className="spin" /> : <Zap size={12} />} {on ? 'Unmark priority' : 'Mark priority'}
       </button>
       {confirmOpen && (
         <div
           onClick={() => !busy && setConfirmOpen(false)}
-          style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'rgba(11,19,41,0.58)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'var(--ck-backdrop)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
         >
-          <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 400, background: '#fff', borderRadius: 16, overflow: 'hidden', boxShadow: '0 20px 50px rgba(11,19,41,0.3)' }}>
-            <div style={{ padding: '14px 18px', background: '#0b1329', color: '#f8fafc', fontWeight: 900, fontSize: 14 }}>
+          <div onClick={(e) => e.stopPropagation()} className="ck-modal-card" style={{ maxWidth: 400 }}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', color: 'var(--ck-text)', fontWeight: 800, fontSize: 14.5 }}>
               {on ? 'Remove Priority Flag?' : 'Mark Order as Priority?'}
             </div>
-            <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.45 }}>
+            <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', lineHeight: 1.45 }}>
                 {on
                   ? `Remove the priority flag from Order #${row.globalOrderNumber || row.id.slice(-6).toUpperCase()} (${row.customer})?`
                   : `Mark Order #${row.globalOrderNumber || row.id.slice(-6).toUpperCase()} (${row.customer}) as priority? The customer and rider will be notified.`}
               </div>
               {err && <div className="form-error">{err}</div>}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="btn-ghost" disabled={busy} onClick={() => setConfirmOpen(false)}>Cancel</button>
-                <button type="button" className="btn-primary" disabled={busy} onClick={confirmToggle}>
+                <button type="button" className="ck-btn-secondary" disabled={busy} onClick={() => setConfirmOpen(false)}>Cancel</button>
+                <button type="button" className="ck-btn-primary" disabled={busy} onClick={confirmToggle}>
                   {busy ? 'Updating…' : on ? 'Remove Priority' : 'Mark Priority'}
                 </button>
               </div>
@@ -1487,9 +1544,11 @@ function PriorityToggle({ row }) {
 }
 
 export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor, showRawPhone = false }) {
+  const { notify } = useConsoleNotice();
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
+  const [pendingChannel, setPendingChannel] = useState(null); // { next, label }
 
   const orderBagIds = useMemo(() => {
     const seen = new Set();
@@ -1512,7 +1571,11 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
 
   const run = async (action) => {
     setBusy(true);
-    try { await saveB2cVerification(row, action, { lines: row.lines }); } catch (err) { alert(err.message); }
+    try {
+      await saveB2cVerification(row, action, { lines: row.lines });
+    } catch (err) {
+      notify.error(err, { title: `Could not ${action} order`, action: `B2CTab.OrderRow.${action}` });
+    }
     setBusy(false);
   };
 
@@ -1557,7 +1620,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button type="button" className="b2c-id-pill" onClick={copyId} title="Click to copy full Order ID">
             <Highlight text={orderNumber} tokens={searchTokens} />
-            {copied ? <Check size={12} color="#1d4ed8" /> : <Copy size={12} style={{ opacity: 0.6 }} />}
+            {copied ? <Check size={12} color="var(--ck-accent-2)" /> : <Copy size={12} style={{ opacity: 0.6 }} />}
           </button>
           <PriorityToggle row={row} />
           {rescheduleLegFor(row.orderStatus) && (
@@ -1584,7 +1647,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               className="chip"
               onClick={() => onOpenOrderEditor(row)}
               title="Open full order editor (services, bags, weights, payment balance)"
-              style={{ background: '#1e3a8a', borderColor: '#1e3a8a', color: '#eff6ff', fontWeight: 800 }}
+              style={{ background: 'var(--ck-accent)', borderColor: 'var(--ck-accent)', color: '#ffffff', fontWeight: 800 }}
             >
               <Pencil size={12} /> Full Editor
             </button>
@@ -1595,7 +1658,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               className="chip"
               onClick={() => onManageBags(row)}
               title="Assign, swap, move or inspect jute bags for this order"
-              style={{ background: '#eff6ff', borderColor: '#bfdbfe', color: '#1d4ed8', fontWeight: 800 }}
+              style={{ background: 'var(--ck-accent-soft)', borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontWeight: 800 }}
             >
               <Package size={12} /> {orderBagIds.length > 0 ? `Bags (${orderBagIds.length})` : 'Assign Bag'}
             </button>
@@ -1607,9 +1670,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               onClick={() => onManageBags && onManageBags(row)}
               title={`Manage bag ${bid}`}
               style={{
-                border: '1px solid #1e3a8a',
-                background: '#1e3a8a',
-                color: '#dbeafe',
+                border: '1px solid var(--ck-accent-border)',
+                background: 'var(--ck-accent-soft)',
+                color: 'var(--ck-accent-2)',
                 borderRadius: 6,
                 padding: '2px 7px',
                 fontFamily: 'monospace',
@@ -1627,7 +1690,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
           {row._fromFullDb && (
             <span
               className="badge"
-              style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+              style={{ background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
               title="Loaded automatically from outside the selected date range"
             >
               <Database size={10} /> Full DB
@@ -1664,15 +1727,15 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             const dInfo = classifyOrderDelay(row.order || row);
             if (dInfo.isCustomerHold) {
               return (
-                <span className="badge" style={{ background: '#312e81', color: '#e0e7ff', border: '1px solid #4338ca' }} title={dInfo.delayText}>
+                <span className="badge" style={{ background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', border: '1px solid var(--ck-violet-border)' }} title={dInfo.delayText}>
                   <AlertTriangle size={12} /> {dInfo.delayText}
                 </span>
               );
             }
             if (dInfo.isOperationalDelay) {
-              const bg = dInfo.category === 'pickup_delay' ? '#be123c' : dInfo.category === 'processing_delay' ? '#b45309' : '#c2410c';
+              const isPickup = dInfo.category === 'pickup_delay';
               return (
-                <span className="badge" style={{ background: bg, color: '#ffffff' }} title={`Scheduled: ${fmtDay(row.dropDay || row.pickupDay)}`}>
+                <span className="badge" style={{ background: isPickup ? 'var(--ck-danger-solid)' : 'var(--ck-warn-soft)', border: `1px solid ${isPickup ? 'transparent' : 'var(--ck-warn-border)'}`, color: isPickup ? '#ffffff' : 'var(--ck-warn)' }} title={`Scheduled: ${fmtDay(row.dropDay || row.pickupDay)}`}>
                   <AlertTriangle size={12} /> {dInfo.delayText}
                 </span>
               );
@@ -1683,7 +1746,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             <span
               className="badge"
               title={row.order?.conflictReason || 'Bag conflict'}
-              style={{ background: '#a21caf', color: '#ffffff', border: '1px solid #c026d3' }}
+              style={{ background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', border: '1px solid var(--ck-violet-border)' }}
             >
               <AlertTriangle size={12} /> CONFLICT
             </span>
@@ -1691,7 +1754,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
           {row.order?.priorityAutoEscalated && (
             <span
               className="badge"
-              style={{ background: '#9f1239', color: '#ffffff', border: '1px solid #be123c' }}
+              style={{ background: 'var(--ck-danger-solid)', color: '#ffffff', border: '1px solid transparent' }}
             >
               AUTO-SLA{row.order?.priorityReason === 'sla_overdue' ? ' · OVERDUE' : row.order?.priorityReason === 'sla_warning' ? ' · WARN' : ''}
             </span>
@@ -1699,7 +1762,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
           {row.order?.slaApologyWhatsAppSent && (
             <span
               className="badge"
-              style={{ background: '#4338ca', color: '#eef2ff', border: '1px solid #6366f1' }}
+              style={{ background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)' }}
             >
               WA SENT
             </span>
@@ -1744,14 +1807,11 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               value={row.leadSource}
               disabled={busy}
               title="Change the channel this order came through"
-              onChange={async (e) => {
+              onChange={(e) => {
                 const next = e.target.value;
                 if (next === row.leadSource) return;
                 const label = LEAD_SOURCE_TYPES.find((l) => l.id === next)?.label || next;
-                if (!window.confirm(`Change this order's channel to ${label}?`)) return;
-                setBusy(true);
-                try { await setOrderChannel(row.id, next, row.leadSource); } catch (err) { alert(err.message); }
-                setBusy(false);
+                setPendingChannel({ next, label });
               }}
             >
               {LEAD_SOURCE_TYPES.filter((l) => l.id !== 'all').map((l) => (
@@ -1774,7 +1834,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               gap: 6,
               flexWrap: 'wrap',
               fontSize: 12,
-              color: '#334155',
+              color: 'var(--ck-text-dim)',
               marginTop: 4,
               marginBottom: 4,
               lineHeight: 1.35,
@@ -1787,9 +1847,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                   alignItems: 'center',
                   gap: 3,
                   borderRadius: 6,
-                  border: '1px solid #93c5fd',
-                  background: '#eff6ff',
-                  color: '#1e3a8a',
+                  border: '1px solid var(--ck-accent-border)',
+                  background: 'var(--ck-accent-soft)',
+                  color: 'var(--ck-accent-2)',
                   padding: '1px 7px',
                   fontSize: 11,
                   fontWeight: 800,
@@ -1800,7 +1860,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               </span>
             )}
             {fullAddr && (
-              <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 4, color: '#475569' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 4, color: 'var(--ck-text-dim)' }}>
                 <Highlight text={fullAddr} tokens={searchTokens} />
               </span>
             )}
@@ -1811,22 +1871,22 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       {/* 3. Schedule & Slots */}
       <div className="b2c-schedule-strip">
         <span className="b2c-schedule-item">
-          <Calendar size={12} style={{ color: '#2563eb' }} />
+          <Calendar size={12} style={{ color: 'var(--ck-accent-2)' }} />
           <span>Pickup: <strong>{fmtDay(row.pickupDay)}</strong></span>
           {typeof row.pickupSlot === 'string' && row.pickupSlot && <span className="ops-muted">({formatSlot24h(row.pickupSlot)})</span>}
         </span>
         <span className="b2c-schedule-item">
-          <Clock size={12} style={{ color: '#0284c7' }} />
+          <Clock size={12} style={{ color: 'var(--ck-accent-2)' }} />
           <span>Drop: <strong>{row.dropDay ? fmtDay(row.dropDay) : 'Standard'}</strong></span>
           {typeof row.dropSlot === 'string' && row.dropSlot && <span className="ops-muted">({formatSlot24h(row.dropSlot)})</span>}
         </span>
         <span className="b2c-schedule-item" title="Assigned rider for current leg">
-          <Bike size={13} style={{ color: '#2563eb' }} />
+          <Bike size={13} style={{ color: 'var(--ck-accent-2)' }} />
           {row.order?.isWalkIn || String(row.order?.source || row.order?.orderSource || '').toLowerCase() === 'walk_in' || String(row.id || '').startsWith('walkin_') ? (
-            <strong style={{ color: '#1e3a8a' }}>Walk-in · Store Only</strong>
+            <strong style={{ color: 'var(--ck-accent-2)' }}>Walk-in · Store Only</strong>
           ) : (
             <>
-              <span><strong style={{ color: '#1e293b' }}><Highlight text={resolveOrderRiderDisplay(row.order).label} tokens={searchTokens} /></strong></span>
+              <span><strong style={{ color: 'var(--ck-text)' }}><Highlight text={resolveOrderRiderDisplay(row.order).label} tokens={searchTokens} /></strong></span>
               {!isClosedOrder(row.orderStatus) && (() => {
                 const stNorm = String(row.order?.status || row.orderStatus || '').toLowerCase().trim();
                 const blockedNotReady = ['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || row.order?.readyOnRack === false;
@@ -1844,7 +1904,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                 );
               })()}
               {typeof row.riderPhone === 'string' && row.riderPhone && (
-                <a href={`tel:${row.riderPhone}`} style={{ color: '#2563eb', marginLeft: 4 }} title={`Call rider (${maskPhone(row.riderPhone, showRawPhone)})`}>
+                <a href={`tel:${row.riderPhone}`} style={{ color: 'var(--ck-accent-2)', marginLeft: 4 }} title={`Call rider (${maskPhone(row.riderPhone, showRawPhone)})`}>
                   {maskPhone(row.riderPhone, showRawPhone)}
                 </a>
               )}
@@ -1858,7 +1918,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       {/* 4. Key Metrics Grid: Total Weight, Total Clothes, Total Amount */}
       <div className="b2c-metrics-grid">
         <div className="b2c-metric-cell">
-          <span className="b2c-metric-val" style={row.weightPending ? { color: '#b45309' } : undefined}>
+          <span className="b2c-metric-val" style={row.weightPending ? { color: 'var(--ck-warn)' } : undefined}>
             {row.kg > 0 ? fmtKg(row.kg) : (row.weightPending ? 'Pending' : '—')}
           </span>
           <span className="b2c-metric-lbl">Total Weight</span>
@@ -1881,9 +1941,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             margin: '6px 0',
             padding: '7px 10px',
             borderRadius: 8,
-            border: '1px solid #93c5fd',
-            background: '#eff6ff',
-            color: '#1e3a8a',
+            border: '1px solid var(--ck-accent-border)',
+            background: 'var(--ck-accent-soft)',
+            color: 'var(--ck-accent-2)',
             fontSize: 12,
             fontWeight: 600,
           }}
@@ -1910,8 +1970,8 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               style={{
                 padding: '5px 8px',
                 borderRadius: 8,
-                border: `1px solid ${active ? '#bfdbfe' : '#e2e8f0'}`,
-                background: active ? '#eff6ff' : '#f8fafc',
+                border: `1px solid ${active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
+                background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 1,
@@ -1923,7 +1983,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                   fontSize: 10,
                   fontWeight: 700,
                   letterSpacing: '0.02em',
-                  color: active ? '#1e40af' : '#64748b',
+                  color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
@@ -1932,10 +1992,11 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                 {bucket.label}
               </span>
               <span
+                className="tabular"
                 style={{
                   fontSize: 11.5,
                   fontWeight: 800,
-                  color: active ? '#1e3a8a' : '#94a3b8',
+                  color: active ? 'var(--ck-text)' : 'var(--ck-text-muted)',
                 }}
               >
                 {entry.qty || 0} pcs{entry.kg > 0 ? ` · ${fmtKg(entry.kg)}` : ''}
@@ -1953,9 +2014,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               gap: 6,
               padding: '3px 9px',
               borderRadius: 999,
-              border: '1px solid #c7d2fe',
-              background: '#eef2ff',
-              color: '#3730a3',
+              border: '1px solid var(--ck-violet-border)',
+              background: 'var(--ck-violet-soft)',
+              color: 'var(--ck-violet)',
               fontSize: 11,
               fontWeight: 700,
             }}
@@ -1980,7 +2041,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                 </td>
                 <td className="ops-num">
                   {isKgLine(l) && (
-                    <span style={{ fontWeight: 700, color: num(l.kg) <= 0 ? '#b45309' : undefined }}>
+                    <span style={{ fontWeight: 700, color: num(l.kg) <= 0 ? 'var(--ck-warn)' : undefined }}>
                       {num(l.kg) > 0 ? fmtKg(l.kg) : 'Weight pending'} ·{' '}
                     </span>
                   )}
@@ -2033,7 +2094,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               title={`Click to copy Payment ID: ${row.payment.paymentId}`}
             >
               <span>Pay ID: <Highlight text={row.payment.paymentId} tokens={searchTokens} /></span>
-              {copiedPayId ? <Check size={11} color="#1d4ed8" /> : <Copy size={11} style={{ opacity: 0.6 }} />}
+              {copiedPayId ? <Check size={11} color="var(--ck-accent-2)" /> : <Copy size={11} style={{ opacity: 0.6 }} />}
             </button>
           )}
           {row.payment.walletUsed > 0 && (
@@ -2072,6 +2133,41 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
 
       <ReceiptStrip row={row} />
       <HistoryList history={row.verification?.history} />
+      {pendingChannel && (
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setPendingChannel(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Change order channel?
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+                Change this order&apos;s channel to <strong style={{ color: 'var(--ck-text)' }}>{pendingChannel.label}</strong>?
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingChannel(null)}>Cancel</button>
+                <button
+                  type="button"
+                  className="ck-btn-primary"
+                  onClick={async () => {
+                    const { next } = pendingChannel;
+                    setPendingChannel(null);
+                    setBusy(true);
+                    try {
+                      await setOrderChannel(row.id, next, row.leadSource);
+                    } catch (err) {
+                      notify.error(err, { title: 'Could not change channel', action: 'B2CTab.OrderRow.channel' });
+                    }
+                    setBusy(false);
+                  }}
+                >
+                  Change Channel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2357,7 +2453,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       {isSearching && (
         <div className="b2c-search-banner" style={{ flexWrap: 'wrap', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {dbSearch.loading ? <Loader2 size={14} className="spin" style={{ color: '#2563eb' }} /> : <Search size={14} style={{ color: '#2563eb' }} />}
+            {dbSearch.loading ? <Loader2 size={14} className="spin" style={{ color: 'var(--ck-accent)' }} /> : <Search size={14} style={{ color: 'var(--ck-accent)' }} />}
             <span>
               <strong>{list.length}</strong> {list.length === 1 ? 'match' : 'matches'} for{' '}
               <span className="b2c-search-query-pill">“{deferredSearch.trim()}”</span>{' '}
@@ -2370,7 +2466,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 type="button"
                 className="chip"
                 onClick={() => setHideCancelled(false)}
-                style={{ background: '#eff6ff', borderColor: '#bfdbfe', color: '#1e3a8a', fontWeight: 700 }}
+                style={{ background: 'var(--ck-accent-soft)', borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontWeight: 700 }}
               >
                 + {hiddenCancelledMatches} cancelled hidden · Show
               </button>
@@ -2491,7 +2587,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               type="button"
               onClick={() => setGroupByRider((v) => !v)}
               className={`chip ${groupByRider ? 'chip-active' : ''}`}
-              style={groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : undefined}
+              style={groupByRider ? { background: 'var(--ck-accent-soft)', borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontWeight: 800 } : undefined}
             >
               <Bike size={12} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
             </button>
@@ -2499,7 +2595,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               type="button"
               onClick={() => setHideCancelled((v) => !v)}
               className={`chip ${hideCancelled ? 'chip-active' : ''}`}
-              style={hideCancelled ? { background: '#1e3a8a', borderColor: '#1e3a8a', color: '#dbeafe', fontWeight: 800 } : undefined}
+              style={hideCancelled ? { background: 'var(--ck-accent-soft)', borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontWeight: 800 } : undefined}
               title="Toggle hiding cancelled orders by default"
             >
               {hideCancelled ? 'Cancelled: Hidden' : 'Cancelled: Shown'}
@@ -2556,14 +2652,15 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                   justifyContent: 'space-between',
                   padding: '9px 14px',
                   borderRadius: 12,
-                  background: '#0b1329',
-                  color: '#f8fafc',
+                  background: 'var(--ck-surface-2)',
+                  border: '1px solid var(--ck-border-strong)',
+                  color: 'var(--ck-text)',
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 13 }}>
-                  <Bike size={14} color="#93c5fd" /> {riderName}
+                  <Bike size={14} color="var(--ck-accent-2)" /> {riderName}
                 </span>
-                <span style={{ borderRadius: 999, background: 'rgba(147,197,253,0.2)', color: '#bfdbfe', padding: '2px 9px', fontSize: 11, fontWeight: 800 }}>
+                <span style={{ borderRadius: 999, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', padding: '2px 9px', fontSize: 11, fontWeight: 800 }}>
                   {groupRows.length} order{groupRows.length === 1 ? '' : 's'}
                 </span>
               </div>

@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Download,
+  Hammer,
   Plus,
   Users,
   X,
@@ -22,6 +23,7 @@ import {
   subscribeManagerIssues,
   updateManagerIssue,
 } from '../../firebase';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { downloadCsvFile } from '../../lib/reportExport';
 import { formatIst24h, formatIstTime24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, RollingNumber, SlidingTabs, StatusPill } from '../ui';
@@ -100,7 +102,10 @@ export default function OutletIssuesTeamTab({
   onNavigate,
   section = 'issues',
 }) {
+  const { notify } = useConsoleNotice();
   const storeId = activeStore?.id || 'bhugaon-outlet';
+  const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
+  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
 
   const [view, setView] = useState(section === 'team' ? 'team' : 'issues');
 
@@ -253,8 +258,10 @@ export default function OutletIssuesTeamTab({
       setRefCode('');
       setDescription('');
       setSeverity('normal');
+      notify.success('Walk-in issue logged', { message: `${issueType} — ${linked}` });
     } catch (err) {
       setFormErr(err?.message || 'Failed to log issue.');
+      notify.error(err, { action: 'outlet_issues.log', title: 'Failed to log issue' });
     } finally {
       setSavingIssue(false);
     }
@@ -298,8 +305,9 @@ export default function OutletIssuesTeamTab({
         storeId,
         issueId: item.id,
       });
-    } catch {
-      // handled silently in UI state
+      notify.warn('Escalated to Kothrud Plant', { message: item.title });
+    } catch (err) {
+      notify.error(err, { action: 'outlet_issues.escalate', title: 'Escalation failed' });
     } finally {
       setIssueBusyId('');
     }
@@ -314,8 +322,9 @@ export default function OutletIssuesTeamTab({
         resolvedAt: new Date().toISOString(),
         resolvedBy: user?.email || '',
       });
-    } catch {
-      // ignore
+      notify.success('Issue resolved', { message: item.title });
+    } catch (err) {
+      notify.error(err, { action: 'outlet_issues.resolve', title: 'Could not resolve issue' });
     } finally {
       setIssueBusyId('');
     }
@@ -397,6 +406,7 @@ export default function OutletIssuesTeamTab({
     ]);
     downloadCsvFile(`outlet-eod-shifts-${storeId}-${today}.csv`, [header, ...rows]);
     logOutletActivity('outlet_eod_csv_exported', `Exported EOD counter shift CSV (${rows.length} rows)`, { storeId });
+    notify.success('EOD Shift CSV exported', { message: `${rows.length} row(s) downloaded.` });
   };
 
   const tabs = [
@@ -406,8 +416,35 @@ export default function OutletIssuesTeamTab({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {isComingSoon && (
+        <div
+          className="ck-bento"
+          style={{
+            padding: '12px 15px',
+            borderColor: 'var(--ck-warn-border)',
+            background: 'var(--ck-warn-soft)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Hammer size={16} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />
+            <div style={{ fontSize: 12.5, color: 'var(--ck-text)', lineHeight: 1.4 }}>
+              <strong>{activeStore?.shortLabel || 'Bhugaon'} Outlet · Under works · Launching {launchDateLabel}</strong>
+              <span style={{ color: 'var(--ck-text-dim)', marginLeft: 8 }}>
+                Pre-launch view — 0 live Bhugaon counter orders (zero Kothrud leakage). Issue escalation &amp; roster tools ready.
+              </span>
+            </div>
+          </div>
+          <span className="ck-pill ck-pill-xs ck-pill-warn">Pre-Launch</span>
+        </div>
+      )}
+
       {/* Top SlidingTabs switcher */}
-      <div className="ck-card" style={{ padding: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+      <div className="ck-bento" style={{ padding: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <SlidingTabs
           tabs={tabs}
           activeId={view}
@@ -452,7 +489,7 @@ export default function OutletIssuesTeamTab({
         issuesLoading ? (
           <CockpitSkeleton variant="cards" rows={4} />
         ) : combinedIssues.length === 0 ? (
-          <div className="ck-card" style={{ padding: '40px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+          <div className="ck-bento" style={{ padding: '40px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
             <span className="ck-store-icon" style={{ width: 40, height: 40 }}>
               <CheckCircle2 size={18} />
             </span>
@@ -473,7 +510,7 @@ export default function OutletIssuesTeamTab({
               return (
                 <div
                   key={`${item._source}-${item.id}`}
-                  className="ck-card"
+                  className="ck-bento"
                   style={{ padding: 15, display: 'flex', flexDirection: 'column', gap: 9 }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' }}>
@@ -543,25 +580,25 @@ export default function OutletIssuesTeamTab({
       {view === 'team' && (
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
-            <div className="ck-card" style={{ padding: 14 }}>
+            <div className="ck-bento" style={{ padding: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>On Shift Now</div>
               <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--ck-accent-2)', marginTop: 4 }}>
                 <RollingNumber value={teamStats.onShiftNow} />
               </div>
             </div>
-            <div className="ck-card" style={{ padding: 14 }}>
+            <div className="ck-bento" style={{ padding: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>Checked Out</div>
               <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--ck-text)', marginTop: 4 }}>
                 <RollingNumber value={teamStats.checkedOut} />
               </div>
             </div>
-            <div className="ck-card" style={{ padding: 14 }}>
+            <div className="ck-bento" style={{ padding: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>Roster Shown</div>
               <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--ck-text)', marginTop: 4 }}>
                 <RollingNumber value={teamStats.totalRoster} />
               </div>
             </div>
-            <div className="ck-card" style={{ padding: 14 }}>
+            <div className="ck-bento" style={{ padding: 14 }}>
               <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>Shifts Today</div>
               <div style={{ fontSize: 26, fontWeight: 800, color: 'var(--ck-text)', marginTop: 4 }}>
                 <RollingNumber value={teamStats.shiftsLogged} />
@@ -572,7 +609,7 @@ export default function OutletIssuesTeamTab({
           {teamLoading ? (
             <CockpitSkeleton variant="table" rows={5} />
           ) : rosterRows.length === 0 ? (
-            <div className="ck-card" style={{ padding: '36px 20px', textAlign: 'center', fontSize: 13, color: 'var(--ck-text-dim)' }}>
+            <div className="ck-bento" style={{ padding: '36px 20px', textAlign: 'center', fontSize: 13, color: 'var(--ck-text-dim)' }}>
               No counter staff found under this filter. Toggle to &ldquo;All Staff&rdquo; to inspect full staff shifts.
             </div>
           ) : (

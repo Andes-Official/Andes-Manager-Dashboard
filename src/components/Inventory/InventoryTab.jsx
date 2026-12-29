@@ -277,6 +277,7 @@ export default function InventoryTab() {
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(null);
   const [confirmClearMode, setConfirmClearMode] = useState(null); // 'day' | 'all' | null
+  const [pendingDate, setPendingDate] = useState(null);
 
   useEffect(() => subscribeInventoryLogs(
     (list) => { setLogs(list); setLoading(false); },
@@ -316,7 +317,10 @@ export default function InventoryTab() {
   const edit = (fn) => { setLog((l) => fn(structuredClone(l))); setDirty(true); };
   const changeDate = (d) => {
     if (!d || d === date) return;
-    if (dirty && !window.confirm('You have unsaved changes for this day. Discard them?')) return;
+    if (dirty) {
+      setPendingDate(d);
+      return;
+    }
     setDirty(false);
     setDate(d);
   };
@@ -613,6 +617,38 @@ export default function InventoryTab() {
           onConfirm={() => (confirmClearMode === 'all' ? executeClearAll() : executeClearDay())}
           onClose={() => setConfirmClearMode(null)}
         />
+      )}
+      {pendingDate && (
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setPendingDate(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 410 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Discard unsaved changes?
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+                You have unsaved inventory changes for <strong style={{ color: 'var(--ck-text)' }}>{fmtDay(date)}</strong>. Switching to <strong style={{ color: 'var(--ck-text)' }}>{fmtDay(pendingDate)}</strong> will discard them.
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingDate(null)}>
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  className="ck-btn-danger"
+                  onClick={() => {
+                    const next = pendingDate;
+                    setPendingDate(null);
+                    setDirty(false);
+                    setDate(next);
+                  }}
+                >
+                  Discard changes
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -4,3 +4,4 @@ export { default as SlideOverDrawer } from './SlideOverDrawer';
 export { default as StatusPill, formatStatusLabel } from './StatusPill';
 export { default as CockpitSkeleton } from './CockpitSkeleton';
 export { default as ConfirmDeleteModal } from './ConfirmDeleteModal';
+export { default as MetricFormulaEye } from './MetricFormulaEye';

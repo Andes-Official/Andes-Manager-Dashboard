@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Hammer,
   Loader2,
   Package,
   QrCode,
@@ -18,6 +19,7 @@ import {
   subscribeOutletShelf,
   upsertOutletShelfSlot,
 } from '../../firebase';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { parseBagCode } from '../../lib/darkStore';
 import { formatIst24h } from '../../lib/timeFormat';
 import { SlideOverDrawer, StatusPill } from '../ui';
@@ -138,7 +140,10 @@ export default function OutletPickupShelfTab({
   isAdmin = false,
   user,
 }) {
+  const { notify } = useConsoleNotice();
   const storeId = activeStore?.id || 'bhugaon-outlet';
+  const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
+  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
 
   const [slots, setSlots] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -380,8 +385,12 @@ export default function OutletPickupShelfTab({
         slotId: selectedSlot.slotId,
         orderId: assignOrderId || null,
       });
+      notify.success(`Assigned to ${selectedSlot.slotId}`, {
+        message: `${bag || assignOrderNumber || cust} is now ready on shelf.`,
+      });
     } catch (err) {
       setDrawerError(err?.message || 'Failed to assign shelf slot.');
+      notify.error(err, { action: 'outlet_shelf.assign_slot', title: 'Shelf assignment failed' });
     } finally {
       setDrawerBusy(false);
     }
@@ -426,9 +435,13 @@ export default function OutletPickupShelfTab({
         method,
         amount: selectedSlot.amount,
       });
+      notify.success(`Payment confirmed (${method.toUpperCase()})`, {
+        message: `${selectedSlot.slotId} · ${formatRupees(selectedSlot.amount)} cleared for handoff.`,
+      });
       setCashFallbackOpen(false);
     } catch (err) {
       setDrawerError(err?.message || 'Failed to confirm payment.');
+      notify.error(err, { action: 'outlet_shelf.confirm_payment', title: 'Payment confirmation failed' });
     } finally {
       setDrawerBusy(false);
     }
@@ -484,9 +497,13 @@ export default function OutletPickupShelfTab({
         `Handed off ${selectedSlot.orderNumber || selectedSlot.bagCode || selectedSlot.slotId} from ${selectedSlot.slotId} (${selectedSlot.payMethod})`,
         { storeId, slotId: selectedSlot.slotId, orderId: selectedSlot.orderId || null, method: selectedSlot.payMethod },
       );
+      notify.success(`Handed off ${selectedSlot.slotId}`, {
+        message: `${selectedSlot.orderNumber || selectedSlot.bagCode || 'Order'} released to customer.`,
+      });
       setSelectedSlotId(null);
     } catch (err) {
       setDrawerError(err?.message || 'Failed to complete handoff.');
+      notify.error(err, { action: 'outlet_shelf.handoff', title: 'Handoff failed' });
     } finally {
       setDrawerBusy(false);
     }
@@ -515,9 +532,11 @@ export default function OutletPickupShelfTab({
         storeId,
         slotId: selectedSlot.slotId,
       });
+      notify.info(`Cleared ${selectedSlot.slotId}`, { message: 'Slot freed without marking delivered.' });
       setSelectedSlotId(null);
     } catch (err) {
       setDrawerError(err?.message || 'Could not clear slot.');
+      notify.error(err, { action: 'outlet_shelf.release_slot', title: 'Could not clear slot' });
     } finally {
       setDrawerBusy(false);
     }
@@ -527,9 +546,10 @@ export default function OutletPickupShelfTab({
     try {
       await navigator.clipboard.writeText(UPI_VPA);
       setVpaCopied(true);
+      notify.info('UPI VPA copied', { message: UPI_VPA });
       window.setTimeout(() => setVpaCopied(false), 1800);
     } catch {
-      // ignore
+      notify.warn('Could not copy VPA', { message: 'Copy manually: ' + UPI_VPA });
     }
   };
 
@@ -537,8 +557,35 @@ export default function OutletPickupShelfTab({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <style>{RESPONSIVE_CSS}</style>
 
+      {isComingSoon && (
+        <div
+          className="ck-bento"
+          style={{
+            padding: '12px 15px',
+            borderColor: 'var(--ck-warn-border)',
+            background: 'var(--ck-warn-soft)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Hammer size={16} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />
+            <div style={{ fontSize: 12.5, color: 'var(--ck-text)', lineHeight: 1.4 }}>
+              <strong>{activeStore?.shortLabel || 'Bhugaon'} Outlet · Under works · Launching {launchDateLabel}</strong>
+              <span style={{ color: 'var(--ck-text-dim)', marginLeft: 8 }}>
+                True {orders.length} {activeStore?.shortLabel || 'Bhugaon'} orders (zero Kothrud leakage). Shelf slots S-01 – S-20 ready for launch inspection.
+              </span>
+            </div>
+          </div>
+          <span className="ck-pill ck-pill-xs ck-pill-warn">Pre-Launch</span>
+        </div>
+      )}
+
       {/* Persistent Top QR Scan-to-Release Bar */}
-      <div className="ck-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="ck-bento" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ position: 'relative', flex: '1 1 260px' }}>
             <QrCode
@@ -607,7 +654,7 @@ export default function OutletPickupShelfTab({
       {/* Main Shelf Grid + Ready Handoff Queue */}
       <div className="ol-sh-layout">
         {/* Visual 5x4 Pickup Shelf Grid (S-01 to S-20) */}
-        <section className="ck-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <section className="ck-bento" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}>
               Pickup Shelf Grid · S-01 – S-20
@@ -713,7 +760,7 @@ export default function OutletPickupShelfTab({
         </section>
 
         {/* Side / Bottom Ready Handoff Queue */}
-        <aside className="ck-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <aside className="ck-bento" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}>
               Ready Handoff Queue
@@ -1032,6 +1079,7 @@ export default function OutletPickupShelfTab({
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
                   <div
+                    data-preserve-theme="true"
                     style={{
                       width: 146,
                       height: 146,
@@ -1044,11 +1092,11 @@ export default function OutletPickupShelfTab({
                     }}
                   >
                     {upiQrLoading ? (
-                      <Loader2 size={24} className="spin" style={{ color: '#0f172a' }} />
+                      <Loader2 size={24} className="spin" style={{ color: '#09090b' }} />
                     ) : upiQrUrl ? (
                       <img src={upiQrUrl} alt="Dynamic UPI QR" style={{ width: '100%', height: '100%', display: 'block' }} />
                     ) : (
-                      <span style={{ fontSize: 11, color: '#475569', textAlign: 'center' }}>No ₹ due</span>
+                      <span style={{ fontSize: 11, color: '#52525b', textAlign: 'center' }}>No ₹ due</span>
                     )}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: '1 1 160px' }}>

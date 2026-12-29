@@ -15,7 +15,15 @@ import {
   Search,
 } from 'lucide-react';
 import { db, maskPhone, subscribeRiderShifts, subscribeStoreConfig } from '../../firebase';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { loadGoogleMapsApi } from '../../lib/googleMapsLoader';
+import {
+  GOOGLE_DARK_MAP_STYLES,
+  MAP_THEME_OPTIONS,
+  applyLeafletEsriBasemap,
+  readIsDarkTheme,
+  resolveEsriBasemap,
+} from '../../lib/mapThemes';
 import { directActivatedMatch, STORE_HQ } from '../../lib/puneAreas';
 import {
   buildRiderRouteChronology,
@@ -23,6 +31,7 @@ import {
   getOrderActiveLeg,
   mergeTrailPoints,
 } from '../../lib/riderRouteChronology';
+import { RollingNumber } from '../ui';
 import TrackingStatusLegend from './TrackingStatusLegend';
 
 const CLOSED_QUERY_STATUSES = [
@@ -61,28 +70,6 @@ function canonicalAreas(list) {
 const HQ_GEOFENCE_METERS = 200;
 const RIDER_LIVE_WINDOW_MS = 12 * 60 * 1000;
 const WORKER_LIVE_WINDOW_MS = 25 * 60 * 1000;
-
-const TILE_LAYERS = {
-  osm: {
-    label: 'Map',
-    url: 'https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png',
-    options: {
-      subdomains: ['a', 'b', 'c'],
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
-    },
-  },
-  street: {
-    label: 'Street',
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-    options: { attribution: 'Tiles &copy; Esri', maxZoom: 19 },
-  },
-  satellite: {
-    label: 'Satellite',
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    options: { attribution: 'Tiles &copy; Esri', maxZoom: 19 },
-  },
-};
 
 function todayIst() {
   return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -271,6 +258,7 @@ function buildMapsRouteUrl(item) {
 }
 
 export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = false, isDeveloper = false }) {
+  const { notify } = useConsoleNotice();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [liveRows, setLiveRows] = useState([]);
   const [ridersMap, setRidersMap] = useState(() => new Map());
@@ -292,7 +280,6 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   const isTodaySelected = selectedDate === todayIst();
   const [gmapsReady, setGmapsReady] = useState(false);
   const [gmapsFailed, setGmapsFailed] = useState(false);
-  const [gmapType, setGmapType] = useState('roadmap'); // roadmap | satellite
   const [showTraffic, setShowTraffic] = useState(false);
 
   const [entityFilter, setEntityFilter] = useState(initialEntityFilter);
@@ -300,12 +287,13 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   const [showOffline, setShowOffline] = useState(true);
   const [focusedKey, setFocusedKey] = useState('');
   const [expandedTrailKey, setExpandedTrailKey] = useState('');
-  const [basemap, setBasemap] = useState('osm');
+  const [mapTheme, setMapTheme] = useState('auto');
+  const [isDark, setIsDark] = useState(() => readIsDarkTheme());
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
-  const tileLayerRef = useRef(null);
+  const tileLayersRef = useRef([]);
   const markersLayerRef = useRef(null);
   const gmapContainerRef = useRef(null);
   const gmapInstanceRef = useRef(null);
@@ -318,6 +306,21 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     googleMapsApiKey || import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
   ).trim();
   const useGoogleMaps = Boolean(effectiveGmapsKey && gmapsReady && !gmapsFailed);
+  const effectiveMapDark = mapTheme === 'dark' || (mapTheme === 'auto' && isDark);
+  const resolvedGmapType = mapTheme === 'satellite' ? 'satellite' : 'roadmap';
+  const activeEsriPreset = resolveEsriBasemap(mapTheme, isDark);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
+    const sync = () => setIsDark(readIsDarkTheme());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);
@@ -451,12 +454,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         setHistRiderShiftsMap(rsObj);
         setHistWorkerShiftsMap(wsMap);
       })
-      .catch(() => {})
+      .catch((err) => {
+        if (alive) notify.error(err, { action: 'live_map.load_history', title: 'Could not load route history' });
+      })
       .finally(() => {
         if (alive) setLoadingHistoryDate(false);
       });
     return () => { alive = false; };
-  }, [selectedDate, isTodaySelected]);
+  }, [selectedDate, isTodaySelected, notify]);
 
   useEffect(() => {
     if (!effectiveGmapsKey) {
@@ -474,10 +479,11 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         if (alive) {
           setGmapsReady(false);
           setGmapsFailed(true);
+          notify.warn('Google Maps unavailable', { message: 'Switched automatically to Esri / Leaflet basemaps.' });
         }
       });
     return () => { alive = false; };
-  }, [effectiveGmapsKey]);
+  }, [effectiveGmapsKey, notify]);
 
   const riderTasksMap = useMemo(() => buildRiderTasksMap(openOrders), [openOrders]);
 
@@ -760,14 +766,17 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         }
         setRiderOrdersCache((prev) => ({ ...prev, [rid]: [...byId.values()] }));
       })
-      .catch(() => {
-        if (alive) setRiderOrdersCache((prev) => ({ ...prev, [rid]: [] }));
+      .catch((err) => {
+        if (alive) {
+          setRiderOrdersCache((prev) => ({ ...prev, [rid]: [] }));
+          notify.error(err, { action: 'live_map.load_rider_orders', title: 'Could not load rider stops' });
+        }
       })
       .finally(() => {
         if (alive) setLoadingRiderOrdersId('');
       });
     return () => { alive = false; };
-  }, [focusedItem?.key, focusedItem?.id, riderOrdersCache]);
+  }, [focusedItem?.key, focusedItem?.id, riderOrdersCache, notify]);
 
   const focusedChronology = useMemo(() => {
     if (!focusedItem || focusedItem.entityType !== 'rider') return null;
@@ -798,7 +807,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
-        tileLayerRef.current = null;
+        tileLayersRef.current = [];
         markersLayerRef.current = null;
       }
       return undefined;
@@ -810,11 +819,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       zoom: focusedItem ? 14 : 13,
       zoomControl: true,
     });
-    const preset = TILE_LAYERS[basemap] || TILE_LAYERS.osm;
-    const tile = L.tileLayer(preset.url, preset.options).addTo(map);
+    applyLeafletEsriBasemap(L, map, mapTheme, isDark, tileLayersRef);
     const layer = L.layerGroup().addTo(map);
     mapInstanceRef.current = map;
-    tileLayerRef.current = tile;
     markersLayerRef.current = layer;
 
     let ro = null;
@@ -826,9 +833,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     return () => {
       window.clearTimeout(t);
       ro?.disconnect();
+      tileLayersRef.current = [];
       map.remove();
       mapInstanceRef.current = null;
-      tileLayerRef.current = null;
       markersLayerRef.current = null;
     };
   }, [useGoogleMaps]);
@@ -836,11 +843,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || useGoogleMaps) return;
-    const preset = TILE_LAYERS[basemap] || TILE_LAYERS.osm;
-    if (tileLayerRef.current) map.removeLayer(tileLayerRef.current);
-    tileLayerRef.current = L.tileLayer(preset.url, preset.options).addTo(map);
-    tileLayerRef.current.bringToBack();
-  }, [basemap, useGoogleMaps]);
+    applyLeafletEsriBasemap(L, map, mapTheme, isDark, tileLayersRef);
+  }, [mapTheme, isDark, useGoogleMaps]);
 
   // Initialize Google Maps when key is present and script loaded successfully.
   useEffect(() => {
@@ -849,7 +853,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     const map = new gmaps.Map(gmapContainerRef.current, {
       center: { lat: focusedItem?.lat ?? STORE_HQ.lat, lng: focusedItem?.lng ?? STORE_HQ.lng },
       zoom: focusedItem ? 14 : 13,
-      mapTypeId: gmapType,
+      mapTypeId: resolvedGmapType,
+      styles: effectiveMapDark ? GOOGLE_DARK_MAP_STYLES : [],
       mapTypeControl: false,
       streetViewControl: false,
       fullscreenControl: false,
@@ -871,8 +876,11 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
 
   useEffect(() => {
     if (!useGoogleMaps || !gmapInstanceRef.current) return;
-    gmapInstanceRef.current.setMapTypeId(gmapType);
-  }, [useGoogleMaps, gmapType]);
+    gmapInstanceRef.current.setMapTypeId(resolvedGmapType);
+    gmapInstanceRef.current.setOptions({
+      styles: effectiveMapDark ? GOOGLE_DARK_MAP_STYLES : [],
+    });
+  }, [useGoogleMaps, resolvedGmapType, effectiveMapDark]);
 
   useEffect(() => {
     if (!useGoogleMaps || !gmapTrafficRef.current || !gmapInstanceRef.current) return;
@@ -884,20 +892,20 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     if (!layer) return;
     layer.clearLayers();
 
-    // 200m Store HQ blue geofence ring
+    // 200m Store HQ geofence ring
     L.circle([STORE_HQ.lat, STORE_HQ.lng], {
       radius: HQ_GEOFENCE_METERS,
-      color: '#2563eb',
+      color: '#1390f1',
       weight: 1.5,
-      opacity: 0.6,
+      opacity: 0.72,
       dashArray: '6 5',
-      fillColor: '#3b82f6',
-      fillOpacity: 0.08,
+      fillColor: '#38bdf8',
+      fillOpacity: 0.1,
     }).addTo(layer);
 
     const hqIcon = L.divIcon({
       className: 'andes-mgr-hq',
-      html: `<div style="background:#0f172a;color:#7dd3fc;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 10px rgba(15,23,42,.28);">HQ Store</div>`,
+      html: `<div style="background:#18181b;color:#38bdf8;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(0,0,0,.42);">HQ Store</div>`,
       iconSize: [76, 24],
       iconAnchor: [38, 12],
     });
@@ -909,25 +917,25 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     const coordsByKey = spiderfyPoints(plotList);
 
     const pinColors = (item) => {
-      if (item.statusBucket === 'in_transit') return { bg: '#4338ca', badge: '#c7d2fe' };
-      if (item.statusBucket === 'rider_live') return { bg: '#1d4ed8', badge: '#bfdbfe' };
-      if (item.statusBucket === 'worker_b2b') return { bg: '#312e81', badge: '#c7d2fe' };
+      if (item.statusBucket === 'in_transit') return { bg: '#7c3aed', badge: '#ede9fe' };
+      if (item.statusBucket === 'rider_live') return { bg: '#1390f1', badge: '#e0f2fe' };
+      if (item.statusBucket === 'worker_b2b') return { bg: '#6d28d9', badge: '#ede9fe' };
       if (item.statusBucket === 'worker_on_shift') return { bg: '#0284c7', badge: '#bae6fd' };
       if (item.statusBucket === 'on_break') return { bg: '#d97706', badge: '#fde68a' };
-      if (item.entityType === 'worker') return { bg: '#64748b', badge: '#e2e8f0' };
-      return { bg: '#475569', badge: '#e2e8f0' };
+      if (item.entityType === 'worker') return { bg: '#52525b', badge: '#e4e4e7' };
+      return { bg: '#3f3f46', badge: '#e4e4e7' };
     };
 
     for (const item of plotList) {
       const [plotLat, plotLng] = coordsByKey.get(item.key) || [item.lat, item.lng];
       const isFocused = focusedItem?.key === item.key;
       const { bg, badge } = pinColors(item);
-      const border = isFocused ? '#7dd3fc' : '#ffffff';
+      const border = isFocused ? '#38bdf8' : '#ffffff';
       const tag = item.entityType === 'worker' ? 'W' : 'R';
       const safeName = String(item.name || '').replace(/[<>&"]/g, '');
       const icon = L.divIcon({
         className: 'andes-mgr-team-pin',
-        html: `<div style="transform:translate(-50%,-50%) scale(${isFocused ? 1.1 : 1});display:flex;align-items:center;gap:4px;padding:3px 8px 3px 4px;border-radius:999px;background:${bg};color:#ffffff;font-size:10.5px;font-weight:800;white-space:nowrap;border:2.5px solid ${border};box-shadow:0 5px 14px rgba(15,23,42,.28);cursor:pointer;">
+        html: `<div style="transform:translate(-50%,-50%) scale(${isFocused ? 1.1 : 1});display:flex;align-items:center;gap:4px;padding:3px 8px 3px 4px;border-radius:999px;background:${bg};color:#ffffff;font-size:10.5px;font-weight:800;white-space:nowrap;border:2.5px solid ${border};box-shadow:0 5px 14px rgba(0,0,0,.38);cursor:pointer;">
           <span style="width:16px;height:16px;border-radius:999px;background:rgba(255,255,255,0.22);color:${badge};font-size:9px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;">${tag}</span>
           <span>${safeName}</span>
         </div>`,
@@ -940,11 +948,11 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       }).addTo(layer);
       marker.on('click', () => setFocusedKey(item.key));
       const riderExtra = item.entityType === 'rider'
-        ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong> (<strong>P:</strong> ${item.pickupCount || 0} · <strong>D:</strong> ${item.deliveryCount || 0})${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.activeOrderNumber ? `<div style="margin-top:2px;color:${item.activeLeg === 'delivery' ? '#3730a3' : '#0369a1'};font-weight:700;">${item.activeLeg === 'delivery' ? 'DELIVERY' : 'PICKUP'}: #${item.activeOrderNumber}</div>` : ''}${item.areas?.length ? `<div style="margin-top:2px;color:#1e3a8a;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
+        ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong> (<strong>P:</strong> ${item.pickupCount || 0} · <strong>D:</strong> ${item.deliveryCount || 0})${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.activeOrderNumber ? `<div style="margin-top:2px;color:${item.activeLeg === 'delivery' ? '#6d28d9' : '#0284c7'};font-weight:700;">${item.activeLeg === 'delivery' ? 'DELIVERY' : 'PICKUP'}: #${item.activeOrderNumber}</div>` : ''}${item.areas?.length ? `<div style="margin-top:2px;color:#52525b;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
         : '';
-      const popupHtml = `<div style="font-family:sans-serif;font-size:11.5px;line-height:1.4;color:#0f172a;min-width:170px;">
-        <strong style="color:#0b1329;">${safeName}</strong> <span style="color:#475569;">(${item.roleLabel})</span>
-        <div style="margin-top:2px;color:#1d4ed8;font-weight:700;">${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}</div>
+      const popupHtml = `<div style="font-family:sans-serif;font-size:11.5px;line-height:1.4;color:#09090b;min-width:170px;">
+        <strong style="color:#09090b;">${safeName}</strong> <span style="color:#52525b;">(${item.roleLabel})</span>
+        <div style="margin-top:2px;color:#0b74cc;font-weight:700;">${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}</div>
         ${riderExtra}
       </div>`;
       marker.bindPopup(popupHtml);
@@ -960,22 +968,22 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         : (Array.isArray(focusedItem?.trail) ? focusedItem.trail.map((p) => ({ ...p, pinKind: 'ping', title: String(p.kind || 'ping').replaceAll('_', ' ') })) : []);
 
     if (chronoPins.length > 0) {
-      const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#1d4ed8';
+      const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#1390f1';
       const coords = chronoPins.map((p) => [p.lat, p.lng]);
       if (coords.length >= 2) {
         L.polyline(coords, {
           color: trailColor,
           weight: 3.5,
-          opacity: 0.82,
+          opacity: 0.86,
           dashArray: '6 6',
         }).addTo(layer);
       }
       chronoPins.forEach((p, idx) => {
-        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#4338ca' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#0b1329' : trailColor;
+        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#7c3aed' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#18181b' : trailColor;
         const sz = p.pinKind === 'ping' ? 18 : 22;
         const dotIcon = L.divIcon({
           className: 'andes-mgr-trail-dot',
-          html: `<div style="width:${sz}px;height:${sz}px;border-radius:999px;background:${pc};color:#ffffff;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;border:1.5px solid #ffffff;box-shadow:0 2px 6px rgba(15,23,42,.24);">${idx + 1}</div>`,
+          html: `<div style="width:${sz}px;height:${sz}px;border-radius:999px;background:${pc};color:#ffffff;font-size:9px;font-weight:800;display:flex;align-items:center;justify-content:center;border:1.5px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,.34);">${idx + 1}</div>`,
           iconSize: [sz, sz],
           iconAnchor: [sz / 2, sz / 2],
         });
@@ -998,10 +1006,10 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       map,
       center: { lat: STORE_HQ.lat, lng: STORE_HQ.lng },
       radius: HQ_GEOFENCE_METERS,
-      strokeColor: '#2563eb',
-      strokeOpacity: 0.7,
+      strokeColor: '#1390f1',
+      strokeOpacity: 0.72,
       strokeWeight: 1.5,
-      fillColor: '#3b82f6',
+      fillColor: '#38bdf8',
       fillOpacity: 0.1,
     });
     nextOverlays.push(hqCircle);
@@ -1014,9 +1022,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       icon: {
         path: gmaps.SymbolPath.CIRCLE,
         scale: 13,
-        fillColor: '#0b1329',
+        fillColor: '#18181b',
         fillOpacity: 1,
-        strokeColor: '#7dd3fc',
+        strokeColor: '#38bdf8',
         strokeWeight: 2,
       },
     });
@@ -1025,12 +1033,12 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     const plotList = visibleList.filter((r) => r.lat != null && r.lng != null);
     const coordsByKey = spiderfyPoints(plotList);
     const pinBg = (item) => {
-      if (item.statusBucket === 'in_transit') return '#4338ca';
-      if (item.statusBucket === 'rider_live') return '#1d4ed8';
-      if (item.statusBucket === 'worker_b2b') return '#312e81';
+      if (item.statusBucket === 'in_transit') return '#7c3aed';
+      if (item.statusBucket === 'rider_live') return '#1390f1';
+      if (item.statusBucket === 'worker_b2b') return '#6d28d9';
       if (item.statusBucket === 'worker_on_shift') return '#0284c7';
       if (item.statusBucket === 'on_break') return '#d97706';
-      return '#475569';
+      return '#52525b';
     };
 
     for (const item of plotList) {
@@ -1047,7 +1055,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
           scale: isFocused ? 14 : 11,
           fillColor: pinBg(item),
           fillOpacity: 1,
-          strokeColor: isFocused ? '#7dd3fc' : '#ffffff',
+          strokeColor: isFocused ? '#38bdf8' : '#ffffff',
           strokeWeight: isFocused ? 3 : 2,
         },
         zIndex: isFocused ? 500 : item.isLive ? 250 : 100,
@@ -1055,12 +1063,12 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       marker.addListener('click', () => {
         setFocusedKey(item.key);
         const riderExtra = item.entityType === 'rider'
-          ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong>${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.areas?.length ? `<div style="margin-top:2px;color:#1e3a8a;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
+          ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong>${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}</div>${item.areas?.length ? `<div style="margin-top:2px;color:#52525b;">Areas: ${item.areas.map((a) => String(a).replace(/[<>&"]/g, '')).join(', ')}</div>` : ''}`
           : '';
         gmapInfoWinRef.current?.setContent(
-          `<div style="font-family:sans-serif;font-size:12px;line-height:1.4;color:#0f172a;min-width:170px;">
-            <strong style="color:#0b1329;">${safeName}</strong> <span style="color:#475569;">(${item.roleLabel})</span>
-            <div style="margin-top:2px;color:#1d4ed8;font-weight:700;">${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}</div>
+          `<div style="font-family:sans-serif;font-size:12px;line-height:1.4;color:#09090b;min-width:170px;">
+            <strong style="color:#09090b;">${safeName}</strong> <span style="color:#52525b;">(${item.roleLabel})</span>
+            <div style="margin-top:2px;color:#0b74cc;font-weight:700;">${item.statusLabel}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}</div>
             ${riderExtra}
           </div>`,
         );
@@ -1080,14 +1088,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         const poly = new gmaps.Polyline({
           map,
           path: coords,
-          strokeColor: focusedItem.entityType === 'worker' ? '#0284c7' : '#1d4ed8',
-          strokeOpacity: 0.85,
+          strokeColor: focusedItem.entityType === 'worker' ? '#0284c7' : '#1390f1',
+          strokeOpacity: 0.88,
           strokeWeight: 3.5,
         });
         nextOverlays.push(poly);
       }
       chronoPins.forEach((p, idx) => {
-        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#4338ca' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#0b1329' : '#1d4ed8';
+        const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#7c3aed' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#18181b' : '#1390f1';
         nextOverlays.push(
           new gmaps.Marker({
             map,
@@ -1150,48 +1158,55 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     map.fitBounds(pts, { padding: [44, 44], maxZoom: 16 });
   };
 
-  const badgeStyleFor = (item) => {
-    if (item.statusBucket === 'in_transit') return { bg: '#eef2ff', border: '#c7d2fe', color: '#4338ca' };
-    if (item.statusBucket === 'rider_live') return { bg: '#dbeafe', border: '#93c5fd', color: '#1e40af' };
-    if (item.statusBucket === 'worker_b2b') return { bg: '#eef2ff', border: '#c7d2fe', color: '#312e81' };
-    if (item.statusBucket === 'worker_on_shift') return { bg: '#e0f2fe', border: '#bae6fd', color: '#075985' };
-    if (item.statusBucket === 'on_break') return { bg: '#fef3c7', border: '#fde68a', color: '#b45309' };
-    return { bg: '#f1f5f9', border: '#cbd5e1', color: '#475569' };
+  const pillClassFor = (item) => {
+    if (item.statusBucket === 'in_transit') return 'ck-pill-violet';
+    if (item.statusBucket === 'rider_live') return 'ck-pill-blue';
+    if (item.statusBucket === 'worker_b2b') return 'ck-pill-violet';
+    if (item.statusBucket === 'worker_on_shift') return 'ck-pill-sky';
+    if (item.statusBucket === 'on_break') return 'ck-pill-warn';
+    return 'ck-pill-neutral';
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <TrackingStatusLegend compact />
-      {/* Bluish KPI Strip */}
+      {/* Sculpted Bento KPI Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
-        <div className="panel" style={{ padding: 14, borderColor: '#bfdbfe' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Live Riders</div>
-          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#1d4ed8' }}>{stats.liveRiders}</div>
-          <div style={{ fontSize: 11.5, color: '#64748b' }}>12m live window</div>
+        <div className="ck-bento" style={{ padding: 14 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)' }}>Live Riders</div>
+          <div style={{ marginTop: 4, fontSize: 24, fontWeight: 800, color: 'var(--ck-accent-2)' }}>
+            <RollingNumber value={stats.liveRiders} />
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>12m live window</div>
         </div>
-        <div className="panel" style={{ padding: 14, borderColor: '#bae6fd' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Workers On Shift</div>
-          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0369a1' }}>{stats.workersOnShift}</div>
-          <div style={{ fontSize: 11.5, color: '#64748b' }}>Active floor &amp; B2B</div>
+        <div className="ck-bento" style={{ padding: 14 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)' }}>Workers On Shift</div>
+          <div style={{ marginTop: 4, fontSize: 24, fontWeight: 800, color: 'var(--ck-text)' }}>
+            <RollingNumber value={stats.workersOnShift} />
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>Active floor &amp; B2B</div>
         </div>
-        <div className="panel" style={{ padding: 14, borderColor: '#fde68a' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Workers On Break</div>
-          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#b45309' }}>{stats.workersOnBreak}</div>
-          <div style={{ fontSize: 11.5, color: '#64748b' }}>Timed break active</div>
+        <div className="ck-bento" style={{ padding: 14 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)' }}>Workers On Break</div>
+          <div style={{ marginTop: 4, fontSize: 24, fontWeight: 800, color: 'var(--ck-warn)' }}>
+            <RollingNumber value={stats.workersOnBreak} />
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>Timed break active</div>
         </div>
-        <div className="panel" style={{ padding: 14, borderColor: '#cbd5e1' }}>
-          <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Mapped Pins</div>
-          <div style={{ marginTop: 4, fontSize: 22, fontWeight: 800, color: '#0f172a' }}>{stats.mappedPins}</div>
-          <div style={{ fontSize: 11.5, color: '#64748b' }}>Riders + workers with GPS</div>
+        <div className="ck-bento" style={{ padding: 14 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)' }}>Mapped Pins</div>
+          <div style={{ marginTop: 4, fontSize: 24, fontWeight: 800, color: 'var(--ck-text)' }}>
+            <RollingNumber value={stats.mappedPins} />
+          </div>
+          <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>Riders + workers with GPS</div>
         </div>
       </div>
 
-      {/* Strictly Bluish Date Selector */}
+      {/* Date Selector Strip */}
       <div
-        className="panel"
+        className="ck-bento"
         style={{
           padding: '10px 12px',
-          borderColor: '#bfdbfe',
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
@@ -1200,38 +1215,22 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         }}
       >
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: '#1e3a8a', marginRight: 4 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--ck-accent-2)', marginRight: 4 }}>
             <Calendar size={13} /> Date
           </span>
           <button
             type="button"
             onClick={() => setSelectedDate(todayIst())}
-            style={{
-              borderRadius: 9,
-              border: isTodaySelected ? '1px solid #1d4ed8' : '1px solid #bfdbfe',
-              background: isTodaySelected ? '#1d4ed8' : '#eff6ff',
-              color: isTodaySelected ? '#ffffff' : '#1e3a8a',
-              padding: '5px 11px',
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
+            className={isTodaySelected ? 'ck-btn-primary' : 'ck-btn-secondary'}
+            style={{ padding: '5px 11px', fontSize: 12 }}
           >
             Live · Today
           </button>
           <button
             type="button"
             onClick={() => setSelectedDate(yesterdayIst())}
-            style={{
-              borderRadius: 9,
-              border: selectedDate === yesterdayIst() ? '1px solid #1d4ed8' : '1px solid #bfdbfe',
-              background: selectedDate === yesterdayIst() ? '#1d4ed8' : '#eff6ff',
-              color: selectedDate === yesterdayIst() ? '#ffffff' : '#1e3a8a',
-              padding: '5px 11px',
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
+            className={selectedDate === yesterdayIst() ? 'ck-btn-primary' : 'ck-btn-secondary'}
+            style={{ padding: '5px 11px', fontSize: 12 }}
           >
             Yesterday
           </button>
@@ -1241,18 +1240,18 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
             min={minDateIst()}
             max={todayIst()}
             onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-            className="form-input"
-            style={{ width: 'auto', padding: '4px 9px', fontSize: 12, fontWeight: 700, borderColor: '#bfdbfe' }}
+            className="ck-input tabular"
+            style={{ width: 'auto', padding: '5px 10px', fontSize: 12, fontWeight: 600 }}
           />
         </div>
-        <div style={{ fontSize: 11.5, fontWeight: 600, color: '#475569' }}>
+        <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-text-dim)' }}>
           {loadingHistoryDate ? 'Loading historical route…' : isTodaySelected ? 'Live telemetry & full-day history' : `Historical route snapshot · ${selectedDate}`}
         </div>
       </div>
 
       {/* Filters Toolbar */}
       <div
-        className="panel"
+        className="ck-bento"
         style={{
           padding: 12,
           display: 'flex',
@@ -1273,56 +1272,50 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
               key={key}
               type="button"
               onClick={() => setEntityFilter(key)}
-              style={{
-                borderRadius: 9,
-                border: entityFilter === key ? '1px solid #1d4ed8' : '1px solid #cbd5e1',
-                background: entityFilter === key ? '#1d4ed8' : '#ffffff',
-                color: entityFilter === key ? '#ffffff' : '#334155',
-                padding: '6px 12px',
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
+              className={entityFilter === key ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ padding: '6px 12px', fontSize: 12 }}
             >
               {label}
             </button>
           ))}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-          <div style={{ position: 'relative', width: 220 }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+          <div style={{ position: 'relative', width: 230 }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ck-text-muted)', pointerEvents: 'none' }} />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search rider, worker, role…"
-              className="form-input"
-              style={{ paddingLeft: 30, fontSize: 12 }}
+              className="ck-input"
+              style={{ paddingLeft: 32, paddingTop: 6, paddingBottom: 6, fontSize: 12 }}
             />
           </div>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 700, color: '#475569', cursor: 'pointer' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 600, color: 'var(--ck-text-dim)', cursor: 'pointer' }}>
             <input type="checkbox" checked={showOffline} onChange={(e) => setShowOffline(e.target.checked)} />
             Show offline / no GPS
           </label>
         </div>
       </div>
 
-      {/* Main Split: Cards + Interactive Leaflet Map */}
+      {/* Main Split: Telemetry Roster + Interactive Esri / Google Map */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 14, alignItems: 'start' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 620, overflowY: 'auto', paddingRight: 2 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 640, overflowY: 'auto', paddingRight: 2 }}>
           {visibleList.length === 0 ? (
-            <div className="panel" style={{ padding: 28, textAlign: 'center', fontSize: 13, color: '#64748b', fontWeight: 600 }}>
+            <div className="ck-bento" style={{ padding: 28, textAlign: 'center', fontSize: 13, color: 'var(--ck-text-muted)', fontWeight: 600 }}>
               No riders or workers match this filter right now.
             </div>
           ) : (
             visibleList.map((item) => {
               const isFocused = focusedItem?.key === item.key;
-              const bs = badgeStyleFor(item);
               const trailOpen = expandedTrailKey === item.key;
+              const loadPct = Math.min(100, Math.round(((item.dailyLoad || 0) / Math.max(1, riderDailyOrderCap)) * 100));
+              const atCap = (item.dailyLoad || 0) >= riderDailyOrderCap;
+              const nearCap = (item.dailyLoad || 0) >= riderDailyOrderCap * 0.8;
               return (
                 <div
                   key={item.key}
-                  className="panel"
+                  className="ck-bento ck-bento-interactive"
                   onClick={() => {
                     if (item.lat != null) {
                       lastCenteredKeyRef.current = '';
@@ -1331,51 +1324,34 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                   }}
                   style={{
                     padding: 13,
-                    border: isFocused ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
-                    background: isFocused ? '#f0f9ff' : '#ffffff',
+                    borderColor: isFocused ? 'var(--ck-accent-border)' : 'var(--ck-border)',
+                    background: isFocused ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
                     cursor: item.lat != null ? 'pointer' : 'default',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 7,
+                    gap: 8,
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span
-                          style={{
-                            borderRadius: 5,
-                            padding: '1px 6px',
-                            fontSize: 9.5,
-                            fontWeight: 800,
-                            textTransform: 'uppercase',
-                            background: item.entityType === 'worker' ? '#e0f2fe' : '#dbeafe',
-                            color: item.entityType === 'worker' ? '#075985' : '#1e40af',
-                          }}
+                          className={`ck-pill ck-pill-xs ${item.entityType === 'worker' ? 'ck-pill-sky' : 'ck-pill-blue'}`}
+                          style={{ textTransform: 'uppercase', letterSpacing: '0.04em' }}
                         >
                           {item.entityType === 'worker' ? 'Worker' : 'Rider'}
                         </span>
-                        <span style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a' }}>{item.name}</span>
-                        <span
-                          style={{
-                            borderRadius: 999,
-                            border: `1px solid ${bs.border}`,
-                            background: bs.bg,
-                            color: bs.color,
-                            padding: '1px 8px',
-                            fontSize: 10,
-                            fontWeight: 800,
-                          }}
-                        >
+                        <span style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>{item.name}</span>
+                        <span className={`ck-pill ck-pill-xs ${pillClassFor(item)}`}>
                           {item.statusLabel}
                         </span>
                         {item.isLinkedStaff && (
-                          <span style={{ borderRadius: 999, background: '#eef2ff', color: '#4338ca', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>
+                          <span className="ck-pill ck-pill-xs ck-pill-violet">
                             Staff Linked
                           </span>
                         )}
                       </div>
-                      <div style={{ marginTop: 2, fontSize: 11.5, color: '#64748b', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ marginTop: 3, fontSize: 11.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <span>{item.roleLabel}</span>
                         {item.phone && (
                           <span className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
@@ -1384,46 +1360,60 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                         )}
                       </div>
                     </div>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: '#475569', fontWeight: 600 }}>
-                      <Clock size={11} style={{ color: '#2563eb' }} />
+                    <span className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 600 }}>
+                      <Clock size={11} style={{ color: 'var(--ck-accent-2)' }} />
                       {fmtAge(item.updatedMs, nowMs)}
                     </span>
                   </div>
 
                   {item.entityType === 'rider' && (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, fontSize: 10.5, fontWeight: 700 }}>
-                      <span style={{ borderRadius: 6, background: (item.dailyLoad || 0) >= riderDailyOrderCap ? '#fff1f2' : '#eff6ff', border: `1px solid ${(item.dailyLoad || 0) >= riderDailyOrderCap ? '#fecdd3' : '#bfdbfe'}`, color: (item.dailyLoad || 0) >= riderDailyOrderCap ? '#be123c' : '#1e3a8a', padding: '1px 7px' }}>
-                        Load: {item.dailyLoad || 0} / {riderDailyOrderCap}
-                      </span>
-                      <span style={{ borderRadius: 6, background: '#e0f2fe', border: '1px solid #7dd3fc', color: '#0369a1', padding: '1px 7px' }}>
-                        Pickup: {item.pickupCount || 0}
-                      </span>
-                      <span style={{ borderRadius: 6, background: '#eef2ff', border: '1px solid #c7d2fe', color: '#3730a3', padding: '1px 7px' }}>
-                        Delivery: {item.deliveryCount || 0}
-                      </span>
-                      {item.checkInMs > 0 && (
-                        <span style={{ borderRadius: 6, background: '#dbeafe', color: '#1e40af', padding: '1px 7px' }}>
-                          In {fmtIstTime(item.checkInMs)}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ flex: 1, maxWidth: 120, height: 5, borderRadius: 999, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              width: `${loadPct}%`,
+                              height: '100%',
+                              borderRadius: 999,
+                              background: atCap ? 'var(--ck-danger-solid)' : nearCap ? 'var(--ck-warn)' : 'var(--ck-accent)',
+                            }}
+                          />
+                        </div>
+                        <span className="tabular" style={{ fontSize: 10.5, fontWeight: 700, color: atCap ? 'var(--ck-danger)' : 'var(--ck-text-dim)' }}>
+                          {item.dailyLoad || 0} / {riderDailyOrderCap} active
                         </span>
-                      )}
-                      {item.areas?.length > 0 && (
-                        <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '1px 7px' }}>
-                          {item.areas.slice(0, 2).join(', ')}{item.areas.length > 2 ? ` +${item.areas.length - 2}` : ''}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, fontSize: 10.5, fontWeight: 700 }}>
+                        <span className="ck-pill ck-pill-xs ck-pill-sky">
+                          Pickup: {item.pickupCount || 0}
                         </span>
-                      )}
+                        <span className="ck-pill ck-pill-xs ck-pill-violet">
+                          Delivery: {item.deliveryCount || 0}
+                        </span>
+                        {item.checkInMs > 0 && (
+                          <span className="ck-pill ck-pill-xs ck-pill-blue">
+                            In {fmtIstTime(item.checkInMs)}
+                          </span>
+                        )}
+                        {item.areas?.length > 0 && (
+                          <span className="ck-pill ck-pill-xs ck-pill-neutral">
+                            {item.areas.slice(0, 2).join(', ')}{item.areas.length > 2 ? ` +${item.areas.length - 2}` : ''}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   )}
 
                   {item.entityType === 'rider' && item.activeOrderId && (
                     <div
                       style={{
-                        borderRadius: 8,
-                        border: item.activeLeg === 'delivery' ? '1px solid #c7d2fe' : '1px solid #7dd3fc',
-                        background: item.activeLeg === 'delivery' ? '#eef2ff' : '#e0f2fe',
-                        padding: '5px 8px',
+                        borderRadius: 9,
+                        border: `1px solid ${item.activeLeg === 'delivery' ? 'var(--ck-violet-border)' : 'var(--ck-accent-border)'}`,
+                        background: item.activeLeg === 'delivery' ? 'var(--ck-violet-soft)' : 'var(--ck-accent-soft)',
+                        padding: '5px 9px',
                         fontSize: 11,
                         fontWeight: 700,
-                        color: item.activeLeg === 'delivery' ? '#3730a3' : '#0369a1',
+                        color: item.activeLeg === 'delivery' ? 'var(--ck-violet)' : 'var(--ck-accent-2)',
                       }}
                     >
                       {item.activeLeg === 'delivery' ? 'LIVE DELIVERY' : 'LIVE PICKUP'} · #{item.activeOrderNumber}
@@ -1445,24 +1435,24 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                             return next;
                           });
                         }}
-                        style={{ border: 'none', background: 'transparent', color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer', padding: 0 }}
+                        style={{ border: 'none', background: 'transparent', color: 'var(--ck-accent-2)', fontSize: 11, fontWeight: 700, cursor: 'pointer', padding: 0 }}
                       >
                         {expandedTaskKeys.has(item.key)
                           ? 'Hide assigned tasks'
                           : `View tasks (P: ${item.pickups?.length || 0} · D: ${item.deliveries?.length || 0})`}
                       </button>
                       {expandedTaskKeys.has(item.key) && (
-                        <div style={{ marginTop: 5, padding: 7, borderRadius: 8, border: '1px solid #bfdbfe', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div style={{ marginTop: 6, padding: 7, borderRadius: 9, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', display: 'flex', flexDirection: 'column', gap: 4 }}>
                           {[...(item.deliveries || []), ...(item.pickups || [])].map((t) => (
-                            <div key={`${t.leg}-${t.id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10.5, background: '#ffffff', padding: '4px 7px', borderRadius: 6, border: '1px solid #e2e8f0' }}>
+                            <div key={`${t.leg}-${t.id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, fontSize: 10.5, background: 'var(--ck-surface)', padding: '5px 8px', borderRadius: 7, border: '1px solid var(--ck-border)' }}>
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                <span style={{ borderRadius: 4, padding: '1px 5px', fontSize: 9, fontWeight: 800, background: t.leg === 'delivery' ? '#eef2ff' : '#e0f2fe', color: t.leg === 'delivery' ? '#3730a3' : '#0369a1' }}>
+                                <span className={`ck-pill ck-pill-xs ${t.leg === 'delivery' ? 'ck-pill-violet' : 'ck-pill-sky'}`} style={{ fontSize: 9, padding: '2px 5px' }}>
                                   {t.leg === 'delivery' ? 'DEL' : 'PKP'}
                                 </span>
-                                <strong style={{ color: '#0f172a' }}>#{t.orderNumber}</strong>
-                                {t.customerName && <span style={{ color: '#475569' }}>{t.customerName}</span>}
+                                <strong style={{ color: 'var(--ck-text)' }}>#{t.orderNumber}</strong>
+                                {t.customerName && <span style={{ color: 'var(--ck-text-dim)' }}>{t.customerName}</span>}
                               </span>
-                              <span style={{ color: '#64748b', fontSize: 9.5, fontWeight: 700 }}>{t.area || t.status}</span>
+                              <span style={{ color: 'var(--ck-text-muted)', fontSize: 9.5, fontWeight: 600 }}>{t.area || t.status}</span>
                             </div>
                           ))}
                         </div>
@@ -1472,11 +1462,11 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
 
                   {item.entityType === 'worker' && (item.workedMins > 0 || item.bagsProcessed > 0) && (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11, fontWeight: 700 }}>
-                      <span style={{ borderRadius: 6, background: '#f1f5f9', color: '#334155', padding: '2px 7px' }}>
+                      <span className="ck-pill ck-pill-xs ck-pill-neutral">
                         Shift: {fmtMins(item.workedMins)}
                       </span>
                       {item.bagsProcessed > 0 && (
-                        <span style={{ borderRadius: 6, background: '#e0f2fe', color: '#0369a1', padding: '2px 7px' }}>
+                        <span className="ck-pill ck-pill-xs ck-pill-sky">
                           {item.bagsProcessed} bags
                         </span>
                       )}
@@ -1484,7 +1474,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                   )}
 
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 11 }}>
-                    <span style={{ color: '#475569', fontWeight: 600 }}>
+                    <span className="tabular" style={{ color: 'var(--ck-text-dim)', fontWeight: 600 }}>
                       {item.lat != null && item.lng != null
                         ? `${fmtDist(item.distFromHqM)} from HQ${item.accuracy != null ? ` · ±${item.accuracy}m` : ''}`
                         : 'No GPS fix yet'}
@@ -1496,17 +1486,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                           target="_blank"
                           rel="noreferrer"
                           onClick={(e) => e.stopPropagation()}
+                          className="ck-btn-secondary"
                           style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            borderRadius: 7,
-                            border: '1px solid #bfdbfe',
-                            background: '#eff6ff',
-                            color: '#1d4ed8',
                             padding: '3px 8px',
                             fontSize: 11,
-                            fontWeight: 700,
+                            borderRadius: 7,
+                            borderColor: 'var(--ck-accent-border)',
+                            background: 'var(--ck-accent-soft)',
+                            color: 'var(--ck-accent-2)',
                             textDecoration: 'none',
                           }}
                         >
@@ -1520,19 +1507,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                             e.stopPropagation();
                             setExpandedTrailKey(trailOpen ? '' : item.key);
                           }}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                            borderRadius: 7,
-                            border: '1px solid #cbd5e1',
-                            background: trailOpen ? '#dbeafe' : '#ffffff',
-                            color: trailOpen ? '#1e40af' : '#334155',
-                            padding: '3px 8px',
-                            fontSize: 11,
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
+                          className={trailOpen ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                          style={{ padding: '3px 8px', fontSize: 11, borderRadius: 7 }}
                         >
                           <Route size={10} /> Trail ({item.trail.length})
                         </button>
@@ -1541,16 +1517,16 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                   </div>
 
                   {trailOpen && item.trail.length > 0 && (
-                    <div style={{ marginTop: 4, padding: 8, borderRadius: 8, border: '1px solid #bfdbfe', background: '#f8fafc', maxHeight: 150, overflowY: 'auto' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 10.5, fontWeight: 800, color: '#1e3a8a' }}>
+                    <div style={{ marginTop: 4, padding: 8, borderRadius: 9, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', maxHeight: 150, overflowY: 'auto' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, fontSize: 10.5, fontWeight: 700, color: 'var(--ck-text)' }}>
                         <span>{item.trail.length} breadcrumbs</span>
-                        <a href={buildMapsRouteUrl(item)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: '#1d4ed8', textDecoration: 'none' }}>
+                        <a href={buildMapsRouteUrl(item)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: 'var(--ck-accent-2)', textDecoration: 'none' }}>
                           Full route →
                         </a>
                       </div>
                       {[...item.trail].reverse().map((pt, idx) => (
-                        <div key={`${pt.tsMs}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: '#334155', padding: '2px 0', borderBottom: idx === item.trail.length - 1 ? 'none' : '1px solid #e2e8f0' }}>
-                          <span style={{ fontWeight: 700 }}>{fmtIstTime(pt.tsMs)} · {String(pt.kind || 'ping').replaceAll('_', ' ')}</span>
+                        <div key={`${pt.tsMs}-${idx}`} className="tabular" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--ck-text-dim)', padding: '3px 0', borderBottom: idx === item.trail.length - 1 ? 'none' : '1px solid var(--ck-border)' }}>
+                          <span style={{ fontWeight: 600 }}>{fmtIstTime(pt.tsMs)} · {String(pt.kind || 'ping').replaceAll('_', ' ')}</span>
                           <span>{fmtDist(haversineMeters(STORE_HQ.lat, STORE_HQ.lng, pt.lat, pt.lng))}</span>
                         </div>
                       ))}
@@ -1562,15 +1538,15 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
           )}
         </div>
 
-        {/* Right: Interactive Leaflet Map */}
-        <div className="panel" style={{ overflow: 'hidden', borderColor: '#bfdbfe', position: 'sticky', top: 16 }}>
-          <div style={{ padding: '12px 14px', background: '#eff6ff', borderBottom: '1px solid #bfdbfe', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+        {/* Right: Interactive Esri / Leaflet or Google Map */}
+        <div className="ck-bento" style={{ overflow: 'hidden', position: 'sticky', top: 16 }}>
+          <div style={{ padding: '12px 14px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <MapPin size={14} style={{ color: '#1d4ed8' }} />
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <MapPin size={14} style={{ color: 'var(--ck-accent-2)' }} />
                 {focusedItem ? `${focusedItem.name} · ${focusedItem.roleLabel}` : 'Store Region Overview (Pune)'}
               </div>
-              <div style={{ fontSize: 11, color: '#475569' }}>
+              <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
                 {focusedItem && focusedItem.lat != null && focusedItem.lng != null
                   ? `${focusedItem.lat.toFixed(5)}, ${focusedItem.lng.toFixed(5)} · ${fmtDist(focusedItem.distFromHqM)} from HQ · ${fmtIstTime(focusedItem.updatedMs)}`
                   : 'Click any rider or worker pin to focus and inspect route chronology'}
@@ -1580,7 +1556,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
               <button
                 type="button"
                 onClick={handleFitAll}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 8, border: '1px solid #93c5fd', background: '#ffffff', color: '#1d4ed8', padding: '5px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer' }}
+                className="ck-btn-secondary"
+                style={{ padding: '5px 10px', fontSize: 11.5 }}
               >
                 <Maximize2 size={11} /> Fit All
               </button>
@@ -1594,7 +1571,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                     mapInstanceRef.current?.setView([STORE_HQ.lat, STORE_HQ.lng], 15, { animate: true });
                   }
                 }}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 8, border: '1px solid #93c5fd', background: '#ffffff', color: '#1d4ed8', padding: '5px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer' }}
+                className="ck-btn-secondary"
+                style={{ padding: '5px 10px', fontSize: 11.5 }}
               >
                 <Compass size={11} /> Store HQ
               </button>
@@ -1603,7 +1581,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                   href={buildMapsRouteUrl(focusedItem)}
                   target="_blank"
                   rel="noreferrer"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 4, borderRadius: 8, background: '#1d4ed8', color: '#ffffff', padding: '5px 10px', fontSize: 11.5, fontWeight: 700, textDecoration: 'none' }}
+                  className="ck-btn-primary"
+                  style={{ padding: '5px 10px', fontSize: 11.5, textDecoration: 'none' }}
                 >
                   <ExternalLink size={11} /> Open Maps
                 </a>
@@ -1611,122 +1590,153 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
             </div>
           </div>
 
-          <div style={{ position: 'relative', height: 480, width: '100%', background: '#f1f5f9' }}>
+          <div style={{ position: 'relative', height: 480, width: '100%', background: activeEsriPreset.bgColor }}>
             {useGoogleMaps ? (
               <div ref={gmapContainerRef} style={{ height: '100%', width: '100%', zIndex: 0 }} />
             ) : (
               <div ref={mapContainerRef} style={{ height: '100%', width: '100%', zIndex: 0 }} />
             )}
-            <div style={{ position: 'absolute', left: 12, top: 12, zIndex: 400, borderRadius: 999, border: '1px solid #93c5fd', background: 'rgba(11,19,41,0.88)', color: '#dbeafe', padding: '3px 10px', fontSize: 10, fontWeight: 800 }}>
-              {useGoogleMaps ? 'Google Maps' : gmapsFailed ? 'Leaflet (Google Fallback)' : 'OpenStreetMap / Leaflet'}
+            <div
+              style={{
+                position: 'absolute',
+                left: 12,
+                top: 12,
+                zIndex: 400,
+                borderRadius: 999,
+                border: '1px solid var(--ck-border-strong)',
+                background: 'var(--ck-surface-frosted)',
+                backdropFilter: 'blur(10px)',
+                WebkitBackdropFilter: 'blur(10px)',
+                color: 'var(--ck-text)',
+                padding: '4px 10px',
+                fontSize: 10,
+                fontWeight: 700,
+                boxShadow: 'var(--ck-shadow-sm)',
+              }}
+            >
+              {useGoogleMaps ? 'Google Maps' : gmapsFailed ? 'Esri / Leaflet (Fallback)' : 'Esri / Leaflet'}
+              {!useGoogleMaps ? ` · ${activeEsriPreset.label}` : ''}
             </div>
-            <div style={{ position: 'absolute', right: 12, top: 12, zIndex: 400, display: 'flex', alignItems: 'center', gap: 4, borderRadius: 10, border: '1px solid #bfdbfe', background: 'rgba(255,255,255,0.95)', padding: 4, boxShadow: '0 4px 12px rgba(15,23,42,0.14)' }}>
-              <Layers size={11} style={{ color: '#475569', marginLeft: 4 }} />
-              {useGoogleMaps ? (
-                <>
-                  {[
-                    ['roadmap', 'Road'],
-                    ['satellite', 'Satellite'],
-                  ].map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setGmapType(k)}
-                      style={{
-                        borderRadius: 7,
-                        border: 'none',
-                        padding: '3px 8px',
-                        fontSize: 10.5,
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                        background: gmapType === k ? '#1d4ed8' : 'transparent',
-                        color: gmapType === k ? '#ffffff' : '#334155',
-                      }}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setShowTraffic((v) => !v)}
-                    style={{
-                      borderRadius: 7,
-                      border: 'none',
-                      padding: '3px 8px',
-                      fontSize: 10.5,
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      background: showTraffic ? '#0b1329' : 'transparent',
-                      color: showTraffic ? '#93c5fd' : '#334155',
-                    }}
-                  >
-                    Traffic
-                  </button>
-                </>
-              ) : (
-                Object.entries(TILE_LAYERS).map(([key, cfg]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setBasemap(key)}
-                    style={{
-                      borderRadius: 7,
-                      border: 'none',
-                      padding: '3px 8px',
-                      fontSize: 10.5,
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      background: basemap === key ? '#1d4ed8' : 'transparent',
-                      color: basemap === key ? '#ffffff' : '#334155',
-                    }}
-                  >
-                    {cfg.label}
-                  </button>
-                ))
+            <div
+              style={{
+                position: 'absolute',
+                right: 12,
+                top: 12,
+                zIndex: 400,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 3,
+                flexWrap: 'wrap',
+                borderRadius: 10,
+                border: '1px solid var(--ck-border-strong)',
+                background: 'var(--ck-surface-frosted)',
+                backdropFilter: 'blur(10px)',
+                WebkitBackdropFilter: 'blur(10px)',
+                padding: 4,
+                boxShadow: 'var(--ck-shadow-sm)',
+              }}
+            >
+              <Layers size={11} style={{ color: 'var(--ck-text-muted)', marginLeft: 4, marginRight: 2 }} />
+              {MAP_THEME_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setMapTheme(opt.id)}
+                  style={{
+                    borderRadius: 7,
+                    border: 'none',
+                    padding: '3px 8px',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: mapTheme === opt.id ? 'var(--ck-accent)' : 'transparent',
+                    color: mapTheme === opt.id ? '#ffffff' : 'var(--ck-text-dim)',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+              {useGoogleMaps && (
+                <button
+                  type="button"
+                  onClick={() => setShowTraffic((v) => !v)}
+                  style={{
+                    borderRadius: 7,
+                    border: `1px solid ${showTraffic ? 'var(--ck-accent-border)' : 'transparent'}`,
+                    padding: '3px 8px',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: showTraffic ? 'var(--ck-accent-soft)' : 'transparent',
+                    color: showTraffic ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
+                  }}
+                >
+                  Traffic
+                </button>
               )}
             </div>
-            <div style={{ position: 'absolute', left: 12, bottom: 12, zIndex: 400, display: 'flex', flexWrap: 'wrap', gap: 8, borderRadius: 10, border: '1px solid #bfdbfe', background: 'rgba(255,255,255,0.95)', padding: '6px 10px', fontSize: 10.5, fontWeight: 700, color: '#1e293b', boxShadow: '0 4px 12px rgba(15,23,42,0.14)' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#4338ca', display: 'inline-block' }} />Delivery / Transit</span>
+            <div
+              style={{
+                position: 'absolute',
+                left: 12,
+                bottom: 12,
+                zIndex: 400,
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 9,
+                borderRadius: 10,
+                border: '1px solid var(--ck-border-strong)',
+                background: 'var(--ck-surface-frosted)',
+                backdropFilter: 'blur(10px)',
+                WebkitBackdropFilter: 'blur(10px)',
+                padding: '6px 10px',
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: 'var(--ck-text)',
+                boxShadow: 'var(--ck-shadow-sm)',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#7c3aed', display: 'inline-block' }} />Delivery / Transit</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#0284c7', display: 'inline-block' }} />Pickup / Worker</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#1d4ed8', display: 'inline-block' }} />Rider Live</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#0b1329', display: 'inline-block' }} />Shift / HQ</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#1390f1', display: 'inline-block' }} />Rider Live</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#18181b', border: '1px solid rgba(255,255,255,0.35)', display: 'inline-block' }} />Shift / HQ</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><i style={{ width: 9, height: 9, borderRadius: 999, background: '#d97706', display: 'inline-block' }} />On Break</span>
             </div>
           </div>
 
           {focusedItem && focusedItem.entityType === 'rider' && focusedChronology && (
-            <div style={{ borderTop: '1px solid #bfdbfe', background: '#f8fafc', padding: '12px 14px' }}>
+            <div style={{ borderTop: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', padding: '12px 14px' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontSize: 12, fontWeight: 800, color: '#0f172a' }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
                     {focusedItem.name} · Route Chronology ({selectedDate})
                   </span>
-                  <span style={{ borderRadius: 999, background: '#e2e8f0', color: '#0f172a', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.events.length} events</span>
-                  <span style={{ borderRadius: 999, background: '#e0f2fe', color: '#0369a1', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.pickupsDone} pickups</span>
-                  <span style={{ borderRadius: 999, background: '#eef2ff', color: '#3730a3', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.deliveriesDone} deliveries</span>
-                  <span style={{ borderRadius: 999, background: '#dbeafe', color: '#1d4ed8', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.pingCount} pings</span>
-                  <span style={{ borderRadius: 999, background: '#0b1329', color: '#dbeafe', padding: '1px 7px', fontSize: 10, fontWeight: 800 }}>{focusedChronology.totalKm.toFixed(1)} km</span>
+                  <span className="ck-pill ck-pill-xs ck-pill-neutral">{focusedChronology.events.length} events</span>
+                  <span className="ck-pill ck-pill-xs ck-pill-sky">{focusedChronology.pickupsDone} pickups</span>
+                  <span className="ck-pill ck-pill-xs ck-pill-violet">{focusedChronology.deliveriesDone} deliveries</span>
+                  <span className="ck-pill ck-pill-xs ck-pill-blue">{focusedChronology.pingCount} pings</span>
+                  <span className="ck-pill ck-pill-xs ck-pill-ok">{focusedChronology.totalKm.toFixed(1)} km</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setChronoNewestFirst((v) => !v)}
-                  style={{ border: 'none', background: 'transparent', color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  style={{ border: 'none', background: 'transparent', color: 'var(--ck-accent-2)', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                 >
                   {chronoNewestFirst ? 'Latest First ↓' : 'Chronological ↑'}
                 </button>
               </div>
               {loadingRiderOrdersId === focusedItem.id && (
-                <div style={{ marginTop: 5, fontSize: 11, color: '#475569', fontWeight: 600 }}>Loading order stops…</div>
+                <div style={{ marginTop: 5, fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 600 }}>Loading order stops…</div>
               )}
               {focusedChronology.events.length === 0 ? (
-                <div style={{ marginTop: 8, padding: 12, borderRadius: 9, border: '1px dashed #cbd5e1', background: '#ffffff', textAlign: 'center', fontSize: 11.5, color: '#64748b' }}>
+                <div style={{ marginTop: 8, padding: 12, borderRadius: 9, border: '1px dashed var(--ck-border-strong)', background: 'var(--ck-surface)', textAlign: 'center', fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
                   No GPS pings or order milestones recorded for {focusedItem.name} on {selectedDate}.
                 </div>
               ) : (
                 <div style={{ marginTop: 8, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
                   {(chronoNewestFirst ? [...focusedChronology.events].reverse() : focusedChronology.events).map((ev, idx, arr) => {
                     const stepNo = chronoNewestFirst ? arr.length - idx : idx + 1;
-                    const dotBg = ev.pinKind === 'pickup' ? '#0284c7' : ev.pinKind === 'delivery' ? '#4338ca' : ev.pinKind === 'shift' || ev.pinKind === 'hq' ? '#0b1329' : '#1d4ed8';
+                    const dotBg = ev.pinKind === 'pickup' ? '#0284c7' : ev.pinKind === 'delivery' ? '#7c3aed' : ev.pinKind === 'shift' || ev.pinKind === 'hq' ? '#18181b' : '#1390f1';
                     return (
                       <div
                         key={`${ev.kind}-${ev.tsMs}-${idx}`}
@@ -1737,26 +1747,26 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                           justifyContent: 'space-between',
                           gap: 8,
                           padding: '6px 9px',
-                          borderRadius: 8,
-                          border: '1px solid #e2e8f0',
-                          background: '#ffffff',
+                          borderRadius: 9,
+                          border: '1px solid var(--ck-border)',
+                          background: 'var(--ck-surface)',
                           cursor: ev.lat != null ? 'pointer' : 'default',
                           fontSize: 11,
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <span style={{ width: 20, height: 20, borderRadius: 999, background: dotBg, color: '#ffffff', fontSize: 9.5, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                          <span style={{ width: 20, height: 20, borderRadius: 999, background: dotBg, border: '1px solid rgba(255,255,255,0.22)', color: '#ffffff', fontSize: 9.5, fontWeight: 800, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                             {stepNo}
                           </span>
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontWeight: 800, color: '#0f172a' }}>{fmtIstTime(ev.tsMs)} · {ev.title}</div>
-                            <div style={{ fontSize: 10, color: '#64748b' }}>{ev.subtitle}</div>
+                            <div className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)' }}>{fmtIstTime(ev.tsMs)} · {ev.title}</div>
+                            <div style={{ fontSize: 10, color: 'var(--ck-text-dim)' }}>{ev.subtitle}</div>
                           </div>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                          {ev.segmentMeters > 0 && <span style={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>+{fmtDist(ev.segmentMeters)}</span>}
+                          {ev.segmentMeters > 0 && <span className="tabular" style={{ fontSize: 10, color: 'var(--ck-text-muted)', fontWeight: 600 }}>+{fmtDist(ev.segmentMeters)}</span>}
                           {ev.lat != null && ev.lng != null && (
-                            <a href={`https://www.google.com/maps?q=${ev.lat},${ev.lng}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: '#1d4ed8', fontWeight: 800, textDecoration: 'none' }}>
+                            <a href={`https://www.google.com/maps?q=${ev.lat},${ev.lng}`} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ color: 'var(--ck-accent-2)', fontWeight: 700, textDecoration: 'none' }}>
                               Maps
                             </a>
                           )}

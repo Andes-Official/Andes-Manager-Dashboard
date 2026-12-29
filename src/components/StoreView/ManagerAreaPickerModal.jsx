@@ -67,55 +67,56 @@ export default function ManagerAreaPickerModal({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: 'rgba(15, 23, 42, 0.55)',
+        background: 'var(--ck-backdrop)',
+        backdropFilter: 'blur(6px)',
         padding: 16,
       }}
       onClick={onClose}
     >
       <div
+        className="ck-bento"
         style={{
           width: '100%',
           maxWidth: 580,
-          borderRadius: 16,
-          background: '#fff',
-          boxShadow: '0 24px 50px rgba(15, 23, 42, 0.25)',
+          background: 'var(--ck-surface)',
+          border: '1px solid var(--ck-border-strong)',
+          boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)',
           overflow: 'hidden',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', padding: '14px 18px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', padding: '14px 18px', borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 900, color: '#0f172a' }}>
-              <MapPin size={16} color="#2563eb" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 800, color: 'var(--ck-text)' }}>
+              <MapPin size={16} style={{ color: 'var(--ck-accent-2)' }} />
               <span>{title}</span>
             </div>
-            {subtitle && <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>{subtitle}</div>}
+            {subtitle && <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginTop: 2 }}>{subtitle}</div>}
           </div>
-          <button type="button" onClick={onClose} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748b', padding: 4 }}>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ck-btn-ghost"
+            style={{ padding: 6, borderRadius: 8 }}
+            aria-label="Close"
+          >
             <X size={18} />
           </button>
         </div>
 
         <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ position: 'relative' }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: '#94a3b8' }} />
+            <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ck-text-muted)', pointerEvents: 'none' }} />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search area name or pincode..."
-              style={{
-                width: '100%',
-                border: '1px solid #cbd5e1',
-                borderRadius: 10,
-                padding: '8px 12px 8px 30px',
-                fontSize: 12,
-                fontWeight: 600,
-                outline: 'none',
-              }}
+              className="ck-input"
+              style={{ paddingLeft: 32, fontSize: 12.5, fontWeight: 600 }}
             />
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 240, overflowY: 'auto', padding: 10, background: '#f8fafc', borderRadius: 12, border: '1px solid #e2e8f0' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 240, overflowY: 'auto', padding: 10, background: 'var(--ck-surface-2)', borderRadius: 12, border: '1px solid var(--ck-border)' }}>
             {filteredAreas.list.map((area) => {
               const isSel = selectedKeys.has(area.name.toLowerCase());
               const otherOwner = claimedByOther.get(area.name.toLowerCase());
@@ -133,9 +134,9 @@ export default function ManagerAreaPickerModal({
                     fontSize: 11,
                     fontWeight: 700,
                     cursor: 'pointer',
-                    border: isSel ? '1px solid #2563eb' : '1px solid #cbd5e1',
-                    background: isSel ? '#2563eb' : '#fff',
-                    color: isSel ? '#fff' : '#334155',
+                    border: isSel ? '1px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+                    background: isSel ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                    color: isSel ? '#fafafa' : 'var(--ck-text-dim)',
                   }}
                 >
                   {isSel && <Check size={11} />}
@@ -147,15 +148,15 @@ export default function ManagerAreaPickerModal({
                         padding: '1px 4px',
                         fontSize: 9,
                         fontWeight: 800,
-                        background: isSel ? 'rgba(255,255,255,0.22)' : '#eff6ff',
-                        color: isSel ? '#fff' : '#1d4ed8',
+                        background: isSel ? 'rgba(255,255,255,0.22)' : 'var(--ck-accent-soft)',
+                        color: isSel ? '#fafafa' : 'var(--ck-accent-2)',
                       }}
                     >
                       Website
                     </span>
                   )}
                   {otherOwner && !isSel && (
-                    <span style={{ fontSize: 9.5, fontWeight: 700, color: '#b45309' }}>({otherOwner})</span>
+                    <span style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--ck-warn)' }}>({otherOwner})</span>
                   )}
                 </button>
               );
@@ -174,9 +175,9 @@ export default function ManagerAreaPickerModal({
                   fontSize: 11,
                   fontWeight: 700,
                   cursor: 'pointer',
-                  border: '1px solid #2563eb',
-                  background: '#2563eb',
-                  color: '#fff',
+                  border: '1px solid var(--ck-accent)',
+                  background: 'var(--ck-accent)',
+                  color: '#fafafa',
                 }}
               >
                 <Check size={11} /> {name}
@@ -199,7 +200,8 @@ export default function ManagerAreaPickerModal({
                 }
               }}
               placeholder="Add custom locality..."
-              style={{ flex: 1, border: '1px solid #cbd5e1', borderRadius: 10, padding: '7px 10px', fontSize: 12, fontWeight: 600 }}
+              className="ck-input"
+              style={{ flex: 1, fontSize: 12.5, fontWeight: 600 }}
             />
             <button
               type="button"
@@ -210,15 +212,15 @@ export default function ManagerAreaPickerModal({
                   setCustomArea('');
                 }
               }}
-              className="jb-btn"
-              style={{ padding: '7px 12px', fontWeight: 800 }}
+              className="ck-btn-secondary"
+              style={{ fontWeight: 700 }}
             >
               <Plus size={12} /> Add
             </button>
           </div>
 
           {showApplyAllShelvesOption && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', fontSize: 12, fontWeight: 700, color: '#334155', cursor: 'pointer' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', fontSize: 12, fontWeight: 700, color: 'var(--ck-text-dim)', cursor: 'pointer' }}>
               <input
                 type="checkbox"
                 checked={applyAllShelves}
@@ -229,11 +231,11 @@ export default function ManagerAreaPickerModal({
           )}
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 18px', borderTop: '1px solid #e2e8f0', background: '#f8fafc' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 18px', borderTop: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
           <button
             type="button"
             onClick={() => setSelected([])}
-            style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#475569', borderRadius: 10, padding: '7px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+            className="ck-btn-ghost"
           >
             Clear All
           </button>
@@ -241,7 +243,7 @@ export default function ManagerAreaPickerModal({
             <button
               type="button"
               onClick={onClose}
-              style={{ border: '1px solid #cbd5e1', background: '#fff', color: '#475569', borderRadius: 10, padding: '7px 14px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+              className="ck-btn-secondary"
             >
               Cancel
             </button>
@@ -257,7 +259,7 @@ export default function ManagerAreaPickerModal({
                   setSaving(false);
                 }
               }}
-              style={{ border: 'none', background: '#2563eb', color: '#fff', borderRadius: 10, padding: '8px 16px', fontSize: 12, fontWeight: 800, cursor: 'pointer', opacity: saving ? 0.6 : 1 }}
+              className="ck-btn-primary"
             >
               {saving ? 'Saving...' : `Save Areas (${selected.length})`}
             </button>

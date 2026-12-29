@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  Hammer,
   Lock,
   PackagePlus,
   Plus,
@@ -19,6 +20,7 @@ import {
   updateStoreTransferBatch,
   upsertOutletShelfSlot,
 } from '../../firebase';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { parseBagCode } from '../../lib/darkStore';
 import { formatIst24h, formatIstTime24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill } from '../ui';
@@ -52,7 +54,10 @@ export default function OutletTransfersTab({
   user,
   onNavigate,
 }) {
+  const { notify } = useConsoleNotice();
   const storeId = activeStore?.id || 'bhugaon-outlet';
+  const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
+  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
 
   const [batches, setBatches] = useState([]);
   const [shelfSlots, setShelfSlots] = useState([]);
@@ -223,8 +228,12 @@ export default function OutletTransfersTab({
       });
       setCreateOpen(false);
       setSelectedBatchId(created.id);
+      notify.success(`Transfer batch ${cleanId} created`, {
+        message: `${createBagItems.length} bag(s) queued for ${isInbound ? 'inbound' : 'outbound'} manifest.`,
+      });
     } catch (err) {
       setCreateError(err?.message || 'Failed to create transfer batch.');
+      notify.error(err, { action: 'outlet_transfers.create_batch', title: 'Failed to create transfer batch' });
     } finally {
       setCreateSaving(false);
     }
@@ -274,6 +283,7 @@ export default function OutletTransfersTab({
       });
     } catch (err) {
       setVerifyFeedback({ tone: 'danger', text: err?.message || 'Could not update bag status.' });
+      notify.error(err, { action: 'outlet_transfers.toggle_verify', title: 'Could not update bag status' });
     } finally {
       setDrawerBusy(false);
     }
@@ -313,6 +323,7 @@ export default function OutletTransfersTab({
       });
     } catch (err) {
       setVerifyFeedback({ tone: 'danger', text: err?.message || 'Scan update failed.' });
+      notify.error(err, { action: 'outlet_transfers.verify_scan', title: 'Scan verification failed' });
     } finally {
       setDrawerBusy(false);
     }
@@ -351,6 +362,7 @@ export default function OutletTransfersTab({
       setVerifyFeedback({ tone: 'ok', text: `Added bag ${code} to manifest.` });
     } catch (err) {
       setVerifyFeedback({ tone: 'danger', text: err?.message || 'Could not add bag.' });
+      notify.error(err, { action: 'outlet_transfers.add_bag', title: 'Could not add bag' });
     } finally {
       setDrawerBusy(false);
     }
@@ -375,8 +387,12 @@ export default function OutletTransfersTab({
           ? 'Inbound manifest locked & marked Received. Ready to shelve!'
           : 'Manifest locked & marked In Transit to Kothrud Dark Store.',
       });
+      notify.success(isInbound ? 'Inbound manifest received' : 'Manifest dispatched to Kothrud', {
+        message: `${batch.batchId || batch.id} locked successfully.`,
+      });
     } catch (err) {
       setVerifyFeedback({ tone: 'danger', text: err?.message || 'Failed to lock manifest.' });
+      notify.error(err, { action: 'outlet_transfers.lock_handover', title: 'Failed to lock manifest' });
     } finally {
       setDrawerBusy(false);
     }
@@ -443,10 +459,14 @@ export default function OutletTransfersTab({
         `Assigned ${assignedMap.size} bag(s) from ${batch.batchId || batch.id} to pickup shelf`,
         { storeId, batchId: batch.id, slots: [...assignedMap.values()] },
       );
+      notify.success(`Shelved ${assignedMap.size} bag(s)`, {
+        message: `Assigned from ${batch.batchId || batch.id} onto pickup shelf.`,
+      });
       setSelectedBatchId(null);
       onNavigate?.('outlet_shelf');
     } catch (err) {
       setVerifyFeedback({ tone: 'danger', text: err?.message || 'Failed to assign bags to shelf.' });
+      notify.error(err, { action: 'outlet_transfers.assign_shelf', title: 'Shelf assignment failed' });
     } finally {
       setDrawerBusy(false);
     }
@@ -469,8 +489,35 @@ export default function OutletTransfersTab({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <style>{RESPONSIVE_CSS}</style>
 
+      {isComingSoon && (
+        <div
+          className="ck-bento"
+          style={{
+            padding: '12px 15px',
+            borderColor: 'var(--ck-warn-border)',
+            background: 'var(--ck-warn-soft)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Hammer size={16} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />
+            <div style={{ fontSize: 12.5, color: 'var(--ck-text)', lineHeight: 1.4 }}>
+              <strong>{activeStore?.shortLabel || 'Bhugaon'} Outlet · Under works · Launching {launchDateLabel}</strong>
+              <span style={{ color: 'var(--ck-text-dim)', marginLeft: 8 }}>
+                True {orders.length} {activeStore?.shortLabel || 'Bhugaon'} orders linked (zero Kothrud leakage). Shuttle manifest UI ready for launch.
+              </span>
+            </div>
+          </div>
+          <span className="ck-pill ck-pill-xs ck-pill-warn">Pre-Launch</span>
+        </div>
+      )}
+
       {/* Toolbar */}
-      <div className="ck-card" style={{ padding: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+      <div className="ck-bento" style={{ padding: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <SlidingTabs
           tabs={tabs}
           activeId={dirTab}
@@ -492,7 +539,7 @@ export default function OutletTransfersTab({
       {loading ? (
         <CockpitSkeleton variant="cards" rows={4} />
       ) : filteredBatches.length === 0 ? (
-        <div className="ck-card" style={{ padding: '40px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+        <div className="ck-bento" style={{ padding: '40px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           <span className="ck-store-icon" style={{ width: 42, height: 42 }}>
             <ArrowLeftRight size={19} />
           </span>
@@ -524,7 +571,7 @@ export default function OutletTransfersTab({
               <button
                 key={b.id}
                 type="button"
-                className="ck-card"
+                className="ck-bento ck-bento-interactive"
                 onClick={() => setSelectedBatchId(b.id)}
                 style={{
                   padding: 15,
@@ -754,7 +801,7 @@ export default function OutletTransfersTab({
                         borderRadius: 7,
                         border: `1px solid ${it.verified ? 'var(--ck-ok)' : 'var(--ck-border-strong)'}`,
                         background: it.verified ? 'var(--ck-ok)' : 'transparent',
-                        color: it.verified ? '#07121e' : 'transparent',
+                        color: it.verified ? '#09090b' : 'transparent',
                         display: 'grid',
                         placeItems: 'center',
                         flexShrink: 0,

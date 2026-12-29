@@ -40,6 +40,7 @@ import useDispatchData from '../../hooks/useDispatchData';
 import { formatSlot24h } from '../../lib/timeFormat';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery } from '../../lib/b2cSearch';
 import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
+import { getShortcutLabels } from '../../lib/platformShortcuts';
 import { fmtDay, fmtKg, EmptyState, ReasonSheet, StatusBadge } from './shared';
 import CustomerAvatar from './CustomerAvatar';
 import CustomerDrawer from './CustomerDrawer';
@@ -237,37 +238,37 @@ function statusBucketOf(row, riderInfo) {
 function statusBadgeStyle(row, bucket) {
   const raw = String(row.orderStatus || '').toLowerCase().trim();
   if (raw.includes('cancel')) {
-    return { bg: '#fef2f2', color: '#dc2626', border: '#fecaca' };
+    return { bg: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', border: 'var(--ck-danger-border)' };
   }
   if (bucket === 'closed') {
-    return { bg: '#f1f5f9', color: '#334155', border: '#cbd5e1' };
+    return { bg: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)', border: 'var(--ck-border-strong)' };
   }
   if (bucket === 'delivery') {
-    return { bg: '#eef2ff', color: '#4338ca', border: '#c7d2fe' };
+    return { bg: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', border: 'var(--ck-violet-border)' };
   }
   if (bucket === 'store') {
-    return { bg: '#f0f9ff', color: '#0369a1', border: '#bae6fd' };
+    return { bg: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: 'var(--ck-accent-border)' };
   }
   if (bucket === 'pickup') {
-    return { bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' };
+    return { bg: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: 'var(--ck-accent-border)' };
   }
-  return { bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
+  return { bg: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', border: 'var(--ck-warn-border)' };
 }
 
 function channelStyle(leadSource) {
   switch (leadSource) {
     case 'user_app':
-      return { label: 'User App', bg: '#f5f3ff', color: '#6d28d9', border: '#ddd6fe' };
+      return { label: 'User App', bg: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', border: 'var(--ck-violet-border)' };
     case 'website':
-      return { label: 'Website', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' };
+      return { label: 'Website', bg: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: 'var(--ck-accent-border)' };
     case 'whatsapp':
-      return { label: 'WhatsApp', bg: '#f0f9ff', color: '#0369a1', border: '#bae6fd' };
+      return { label: 'WhatsApp', bg: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: 'var(--ck-accent-border)' };
     case 'walk_in':
-      return { label: 'Walk In', bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
+      return { label: 'Walk In', bg: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', border: 'var(--ck-warn-border)' };
     case 'call':
-      return { label: 'Phone Call', bg: '#f8fafc', color: '#334155', border: '#cbd5e1' };
+      return { label: 'Phone Call', bg: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)', border: 'var(--ck-border-strong)' };
     default:
-      return { label: 'Other', bg: '#f1f5f9', color: '#475569', border: '#e2e8f0' };
+      return { label: 'Other', bg: 'var(--ck-surface-2)', color: 'var(--ck-text-muted)', border: 'var(--ck-border)' };
   }
 }
 
@@ -978,8 +979,8 @@ export default function AllOrdersTab({
                   <button
                     type="button"
                     className="b2c-search-kbd"
-                    style={{ cursor: 'pointer', border: '1px solid #cbd5e1', background: '#f8fafc', padding: '2px 7px' }}
-                    title="Type /all or press Ctrl+K to search everything"
+                    style={{ cursor: 'pointer', border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)', color: 'var(--ck-text-dim)', padding: '2px 7px' }}
+                    title={`Type /all or press ${getShortcutLabels().searchText} to search everything`}
                     onClick={() => onOpenGlobalSearch('')}
                   >
                     /all
@@ -1011,20 +1012,20 @@ export default function AllOrdersTab({
               style={{
                 position: 'absolute', left: 0, right: 0, top: 'calc(100% + 4px)', zIndex: 35,
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
-                padding: '9px 12px', borderRadius: 10, border: '1px solid #bfdbfe', background: '#eff6ff',
-                color: '#0f172a', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', textAlign: 'left',
-                boxShadow: '0 8px 20px rgba(15,23,42,0.1)',
+                padding: '9px 12px', borderRadius: 10, border: '1px solid var(--ck-accent-border)', background: 'var(--ck-surface-2)',
+                color: 'var(--ck-text)', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', textAlign: 'left',
+                boxShadow: 'var(--ck-shadow-md)',
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 800, fontSize: 11.5, color: '#1d4ed8', background: '#dbeafe', padding: '1px 6px', borderRadius: 5 }}>/all</span>
+                <span style={{ fontFamily: 'ui-monospace, monospace', fontWeight: 800, fontSize: 11.5, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', padding: '1px 6px', borderRadius: 5 }}>/all</span>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   Search everything{search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()
                     ? ` for “${search.trim().replace(/^\/(?:(all|everything|search|global)\b\s*)?/i, '').trim()}”`
                     : ' (Orders, B2B, Customers, Riders & Bags)'}
                 </span>
               </span>
-              <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>Enter</span>
+              <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', flexShrink: 0 }}>Enter</span>
             </button>
           )}
         </div>
@@ -1067,7 +1068,7 @@ export default function AllOrdersTab({
               alignItems: 'center',
               gap: 6,
               padding: '0 14px',
-              ...(groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : {}),
+              ...(groupByRider ? { background: 'var(--ck-accent-soft)', borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontWeight: 800 } : {}),
             }}
           >
             <Bike size={14} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
@@ -1152,8 +1153,8 @@ export default function AllOrdersTab({
                 style={
                   t.id === 'conflicts'
                     ? statusTab === 'conflicts'
-                      ? { background: '#a21caf', borderColor: '#a21caf', color: '#fff' }
-                      : { background: '#fdf4ff', borderColor: '#e879f9', color: '#a21caf', fontWeight: 800 }
+                      ? { background: 'var(--ck-danger-solid)', borderColor: 'var(--ck-danger-solid)', color: '#ffffff' }
+                      : { background: 'var(--ck-violet-soft)', borderColor: 'var(--ck-violet-border)', color: 'var(--ck-violet)', fontWeight: 800 }
                     : undefined
                 }
                 onClick={() => setStatusTab(t.id)}
@@ -1489,7 +1490,7 @@ export default function AllOrdersTab({
             position: 'fixed',
             inset: 0,
             zIndex: 15,
-            background: 'rgba(15, 23, 42, 0.45)',
+            background: 'var(--ck-backdrop)',
             backdropFilter: 'blur(6px)',
             WebkitBackdropFilter: 'blur(6px)',
             display: 'flex',
@@ -1504,10 +1505,11 @@ export default function AllOrdersTab({
               width: '100%',
               maxWidth: 920,
               maxHeight: '90vh',
-              background: '#f8fafc',
+              background: 'var(--ck-canvas)',
+              color: 'var(--ck-text)',
               borderRadius: 20,
-              border: '1px solid #cbd5e1',
-              boxShadow: '0 24px 48px rgba(15, 23, 42, 0.25)',
+              border: '1px solid var(--ck-border-strong)',
+              boxShadow: 'var(--ck-shadow-lg)',
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
@@ -1520,8 +1522,8 @@ export default function AllOrdersTab({
                 justifyContent: 'space-between',
                 gap: 12,
                 padding: '14px 20px',
-                background: '#ffffff',
-                borderBottom: '1px solid #e2e8f0',
+                background: 'var(--ck-surface-2)',
+                borderBottom: '1px solid var(--ck-border)',
                 flexShrink: 0,
               }}
             >
@@ -1533,16 +1535,16 @@ export default function AllOrdersTab({
                   size={40}
                 />
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontFamily: 'Outfit, sans-serif', fontWeight: 800, fontSize: 16, color: '#0f172a' }}>
+                  <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--ck-text)' }}>
                     Order {selectedRow.globalOrderNumber ? `#${selectedRow.globalOrderNumber}` : `#${selectedRow.id.slice(-6).toUpperCase()}`} · {selectedRow.customer}
                   </div>
-                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                  <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
                   </div>
                 </div>
               </div>
               <button
                 type="button"
-                className="icon-btn"
+                className="ck-icon-btn"
                 onClick={() => setSelectedOrderId(null)}
                 title="Close (Esc)"
               >

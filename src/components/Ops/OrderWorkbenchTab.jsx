@@ -46,6 +46,7 @@ import {
 } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ConfirmDeleteModal, StatusPill, formatStatusLabel } from '../ui';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { ALL_AREA_NAMES, extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
 import {
@@ -469,11 +470,14 @@ export default function OrderWorkbenchTab({
   isAdmin = false,
   isDeveloper = false,
 }) {
+  const { notify } = useConsoleNotice();
   const canDeleteOrder = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
   const [showCashFallback, setShowCashFallback] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [cancelReasonChoice, setCancelReasonChoice] = useState(CANCEL_REASONS[0]);
+  const [confirmModal, setConfirmModal] = useState(null); // { title, message, confirmLabel, danger, onConfirm }
+  const [unassignPrompt, setUnassignPrompt] = useState(null); // { reason }
   const effectiveInitialOrderId = initialOrderId || deepLinkOrderId || '';
   const [lookupText, setLookupText] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -529,6 +533,7 @@ export default function OrderWorkbenchTab({
 
   const showToast = (msg) => {
     setToast(msg);
+    notify.success(msg);
     window.setTimeout(() => setToast((c) => (c === msg ? '' : c)), 4500);
   };
 
@@ -964,35 +969,7 @@ export default function OrderWorkbenchTab({
     showToast('Copied service totals to bag.');
   };
 
-  const handleAttachFreeBag = async () => {
-    if (!orderDoc || isViewer || attachBusy) return;
-    setAttachErr('');
-    const code = parseBagCode(attachCodeInput).toUpperCase();
-    let targetBag = null;
-    if (attachSelectedBagId) targetBag = freeBags.find((b) => b.id === attachSelectedBagId) || null;
-    else if (code) {
-      targetBag = freeBags.find((b) => bagDisplayCode(b).toUpperCase() === code || b.id.toUpperCase() === code) || null;
-      if (!targetBag) {
-        const direct = await getDoc(doc(db, 'jute_bags', code)).catch(() => null);
-        if (direct?.exists()) {
-          const d = { id: direct.id, ...direct.data() };
-          if (bagIsInCirculation(d) && d.current_order_id !== orderDoc.id) {
-            setAttachErr(`Bag ${code} is already active on Order #${d.order_global_number || d.current_order_id}.`);
-            return;
-          }
-          targetBag = d;
-        }
-      }
-    }
-    if (!targetBag) { setAttachErr('Select a free bag or enter a valid 4-character free bag code.'); return; }
-    if (bagEdits.some((b) => b.id === targetBag.id)) { setAttachErr(`Bag ${bagDisplayCode(targetBag)} is already attached.`); return; }
-    const cleanSlot = attachSlotId.trim().toUpperCase();
-    if (cleanSlot && cleanSlot !== 'CR1' && cleanSlot !== 'CR2') {
-      const occ = slotOccupancyMap.get(cleanSlot) || 0;
-      if (occ >= 3) { setAttachErr(`Slot ${cleanSlot} is full (3/3 bags).`); return; }
-      if (occ > 0 && !window.confirm(`Slot ${cleanSlot} already holds ${occ}/3 bag(s). Share this slot?`)) return;
-    }
-
+  const executeAttachFreeBag = async (targetBag, cleanSlot) => {
     setAttachBusy(true);
     try {
       const col = orderForm?.collection || 'cartdetails';
@@ -1058,9 +1035,46 @@ export default function OrderWorkbenchTab({
     }
   };
 
-  const handleReleaseBag = async (bagRow) => {
-    if (!orderDoc || isViewer) return;
-    if (!window.confirm(`${bagRow.is_orphan ? 'Remove stale bag reference' : 'Release bag'} ${bagRow.code} from Order #${orderDoc.globalOrderNumber || orderDoc.id}?`)) return;
+  const handleAttachFreeBag = async () => {
+    if (!orderDoc || isViewer || attachBusy) return;
+    setAttachErr('');
+    const code = parseBagCode(attachCodeInput).toUpperCase();
+    let targetBag = null;
+    if (attachSelectedBagId) targetBag = freeBags.find((b) => b.id === attachSelectedBagId) || null;
+    else if (code) {
+      targetBag = freeBags.find((b) => bagDisplayCode(b).toUpperCase() === code || b.id.toUpperCase() === code) || null;
+      if (!targetBag) {
+        const direct = await getDoc(doc(db, 'jute_bags', code)).catch(() => null);
+        if (direct?.exists()) {
+          const d = { id: direct.id, ...direct.data() };
+          if (bagIsInCirculation(d) && d.current_order_id !== orderDoc.id) {
+            setAttachErr(`Bag ${code} is already active on Order #${d.order_global_number || d.current_order_id}.`);
+            return;
+          }
+          targetBag = d;
+        }
+      }
+    }
+    if (!targetBag) { setAttachErr('Select a free bag or enter a valid 4-character free bag code.'); return; }
+    if (bagEdits.some((b) => b.id === targetBag.id)) { setAttachErr(`Bag ${bagDisplayCode(targetBag)} is already attached.`); return; }
+    const cleanSlot = attachSlotId.trim().toUpperCase();
+    if (cleanSlot && cleanSlot !== 'CR1' && cleanSlot !== 'CR2') {
+      const occ = slotOccupancyMap.get(cleanSlot) || 0;
+      if (occ >= 3) { setAttachErr(`Slot ${cleanSlot} is full (3/3 bags).`); return; }
+      if (occ > 0) {
+        setConfirmModal({
+          title: `Share rack slot ${cleanSlot}?`,
+          message: `Slot ${cleanSlot} already holds ${occ}/3 bag(s). Share this slot with bag ${bagDisplayCode(targetBag)}?`,
+          confirmLabel: 'Share Slot',
+          onConfirm: () => executeAttachFreeBag(targetBag, cleanSlot),
+        });
+        return;
+      }
+    }
+    await executeAttachFreeBag(targetBag, cleanSlot);
+  };
+
+  const executeReleaseBag = async (bagRow) => {
     try {
       const col = orderForm?.collection || 'cartdetails';
       const batch = writeBatch(db);
@@ -1091,7 +1105,19 @@ export default function OrderWorkbenchTab({
       showToast(`Released bag ${bagRow.code}.`);
     } catch (err) {
       setSaveErr(err?.message || 'Could not release bag.');
+      notify.error(err, { title: 'Could not release bag', action: 'OrderWorkbenchTab.releaseBag' });
     }
+  };
+
+  const handleReleaseBag = (bagRow) => {
+    if (!orderDoc || isViewer) return;
+    setConfirmModal({
+      title: bagRow.is_orphan ? `Remove stale reference ${bagRow.code}?` : `Release bag ${bagRow.code}?`,
+      message: `${bagRow.is_orphan ? 'Remove stale bag reference' : 'Release bag'} ${bagRow.code} from Order #${orderDoc.globalOrderNumber || orderDoc.id}?`,
+      confirmLabel: bagRow.is_orphan ? 'Remove Reference' : 'Release Bag',
+      danger: true,
+      onConfirm: () => executeReleaseBag(bagRow),
+    });
   };
 
   const handleAssignRider = async () => {
@@ -1110,14 +1136,18 @@ export default function OrderWorkbenchTab({
     }
   };
 
-  const handleUnassignRider = async () => {
+  const handleUnassignRider = () => {
     if (!orderDoc || riderBusy) return;
-    const reason = window.prompt('Reason for unassigning rider (optional):', 'Unassigned from Order Editor');
-    if (reason === null) return;
+    setUnassignPrompt({ reason: 'Unassigned from Order Editor' });
+  };
+
+  const executeUnassignRider = async (reason) => {
+    if (!orderDoc || riderBusy) return;
+    setUnassignPrompt(null);
     setRiderBusy(true);
     setSaveErr('');
     try {
-      await unassignRiderFromOrder(orderDoc.id, reason, orderForm?.collection || 'cartdetails');
+      await unassignRiderFromOrder(orderDoc.id, reason || 'Unassigned from Order Editor', orderForm?.collection || 'cartdetails');
       showToast('Rider unassigned.');
     } catch (err) {
       setSaveErr(err?.message || 'Could not unassign rider.');
@@ -1525,12 +1555,12 @@ export default function OrderWorkbenchTab({
       <div style={cardStyle}>
         <form onSubmit={handleLookup} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <div style={{ position: 'relative', flex: '1 1 260px' }}>
-            <Search size={15} style={{ position: 'absolute', left: 12, top: 11, color: '#64748b' }} />
+            <Search size={15} style={{ position: 'absolute', left: 12, top: 11, color: 'var(--ck-text-muted)' }} />
             <input
               value={lookupText}
               onChange={(e) => setLookupText(e.target.value)}
               placeholder="Enter order # (e.g. 3574), doc ID, 10-digit phone, or 4-char bag code…"
-              style={{ ...inputStyle, paddingLeft: 36, paddingTop: 10, paddingBottom: 10, background: '#f8fafc', fontSize: 13 }}
+              style={{ ...inputStyle, paddingLeft: 36, paddingTop: 10, paddingBottom: 10, fontSize: 13 }}
             />
           </div>
           <button type="submit" disabled={lookupBusy} style={{ ...navyBtn, padding: '10px 18px' }}>
@@ -1540,20 +1570,20 @@ export default function OrderWorkbenchTab({
             {showRecent ? 'Hide Recent' : 'Recent Orders'}
           </button>
         </form>
-        {lookupError && <div style={{ marginTop: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', padding: '8px 12px', borderRadius: 10, fontSize: 12, fontWeight: 700 }}>{lookupError}</div>}
+        {lookupError && <div style={{ marginTop: 8, background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', color: 'var(--ck-danger)', padding: '8px 12px', borderRadius: 10, fontSize: 12, fontWeight: 700 }}>{lookupError}</div>}
 
         {lookupResults.length > 1 && (
-          <div style={{ marginTop: 10, border: '1px solid #cbd5e1', borderRadius: 12, overflow: 'hidden', background: '#f8fafc' }}>
+          <div style={{ marginTop: 10, border: '1px solid var(--ck-border-strong)', borderRadius: 12, overflow: 'hidden', background: 'var(--ck-surface)' }}>
             {lookupResults.map((ord) => (
-              <button key={`${ord._collection}:${ord.id}`} type="button" onClick={() => openOrder(ord)} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', border: 'none', borderBottom: '1px solid #e2e8f0', background: 'transparent', cursor: 'pointer', textAlign: 'left', fontSize: 12 }}>
+              <button key={`${ord._collection}:${ord.id}`} type="button" onClick={() => openOrder(ord)} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', border: 'none', borderBottom: '1px solid var(--ck-border)', background: 'transparent', cursor: 'pointer', textAlign: 'left', fontSize: 12 }}>
                 <span>
-                  <strong style={{ color: '#0b1329' }}>#{ord.globalOrderNumber || ord.id.slice(-6)}</strong>
-                  <span style={{ marginLeft: 8, fontWeight: 700, color: '#334155' }}>{ord.userName || ord.customerName || 'Customer'}</span>
-                  <span style={{ marginLeft: 8, color: '#64748b' }}>{ord.userMobile || ord.phone || ''}</span>
+                  <strong className="tabular" style={{ color: 'var(--ck-text)' }}>#{ord.globalOrderNumber || ord.id.slice(-6)}</strong>
+                  <span style={{ marginLeft: 8, fontWeight: 700, color: 'var(--ck-text-dim)' }}>{ord.userName || ord.customerName || 'Customer'}</span>
+                  <span className="tabular" style={{ marginLeft: 8, color: 'var(--ck-text-muted)' }}>{ord.userMobile || ord.phone || ''}</span>
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 8px', fontSize: 10, fontWeight: 800, textTransform: 'uppercase' }}>{ord.status || 'pending'}</span>
-                  <strong style={{ color: '#1d4ed8' }}>₹{round0(ord.totalCost ?? ord.amount ?? 0).toLocaleString('en-IN')}</strong>
+                  <span style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 99, padding: '2px 8px', fontSize: 10, fontWeight: 800, textTransform: 'uppercase' }}>{ord.status || 'pending'}</span>
+                  <strong className="tabular" style={{ color: 'var(--ck-accent-2)' }}>₹{round0(ord.totalCost ?? ord.amount ?? 0).toLocaleString('en-IN')}</strong>
                 </span>
               </button>
             ))}
@@ -1562,14 +1592,14 @@ export default function OrderWorkbenchTab({
 
         {showRecent && recentOrders.length > 0 && (
           <div style={{ marginTop: 10 }}>
-            <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#64748b', marginBottom: 6 }}>Recent Orders</div>
+            <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--ck-text-muted)', marginBottom: 6 }}>Recent Orders</div>
             <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
               {recentOrders.map((ord) => {
                 const active = orderDoc?.id === ord.id;
                 return (
-                  <button key={ord.id} type="button" onClick={() => openOrder(ord)} style={{ flexShrink: 0, borderRadius: 10, border: `1px solid ${active ? '#1e3a8a' : '#cbd5e1'}`, background: active ? '#1e3a8a' : '#f8fafc', color: active ? '#eff6ff' : '#0b1329', padding: '7px 11px', textAlign: 'left', cursor: 'pointer' }}>
-                    <div style={{ fontSize: 12, fontWeight: 900 }}>#{ord.globalOrderNumber || ord.id.slice(-5)}</div>
-                    <div style={{ fontSize: 10.5, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? '#bfdbfe' : '#64748b' }}>{ord.userName || ord.customerName || 'Customer'}</div>
+                  <button key={ord.id} type="button" onClick={() => openOrder(ord)} style={{ flexShrink: 0, borderRadius: 10, border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`, background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)', color: active ? 'var(--ck-accent-2)' : 'var(--ck-text)', padding: '7px 11px', textAlign: 'left', cursor: 'pointer' }}>
+                    <div className="tabular" style={{ fontSize: 12, fontWeight: 900 }}>#{ord.globalOrderNumber || ord.id.slice(-5)}</div>
+                    <div style={{ fontSize: 10.5, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>{ord.userName || ord.customerName || 'Customer'}</div>
                   </button>
                 );
               })}
@@ -1579,33 +1609,33 @@ export default function OrderWorkbenchTab({
       </div>
 
       {toast && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e3a8a', borderRadius: 12, padding: '10px 14px', fontSize: 12.5, fontWeight: 700 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 12, padding: '10px 14px', fontSize: 12.5, fontWeight: 700 }}>
           <CheckCircle2 size={15} /> {toast}
         </div>
       )}
 
       {loadingOrder && (
-        <div style={{ ...cardStyle, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8, padding: 48, color: '#475569', fontSize: 13, fontWeight: 700 }}>
+        <div style={{ ...cardStyle, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8, padding: 48, color: 'var(--ck-text-dim)', fontSize: 13, fontWeight: 700 }}>
           <Loader2 size={18} className="spin" /> Loading order details…
         </div>
       )}
 
       {!loadingOrder && !orderDoc && (
-        <div style={{ ...cardStyle, textAlign: 'center', padding: 48, borderStyle: 'dashed' }}>
-          <Edit3 size={28} style={{ color: '#2563eb', margin: '0 auto 8px' }} />
-          <div style={{ fontSize: 14, fontWeight: 800, color: '#0b1329' }}>Enter an order number above to open the full editor</div>
-          <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>Edit services, bags (contents, weight in kg, pieces, slot), details, rider, and live billing &amp; payment balance together.</div>
+        <div style={{ ...cardStyle, textAlign: 'center', padding: 48, borderStyle: 'dashed', borderColor: 'var(--ck-border-strong)' }}>
+          <Edit3 size={28} style={{ color: 'var(--ck-accent)', margin: '0 auto 8px' }} />
+          <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--ck-text)' }}>Enter an order number above to open the full editor</div>
+          <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', marginTop: 4 }}>Edit services, bags (contents, weight in kg, pieces, slot), details, rider, and live billing &amp; payment balance together.</div>
         </div>
       )}
 
       {!loadingOrder && orderDoc && orderForm && paymentForm && (
         <>
           {isOrderCancelled && (
-            <div style={{ background: '#dc2626', border: '2px solid #991b1b', color: '#ffffff', borderRadius: 14, padding: '14px 18px' }}>
+            <div style={{ background: 'var(--ck-danger-solid)', border: '1px solid var(--ck-danger-border)', color: '#ffffff', borderRadius: 14, padding: '14px 18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 900, textTransform: 'uppercase' }}>
                 <AlertTriangle size={18} /> STOP: This order is CANCELLED
               </div>
-              <div style={{ fontSize: 12, marginTop: 4, color: '#fee2e2', fontWeight: 600 }}>
+              <div style={{ fontSize: 12, marginTop: 4, opacity: 0.92, fontWeight: 600 }}>
                 {bagEdits.length > 0 ? `${bagEdits.length} jute bag(s) are still attached. Release them below before processing.` : 'Do not process or dispatch this order.'}
               </div>
             </div>
@@ -1614,13 +1644,13 @@ export default function OrderWorkbenchTab({
           {/* Header Summary */}
           <div style={{ ...cardStyle, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-              <span style={{ background: '#0b1329', color: '#dbeafe', borderRadius: 10, padding: '4px 12px', fontSize: 14, fontWeight: 900 }}>#{orderDoc.globalOrderNumber || orderDoc.id.slice(-6)}</span>
-              <button type="button" onClick={() => { navigator.clipboard?.writeText(orderDoc.id); setCopiedId(true); setTimeout(() => setCopiedId(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 8, padding: '4px 9px', fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: '#334155', cursor: 'pointer' }}>
-                {copiedId ? <Check size={12} color="#1d4ed8" /> : <Copy size={12} />} {orderDoc.id}
+              <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 10, padding: '4px 12px', fontSize: 14, fontWeight: 900 }}>#{orderDoc.globalOrderNumber || orderDoc.id.slice(-6)}</span>
+              <button type="button" onClick={() => { navigator.clipboard?.writeText(orderDoc.id); setCopiedId(true); setTimeout(() => setCopiedId(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)', borderRadius: 8, padding: '4px 9px', fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)', cursor: 'pointer' }}>
+                {copiedId ? <Check size={12} color="var(--ck-accent-2)" /> : <Copy size={12} />} {orderDoc.id}
               </button>
-              <span style={{ background: '#eff6ff', color: '#1d4ed8', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase' }}>{orderForm.collection}</span>
-              <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Placed: {formatIst24h(orderDoc.createdAt || orderDoc.orderTimestamp)}</span>
-              {dirty && <span style={{ background: '#fef3c7', color: '#92400e', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
+              <span style={{ background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase' }}>{orderForm.collection}</span>
+              <span className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Placed: {formatIst24h(orderDoc.createdAt || orderDoc.orderTimestamp)}</span>
+              {dirty && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
             </div>
             <button type="button" onClick={() => hydrateFormsFromDocs(orderDoc, verDoc, linkedBagDocs, orderForm.collection)} style={outlineBtn}>
               <RefreshCw size={12} /> Reload Live DB
@@ -1639,9 +1669,9 @@ export default function OrderWorkbenchTab({
 
           {/* Section 1: Customer, Address, Schedule & Rider */}
           <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
-              <User size={16} color="#1d4ed8" />
-              <strong style={{ fontSize: 13.5, color: '#0b1329' }}>1. Order &amp; Customer Details</strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
+              <User size={16} color="var(--ck-accent-2)" />
+              <strong style={{ fontSize: 13.5, color: 'var(--ck-text)' }}>1. Order &amp; Customer Details</strong>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
               <div><label style={lblStyle}>Customer Name *</label><input disabled={isViewer} value={orderForm.customerName} onChange={(e) => { setOrderForm({ ...orderForm, customerName: e.target.value }); markDirty(); }} style={inputStyle} /></div>
@@ -1674,8 +1704,8 @@ export default function OrderWorkbenchTab({
                 </select>
               </div>
               {orderForm.status === 'delivered' && (
-                <div style={{ gridColumn: '1 / -1', background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 12, padding: '10px 14px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14, fontSize: 12 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#0b1329' }}>
+                <div style={{ gridColumn: '1 / -1', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 12, padding: '10px 14px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14, fontSize: 12 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: 'var(--ck-text)' }}>
                     Actual Delivery Date (IST):
                     <input
                       type="date"
@@ -1694,7 +1724,7 @@ export default function OrderWorkbenchTab({
                       style={{ ...inputStyle, width: 148, padding: '4px 8px' }}
                     />
                   </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#1e3a8a' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                     <input
                       type="checkbox"
                       disabled={isViewer}
@@ -1704,7 +1734,7 @@ export default function OrderWorkbenchTab({
                     Historical cleanup (don&apos;t count in Today&apos;s rider deliveries)
                   </label>
                   {bagEdits.length > 0 && (
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#1e3a8a' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                       <input
                         type="checkbox"
                         disabled={isViewer}
@@ -1758,7 +1788,7 @@ export default function OrderWorkbenchTab({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <label style={{ ...lblStyle, marginBottom: 0 }}>Full Address</label>
                   {!isViewer && (
-                    <button type="button" onClick={() => setShowPinPicker((v) => !v)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: 'none', background: 'none', color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}>
+                    <button type="button" onClick={() => setShowPinPicker((v) => !v)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: 'none', background: 'none', color: 'var(--ck-accent-2)', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}>
                       <MapPin size={11} /> {showPinPicker ? 'Hide Map Pin' : 'Edit Map Pin'}
                     </button>
                   )}
@@ -1766,7 +1796,7 @@ export default function OrderWorkbenchTab({
                 <textarea rows={2} disabled={isViewer} value={orderForm.address} onChange={(e) => { setOrderForm({ ...orderForm, address: e.target.value }); markDirty(); }} style={inputStyle} />
               </div>
               {showPinPicker && (
-                <div style={{ gridColumn: '1 / -1', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 12, padding: 10 }}>
+                <div style={{ gridColumn: '1 / -1', background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 12, padding: 10 }}>
                   <OrderLocationPinPicker
                     latitude={orderForm.lat}
                     longitude={orderForm.lng}
@@ -1784,23 +1814,23 @@ export default function OrderWorkbenchTab({
               <div><label style={lblStyle}>Customer Note</label><input disabled={isViewer} value={orderForm.customerNote} onChange={(e) => { setOrderForm({ ...orderForm, customerNote: e.target.value }); markDirty(); }} style={inputStyle} /></div>
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: '10px 14px', fontSize: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '10px 14px', fontSize: 12 }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14 }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
                   <input type="checkbox" disabled={isViewer} checked={orderForm.isSubscriptionOrder} onChange={(e) => { setOrderForm({ ...orderForm, isSubscriptionOrder: e.target.checked }); markDirty(); }} /> Subscription Order
                 </label>
                 {orderForm.isSubscriptionOrder && (
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                     Sub kg: <input type="number" step="0.1" min="0" disabled={isViewer} value={orderForm.subscriptionKgUsed} onChange={(e) => { setOrderForm({ ...orderForm, subscriptionKgUsed: e.target.value }); markDirty(); }} style={{ ...inputStyle, width: 68, padding: '4px 6px' }} />
                   </label>
                 )}
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
                   <input type="checkbox" disabled={isViewer} checked={orderForm.andesPassApplied} onChange={(e) => { setOrderForm({ ...orderForm, andesPassApplied: e.target.checked }); markDirty(); }} /> Andes Pass Applied
                 </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
                   <input type="checkbox" disabled={isViewer} checked={Boolean(orderForm.isStorePickup)} onChange={(e) => { setOrderForm({ ...orderForm, isStorePickup: e.target.checked }); markDirty(); }} /> Pure Store Walk-In (no rider)
                 </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#3730a3' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-violet)' }}>
                   <input type="checkbox" disabled={isViewer} checked={Boolean(orderForm.isEmployeeOrder)} onChange={(e) => { setOrderForm({ ...orderForm, isEmployeeOrder: e.target.checked }); markDirty(); }} /> Employee Order (Low Priority)
                 </label>
                 {orderForm.isEmployeeOrder && (
@@ -1815,13 +1845,13 @@ export default function OrderWorkbenchTab({
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 {orderDoc.isWalkIn || String(orderDoc.source || orderDoc.orderSource || '').toLowerCase() === 'walk_in' || String(orderDoc.id || '').startsWith('walkin_') ? (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#1e3a8a', background: '#dbeafe', border: '1px solid #93c5fd', borderRadius: 99, padding: '4px 10px', fontSize: 11.5 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 99, padding: '4px 10px', fontSize: 11.5 }}>
                     Walk-in · Store Only (No Rider)
                   </span>
                 ) : (
                   <>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
-                      <Truck size={14} color="#2563eb" /> Pickup: <strong>{pickupRiderName || 'Unassigned'}</strong> · Delivery: <strong>{deliveryRiderName || 'Unassigned'}</strong>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
+                      <Truck size={14} color="var(--ck-accent-2)" /> Pickup: <strong style={{ color: 'var(--ck-text)' }}>{pickupRiderName || 'Unassigned'}</strong> · Delivery: <strong style={{ color: 'var(--ck-text)' }}>{deliveryRiderName || 'Unassigned'}</strong>
                     </span>
                     {!isViewer && (() => {
                       const stNorm = String(orderDoc.status || '').toLowerCase().trim();
@@ -1838,7 +1868,7 @@ export default function OrderWorkbenchTab({
                             {orderDoc.riderId || orderDoc.deliveryRiderId ? 'Reassign' : 'Assign Rider'}
                           </button>
                           {(orderDoc.riderId || orderDoc.pickupRiderId || orderDoc.deliveryRiderId) && (
-                            <button type="button" disabled={riderBusy} onClick={handleUnassignRider} style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', borderRadius: 10, padding: '7px 11px', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}>Unassign</button>
+                            <button type="button" disabled={riderBusy} onClick={handleUnassignRider} style={{ border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', borderRadius: 10, padding: '7px 11px', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}>Unassign</button>
                           )}
                         </>
                       );
@@ -1849,7 +1879,7 @@ export default function OrderWorkbenchTab({
             </div>
 
             {riderPickerOpen && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 12, padding: 10 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 12, padding: 10 }}>
                 <select value={selectedRiderId} onChange={(e) => setSelectedRiderId(e.target.value)} style={{ ...inputStyle, flex: '1 1 220px' }}>
                   <option value="">Select rider…</option>
                   {riders.map((r) => <option key={r.id} value={r.id}>{r.name} {r.onDuty ? '(On duty)' : '(Off duty)'}</option>)}
@@ -1862,15 +1892,15 @@ export default function OrderWorkbenchTab({
 
           {/* Section 2: Services Editor */}
           <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
-              <Repeat size={16} color="#1d4ed8" />
-              <strong style={{ fontSize: 13.5, color: '#0b1329' }}>2. Services Editor</strong>
-              <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{serviceLines.length} line(s) · {billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
+              <Repeat size={16} color="var(--ck-accent-2)" />
+              <strong style={{ fontSize: 13.5, color: 'var(--ck-text)' }}>2. Services Editor</strong>
+              <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{serviceLines.length} line(s) · {billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</span>
             </div>
 
             {!isViewer && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Quick add:</span>
+                <span style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Quick add:</span>
                 {CORE_QUICK_SERVICES.map((svc) => {
                   const liveRate = lookupCatalogRate(svc.name, svc.isKg, catalog.byKey) || svc.fallbackRate;
                   return (
@@ -1885,7 +1915,7 @@ export default function OrderWorkbenchTab({
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', minWidth: 620, borderCollapse: 'collapse', fontSize: 12 }}>
                 <thead>
-                  <tr style={{ borderBottom: '1px solid #cbd5e1', textAlign: 'left', fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>
+                  <tr style={{ borderBottom: '1px solid var(--ck-border-strong)', textAlign: 'left', fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>
                     <th style={{ padding: '6px 8px 6px 0' }}>Service</th>
                     <th style={{ padding: '6px 8px' }}>Type</th>
                     <th style={{ padding: '6px 8px' }}>Weight (kg)</th>
@@ -1897,12 +1927,12 @@ export default function OrderWorkbenchTab({
                 </thead>
                 <tbody>
                   {serviceLines.length === 0 ? (
-                    <tr><td colSpan={7} style={{ padding: 20, textAlign: 'center', color: '#64748b' }}>No services yet. Add one above or search the live catalog below.</td></tr>
+                    <tr><td colSpan={7} style={{ padding: 20, textAlign: 'center', color: 'var(--ck-text-muted)' }}>No services yet. Add one above or search the live catalog below.</td></tr>
                   ) : serviceLines.map((line, idx) => {
                     const sub = line.isKg ? Math.round(Math.max(0, toNum(line.kg)) * Math.max(0, toNum(line.rate))) : Math.round(Math.max(0, Math.round(toNum(line.qty))) * Math.max(0, toNum(line.rate)));
                     const isWash = line.group === 'wash_fold' || line.group === 'wash_iron';
                     return (
-                      <tr key={line.uid} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <tr key={line.uid} style={{ borderBottom: '1px solid var(--ck-border)' }}>
                         <td style={{ padding: '8px 8px 8px 0' }}>
                           <div style={{ display: 'flex', gap: 4, alignItems: 'center', minWidth: 185 }}>
                             <input disabled={isViewer} value={line.name} onChange={(e) => { const nm = e.target.value; setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, name: nm, group: groupFromName(nm) } : x))); markDirty(); }} style={{ ...inputStyle, flex: 1, minWidth: 110 }} />
@@ -1937,11 +1967,11 @@ export default function OrderWorkbenchTab({
                         <td style={{ padding: '8px' }}><input type="number" step="0.1" min="0" disabled={isViewer} value={line.kg} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, kg: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
                         <td style={{ padding: '8px' }}><input type="number" min="0" disabled={isViewer} value={line.qty} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
                         <td style={{ padding: '8px' }}><input type="number" min="0" disabled={isViewer} value={line.rate} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, rate: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
-                        <td style={{ padding: '8px', textAlign: 'right', fontWeight: 900, color: '#0b1329' }}>₹{sub.toLocaleString('en-IN')}</td>
+                        <td className="tabular" style={{ padding: '8px', textAlign: 'right', fontWeight: 900, color: 'var(--ck-text)' }}>₹{sub.toLocaleString('en-IN')}</td>
                         {!isViewer && (
                           <td style={{ padding: '8px 0 8px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                             {isWash && <button type="button" onClick={() => switchWashLine(idx)} style={{ ...outlineBtn, padding: '4px 8px', fontSize: 10.5, marginRight: 4 }}>{line.group === 'wash_fold' ? '→ Iron' : '→ Fold'}</button>}
-                            <button type="button" onClick={() => { setServiceLines((prev) => prev.filter((_, i) => i !== idx)); markDirty(); }} style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', padding: 4 }}><Trash2 size={14} /></button>
+                            <button type="button" onClick={() => { setServiceLines((prev) => prev.filter((_, i) => i !== idx)); markDirty(); }} style={{ border: 'none', background: 'transparent', color: 'var(--ck-danger)', cursor: 'pointer', padding: 4 }}><Trash2 size={14} /></button>
                           </td>
                         )}
                       </tr>
@@ -1952,16 +1982,16 @@ export default function OrderWorkbenchTab({
             </div>
 
             {!isViewer && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: 12 }}>
                 <div>
                   <label style={lblStyle}>Add from Live Price Catalog</label>
                   <input value={catalogQuery} onChange={(e) => setCatalogQuery(e.target.value)} placeholder="Search blazer, saree, blanket, sneaker…" style={inputStyle} />
                   {catalogQuery.trim().length > 0 && (
-                    <div style={{ marginTop: 6, maxHeight: 150, overflowY: 'auto', border: '1px solid #cbd5e1', borderRadius: 10, background: '#fff' }}>
-                      {filteredCatalog.length === 0 ? <div style={{ padding: 8, fontSize: 11, color: '#64748b' }}>No match.</div> : filteredCatalog.map((item) => (
-                        <button key={item.id} type="button" onClick={() => { addServiceLine(item); setCatalogQuery(''); }} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', padding: '7px 10px', border: 'none', borderBottom: '1px solid #f1f5f9', background: 'transparent', cursor: 'pointer', fontSize: 12 }}>
-                          <strong style={{ color: '#0b1329' }}>{item.name}</strong>
-                          <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1d4ed8' }}>₹{item.rate}{item.isKg ? '/kg' : '/pc'}</span>
+                    <div style={{ marginTop: 6, maxHeight: 150, overflowY: 'auto', border: '1px solid var(--ck-border-strong)', borderRadius: 10, background: 'var(--ck-surface-2)' }}>
+                      {filteredCatalog.length === 0 ? <div style={{ padding: 8, fontSize: 11, color: 'var(--ck-text-muted)' }}>No match.</div> : filteredCatalog.map((item) => (
+                        <button key={item.id} type="button" onClick={() => { addServiceLine(item); setCatalogQuery(''); }} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', padding: '7px 10px', border: 'none', borderBottom: '1px solid var(--ck-border)', background: 'transparent', cursor: 'pointer', fontSize: 12 }}>
+                          <strong style={{ color: 'var(--ck-text)' }}>{item.name}</strong>
+                          <span className="tabular" style={{ fontFamily: 'monospace', fontWeight: 800, color: 'var(--ck-accent-2)' }}>₹{item.rate}{item.isKg ? '/kg' : '/pc'}</span>
                         </button>
                       ))}
                     </div>
@@ -1982,11 +2012,11 @@ export default function OrderWorkbenchTab({
 
           {/* Section 3: Jute Bags & Per-Bag Weight (kg) */}
           <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <Package size={16} color="#1d4ed8" />
-                <strong style={{ fontSize: 13.5, color: '#0b1329' }}>3. Jute Bags, Contents &amp; Weight (kg)</strong>
-                <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{bagTotals.count} bag(s) · {bagTotals.kg} kg · {bagTotals.pcs} pcs</span>
+                <Package size={16} color="var(--ck-accent-2)" />
+                <strong style={{ fontSize: 13.5, color: 'var(--ck-text)' }}>3. Jute Bags, Contents &amp; Weight (kg)</strong>
+                <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{bagTotals.count} bag(s) · {bagTotals.kg} kg · {bagTotals.pcs} pcs</span>
               </div>
               {!isViewer && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -1998,16 +2028,16 @@ export default function OrderWorkbenchTab({
             </div>
 
             {bagEdits.length > 0 && (bagTotals.kg !== billSummary.totalServiceKg || bagTotals.pcs !== billSummary.totalServicePcs) && (
-              <div style={{ background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 600 }}>
+              <div style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 600 }}>
                 Bag totals (<strong>{bagTotals.kg} kg · {bagTotals.pcs} pcs</strong>) differ from services (<strong>{billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</strong>).
               </div>
             )}
 
             {attachOpen && (
-              <div style={{ background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 12, color: '#0b1329' }}>Attach Free Bag</strong>
-                  <button type="button" onClick={() => setAttachOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#334155' }}><X size={15} /></button>
+                  <strong style={{ fontSize: 12, color: 'var(--ck-text)' }}>Attach Free Bag</strong>
+                  <button type="button" onClick={() => setAttachOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--ck-text-dim)' }}><X size={15} /></button>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
                   <input value={attachCodeInput} onChange={(e) => { setAttachCodeInput(e.target.value); setAttachSelectedBagId(''); }} placeholder="4-char code" style={{ ...inputStyle, fontFamily: 'monospace', textTransform: 'uppercase' }} />
@@ -2029,22 +2059,22 @@ export default function OrderWorkbenchTab({
                   <input value={attachNote} onChange={(e) => setAttachNote(e.target.value)} placeholder="What's inside this bag?" style={{ ...inputStyle, flex: '1 1 200px' }} />
                   <button type="button" disabled={attachBusy} onClick={handleAttachFreeBag} style={blueBtn}>{attachBusy ? 'Attaching…' : 'Attach Bag'}</button>
                 </div>
-                {attachErr && <div style={{ color: '#dc2626', fontSize: 12, fontWeight: 700 }}>{attachErr}</div>}
+                {attachErr && <div style={{ color: 'var(--ck-danger)', fontSize: 12, fontWeight: 700 }}>{attachErr}</div>}
               </div>
             )}
 
             {bagEdits.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: 18, color: '#64748b', fontSize: 12 }}>No jute bags attached to this order yet.</div>
+              <div style={{ textAlign: 'center', padding: 18, color: 'var(--ck-text-muted)', fontSize: 12 }}>No jute bags attached to this order yet.</div>
             ) : bagEdits.map((b, idx) => (
-              <div key={b.id} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 12, padding: 12 }}>
+              <div key={b.id} style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 12, padding: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ background: '#0b1329', color: '#bfdbfe', borderRadius: 8, padding: '3px 9px', fontFamily: 'monospace', fontSize: 12, fontWeight: 900 }}>{b.code}</span>
-                    {b.is_orphan && <span style={{ background: '#d97706', color: '#fff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>DETACHED / STALE</span>}
-                    {b.conflict_flag && <span style={{ background: '#dc2626', color: '#fff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>CONFLICT</span>}
+                    <span style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 8, padding: '3px 9px', fontFamily: 'monospace', fontSize: 12, fontWeight: 900 }}>{b.code}</span>
+                    {b.is_orphan && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>DETACHED / STALE</span>}
+                    {b.conflict_flag && <span style={{ background: 'var(--ck-danger-solid)', color: '#ffffff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>CONFLICT</span>}
                   </div>
                   {!isViewer && (
-                    <button type="button" onClick={() => handleReleaseBag(b)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #fecaca', background: '#fff', color: '#dc2626', borderRadius: 8, padding: '4px 9px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>
+                    <button type="button" onClick={() => handleReleaseBag(b)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', borderRadius: 8, padding: '4px 9px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>
                       <Trash2 size={11} /> Release
                     </button>
                   )}
@@ -2070,7 +2100,18 @@ export default function OrderWorkbenchTab({
                       const sid = e.target.value;
                       if (sid && sid !== b.orig_slot_id && sid !== 'CR1' && sid !== 'CR2') {
                         const occ = slotOccupancyMap.get(sid) || 0;
-                        if (occ > 0 && !window.confirm(`Slot ${sid} already has ${occ}/3 bag(s). Share this slot?`)) return;
+                        if (occ > 0) {
+                          setConfirmModal({
+                            title: `Share rack slot ${sid}?`,
+                            message: `Slot ${sid} already has ${occ}/3 bag(s). Share this slot with bag ${b.code}?`,
+                            confirmLabel: 'Share Slot',
+                            onConfirm: () => {
+                              setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, slot_id: sid } : x)));
+                              markDirty();
+                            },
+                          });
+                          return;
+                        }
                       }
                       setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, slot_id: sid } : x)));
                       markDirty();
@@ -2097,8 +2138,8 @@ export default function OrderWorkbenchTab({
           {/* Section 4: Billing & Payment Reconciliation */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 14 }}>
             <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 900, color: '#0b1329' }}><IndianRupee size={16} color="#1d4ed8" /> 4. Payment Editor</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 900, color: 'var(--ck-text)' }}><IndianRupee size={16} color="var(--ck-accent-2)" /> 4. Payment Editor</span>
                 {!isViewer && billSummary.remainingDue > 0 && (
                   <button type="button" onClick={() => { setPaymentForm((prev) => ({ ...prev, alreadyPaid: String(Math.max(0, billSummary.totalBill - billSummary.walletUsed)), status: 'completed' })); markDirty(); }} style={{ ...blueBtn, padding: '5px 10px', fontSize: 11 }}>
                     Mark Full Balance Paid
@@ -2161,7 +2202,7 @@ export default function OrderWorkbenchTab({
                     <span>Total Override</span>
                     <input type="checkbox" disabled={isViewer} checked={paymentForm.manualTotalOverride} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotalOverride: e.target.checked, manualTotal: String(billSummary.computedTotal) }); markDirty(); }} />
                   </label>
-                  <input type="number" min="0" disabled={isViewer || !paymentForm.manualTotalOverride} value={paymentForm.manualTotalOverride ? paymentForm.manualTotal : billSummary.computedTotal} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotal: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? '#fff' : '#f1f5f9' }} />
+                  <input type="number" min="0" disabled={isViewer || !paymentForm.manualTotalOverride} value={paymentForm.manualTotalOverride ? paymentForm.manualTotal : billSummary.computedTotal} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotal: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? 'var(--ck-surface)' : 'var(--ck-surface-2)', opacity: paymentForm.manualTotalOverride ? 1 : 0.72 }} />
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Ref / Transaction ID</label><input disabled={isViewer} value={paymentForm.paymentId} onChange={(e) => { setPaymentForm({ ...paymentForm, paymentId: e.target.value }); markDirty(); }} placeholder="UPI / PhonePe / Cash receipt" style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Notes</label><input disabled={isViewer} value={paymentForm.notes} onChange={(e) => { setPaymentForm({ ...paymentForm, notes: e.target.value }); markDirty(); }} style={inputStyle} /></div>
@@ -2170,21 +2211,21 @@ export default function OrderWorkbenchTab({
 
             <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 14 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 13 }}>
-                <strong style={{ fontSize: 13.5, color: '#0b1329', borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>Live Bill &amp; Balance Summary</strong>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Per-Kg Services ({billSummary.totalServiceKg} kg)</span><strong style={{ fontFamily: 'monospace' }}>₹{billSummary.kgSubtotal.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Per-Piece Services ({billSummary.totalServicePcs} pcs)</span><strong style={{ fontFamily: 'monospace' }}>₹{billSummary.pieceSubtotal.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Delivery + Convenience Fees</span><strong style={{ fontFamily: 'monospace' }}>+ ₹{(billSummary.deliveryFee + billSummary.convenienceFee).toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Discounts / Coupon / Cover</span><strong style={{ fontFamily: 'monospace', color: '#1d4ed8' }}>- ₹{billSummary.discount.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #cbd5e1', paddingTop: 10, fontSize: 15.5, fontWeight: 900, color: '#0b1329' }}><span>Total Order Bill</span><span style={{ fontFamily: 'monospace' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</span></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Less Wallet Used</span><strong style={{ fontFamily: 'monospace' }}>- ₹{billSummary.walletUsed.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Less Already Paid</span><strong style={{ fontFamily: 'monospace' }}>- ₹{billSummary.alreadyPaid.toLocaleString('en-IN')}</strong></div>
+                <strong style={{ fontSize: 13.5, color: 'var(--ck-text)', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>Live Bill &amp; Balance Summary</strong>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Per-Kg Services ({billSummary.totalServiceKg} kg)</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>₹{billSummary.kgSubtotal.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Per-Piece Services ({billSummary.totalServicePcs} pcs)</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>₹{billSummary.pieceSubtotal.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Delivery + Convenience Fees</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>+ ₹{(billSummary.deliveryFee + billSummary.convenienceFee).toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Discounts / Coupon / Cover</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-accent-2)' }}>- ₹{billSummary.discount.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--ck-border-strong)', paddingTop: 10, fontSize: 15.5, fontWeight: 900, color: 'var(--ck-text)' }}><span>Total Order Bill</span><span className="tabular" style={{ fontFamily: 'monospace' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</span></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Less Wallet Used</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>- ₹{billSummary.walletUsed.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Less Already Paid</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>- ₹{billSummary.alreadyPaid.toLocaleString('en-IN')}</strong></div>
               </div>
               <div style={{
                 borderRadius: 12,
                 padding: '14px 16px',
-                border: `2px solid ${billSummary.remainingDue > 0 ? '#dc2626' : billSummary.remainingDue < 0 ? '#f59e0b' : '#2563eb'}`,
-                background: billSummary.remainingDue > 0 ? '#fef2f2' : billSummary.remainingDue < 0 ? '#fffbeb' : '#eff6ff',
-                color: billSummary.remainingDue > 0 ? '#991b1b' : billSummary.remainingDue < 0 ? '#92400e' : '#1e3a8a',
+                border: `1.5px solid ${billSummary.remainingDue > 0 ? 'var(--ck-danger-border)' : billSummary.remainingDue < 0 ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}`,
+                background: billSummary.remainingDue > 0 ? 'var(--ck-danger-soft)' : billSummary.remainingDue < 0 ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)',
+                color: billSummary.remainingDue > 0 ? 'var(--ck-danger)' : billSummary.remainingDue < 0 ? 'var(--ck-warn)' : 'var(--ck-accent-2)',
               }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase' }}>
@@ -2232,6 +2273,67 @@ export default function OrderWorkbenchTab({
         onClose={() => !deleteBusy && setDeleteModalOpen(false)}
         onConfirm={handlePermanentDeleteOrder}
       />
+
+      {/* In-App Confirmation Modal (Share slot / Release bag) */}
+      {confirmModal && (
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setConfirmModal(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              {confirmModal.title}
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>{confirmModal.message}</p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setConfirmModal(null)}>Cancel</button>
+                <button
+                  type="button"
+                  className={confirmModal.danger ? 'ck-btn-danger' : 'ck-btn-primary'}
+                  onClick={() => {
+                    const fn = confirmModal.onConfirm;
+                    setConfirmModal(null);
+                    fn?.();
+                  }}
+                >
+                  {confirmModal.confirmLabel || 'Confirm'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Unassign Rider Reason Prompt */}
+      {unassignPrompt && (
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setUnassignPrompt(null)} />
+          <div role="dialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 430 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Unassign Rider
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                executeUnassignRider(unassignPrompt.reason);
+              }}
+              style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}
+            >
+              <label style={{ fontSize: 12.5, color: 'var(--ck-text-dim)' }}>Reason for unassigning rider (optional):</label>
+              <input
+                className="ck-input"
+                autoFocus
+                value={unassignPrompt.reason}
+                onChange={(e) => setUnassignPrompt({ reason: e.target.value })}
+                placeholder="Unassigned from Order Editor"
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setUnassignPrompt(null)}>Cancel</button>
+                <button type="submit" className="ck-btn-danger">Unassign Rider</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

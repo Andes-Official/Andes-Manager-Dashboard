@@ -57,7 +57,7 @@ import {
 import { calculateB2cPrice, cleanName as cleanOrderServiceName, isPlaceholderPhone, resolveActiveLegAndRider } from './lib/orders';
 import { resolveActivatedArea } from './lib/puneAreas';
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyAZxbJBdvg25EI36UeoEYvRUVce6bctrjQ',
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'andesuser-792d4.firebaseapp.com',
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'andesuser-792d4',
@@ -3779,6 +3779,9 @@ export const DEFAULT_STORES = [
     area: 'Bhugaon',
     address: 'Bhugaon, Pune',
     shelfCount: 20,
+    status: 'coming_soon',
+    isComingSoon: true,
+    launchDateLabel: '15 Jan 2027',
     active: true,
   },
 ];

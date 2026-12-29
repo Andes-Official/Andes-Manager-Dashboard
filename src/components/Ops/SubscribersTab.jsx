@@ -42,7 +42,7 @@ function SubscriberCard({ s, onOpenCustomer }) {
 
       <div className="b2c-schedule-strip" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
         <span className="b2c-schedule-item">
-          <MapPin size={12} style={{ color: '#2563eb' }} />
+          <MapPin size={12} style={{ color: 'var(--ck-accent-2)' }} />
           <span>Society: <strong>{s.society || '—'}</strong></span>
           <span>· Room / flat: <strong>{s.room || '—'}</strong></span>
         </span>

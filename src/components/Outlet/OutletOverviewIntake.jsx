@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Hammer,
   Loader2,
   Printer,
   QrCode,
@@ -22,6 +23,7 @@ import {
   subscribeStoreTransfers,
   validateCustomerName,
 } from '../../firebase';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { parseBagCode } from '../../lib/darkStore';
 import { formatIstTime24h } from '../../lib/timeFormat';
 import { RollingNumber, StatusPill } from '../ui';
@@ -98,7 +100,10 @@ export default function OutletOverviewIntake({
   onOpenCreateOrder,
   onOpenOrderEditor,
 }) {
+  const { notify } = useConsoleNotice();
   const storeId = activeStore?.id || 'bhugaon-outlet';
+  const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
+  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
 
   // Live store data
   const [orders, setOrders] = useState([]);
@@ -299,9 +304,10 @@ export default function OutletOverviewIntake({
     try {
       await navigator.clipboard.writeText(UPI_VPA);
       setVpaCopied(true);
+      notify.info('UPI VPA copied', { message: UPI_VPA });
       window.setTimeout(() => setVpaCopied(false), 1800);
     } catch {
-      // ignore clipboard errors
+      notify.warn('Could not copy VPA', { message: 'Copy manually: ' + UPI_VPA });
     }
   };
 
@@ -343,6 +349,7 @@ export default function OutletOverviewIntake({
       });
     } catch (err) {
       setError(err?.message || 'Unable to open print preview.');
+      notify.error(err, { action: 'outlet_overview.print_tag', title: 'Print preview failed' });
     } finally {
       setPrintingTag(false);
     }
@@ -510,9 +517,13 @@ export default function OutletOverviewIntake({
         bagCode: cleanBag,
         paymentLabel: isPassMode ? 'Andes Pass' : isCashMode ? 'Cash Fallback' : isUpiPaidMode ? 'UPI Paid' : 'UPI Due',
       });
+      notify.success(`Walk-in #${orderNum} saved`, {
+        message: `${trimmedName} · ${formatRupees(effectiveAmount)} · ${isPassMode ? 'Andes Pass' : isCashMode ? 'Cash Fallback' : isUpiPaidMode ? 'UPI Paid' : 'UPI Due'}`,
+      });
       resetIntakeForm();
     } catch (err) {
       setError(err?.message || 'Failed to save walk-in order.');
+      notify.error(err, { action: 'outlet_overview.create_walkin', title: 'Failed to save walk-in' });
     } finally {
       setSubmitting(false);
     }
@@ -525,9 +536,36 @@ export default function OutletOverviewIntake({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <style>{RESPONSIVE_CSS}</style>
 
+      {isComingSoon && (
+        <div
+          className="ck-bento"
+          style={{
+            padding: '12px 16px',
+            borderColor: 'var(--ck-warn-border)',
+            background: 'var(--ck-warn-soft)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Hammer size={17} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />
+            <div style={{ fontSize: 12.5, color: 'var(--ck-text)', lineHeight: 1.4 }}>
+              <strong>{activeStore?.shortLabel || 'Bhugaon'} Outlet · Under works · Launching {launchDateLabel}</strong>
+              <span style={{ color: 'var(--ck-text-dim)', marginLeft: 8 }}>
+                Showing true <strong className="tabular">{orders.length}</strong> {activeStore?.shortLabel || 'Bhugaon'} orders (zero Kothrud leakage). Counter &amp; UPI QR UI ready for launch inspection.
+              </span>
+            </div>
+          </div>
+          <span className="ck-pill ck-pill-xs ck-pill-warn">Pre-Launch</span>
+        </div>
+      )}
+
       {/* 4 RollingNumber KPI Tiles */}
       <div className="ol-ov-kpis">
-        <div className="ck-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="ck-bento" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
             Walk-ins Today
           </div>
@@ -541,7 +579,7 @@ export default function OutletOverviewIntake({
 
         <button
           type="button"
-          className="ck-card"
+          className="ck-bento ck-bento-interactive"
           onClick={() => onNavigate?.('outlet_shelf')}
           style={{
             padding: '14px 16px',
@@ -563,7 +601,7 @@ export default function OutletOverviewIntake({
           </div>
         </button>
 
-        <div className="ck-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="ck-bento" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
             Handed Off Today
           </div>
@@ -575,7 +613,7 @@ export default function OutletOverviewIntake({
           </div>
         </div>
 
-        <div className="ck-card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="ck-bento" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
             UPI Collected Today
           </div>
@@ -591,7 +629,7 @@ export default function OutletOverviewIntake({
       {/* Main 2-Column Cockpit Grid */}
       <div className="ol-ov-grid">
         {/* LEFT: 30-Second Quick Walk-in Intake Panel */}
-        <section className="ck-card" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <section className="ck-bento" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
             <div>
               <h2 style={{ margin: 0, fontSize: 15.5, fontWeight: 700, color: 'var(--ck-text)' }}>
@@ -974,6 +1012,7 @@ export default function OutletOverviewIntake({
                   }}
                 >
                   <div
+                    data-preserve-theme="true"
                     style={{
                       width: 140,
                       height: 140,
@@ -986,11 +1025,11 @@ export default function OutletOverviewIntake({
                     }}
                   >
                     {upiQrLoading ? (
-                      <Loader2 size={24} className="spin" style={{ color: '#0f172a' }} />
+                      <Loader2 size={24} className="spin" style={{ color: '#09090b' }} />
                     ) : upiQrUrl ? (
                       <img src={upiQrUrl} alt={`UPI QR for ${formatRupees(effectiveAmount)}`} style={{ width: '100%', height: '100%', display: 'block' }} />
                     ) : (
-                      <span style={{ fontSize: 11, color: '#475569', textAlign: 'center' }}>Enter amount &gt; ₹0</span>
+                      <span style={{ fontSize: 11, color: '#52525b', textAlign: 'center' }}>Enter amount &gt; ₹0</span>
                     )}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
@@ -1120,7 +1159,7 @@ export default function OutletOverviewIntake({
 
         {/* RIGHT: Next Kothrud Shuttle + Recent Counter Walk-ins */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <section className="ck-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <section className="ck-bento" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
                 <span className="ck-store-icon">
@@ -1219,7 +1258,7 @@ export default function OutletOverviewIntake({
             )}
           </section>
 
-          <section className="ck-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <section className="ck-bento" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}>
                 Recent Counter Walk-ins

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ClipboardList, Eye, EyeOff, Search } from 'lucide-react';
+import { ClipboardList, Eye, EyeOff, Hammer, Search } from 'lucide-react';
 import { maskPhone } from '../../firebase';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { formatIst24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, SlidingTabs, StatusPill } from '../ui';
 import {
@@ -34,7 +35,10 @@ export default function OutletOrdersTab({
   isAdmin = false,
   onOpenOrderEditor,
 }) {
+  const { notify } = useConsoleNotice();
   const storeId = activeStore?.id || 'bhugaon-outlet';
+  const isComingSoon = Boolean(activeStore?.isComingSoon || activeStore?.status === 'coming_soon');
+  const launchDateLabel = activeStore?.launchDate || '15 Jan 2027';
 
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -50,12 +54,13 @@ export default function OutletOrdersTab({
         setOrders(rows);
         setLoading(false);
       },
-      () => {
+      (err) => {
         setLoading(false);
+        notify.error(err, { action: 'outlet_orders.subscribe', title: 'Could not load outlet orders' });
       },
     );
     return () => unsub?.();
-  }, [storeId]);
+  }, [storeId, notify]);
 
   const baseRows = useMemo(
     () => (hideTests ? orders.filter((o) => !isTestOrder(o)) : orders),
@@ -117,8 +122,35 @@ export default function OutletOrdersTab({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <style>{RESPONSIVE_CSS}</style>
 
+      {isComingSoon && (
+        <div
+          className="ck-bento"
+          style={{
+            padding: '12px 15px',
+            borderColor: 'var(--ck-warn-border)',
+            background: 'var(--ck-warn-soft)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <Hammer size={16} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />
+            <div style={{ fontSize: 12.5, color: 'var(--ck-text)', lineHeight: 1.4 }}>
+              <strong>{activeStore?.shortLabel || 'Bhugaon'} Outlet · Under works · Launching {launchDateLabel}</strong>
+              <span style={{ color: 'var(--ck-text-dim)', marginLeft: 8 }}>
+                Strict outlet isolation active — showing true {orders.length} {activeStore?.shortLabel || 'Bhugaon'} orders (zero Kothrud leakage).
+              </span>
+            </div>
+          </div>
+          <span className="ck-pill ck-pill-xs ck-pill-warn">Pre-Launch</span>
+        </div>
+      )}
+
       {/* Toolbar */}
-      <div className="ck-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="ck-bento" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', justifyContent: 'space-between' }}>
           <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 420 }}>
             <Search
@@ -172,7 +204,7 @@ export default function OutletOrdersTab({
       {loading ? (
         <CockpitSkeleton variant="table" rows={7} />
       ) : filtered.length === 0 ? (
-        <div className="ck-card" style={{ padding: '40px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+        <div className="ck-bento" style={{ padding: '40px 20px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
           <span className="ck-store-icon" style={{ width: 40, height: 40 }}>
             <ClipboardList size={18} />
           </span>
@@ -271,7 +303,7 @@ export default function OutletOrdersTab({
                 <button
                   key={o.id}
                   type="button"
-                  className="ck-card"
+                  className="ck-bento ck-bento-interactive"
                   onClick={() => handleRowOpen(o.id)}
                   style={{
                     padding: 13,

@@ -3,6 +3,7 @@ import { Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, CreditCard,
 import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto, auth, db } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ConfirmDeleteModal } from '../ui';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { num, round1, calculateB2bBatchRevenue, hasManualB2bAmount, calculateBatchWeight, isHostel99Client, isAalayClient, getAalayCycleRange } from '../../lib/orders';
 import {
   fmtKg, fmtDay, todayStr, rangeLabel, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, ConfirmDeleteSheet, HistoryList,
@@ -90,6 +91,7 @@ const datesBetween = (from, to) => {
 const MAX_RANGE_DAYS = 62;
 
 function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
+  const { notify } = useConsoleNotice();
   const isEdit = !!entry;
   // A new entry starts on the dates picked at the top of the page: a range when
   // more than one day is selected (up to the 62-day limit), else that one day.
@@ -107,6 +109,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [pendingRangeConfirm, setPendingRangeConfirm] = useState(null);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const updateItems = (newItems) => {
@@ -174,22 +177,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
     updateItems(newItems);
   };
 
-  const submit = async (e) => {
-    e.preventDefault();
-    const items = form.items.filter((it) => it.name.trim() && num(it.qty) > 0).map((it) => ({ name: it.name.trim(), qty: num(it.qty) }));
-    if (!form.client.trim()) { setError('Choose the client.'); return; }
-    if (round1(form.kg) <= 0 && (items.length ? itemTotal : num(form.clothes)) <= 0) {
-      setError('Enter the KG or the clothes count.'); return;
-    }
-
-    let rangeDates = [form.date];
-    if (!isEdit && form.isRange) {
-      if (!form.to || form.to < form.date) { setError('Pick a valid range (From must be on or before To).'); return; }
-      rangeDates = datesBetween(form.date, form.to).filter((d) => !form.skipSundays || new Date(`${d}T00:00:00Z`).getUTCDay() !== 0);
-      if (rangeDates.length > MAX_RANGE_DAYS) { setError(`A range can cover at most ${MAX_RANGE_DAYS} days.`); return; }
-      if (rangeDates.length > 1 && !window.confirm(`Add ${rangeDates.length} entries for ${form.client} (${rangeDates[0]} to ${rangeDates[rangeDates.length - 1]})?`)) return;
-    }
-
+  const executeSubmit = async (rangeDates, items) => {
     setSaving(true);
     let photoUrl = form.photoUrl || '';
     if (photoFile) {
@@ -243,10 +231,36 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
             if (rangeDates.length > 1 && /already entered/.test(err.message)) skipped += 1; else throw err;
           }
         }
-        if (skipped) alert(`${skipped} day${skipped === 1 ? ' was' : 's were'} already entered and skipped.`);
+        if (skipped) {
+          notify.warn(`${skipped} duplicate day${skipped === 1 ? '' : 's'} skipped`, {
+            message: `${skipped} day${skipped === 1 ? ' was' : 's were'} already entered and skipped.`,
+            action: 'B2BTab.addRange',
+          });
+        }
       }
       onClose();
     } catch (err) { setError(err.message); setSaving(false); }
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const items = form.items.filter((it) => it.name.trim() && num(it.qty) > 0).map((it) => ({ name: it.name.trim(), qty: num(it.qty) }));
+    if (!form.client.trim()) { setError('Choose the client.'); return; }
+    if (round1(form.kg) <= 0 && (items.length ? itemTotal : num(form.clothes)) <= 0) {
+      setError('Enter the KG or the clothes count.'); return;
+    }
+
+    let rangeDates = [form.date];
+    if (!isEdit && form.isRange) {
+      if (!form.to || form.to < form.date) { setError('Pick a valid range (From must be on or before To).'); return; }
+      rangeDates = datesBetween(form.date, form.to).filter((d) => !form.skipSundays || new Date(`${d}T00:00:00Z`).getUTCDay() !== 0);
+      if (rangeDates.length > MAX_RANGE_DAYS) { setError(`A range can cover at most ${MAX_RANGE_DAYS} days.`); return; }
+      if (rangeDates.length > 1) {
+        setPendingRangeConfirm({ rangeDates, items });
+        return;
+      }
+    }
+    await executeSubmit(rangeDates, items);
   };
 
   return (
@@ -330,7 +344,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
             <div className="b2b-photo-dropzone" style={{ padding: '20px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
               <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
                 <Camera size={22} className="ops-muted" />
-                <span style={{ color: '#cbd5e1' }}>|</span>
+                <span style={{ color: 'var(--ck-border-strong)' }}>|</span>
                 <ImageIcon size={22} className="ops-muted" />
               </div>
               <div style={{ textAlign: 'center' }}>
@@ -340,11 +354,11 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
                 <span className="ops-muted" style={{ fontSize: 12 }}>Attach receipt or clothes photo (optional)</span>
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 4, width: '100%', maxWidth: 280 }}>
-                <label className="btn-secondary" style={{ flex: 1, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 12, padding: '7px 10px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                <label className="ck-btn-secondary" style={{ flex: 1, cursor: 'pointer', fontSize: 12, padding: '7px 10px', borderRadius: 8 }}>
                   <Camera size={14} /> Take Photo
                   <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                 </label>
-                <label className="btn-secondary" style={{ flex: 1, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 12, padding: '7px 10px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                <label className="ck-btn-secondary" style={{ flex: 1, cursor: 'pointer', fontSize: 12, padding: '7px 10px', borderRadius: 8 }}>
                   <ImageIcon size={14} /> Gallery
                   <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                 </label>
@@ -451,6 +465,36 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
           </button>
         )}
       </form>
+      {pendingRangeConfirm && (
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setPendingRangeConfirm(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Add {pendingRangeConfirm.rangeDates.length} B2B entries?
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+                Add <strong style={{ color: 'var(--ck-text)' }}>{pendingRangeConfirm.rangeDates.length} entries</strong> for{' '}
+                <strong style={{ color: 'var(--ck-text)' }}>{displayB2bClientName(form.client)}</strong> ({pendingRangeConfirm.rangeDates[0]} to {pendingRangeConfirm.rangeDates[pendingRangeConfirm.rangeDates.length - 1]})?
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingRangeConfirm(null)}>Cancel</button>
+                <button
+                  type="button"
+                  className="ck-btn-primary"
+                  onClick={() => {
+                    const pending = pendingRangeConfirm;
+                    setPendingRangeConfirm(null);
+                    executeSubmit(pending.rangeDates, pending.items);
+                  }}
+                >
+                  Add {pendingRangeConfirm.rangeDates.length} entries
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </Sheet>
   );
 }
@@ -606,16 +650,27 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
 }
 
 function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
+  const { notify } = useConsoleNotice();
   const [busy, setBusy] = useState(false);
-  const run = async (action) => {
+  const [pendingAction, setPendingAction] = useState(null);
+  const run = (action) => {
     const labelMap = {
       verify: `Verify ${displayB2bClientName(entry.client)} Batch ${entry.batchNo}?`,
       restore: `Restore ${displayB2bClientName(entry.client)} Batch ${entry.batchNo} back to pending?`,
     };
     const promptMsg = labelMap[action] || `Run "${action}" on ${displayB2bClientName(entry.client)} Batch ${entry.batchNo}?`;
-    if (!window.confirm(promptMsg)) return;
+    setPendingAction({ action, promptMsg });
+  };
+  const executePendingAction = async () => {
+    if (!pendingAction) return;
+    const { action } = pendingAction;
+    setPendingAction(null);
     setBusy(true);
-    try { await updateB2bEntry(entry.id, action); } catch (err) { alert(err.message); }
+    try {
+      await updateB2bEntry(entry.id, action);
+    } catch (err) {
+      notify.error(err, { title: `Could not ${action} B2B entry`, action: `B2BTab.EntryRow.${action}` });
+    }
     setBusy(false);
   };
 
@@ -701,6 +756,23 @@ function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onD
         onVerify={() => run('verify')} onRestore={() => run('restore')}
         onEdit={() => onEdit(entry)} onCancel={() => onCancel(entry)} onDelete={onDelete ? () => onDelete(entry) : undefined} />
       <HistoryList history={entry.history} />
+      {pendingAction && (
+        <div className="ck-modal-wrap">
+          <div className="ck-overlay" onClick={() => setPendingAction(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Confirm Action
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>{pendingAction.promptMsg}</p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingAction(null)}>Cancel</button>
+                <button type="button" className="ck-btn-primary" onClick={executePendingAction}>Confirm</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

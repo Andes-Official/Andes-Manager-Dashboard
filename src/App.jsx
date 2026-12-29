@@ -5,7 +5,15 @@ import {
   Search, X, Clock, ShieldAlert, Settings, Download, Store, Grid3X3, Star, Layers,
   QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList,
   MapPin, Truck, Lock, ChevronDown, Check, Sun, Moon, ArrowLeftRight, Menu,
+  Eye, EyeOff, PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
+import AndesLogo from './components/AndesLogo';
+import ConsoleNoticeHost from './components/ConsoleNoticeHost';
+import ScreenLockOverlay from './components/ScreenLockOverlay';
+import { ConsoleNoticeProvider } from './context/ConsoleNoticeContext';
+import { ConsolePreferencesProvider, useConsolePreferences } from './context/ConsolePreferencesContext';
+import { ScreenLockProvider, useScreenLock } from './context/ScreenLockContext';
+import { getShortcutLabels } from './lib/platformShortcuts';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
@@ -20,6 +28,7 @@ import useRangeData, { clearRangeCache } from './hooks/useDayData';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill } from './components/ui';
 import {
   DEFAULT_STORES,
+  firebaseConfig,
   fetchSubscribers,
   subscribeStores,
   subscribeHostels,
@@ -158,7 +167,16 @@ const FULL_ADMIN_PERMISSIONS = {
 const istDay = (ms) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
 
 const SEARCH_HISTORY_KEY = 'andes_mgr_b2c_search_history_v1';
+const RAIL_COLLAPSED_KEY = 'andes_mgr_rail_collapsed';
 const MAX_SEARCH_HISTORY = 12;
+
+function readInitialRailCollapsed() {
+  try {
+    return window.localStorage.getItem(RAIL_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function readInitialTheme() {
   try {
@@ -289,6 +307,7 @@ function parseUrlState() {
 function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearch }) {
   const inputRef = useRef(null);
   const wrapRef = useRef(null);
+  const shortcuts = getShortcutLabels();
   const [history, setHistory] = useState(() => readSearchHistory());
   const [openHistory, setOpenHistory] = useState(false);
 
@@ -409,7 +428,7 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
               type="button"
               className="b2c-search-kbd"
               style={{ cursor: 'pointer', border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)', color: 'var(--ck-accent-2)', padding: '2px 7px' }}
-              title="Type /all or press Ctrl+K / Cmd+K"
+              title={`Type /all or press ${shortcuts.searchText}`}
               onClick={() => triggerGlobal('')}
             >
               /all
@@ -475,7 +494,7 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
                 <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {slashRemainder
                     ? `Global search for “${slashRemainder}”`
-                    : 'Orders, B2B, Customers, Riders & Bags (⌘K)'}
+                    : `Orders, B2B, Customers, Riders & Bags (${shortcuts.searchText})`}
                 </span>
               </span>
               <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)', flexShrink: 0 }}>Enter</span>
@@ -559,7 +578,82 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
 
 /* ---------------- main app ---------------- */
 
+function TopbarUtilityControls({ onOpenSearch, onOpenScanner, onToggleTheme, theme }) {
+  const { showMetricFormulas, toggleMetricFormulas } = useConsolePreferences();
+  const { isEnabled: isLockEnabled, lockNow } = useScreenLock();
+  const shortcuts = getShortcutLabels();
+
+  return (
+    <>
+      <button
+        type="button"
+        className="ck-search-pill"
+        onClick={onOpenSearch}
+        aria-label="Global search"
+        title={`Search (${shortcuts.searchText})`}
+      >
+        <Search size={13.5} style={{ flexShrink: 0 }} />
+        <span>Search</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 4 }}>
+          {shortcuts.searchKeys.map((k) => (
+            <kbd key={k} className="ck-kbd">{k}</kbd>
+          ))}
+        </span>
+      </button>
+      <button
+        type="button"
+        className="ck-icon-btn"
+        onClick={onOpenScanner}
+        aria-label="Quick scan bag QR"
+        title="Scan bag QR"
+      >
+        <QrCode size={15} />
+      </button>
+      <button
+        type="button"
+        className={`ck-icon-btn ${showMetricFormulas ? 'is-active' : ''}`}
+        onClick={toggleMetricFormulas}
+        aria-pressed={showMetricFormulas}
+        aria-label={showMetricFormulas ? 'Hide metric formulas' : 'Show metric formulas'}
+        title={showMetricFormulas ? 'Hide formula eyes (this session)' : 'Show formula eyes (this session)'}
+      >
+        {showMetricFormulas ? <Eye size={15} /> : <EyeOff size={15} />}
+      </button>
+      {isLockEnabled && (
+        <button
+          type="button"
+          className="ck-icon-btn"
+          onClick={() => lockNow('manual')}
+          aria-label="Lock screen now"
+          title={`Lock screen (${shortcuts.lockText})`}
+        >
+          <Lock size={14.5} />
+        </button>
+      )}
+      <button
+        type="button"
+        className="ck-icon-btn"
+        onClick={onToggleTheme}
+        aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+        title={theme === 'dark' ? 'Light mode' : 'Dark mode'}
+      >
+        {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+      </button>
+    </>
+  );
+}
+
 export default function App() {
+  const shortcuts = getShortcutLabels();
+  const [railCollapsed, setRailCollapsed] = useState(() => readInitialRailCollapsed());
+
+  const toggleRail = () => {
+    setRailCollapsed((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem(RAIL_COLLAPSED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+  };
   const [user, setUser] = useState(undefined); // undefined = checking
   const [authError, setAuthError] = useState('');
   const [theme, setTheme] = useState(() => readInitialTheme());
@@ -1125,17 +1219,19 @@ export default function App() {
 
   if (!canUseApp) {
     return (
-      <div className="ck-auth-screen">
-        <DeployUpdateBanner />
-        <PreviewEnvBadge />
-        <div className="ck-auth-card">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 18 }}>
-            <img src="/andes-logo.png" alt="Andes" style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'contain' }} />
-            <div>
-              <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.02em' }}>Andes Manager</div>
-              <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>Midnight Ops Cockpit</div>
+      <ConsoleNoticeProvider>
+        <div className="ck-auth-screen">
+          <ConsoleNoticeHost />
+          <DeployUpdateBanner />
+          <PreviewEnvBadge />
+          <div className="ck-auth-card">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 11, marginBottom: 20 }}>
+              <AndesLogo size={38} />
+              <div>
+                <div style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.025em', lineHeight: 1.15 }}>Andes Manager</div>
+                <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)', marginTop: 2 }}>Operations Cockpit</div>
+              </div>
             </div>
-          </div>
 
           {forcedNotice && (
             <div
@@ -1208,7 +1304,8 @@ export default function App() {
             </button>
           </form>
         </div>
-      </div>
+        </div>
+      </ConsoleNoticeProvider>
     );
   }
 
@@ -1266,7 +1363,7 @@ export default function App() {
     : tab === 'overview'
       ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
       : tab === 'orders'
-        ? `${activeStore.shortLabel} orders · press /all or ⌘K for global search`
+        ? `${activeStore.shortLabel} orders · press /all or ${shortcuts.searchText} for global search`
         : tab === 'dispatch'
           ? 'Today, delayed & upcoming pickups and deliveries'
           : tab === 'floor'
@@ -1298,19 +1395,35 @@ export default function App() {
   const roleLabel = isAdmin ? 'ADMIN' : String(accessState.role || 'manager').toUpperCase();
 
   return (
-    <div className="ck-shell">
-      <DeployUpdateBanner />
-      <PreviewEnvBadge />
+    <ConsolePreferencesProvider>
+      <ConsoleNoticeProvider actorRole={isAdmin ? 'admin' : accessState.role || 'manager'} actorEmail={user?.email || ''}>
+        <ScreenLockProvider user={user} isDeveloper={isDeveloper} firebaseConfig={firebaseConfig}>
+          <div className={`ck-shell ${railCollapsed ? 'is-rail-collapsed' : ''}`}>
+            <ConsoleNoticeHost />
+            <ScreenLockOverlay userEmail={user?.email || ''} />
+            <DeployUpdateBanner />
+            <PreviewEnvBadge />
 
-      {/* 1. DESKTOP SIDEBAR (NO Manager/Store toggle!) */}
+      {/* 1. DESKTOP SIDEBAR (collapsible 224px <-> 64px) */}
       <aside className="ck-sidebar">
         <div className="ck-sidebar-scroll">
-          <div className="ck-brand">
-            <img src="/andes-logo.png" alt="Andes" />
-            <div className="ck-brand-text">
-              <div className="ck-brand-title">Andes Ops</div>
-              <div className="ck-brand-sub">Cockpit</div>
+          <div className="ck-brand-row">
+            <div className="ck-brand">
+              <AndesLogo size={32} />
+              <div className="ck-brand-text">
+                <div className="ck-brand-title">Andes Ops</div>
+                <div className="ck-brand-sub">Manager Cockpit</div>
+              </div>
             </div>
+            <button
+              type="button"
+              className="ck-rail-toggle"
+              onClick={toggleRail}
+              title={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              {railCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+            </button>
           </div>
 
           {/* Store Switcher (Admin/Dev) OR Locked Store Badge (Manager/Ops) */}
@@ -1330,7 +1443,12 @@ export default function App() {
                     </span>
                     <div className="ck-store-text" style={{ minWidth: 0 }}>
                       <div className="ck-store-name">{activeStore.shortLabel || activeStore.name}</div>
-                      <div className="ck-store-type">{isOutlet ? 'Outlet' : 'Dark Store'}</div>
+                      <div className="ck-store-type">
+                        <span>{isOutlet ? 'Outlet' : 'Dark Store'}</span>
+                        {(activeStore.isComingSoon || activeStore.status === 'coming_soon') && (
+                          <span className="ck-store-soon">15 Jan</span>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <ChevronDown
@@ -1367,8 +1485,11 @@ export default function App() {
                           >
                             <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                               <span style={{ color: 'inherit' }}>{s.shortLabel || s.name}</span>
-                              <span style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)' }}>
+                              <span style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                 {s.storeType === 'outlet' ? 'Outlet' : 'Dark Store'}
+                                {(s.isComingSoon || s.status === 'coming_soon') && (
+                                  <span className="ck-store-soon">15 Jan</span>
+                                )}
                               </span>
                             </span>
                             {selected && <Check size={14} />}
@@ -1485,20 +1606,31 @@ export default function App() {
 
       {/* 2. MAIN WORKSPACE */}
       <main className="ck-main">
-        {/* Desktop Header (no ugly "Search everything" top button — /all & Cmd+K!) */}
+        {/* Desktop Header */}
         <header className="ck-topbar">
           <div className="ck-topbar-title">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <span className="ck-live-dot" aria-hidden="true" />
               <h1>{current.title}</h1>
               <StatusPill
-                tone="blue"
+                tone={activeStore.isComingSoon || activeStore.status === 'coming_soon' ? 'warn' : 'blue'}
                 size="xs"
-                label={activeStore.shortLabel || activeStore.name}
+                label={
+                  activeStore.isComingSoon || activeStore.status === 'coming_soon'
+                    ? `${activeStore.shortLabel || activeStore.name} · 15 Jan`
+                    : (activeStore.shortLabel || activeStore.name)
+                }
               />
             </div>
             {subtitle && <p>{subtitle}</p>}
           </div>
           <div className="ck-topbar-actions">
+            <TopbarUtilityControls
+              onOpenSearch={() => setGlobalSearchOpen(true)}
+              onOpenScanner={openQrScanner}
+              onToggleTheme={toggleTheme}
+              theme={theme}
+            />
             {headerAction}
           </div>
         </header>
@@ -1506,7 +1638,7 @@ export default function App() {
         {/* Sticky Frosted Mobile Topbar (390px) */}
         <div className="ck-mobile-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <img src="/andes-logo.png" alt="Andes" style={{ width: 30, height: 30, borderRadius: 8, flexShrink: 0 }} />
+            <AndesLogo size={28} />
             {canSwitchStores ? (
               <select
                 aria-label="Select store"
@@ -1556,7 +1688,7 @@ export default function App() {
               className="ck-icon-btn"
               onClick={() => setGlobalSearchOpen(true)}
               aria-label="Global search"
-              title="Search (⌘K)"
+              title={`Search (${shortcuts.searchText})`}
             >
               <Search size={15} />
             </button>
@@ -1671,7 +1803,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="ck-legacy-wrap">
+                  <div>
                     {isDayTab && (
                       <RangeBar range={range} hideDates={false} onChange={(r) => { setRange(r); setFocusId(null); }} />
                     )}
@@ -1871,7 +2003,7 @@ export default function App() {
         subtitle="Edit services, bags, weights, details & payment reconciliation"
         widthClass="max-w-[920px]"
       >
-        <div className="ck-legacy-wrap">
+        <div>
           <Suspense fallback={<CockpitSkeleton variant="table" rows={6} />}>
             <OrderWorkbenchTab
               initialOrderId={workbenchOrderId}
@@ -2282,13 +2414,15 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Unified Settings Modal (Print: all staff | Security: Admin-only | Maps API: Dev-only) */}
+      {/* Unified Settings Modal (Print/Prefs/Lock: all staff | Security: Admin-only | Maps API: Dev-only) */}
       {settingsModalOpen && (
         <ManagerSettingsModal
           userUid={user?.uid || null}
           userEmail={user?.email || ''}
           isAdmin={isAdmin}
           isDeveloper={isDeveloper}
+          theme={theme}
+          onToggleTheme={toggleTheme}
           onClose={() => setSettingsModalOpen(false)}
           onPasswordChanged={(msg) => {
             setSettingsModalOpen(false);
@@ -2296,6 +2430,9 @@ export default function App() {
           }}
         />
       )}
-    </div>
+          </div>
+        </ScreenLockProvider>
+      </ConsoleNoticeProvider>
+    </ConsolePreferencesProvider>
   );
 }

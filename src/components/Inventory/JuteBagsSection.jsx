@@ -127,9 +127,9 @@ export default function JuteBagsSection({ canEdit = true }) {
                       onClick={() => openBagInspector(b)}
                       title={`Inspect timeline & details for bag ${b.id}`}
                       style={{
-                        border: '1px solid #bfdbfe',
-                        background: '#eff6ff',
-                        color: '#1e3a8a',
+                        border: '1px solid var(--ck-accent-border)',
+                        background: 'var(--ck-accent-soft)',
+                        color: 'var(--ck-accent-2)',
                         borderRadius: 7,
                         padding: '2px 8px',
                         fontFamily: 'monospace',

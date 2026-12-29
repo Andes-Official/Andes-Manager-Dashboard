@@ -802,7 +802,7 @@ export default function CreateWalkInOrderSheet({
         style={{ paddingBottom: 24 }}
       >
         {/* 1. Order Source & Initial Stage */}
-        <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 14 }}>
+        <div style={{ marginBottom: 16, borderBottom: '1px solid var(--ck-border)', paddingBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
             <label className="form-label" style={{ margin: 0 }}>Order Source *</label>
             {hasDraftData && (
@@ -815,9 +815,9 @@ export default function CreateWalkInOrderSheet({
                   gap: 4,
                   padding: '3px 8px',
                   borderRadius: 7,
-                  border: '1px solid #93c5fd',
-                  background: '#eff6ff',
-                  color: '#1d4ed8',
+                  border: '1px solid var(--ck-accent-border)',
+                  background: 'var(--ck-accent-soft)',
+                  color: 'var(--ck-accent-2)',
                   fontSize: 11,
                   fontWeight: 700,
                   cursor: 'pointer',
@@ -839,9 +839,9 @@ export default function CreateWalkInOrderSheet({
                     textAlign: 'center',
                     padding: '9px 6px',
                     borderRadius: 10,
-                    border: active ? '2px solid #1d4ed8' : '1px solid #cbd5e1',
-                    background: active ? '#eff6ff' : '#ffffff',
-                    color: active ? '#1e3a8a' : '#334155',
+                    border: active ? '1.5px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+                    background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                    color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
                     fontSize: 12,
                     fontWeight: 800,
                     cursor: 'pointer',
@@ -865,9 +865,9 @@ export default function CreateWalkInOrderSheet({
                   style={{
                     padding: '7px 8px',
                     borderRadius: 8,
-                    border: active ? '1.5px solid #1d4ed8' : '1px solid #cbd5e1',
-                    background: active ? '#1d4ed8' : '#f8fafc',
-                    color: active ? '#ffffff' : '#334155',
+                    border: active ? '1.5px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+                    background: active ? 'var(--ck-accent)' : 'var(--ck-surface-2)',
+                    color: active ? '#ffffff' : 'var(--ck-text-dim)',
                     fontSize: 11.5,
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -881,19 +881,19 @@ export default function CreateWalkInOrderSheet({
         </div>
 
         {/* 2. Customer Search, Details & Subscription Backlink */}
-        <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
-          <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <User size={15} style={{ color: '#2563eb' }} />
+        <div style={{ marginBottom: 16, borderBottom: '1px solid var(--ck-border)', paddingBottom: 16 }}>
+          <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <User size={15} style={{ color: 'var(--ck-accent-2)' }} />
             <span>Customer &amp; Subscription Lookup</span>
           </h4>
 
           {/* Search existing customer / subscription */}
           <div style={{ position: 'relative', marginBottom: 12 }}>
             <div style={{ position: 'relative' }}>
-              <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#2563eb', pointerEvents: 'none' }} />
+              <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ck-accent-2)', pointerEvents: 'none' }} />
               <input
                 className="form-input"
-                style={{ paddingLeft: 32, paddingRight: 70, background: '#f8fafc', borderColor: '#bfdbfe' }}
+                style={{ paddingLeft: 32, paddingRight: 70, background: 'var(--ck-surface-2)', borderColor: 'var(--ck-accent-border)' }}
                 placeholder="Search customer or subscription (Name, Phone, Address, Sub ID)..."
                 value={custQuery}
                 onFocus={() => setShowCustDropdown(true)}
@@ -911,13 +911,13 @@ export default function CreateWalkInOrderSheet({
                     right: 8,
                     top: '50%',
                     transform: 'translateY(-50%)',
-                    border: 'none',
-                    background: '#e2e8f0',
+                    border: '1px solid var(--ck-border)',
+                    background: 'var(--ck-surface)',
                     borderRadius: 6,
                     padding: '3px 7px',
                     fontSize: 10.5,
                     fontWeight: 700,
-                    color: '#334155',
+                    color: 'var(--ck-text-dim)',
                     cursor: 'pointer',
                   }}
                 >
@@ -933,17 +933,17 @@ export default function CreateWalkInOrderSheet({
                   maxHeight: 220,
                   overflowY: 'auto',
                   borderRadius: 10,
-                  border: '1px solid #bfdbfe',
-                  background: '#ffffff',
-                  boxShadow: '0 10px 24px rgba(15, 23, 42, 0.12)',
+                  border: '1px solid var(--ck-accent-border)',
+                  background: 'var(--ck-surface)',
+                  boxShadow: 'var(--ck-shadow-md)',
                 }}
               >
                 {searchingCust ? (
-                  <div style={{ padding: 12, fontSize: 12, color: '#64748b', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ padding: 12, fontSize: 12, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Loader2 size={13} className="spin" /> Searching customers &amp; subscriptions...
                   </div>
                 ) : custResults.length === 0 ? (
-                  <div style={{ padding: 12, fontSize: 12, color: '#64748b' }}>
+                  <div style={{ padding: 12, fontSize: 12, color: 'var(--ck-text-dim)' }}>
                     No saved match found. Fill customer details below directly.
                   </div>
                 ) : (
@@ -957,8 +957,8 @@ export default function CreateWalkInOrderSheet({
                         textAlign: 'left',
                         padding: '9px 12px',
                         border: 'none',
-                        borderBottom: '1px solid #f1f5f9',
-                        background: '#ffffff',
+                        borderBottom: '1px solid var(--ck-border)',
+                        background: 'var(--ck-surface)',
                         cursor: 'pointer',
                         display: 'flex',
                         justifyContent: 'space-between',
@@ -967,12 +967,12 @@ export default function CreateWalkInOrderSheet({
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12.5, fontWeight: 800, color: '#0f172a' }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--ck-text)' }}>
                           {c.name || 'Unnamed Customer'}
-                          {c.phone ? <span style={{ fontWeight: 600, color: '#475569', marginLeft: 6 }}>{c.phone}</span> : <span style={{ fontSize: 10.5, color: '#64748b', marginLeft: 6 }}>(No phone)</span>}
+                          {c.phone ? <span className="tabular" style={{ fontWeight: 600, color: 'var(--ck-text-dim)', marginLeft: 6 }}>{c.phone}</span> : <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', marginLeft: 6 }}>(No phone)</span>}
                         </div>
                         {c.address && (
-                          <div style={{ fontSize: 11, color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 340 }}>
+                          <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 340 }}>
                             {c.address}
                           </div>
                         )}
@@ -983,9 +983,9 @@ export default function CreateWalkInOrderSheet({
                             flexShrink: 0,
                             padding: '2px 7px',
                             borderRadius: 6,
-                            background: '#eef2ff',
-                            border: '1px solid #c7d2fe',
-                            color: '#4338ca',
+                            background: 'var(--ck-violet-soft)',
+                            border: '1px solid var(--ck-violet-border)',
+                            color: 'var(--ck-violet)',
                             fontSize: 10,
                             fontWeight: 800,
                           }}
@@ -1005,10 +1005,10 @@ export default function CreateWalkInOrderSheet({
               marginBottom: 12,
               padding: '9px 11px',
               borderRadius: 10,
-              background: '#eff6ff',
-              border: '1px solid #93c5fd',
+              background: 'var(--ck-accent-soft)',
+              border: '1px solid var(--ck-accent-border)',
               fontSize: 12,
-              color: '#1e3a8a',
+              color: 'var(--ck-accent-2)',
               display: 'flex',
               flexDirection: 'column',
               gap: 6,
@@ -1040,7 +1040,7 @@ export default function CreateWalkInOrderSheet({
             </div>
             <div>
               <label className="form-label">
-                Phone Number {phoneLookupState === 'checking' && <span style={{ color: '#1d4ed8', fontSize: 11 }}>· Checking…</span>}
+                Phone Number {phoneLookupState === 'checking' && <span style={{ color: 'var(--ck-accent-2)', fontSize: 11 }}>· Checking…</span>}
               </label>
               <input
                 className="form-input"
@@ -1067,9 +1067,9 @@ export default function CreateWalkInOrderSheet({
                   gap: 4,
                   padding: '3px 8px',
                   borderRadius: 7,
-                  border: '1px solid #93c5fd',
-                  background: showMapPin ? '#1d4ed8' : '#eff6ff',
-                  color: showMapPin ? '#ffffff' : '#1d4ed8',
+                  border: '1px solid var(--ck-accent-border)',
+                  background: showMapPin ? 'var(--ck-accent)' : 'var(--ck-accent-soft)',
+                  color: showMapPin ? '#ffffff' : 'var(--ck-accent-2)',
                   fontSize: 11,
                   fontWeight: 700,
                   cursor: 'pointer',
@@ -1113,7 +1113,7 @@ export default function CreateWalkInOrderSheet({
             <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span>Activated Area</span>
               {areaZone && !areaManuallySet && (
-                <span style={{ fontSize: 10.5, fontWeight: 700, color: '#1d4ed8', background: '#eff6ff', padding: '1px 7px', borderRadius: 99, border: '1px solid #bfdbfe' }}>
+                <span style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', padding: '1px 7px', borderRadius: 99, border: '1px solid var(--ck-accent-border)' }}>
                   Auto: {areaZone}
                 </span>
               )}
@@ -1137,26 +1137,26 @@ export default function CreateWalkInOrderSheet({
           <div
             style={{
               borderRadius: 10,
-              border: subscriptionLinked || hasAndesPass ? '1.5px solid #1d4ed8' : '1px solid #cbd5e1',
-              background: subscriptionLinked || hasAndesPass ? '#eff6ff' : '#f8fafc',
+              border: subscriptionLinked || hasAndesPass ? '1.5px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+              background: subscriptionLinked || hasAndesPass ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
               padding: '8px 10px',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <Crown size={14} style={{ color: '#1d4ed8' }} />
+                <Crown size={14} style={{ color: 'var(--ck-accent-2)' }} />
                 {subscriptionLinked && (
-                  <span style={{ fontSize: 11.5, fontWeight: 800, color: '#1e3a8a', background: '#dbeafe', padding: '2px 8px', borderRadius: 99 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', padding: '2px 8px', borderRadius: 99 }}>
                     Sub: {subscriptionPlanLabel || 'Active'} {passCovered ? '(₹0)' : ''}
                   </span>
                 )}
                 {hasAndesPass && (
-                  <span style={{ fontSize: 11.5, fontWeight: 800, color: '#1e40af', background: '#e0e7ff', padding: '2px 8px', borderRadius: 99 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ck-violet)', background: 'var(--ck-violet-soft)', border: '1px solid var(--ck-violet-border)', padding: '2px 8px', borderRadius: 99 }}>
                     {passPlanLabel}
                   </span>
                 )}
                 {!subscriptionLinked && !hasAndesPass && (
-                  <span style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                     {phoneLookupState === 'found_customer' || phoneLookupState === 'none'
                       ? 'No active subscription or pass'
                       : 'Membership auto-checks by phone'}
@@ -1169,9 +1169,9 @@ export default function CreateWalkInOrderSheet({
                 style={{
                   padding: '3px 9px',
                   borderRadius: 7,
-                  border: '1px solid #93c5fd',
-                  background: '#ffffff',
-                  color: '#1d4ed8',
+                  border: '1px solid var(--ck-accent-border)',
+                  background: 'var(--ck-surface)',
+                  color: 'var(--ck-accent-2)',
                   fontSize: 11,
                   fontWeight: 700,
                   cursor: 'pointer',
@@ -1184,7 +1184,7 @@ export default function CreateWalkInOrderSheet({
             {showMembershipOverride && (
               <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: '#1e293b', cursor: 'pointer' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--ck-text)', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
                       checked={passCovered}
@@ -1198,7 +1198,7 @@ export default function CreateWalkInOrderSheet({
                     />
                     Monthly Subscription
                   </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: '#1e293b', cursor: 'pointer' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--ck-text)', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
                       checked={hasAndesPass}
@@ -1232,19 +1232,19 @@ export default function CreateWalkInOrderSheet({
         </div>
 
         {/* 3. Link Jute Bag(s) Now (Optional 1-step Create & Link) */}
-        <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
+        <div style={{ marginBottom: 16, borderBottom: '1px solid var(--ck-border)', paddingBottom: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Package size={15} style={{ color: '#1d4ed8' }} />
+            <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Package size={15} style={{ color: 'var(--ck-accent-2)' }} />
               <span>Link Jute Bag(s) Now</span>
             </h4>
             <span
               style={{
                 padding: '2px 8px',
                 borderRadius: 99,
-                background: '#eff6ff',
-                border: '1px solid #bfdbfe',
-                color: '#1d4ed8',
+                background: 'var(--ck-accent-soft)',
+                border: '1px solid var(--ck-accent-border)',
+                color: 'var(--ck-accent-2)',
                 fontSize: 11,
                 fontWeight: 800,
               }}
@@ -1255,11 +1255,11 @@ export default function CreateWalkInOrderSheet({
 
           {/* Direct bag QR / code input — auto-adds on exact match */}
           <div style={{ position: 'relative', marginBottom: 8 }}>
-            <QrCode size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#1d4ed8', pointerEvents: 'none' }} />
+            <QrCode size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--ck-accent-2)', pointerEvents: 'none' }} />
             <input
               ref={bagScanInputRef}
               className="form-input"
-              style={{ paddingLeft: 32, paddingRight: 36, fontFamily: 'monospace', fontWeight: 700, background: '#f8fafc', borderColor: '#93c5fd', textTransform: 'uppercase' }}
+              style={{ paddingLeft: 32, paddingRight: 36, fontFamily: 'monospace', fontWeight: 700, background: 'var(--ck-surface-2)', borderColor: 'var(--ck-accent-border)', textTransform: 'uppercase' }}
               placeholder="Scan or type bag code (e.g. XQN2)"
               value={bagScanInput}
               onChange={(e) => {
@@ -1280,9 +1280,9 @@ export default function CreateWalkInOrderSheet({
                 right: 6,
                 top: '50%',
                 transform: 'translateY(-50%)',
-                border: 'none',
-                background: '#dbeafe',
-                color: '#1e3a8a',
+                border: '1px solid var(--ck-accent-border)',
+                background: 'var(--ck-accent-soft)',
+                color: 'var(--ck-accent-2)',
                 borderRadius: 6,
                 padding: '4px 6px',
                 cursor: 'pointer',
@@ -1300,9 +1300,9 @@ export default function CreateWalkInOrderSheet({
                 borderRadius: 8,
                 fontSize: 11.5,
                 fontWeight: 700,
-                background: bagScanFeedback.tone === 'rose' ? '#fee2e2' : '#eff6ff',
-                color: bagScanFeedback.tone === 'rose' ? '#b91c1c' : '#1e3a8a',
-                border: `1px solid ${bagScanFeedback.tone === 'rose' ? '#fecaca' : '#bfdbfe'}`,
+                background: bagScanFeedback.tone === 'rose' ? 'var(--ck-danger-soft)' : 'var(--ck-accent-soft)',
+                color: bagScanFeedback.tone === 'rose' ? 'var(--ck-danger)' : 'var(--ck-accent-2)',
+                border: `1px solid ${bagScanFeedback.tone === 'rose' ? 'var(--ck-danger-border)' : 'var(--ck-accent-border)'}`,
               }}
             >
               {bagScanFeedback.text}
@@ -1310,9 +1310,9 @@ export default function CreateWalkInOrderSheet({
           )}
 
           {/* Quick Free Bag Selector */}
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 92, overflowY: 'auto', padding: 6, background: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0', marginBottom: 10 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', maxHeight: 92, overflowY: 'auto', padding: 6, background: 'var(--ck-surface-2)', borderRadius: 8, border: '1px solid var(--ck-border)', marginBottom: 10 }}>
             {filteredFreeBags.length === 0 ? (
-              <span style={{ fontSize: 11.5, color: '#64748b', padding: 2 }}>
+              <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', padding: 2 }}>
                 {loadingBags ? 'Loading free bags...' : 'No matching free bags available.'}
               </span>
             ) : (
@@ -1324,9 +1324,9 @@ export default function CreateWalkInOrderSheet({
                   style={{
                     padding: '4px 9px',
                     borderRadius: 7,
-                    border: '1px solid #bfdbfe',
-                    background: '#ffffff',
-                    color: '#1e3a8a',
+                    border: '1px solid var(--ck-accent-border)',
+                    background: 'var(--ck-surface)',
+                    color: 'var(--ck-accent-2)',
                     fontFamily: 'monospace',
                     fontSize: 11.5,
                     fontWeight: 800,
@@ -1344,8 +1344,8 @@ export default function CreateWalkInOrderSheet({
             <div
               key={sb.bagId}
               style={{
-                background: '#eff6ff',
-                border: '1.5px solid #93c5fd',
+                background: 'var(--ck-accent-soft)',
+                border: '1px solid var(--ck-accent-border)',
                 borderRadius: 10,
                 padding: 10,
                 marginBottom: 8,
@@ -1357,8 +1357,9 @@ export default function CreateWalkInOrderSheet({
                     style={{
                       padding: '3px 9px',
                       borderRadius: 7,
-                      background: '#0b1329',
-                      color: '#60a5fa',
+                      background: 'var(--ck-surface)',
+                      border: '1px solid var(--ck-accent-border)',
+                      color: 'var(--ck-accent-2)',
                       fontFamily: 'monospace',
                       fontWeight: 900,
                       fontSize: 12.5,
@@ -1366,14 +1367,14 @@ export default function CreateWalkInOrderSheet({
                   >
                     {sb.bagCode}
                   </span>
-                  <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1e3a8a' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text)' }}>
                     Linked Bag #{idx + 1}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => removeLinkedBag(sb.bagId)}
-                  style={{ border: 'none', background: '#dbeafe', borderRadius: 6, padding: '4px 6px', color: '#1e3a8a', cursor: 'pointer' }}
+                  style={{ border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)', borderRadius: 6, padding: '4px 6px', color: 'var(--ck-text-dim)', cursor: 'pointer' }}
                   title="Unlink this bag"
                 >
                   <X size={13} />
@@ -1442,10 +1443,10 @@ export default function CreateWalkInOrderSheet({
         </div>
 
         {/* 4. Services & Quantities */}
-        <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
+        <div style={{ marginBottom: 16, borderBottom: '1px solid var(--ck-border)', paddingBottom: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Sparkles size={15} style={{ color: '#0369a1' }} />
+            <h4 style={{ margin: 0, fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Sparkles size={15} style={{ color: 'var(--ck-accent-2)' }} />
               <span>Services</span>
             </h4>
           </div>
@@ -1471,12 +1472,12 @@ export default function CreateWalkInOrderSheet({
           </div>
 
           {lines.length === 0 && (
-            <div style={{ padding: '12px', borderRadius: 8, border: '1px dashed #93c5fd', background: '#eff6ff', color: '#1e3a8a', fontSize: 12, fontWeight: 600, marginBottom: 10 }}>
+            <div style={{ padding: '12px', borderRadius: 8, border: '1px dashed var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', fontSize: 12, fontWeight: 600, marginBottom: 10 }}>
               Pick a service above to start building the order.
             </div>
           )}
 
-          <div className="b2c-metrics-grid" style={{ marginBottom: 12, background: '#f8fafc', padding: 8, borderRadius: 8 }}>
+          <div className="b2c-metrics-grid" style={{ marginBottom: 12, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', padding: 8, borderRadius: 8 }}>
             <div className="b2c-metric-cell">
               <span className="b2c-metric-val">{totalKg > 0 ? fmtKg(totalKg) : '0 kg'}</span>
               <span className="b2c-metric-lbl">Total Weight</span>
@@ -1492,7 +1493,7 @@ export default function CreateWalkInOrderSheet({
           </div>
 
           {lines.map((l, i) => (
-            <div key={i} style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 8, marginBottom: 8, border: '1px solid #e2e8f0' }}>
+            <div key={i} style={{ background: 'var(--ck-surface-2)', padding: '10px 12px', borderRadius: 8, marginBottom: 8, border: '1px solid var(--ck-border)' }}>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
                 <select
                   className="form-input"
@@ -1517,7 +1518,7 @@ export default function CreateWalkInOrderSheet({
                   className="btn-danger-ghost"
                   onClick={() => removeLine(i)}
                   title="Remove service line"
-                  style={{ padding: 6, background: '#fee2e2', borderRadius: 6, border: 'none', cursor: 'pointer', color: '#dc2626' }}
+                  style={{ padding: 6, background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', borderRadius: 6, cursor: 'pointer', color: 'var(--ck-danger)' }}
                 >
                   <Trash2 size={15} />
                 </button>
@@ -1573,7 +1574,7 @@ export default function CreateWalkInOrderSheet({
             </div>
             <div className="b2c-price-calc-total">
               <span>Calculated Order Bill:</span>
-              <strong style={{ fontSize: 16, color: '#0369a1' }}>₹{priceInfo.total}</strong>
+              <strong className="tabular" style={{ fontSize: 16, color: 'var(--ck-accent-2)' }}>₹{priceInfo.total}</strong>
             </div>
           </div>
 
@@ -1594,13 +1595,13 @@ export default function CreateWalkInOrderSheet({
         </div>
 
         {/* 5. Delivery & Rider Assignment */}
-        <div style={{ marginBottom: 16, borderBottom: '1px solid #e2e8f0', paddingBottom: 16 }}>
-          <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Bike size={15} style={{ color: '#4338ca' }} />
+        <div style={{ marginBottom: 16, borderBottom: '1px solid var(--ck-border)', paddingBottom: 16 }}>
+          <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Bike size={15} style={{ color: 'var(--ck-violet)' }} />
             <span>Delivery &amp; Rider</span>
           </h4>
 
-          <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 12 }}>
+          <div style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 8, padding: 12 }}>
             <div className="form-row two-col">
               <div>
                 <label className="form-label">Delivery Date *</label>
@@ -1640,9 +1641,9 @@ export default function CreateWalkInOrderSheet({
                 marginTop: 6,
                 padding: '10px 12px',
                 borderRadius: 8,
-                background: '#dbeafe',
-                border: '1px solid #93c5fd',
-                color: '#1e3a8a',
+                background: 'var(--ck-surface-2)',
+                border: '1px solid var(--ck-accent-border)',
+                color: 'var(--ck-text)',
                 fontSize: 12,
                 fontWeight: 700,
                 display: 'flex',
@@ -1677,7 +1678,7 @@ export default function CreateWalkInOrderSheet({
                   ))}
                 </select>
                 {selectedRiderObj && (
-                  <div style={{ marginTop: 6, fontSize: 12, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <div style={{ marginTop: 6, fontSize: 12, color: 'var(--ck-accent-2)', display: 'flex', alignItems: 'center', gap: 4 }}>
                     <CheckCircle2 size={13} />
                     <span>Assigned to <strong>{selectedRiderObj.name}</strong> as a Delivery Stop.</span>
                   </div>
@@ -1689,8 +1690,8 @@ export default function CreateWalkInOrderSheet({
 
         {/* 6. Payment Details */}
         <div style={{ marginBottom: 18 }}>
-          <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: '#1e293b', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <CreditCard size={15} style={{ color: '#0284c7' }} />
+          <h4 style={{ margin: '0 0 10px', fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <CreditCard size={15} style={{ color: 'var(--ck-accent-2)' }} />
             <span>Payment Details</span>
           </h4>
 
@@ -1737,7 +1738,7 @@ export default function CreateWalkInOrderSheet({
                 min="0"
                 value={finalAmount}
                 readOnly
-                style={{ background: '#f8fafc', fontWeight: 700, color: '#1d4ed8' }}
+                style={{ background: 'var(--ck-surface-2)', fontWeight: 700, color: 'var(--ck-accent-2)' }}
               />
             </div>
           </div>
@@ -1755,7 +1756,7 @@ export default function CreateWalkInOrderSheet({
               style={{
                 border: 'none',
                 background: 'transparent',
-                color: '#64748b',
+                color: 'var(--ck-text-dim)',
                 fontSize: 12,
                 fontWeight: 600,
                 padding: '2px 0',
@@ -1774,9 +1775,9 @@ export default function CreateWalkInOrderSheet({
                   gap: 8,
                   padding: '9px 12px',
                   borderRadius: 10,
-                  border: '1px solid #fde68a',
-                  background: '#fffbeb',
-                  color: '#92400e',
+                  border: '1px solid var(--ck-warn-border)',
+                  background: 'var(--ck-warn-soft)',
+                  color: 'var(--ck-warn)',
                   fontSize: 12,
                   fontWeight: 600,
                   cursor: 'pointer',
@@ -1793,7 +1794,7 @@ export default function CreateWalkInOrderSheet({
           </div>
 
           <div className="form-row" style={{ marginBottom: 10, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: '#3730a3', cursor: 'pointer' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: 'var(--ck-violet)', cursor: 'pointer' }}>
               <input
                 type="checkbox"
                 checked={isEmployeeOrder}

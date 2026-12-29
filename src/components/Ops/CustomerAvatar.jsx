@@ -122,9 +122,9 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
     height: size,
     borderRadius: '50%',
     flexShrink: 0,
-    background: '#eff6ff',
-    border: '1px solid #bfdbfe',
-    color: '#1e40af',
+    background: 'var(--ck-accent-soft)',
+    border: '1px solid var(--ck-accent-border)',
+    color: 'var(--ck-accent-2)',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -171,7 +171,9 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
             position: 'fixed',
             inset: 0,
             zIndex: 9999,
-            background: 'rgba(15, 23, 42, 0.72)',
+            background: 'var(--ck-backdrop)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -182,12 +184,13 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
             onClick={(e) => e.stopPropagation()}
             style={{
               position: 'relative',
-              background: '#ffffff',
+              background: 'var(--ck-surface)',
+              border: '1px solid var(--ck-border-strong)',
               borderRadius: 16,
               padding: 12,
               maxWidth: 360,
               width: '100%',
-              boxShadow: '0 24px 48px rgba(15, 23, 42, 0.35)',
+              boxShadow: 'var(--ck-shadow-lg)',
               textAlign: 'center',
             }}
           >
@@ -202,9 +205,9 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
                 width: 30,
                 height: 30,
                 borderRadius: '50%',
-                border: '1px solid #cbd5e1',
-                background: '#ffffff',
-                color: '#0f172a',
+                border: '1px solid var(--ck-border-strong)',
+                background: 'var(--ck-surface-2)',
+                color: 'var(--ck-text)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -225,7 +228,7 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
               }}
             />
             {name && (
-              <div style={{ marginTop: 10, fontWeight: 700, fontSize: 14, color: '#0f172a' }}>
+              <div style={{ marginTop: 10, fontWeight: 700, fontSize: 14, color: 'var(--ck-text)' }}>
                 {name}
               </div>
             )}

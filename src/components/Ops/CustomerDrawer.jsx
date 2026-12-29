@@ -128,8 +128,8 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
             {row.dropDay ? ` · Drop ${fmtDay(row.dropDay)}` : ''}
           </div>
           {orderAddr && (
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 4, fontSize: 11.5, color: '#475569', marginTop: 3 }}>
-              <MapPin size={11} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 4, fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 3 }}>
+              <MapPin size={11} style={{ color: 'var(--ck-accent-2)', flexShrink: 0, marginTop: 2 }} />
               <span>{orderAddr}</span>
             </div>
           )}
@@ -152,12 +152,12 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
                 style={{
                   display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10,
                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  background: '#f1f5f9', color: '#334155', padding: '2px 7px', borderRadius: 6,
+                  background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', color: 'var(--ck-text-dim)', padding: '2px 7px', borderRadius: 6,
                 }}
                 title={`Copy Payment ID: ${row.payment.paymentId}`}
               >
                 Pay ID: {row.payment.paymentId}
-                {copiedPayId ? <Check size={10} color="#1d4ed8" /> : <Copy size={10} style={{ opacity: 0.6 }} />}
+                {copiedPayId ? <Check size={10} color="var(--ck-accent-2)" /> : <Copy size={10} style={{ opacity: 0.6 }} />}
               </span>
             </div>
           )}
@@ -197,17 +197,17 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
           <div className="cd-order-meta">
             {rider && (
               <span className="b2c-schedule-item">
-                <Bike size={12} style={{ color: '#7c3aed' }} /> Rider: <strong>{rider}</strong>
+                <Bike size={12} style={{ color: 'var(--ck-violet)' }} /> Rider: <strong>{rider}</strong>
               </span>
             )}
             {typeof row.pickupSlot === 'string' && row.pickupSlot && (
               <span className="b2c-schedule-item">
-                <Calendar size={12} style={{ color: '#2563eb' }} /> Pickup: {row.pickupSlot}
+                <Calendar size={12} style={{ color: 'var(--ck-accent-2)' }} /> Pickup: {row.pickupSlot}
               </span>
             )}
             {typeof row.dropSlot === 'string' && row.dropSlot && (
               <span className="b2c-schedule-item">
-                <Clock size={12} style={{ color: '#0284c7' }} /> Drop: {row.dropSlot}
+                <Clock size={12} style={{ color: 'var(--ck-accent-2)' }} /> Drop: {row.dropSlot}
               </span>
             )}
             {walletUsed > 0 && (
@@ -537,7 +537,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
               </div>
               {address && (
                 <div className="cd-address">
-                  <MapPin size={12} style={{ flexShrink: 0, marginTop: 2, color: '#2563eb' }} />
+                  <MapPin size={12} style={{ flexShrink: 0, marginTop: 2, color: 'var(--ck-accent-2)' }} />
                   <span>{address}</span>
                 </div>
               )}
@@ -563,7 +563,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
         {identityInfo.hasMultipleNames && (
           <div style={{
             margin: '0 16px 10px', padding: '10px 12px', borderRadius: 12,
-            background: '#fffbeb', border: '1px solid #fcd34d', fontSize: 12, color: '#92400e',
+            background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', fontSize: 12, color: 'var(--ck-warn)',
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, marginBottom: 4 }}>
               <AlertTriangle size={14} style={{ flexShrink: 0 }} />
@@ -602,7 +602,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
               <span className="b2c-metric-lbl">Total Spent</span>
             </div>
             <div className="b2c-metric-cell">
-              <span className="b2c-metric-val" style={{ color: '#7c3aed' }}>
+              <span className="b2c-metric-val" style={{ color: 'var(--ck-violet)' }}>
                 {walletState.loading
                   ? '…'
                   : walletState.wallet
@@ -621,15 +621,15 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
               margin: '0 16px 10px',
               padding: '11px 13px',
               borderRadius: 12,
-              background: subInfo.active ? '#eff6ff' : '#f8fafc',
-              border: `1px solid ${subInfo.active ? '#bfdbfe' : '#e2e8f0'}`,
+              background: subInfo.active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+              border: `1px solid ${subInfo.active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
               fontSize: 12,
-              color: '#0f172a',
+              color: 'var(--ck-text)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800 }}>
-                <Award size={14} style={{ color: subInfo.active ? '#1d4ed8' : '#64748b' }} />
+                <Award size={14} style={{ color: subInfo.active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }} />
                 <span>
                   {subInfo.planLabel
                     || (subInfo.planKind === 'pieces' && subInfo.planPieces
@@ -639,30 +639,23 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                         : subInfo.planId || 'Subscription Plan')}
                 </span>
                 {subInfo.amount > 0 && (
-                  <span style={{ fontWeight: 900, color: '#1e3a8a' }}>· ₹{Number(subInfo.amount).toLocaleString('en-IN')}</span>
+                  <span style={{ fontWeight: 900, color: 'var(--ck-accent-2)' }}>· ₹{Number(subInfo.amount).toLocaleString('en-IN')}</span>
                 )}
               </div>
               <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 800,
-                  padding: '2px 8px',
-                  borderRadius: 99,
-                  background: subInfo.active ? '#dbeafe' : '#e2e8f0',
-                  color: subInfo.active ? '#1d4ed8' : '#475569',
-                }}
+                className={`ck-pill ck-pill-xs ${subInfo.active ? 'ck-pill-blue' : 'ck-pill-neutral'}`}
               >
                 {subInfo.active ? 'Active Plan' : 'Expired Plan'}
               </span>
             </div>
-            <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: '#334155' }}>
-              <span>Started: <strong>{fmtTimestamp(subInfo.startMs)}</strong></span>
-              <span>Expires: <strong>{fmtTimestamp(subInfo.expiryMs)}</strong></span>
-              {subInfo.ordersCount != null && <span>Orders on plan: <strong>{subInfo.ordersCount}</strong></span>}
-              {Number(subInfo.usedKg) > 0 && <span>Used: <strong>{subInfo.usedKg} kg</strong></span>}
+            <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: 'var(--ck-text-dim)' }}>
+              <span>Started: <strong style={{ color: 'var(--ck-text)' }}>{fmtTimestamp(subInfo.startMs)}</strong></span>
+              <span>Expires: <strong style={{ color: 'var(--ck-text)' }}>{fmtTimestamp(subInfo.expiryMs)}</strong></span>
+              {subInfo.ordersCount != null && <span>Orders on plan: <strong style={{ color: 'var(--ck-text)' }}>{subInfo.ordersCount}</strong></span>}
+              {Number(subInfo.usedKg) > 0 && <span>Used: <strong style={{ color: 'var(--ck-text)' }}>{subInfo.usedKg} kg</strong></span>}
             </div>
             {(subInfo.society || subInfo.room || subInfo.note) && (
-              <div style={{ marginTop: 4, fontSize: 11, color: '#475569' }}>
+              <div style={{ marginTop: 4, fontSize: 11, color: 'var(--ck-text-dim)' }}>
                 {[subInfo.society && `Society: ${subInfo.society}`, subInfo.room && `Room: ${subInfo.room}`, subInfo.note && `Note: ${subInfo.note}`]
                   .filter(Boolean)
                   .join(' · ')}
@@ -757,7 +750,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                   {identityInfo.isSharedRider && (
                     <div style={{
                       marginBottom: 10, padding: '8px 10px', borderRadius: 10,
-                      background: '#fef3c7', border: '1px solid #f59e0b', fontSize: 11, color: '#78350f',
+                      background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', fontSize: 11, color: 'var(--ck-warn)',
                     }}>
                       Shared UID wallet ({identityInfo.profileName || uid.slice(0, 8)}): this balance includes cashback/credits from all orders placed under this account.
                     </div>
@@ -802,9 +795,9 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                         marginBottom: 10,
                         padding: '10px 12px',
                         borderRadius: 10,
-                        border: `1px solid ${txState.ledgerAudit.hasLedgerMismatch ? '#fecaca' : '#fde68a'}`,
-                        background: txState.ledgerAudit.hasLedgerMismatch ? '#fef2f2' : '#fffbeb',
-                        color: txState.ledgerAudit.hasLedgerMismatch ? '#991b1b' : '#92400e',
+                        border: `1px solid ${txState.ledgerAudit.hasLedgerMismatch ? 'var(--ck-danger-border)' : 'var(--ck-warn-border)'}`,
+                        background: txState.ledgerAudit.hasLedgerMismatch ? 'var(--ck-danger-soft)' : 'var(--ck-warn-soft)',
+                        color: txState.ledgerAudit.hasLedgerMismatch ? 'var(--ck-danger)' : 'var(--ck-warn)',
                         fontSize: 12,
                       }}
                     >
@@ -840,7 +833,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                               <div className="cd-tx-desc">
                                 {tx.description || (isCredit ? 'Wallet credit' : 'Wallet debit')}
                                 {tx.hadNegativeAmountBug && (
-                                  <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, background: '#fef3c7', color: '#92400e' }}>
+                                  <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)' }}>
                                     Legacy −ve raw ({tx.rawAmount})
                                   </span>
                                 )}

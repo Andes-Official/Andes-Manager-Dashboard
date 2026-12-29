@@ -9,6 +9,7 @@ import {
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { Sheet, EmptyState } from '../Ops/shared';
 import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 
 const B2B_ISSUE_TYPES = [
   'Missing Clothes',
@@ -35,6 +36,7 @@ const B2C_ISSUE_TYPES = [
 ];
 
 export default function IssuesTab({ clients = [], canDelete = false, permissions = {}, isAdmin = false }) {
+  const { notify } = useConsoleNotice();
   const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -197,7 +199,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
       });
     } catch (err) {
       console.error('Failed to update issue status:', err);
-      alert('Could not update status: ' + err.message);
+      notify.error(err, { title: 'Could not update issue status', action: 'IssuesTab.handleToggleResolve' });
     }
   };
 
@@ -535,9 +537,9 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: scope === 'b2b' ? '2px solid #2563eb' : '1px solid #cbd5e1',
-                    background: scope === 'b2b' ? '#eff6ff' : '#fff',
-                    color: scope === 'b2b' ? '#1d4ed8' : '#475569',
+                    border: scope === 'b2b' ? '1.5px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+                    background: scope === 'b2b' ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                    color: scope === 'b2b' ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -555,9 +557,9 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: scope === 'b2c' ? '2px solid #7e22ce' : '1px solid #cbd5e1',
-                    background: scope === 'b2c' ? '#faf5ff' : '#fff',
-                    color: scope === 'b2c' ? '#7e22ce' : '#475569',
+                    border: scope === 'b2c' ? '1.5px solid var(--ck-violet-border)' : '1px solid var(--ck-border-strong)',
+                    background: scope === 'b2c' ? 'var(--ck-violet-soft)' : 'var(--ck-surface-2)',
+                    color: scope === 'b2c' ? 'var(--ck-violet)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -684,16 +686,16 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                 <div className="b2b-photo-dropzone" style={{ padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                   <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                     <Camera size={20} className="ops-muted" />
-                    <span style={{ color: '#cbd5e1' }}>|</span>
+                    <span style={{ color: 'var(--ck-border-strong)' }}>|</span>
                     <ImageIcon size={20} className="ops-muted" />
                   </div>
                   <span className="ops-muted" style={{ fontSize: 12 }}>Snap photo or choose from gallery</span>
                   <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <Camera size={14} /> Take Photo
                       <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                     </label>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                     </label>
@@ -729,9 +731,9 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: editScope === 'b2b' ? '2px solid #2563eb' : '1px solid #cbd5e1',
-                    background: editScope === 'b2b' ? '#eff6ff' : '#fff',
-                    color: editScope === 'b2b' ? '#1d4ed8' : '#475569',
+                    border: editScope === 'b2b' ? '1.5px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+                    background: editScope === 'b2b' ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                    color: editScope === 'b2b' ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -752,9 +754,9 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: editScope === 'b2c' ? '2px solid #7e22ce' : '1px solid #cbd5e1',
-                    background: editScope === 'b2c' ? '#faf5ff' : '#fff',
-                    color: editScope === 'b2c' ? '#7e22ce' : '#475569',
+                    border: editScope === 'b2c' ? '1.5px solid var(--ck-violet-border)' : '1px solid var(--ck-border-strong)',
+                    background: editScope === 'b2c' ? 'var(--ck-violet-soft)' : 'var(--ck-surface-2)',
+                    color: editScope === 'b2c' ? 'var(--ck-violet)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -898,16 +900,16 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                 <div className="b2b-photo-dropzone" style={{ padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                   <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                     <Camera size={20} className="ops-muted" />
-                    <span style={{ color: '#cbd5e1' }}>|</span>
+                    <span style={{ color: 'var(--ck-border-strong)' }}>|</span>
                     <ImageIcon size={20} className="ops-muted" />
                   </div>
                   <span className="ops-muted" style={{ fontSize: 12 }}>Snap photo or choose from gallery</span>
                   <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <Camera size={14} /> Take Photo
                       <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handleEditPhotoSelect} />
                     </label>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handleEditPhotoSelect} />
                     </label>
@@ -964,13 +966,14 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
           >
             <button
               onClick={() => setViewingPhoto(null)}
+              aria-label="Close photo"
               style={{
                 position: 'absolute',
                 top: -12,
                 right: -12,
-                background: '#0f172a',
-                color: '#fff',
-                border: 'none',
+                background: 'var(--ck-surface-2)',
+                color: 'var(--ck-text)',
+                border: '1px solid var(--ck-border-strong)',
                 borderRadius: '50%',
                 width: 32,
                 height: 32,
@@ -978,7 +981,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
+                boxShadow: 'var(--ck-shadow-md)',
               }}
             >
               <X size={18} />
