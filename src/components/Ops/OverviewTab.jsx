@@ -898,7 +898,7 @@ export default function OverviewTab({
                     style={{
                       padding: '4px 10px',
                       fontSize: 11.5,
-                      fontWeight: active ? 600 : 500,
+                      fontWeight: 600,
                       borderRadius: 6,
                       border: `1px solid ${active ? 'var(--ck-border-strong)' : 'transparent'}`,
                       background: active ? 'var(--ck-surface)' : 'transparent',

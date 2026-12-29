@@ -103,6 +103,15 @@
   color-scheme: light;
 }
 
+/* Disable transitions during theme flip so switching dark/light is instant */
+html.ck-theme-switching,
+html.ck-theme-switching *,
+html.ck-theme-switching *::before,
+html.ck-theme-switching *::after {
+  transition: none !important;
+  animation-duration: 0s !important;
+}
+
 /* Preserve white paper / thermal QR previews regardless of console theme */
 [data-preserve-theme="true"] {
   color-scheme: light;

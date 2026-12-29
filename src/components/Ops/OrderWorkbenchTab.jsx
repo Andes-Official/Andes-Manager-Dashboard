@@ -140,9 +140,7 @@ const CANCEL_REASONS = [
 const PAYMENT_METHODS = [
   { id: 'UPI', label: 'UPI (Default)' },
   { id: 'Online', label: 'Online' },
-  { id: 'PhonePe', label: 'PhonePe' },
   { id: 'Wallet', label: 'Wallet' },
-  { id: 'Doorstep Payment', label: 'Doorstep Payment (UPI)' },
 ];
 
 const SLOT_OPTIONS = [
@@ -2240,38 +2238,40 @@ export default function OrderWorkbenchTab({
                     style={inputStyle}
                   >
                     {PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                    {paymentForm.method && paymentForm.method !== 'Cash' && !PAYMENT_METHODS.some((m) => m.id === paymentForm.method) && (
+                      <option value={paymentForm.method}>{paymentForm.method}</option>
+                    )}
                   </select>
                 </div>
                 {!isViewer && (
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowCashFallback((v) => {
-                          const next = !v;
-                          if (!next && paymentForm.method === 'Cash') {
-                            setPaymentForm({ ...paymentForm, method: 'UPI' });
-                            markDirty();
-                          }
-                          return next;
-                        });
-                      }}
-                      style={{ border: 'none', background: 'transparent', color: 'var(--ck-text-dim)', fontSize: 11.5, fontWeight: 600, padding: 0, cursor: 'pointer', textDecoration: 'underline' }}
-                    >
-                      {showCashFallback ? 'Hide last-resort Cash fallback' : 'Last-resort fallback: Record Cash'}
-                    </button>
-                    {showCashFallback && (
-                      <label style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 9, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={paymentForm.method === 'Cash'}
-                          onChange={(e) => {
-                            setPaymentForm({ ...paymentForm, method: e.target.checked ? 'Cash' : 'UPI' });
-                            markDirty();
-                          }}
-                        />
-                        Record as Cash (only when UPI cannot be completed)
-                      </label>
+                  <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextMethod = paymentForm.method === 'Cash' ? 'UPI' : 'Cash';
+                          setPaymentForm({ ...paymentForm, method: nextMethod });
+                          setShowCashFallback(nextMethod === 'Cash');
+                          markDirty();
+                        }}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: 8,
+                          border: `1px solid ${paymentForm.method === 'Cash' ? 'var(--ck-warn-border)' : 'var(--ck-border-strong)'}`,
+                          background: paymentForm.method === 'Cash' ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)',
+                          color: paymentForm.method === 'Cash' ? 'var(--ck-warn)' : 'var(--ck-text-dim)',
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {paymentForm.method === 'Cash' ? 'Cash (Fallback) Selected · Switch back to UPI' : 'Cash (Fallback)'}
+                      </button>
+                    </div>
+                    {(showCashFallback || paymentForm.method === 'Cash') && paymentForm.method === 'Cash' && (
+                      <div style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', fontSize: 11.5, fontWeight: 600 }}>
+                        Fallback option: use Cash only when UPI/Online isn&apos;t possible.
+                      </div>
                     )}
                   </div>
                 )}

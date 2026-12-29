@@ -331,7 +331,7 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
                     borderRadius: 6,
                     padding: '4px 9px',
                     fontSize: 11.5,
-                    fontWeight: active ? 600 : 500,
+                    fontWeight: 600,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
                   }}

@@ -49,7 +49,8 @@ const DELIVERY_SLOTS = [
 
 const PAYMENT_METHODS = [
   { id: 'upi', label: 'UPI (Default)' },
-  { id: 'online', label: 'Online (App / Website)' },
+  { id: 'online', label: 'Online' },
+  { id: 'cash', label: 'Cash (Fallback)' },
 ];
 
 const TOMORROW_STR = () => {
@@ -1728,17 +1729,36 @@ export default function CreateWalkInOrderSheet({
 
           <div className="form-row two-col">
             <div>
-              <label className="form-label">Payment Method (UPI Default)</label>
-              <select
-                className="form-input"
-                value={paymentMethod === 'cash' ? 'upi' : paymentMethod}
-                disabled={paymentMethod === 'cash'}
-                onChange={(e) => setPaymentMethod(e.target.value)}
-              >
-                {PAYMENT_METHODS.map((m) => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
-              </select>
+              <label className="form-label">Payment Method</label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                {PAYMENT_METHODS.map((m) => {
+                  const active = paymentMethod === m.id;
+                  const isCash = m.id === 'cash';
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setPaymentMethod(m.id);
+                        setShowCashFallback(isCash);
+                      }}
+                      style={{
+                        padding: '8px 6px',
+                        borderRadius: 9,
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        border: `1px solid ${active ? (isCash ? 'var(--ck-warn-border)' : 'var(--ck-accent)') : 'var(--ck-border-strong)'}`,
+                        background: active ? (isCash ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)') : 'var(--ck-surface-2)',
+                        color: active ? (isCash ? 'var(--ck-warn)' : 'var(--ck-accent-2)') : 'var(--ck-text-dim)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {m.id === 'upi' ? 'UPI' : m.id === 'online' ? 'Online' : 'Cash (Fallback)'}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div>
               <label className="form-label">Final Amount (₹)</label>
@@ -1754,55 +1774,23 @@ export default function CreateWalkInOrderSheet({
             </div>
           </div>
 
-          <div className="form-row" style={{ marginBottom: 10 }}>
-            <button
-              type="button"
-              onClick={() => {
-                setShowCashFallback((v) => {
-                  const next = !v;
-                  if (!next && paymentMethod === 'cash') setPaymentMethod('upi');
-                  return next;
-                });
-              }}
+          {(showCashFallback || paymentMethod === 'cash') && paymentMethod === 'cash' && (
+            <div
+              className="form-row"
               style={{
-                border: 'none',
-                background: 'transparent',
-                color: 'var(--ck-text-dim)',
+                marginBottom: 10,
+                padding: '8px 11px',
+                borderRadius: 9,
+                border: '1px solid var(--ck-warn-border)',
+                background: 'var(--ck-warn-soft)',
+                color: 'var(--ck-warn)',
                 fontSize: 12,
                 fontWeight: 600,
-                padding: '2px 0',
-                cursor: 'pointer',
-                textDecoration: 'underline',
               }}
             >
-              {showCashFallback ? 'Hide last-resort Cash fallback' : 'Last-resort fallback: Record Cash'}
-            </button>
-            {showCashFallback && (
-              <label
-                style={{
-                  marginTop: 8,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '9px 12px',
-                  borderRadius: 10,
-                  border: '1px solid var(--ck-warn-border)',
-                  background: 'var(--ck-warn-soft)',
-                  color: 'var(--ck-warn)',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={paymentMethod === 'cash'}
-                  onChange={(e) => setPaymentMethod(e.target.checked ? 'cash' : 'upi')}
-                />
-                Record as Cash (use only when customer cannot pay via UPI)
-              </label>
-            )}
-          </div>
+              Fallback option: use Cash only when UPI/Online isn&apos;t possible.
+            </div>
+          )}
 
           <div className="form-row" style={{ marginBottom: 10, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: 'var(--ck-violet)', cursor: 'pointer' }}>

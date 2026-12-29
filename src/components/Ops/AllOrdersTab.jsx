@@ -1057,11 +1057,11 @@ export default function AllOrdersTab({
                   background: active ? (isConflictTab ? 'var(--ck-danger-soft)' : 'var(--ck-surface-2)') : 'transparent',
                   color: active ? (isConflictTab ? 'var(--ck-danger)' : 'var(--ck-text)') : (isConflictTab ? 'var(--ck-danger)' : 'var(--ck-text-dim)'),
                   fontSize: 12.5,
-                  fontWeight: active ? 700 : 500,
+                  fontWeight: 600,
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                   flexShrink: 0,
-                  transition: 'all 130ms var(--ck-ease)',
+                  transition: 'background-color 120ms ease, color 120ms ease, border-color 120ms ease',
                 }}
               >
                 <span>{t.label}</span>
@@ -1454,7 +1454,18 @@ export default function AllOrdersTab({
               )}
 
               <div className="ck-table-wrap">
-                <table className="ck-table" style={{ minWidth: 960 }}>
+                <table className="ck-table" style={{ minWidth: 960, tableLayout: 'fixed', width: '100%' }}>
+                  <colgroup>
+                    <col style={{ width: '13%' }} />
+                    <col style={{ width: '22%' }} />
+                    <col style={{ width: '8%' }} />
+                    <col style={{ width: '6%' }} />
+                    <col style={{ width: '9%' }} />
+                    <col style={{ width: '11%' }} />
+                    <col style={{ width: '11%' }} />
+                    <col style={{ width: '11%' }} />
+                    <col style={{ width: '9%' }} />
+                  </colgroup>
                   <thead>
                     <tr>
                       <th>Order #</th>

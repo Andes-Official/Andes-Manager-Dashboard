@@ -99,15 +99,20 @@ function Highlight({ text, tokens }) {
 }
 
 export function EditPaymentSheet({ row, onClose }) {
-  const rawInit = String(row.payment?.method || '').toLowerCase();
-  const isInitCash = rawInit.includes('cash') || rawInit === 'cod';
-  const initialMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(rawInit)
-    ? row.payment.method
-    : 'upi';
+  const normalizeEditMethod = (rawVal) => {
+    const raw = String(rawVal || '').toLowerCase().trim();
+    if (!raw || ['pending', 'unpaid', 'none'].includes(raw)) return 'upi';
+    if (raw.includes('cash') || raw === 'cod') return 'cash';
+    if (
+      !raw.includes('on delivery')
+      && (raw.includes('online') || raw.includes('zoho') || raw.includes('card') || raw.includes('netbanking') || raw.includes('prepaid'))
+    ) {
+      return 'online';
+    }
+    return 'upi';
+  };
   const [status, setStatus] = useState(row.payment?.status === 'paid' ? 'paid' : 'unpaid');
-  const [method, setMethod] = useState(isInitCash ? 'upi' : initialMethod);
-  const [showCashFallback, setShowCashFallback] = useState(false);
-  const [useCash, setUseCash] = useState(false);
+  const [method, setMethod] = useState(() => normalizeEditMethod(row.payment?.method));
   const [amount, setAmount] = useState(row.payment?.amount ?? 0);
   const [notes, setNotes] = useState(row.payment?.notes || '');
   const [saving, setSaving] = useState(false);
@@ -120,7 +125,7 @@ export function EditPaymentSheet({ row, onClose }) {
     try {
       await updateB2cPayment(row.id, {
         status,
-        method: useCash ? 'cash' : method,
+        method,
         amount: Number(amount) || 0,
         notes: notes.trim(),
       });
@@ -132,14 +137,11 @@ export function EditPaymentSheet({ row, onClose }) {
     }
   };
 
-  // UPI-first default; Cash is tucked inside the expandable last-resort fallback.
   const METHODS = [
-    { id: 'upi', label: 'UPI (Default)' },
-    { id: 'online', label: 'Pay Online' },
+    { id: 'upi', label: 'UPI', hint: 'QR / GPay / PhonePe' },
+    { id: 'online', label: 'Online', hint: 'App / Website' },
+    { id: 'cash', label: 'Cash (Fallback)', hint: 'Non-default' },
   ];
-  if (method && !METHODS.some((m) => m.id === method)) {
-    METHODS.push({ id: method, label: row.payment?.methodLabel || String(method) });
-  }
 
   return (
     <Sheet title={`Edit Payment — ${row.customer}`} onClose={onClose}>
@@ -169,43 +171,47 @@ export function EditPaymentSheet({ row, onClose }) {
         </div>
 
         <div className="form-row">
-          <label className="form-label">Payment Method (UPI Default)</label>
-          <select
-            className="form-input"
-            value={method}
-            disabled={useCash}
-            onChange={(e) => setMethod(e.target.value)}
+          <label className="form-label">Payment Method</label>
+          <div
+            role="radiogroup"
+            aria-label="Payment method"
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}
           >
-            {METHODS.map((m) => (
-              <option key={m.id} value={m.id}>{m.label}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="form-row">
-          <button
-            type="button"
-            onClick={() => setShowCashFallback((v) => !v)}
-            style={{
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--ck-text-dim)',
-              fontSize: 12,
-              fontWeight: 600,
-              padding: 0,
-              cursor: 'pointer',
-              textDecoration: 'underline',
-            }}
-          >
-            {showCashFallback ? 'Hide last-resort Cash fallback' : 'Last-resort fallback: Record Cash'}
-          </button>
-          {showCashFallback && (
-            <label
+            {METHODS.map((m) => {
+              const active = method === m.id;
+              const isCash = m.id === 'cash';
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => setMethod(m.id)}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 2,
+                    padding: '10px 8px',
+                    borderRadius: 10,
+                    cursor: 'pointer',
+                    border: `1.5px solid ${active ? (isCash ? 'var(--ck-warn-border)' : 'var(--ck-accent)') : 'var(--ck-border-strong)'}`,
+                    background: active ? (isCash ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)') : 'var(--ck-surface-2)',
+                    color: active ? (isCash ? 'var(--ck-warn)' : 'var(--ck-accent-2)') : 'var(--ck-text)',
+                    transition: 'background-color 120ms ease, border-color 120ms ease, color 120ms ease',
+                  }}
+                >
+                  <span style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap' }}>{m.label}</span>
+                  <span style={{ fontSize: 10.5, opacity: 0.72, whiteSpace: 'nowrap' }}>{m.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+          {method === 'cash' && (
+            <div
               style={{
                 marginTop: 8,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
                 padding: '9px 12px',
                 borderRadius: 10,
                 border: '1px solid var(--ck-warn-border)',
@@ -213,16 +219,10 @@ export function EditPaymentSheet({ row, onClose }) {
                 color: 'var(--ck-warn)',
                 fontSize: 12,
                 fontWeight: 600,
-                cursor: 'pointer',
               }}
             >
-              <input
-                type="checkbox"
-                checked={useCash}
-                onChange={(e) => setUseCash(e.target.checked)}
-              />
-              Record as Cash (only when UPI cannot be completed)
-            </label>
+              Fallback option: use Cash only when UPI/Online isn&apos;t possible.
+            </div>
           )}
         </div>
 
@@ -2811,7 +2811,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                       background: active ? 'var(--ck-surface-2)' : 'transparent',
                       color: active ? 'var(--ck-text)' : 'var(--ck-text-dim)',
                       fontSize: 12,
-                      fontWeight: active ? 700 : 500,
+                      fontWeight: 600,
                       cursor: 'pointer',
                       whiteSpace: 'nowrap',
                       flexShrink: 0,

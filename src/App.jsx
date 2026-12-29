@@ -661,9 +661,26 @@ export default function App() {
   const [user, setUser] = useState(undefined); // undefined = checking
   const [authError, setAuthError] = useState('');
   const [theme, setTheme] = useState(() => readInitialTheme());
+  const themeDidMountRef = useRef(false);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    const root = document.documentElement;
+    if (themeDidMountRef.current) {
+      root.classList.add('ck-theme-switching');
+      root.setAttribute('data-theme', theme);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            root.classList.remove('ck-theme-switching');
+          });
+        });
+      } else {
+        root.classList.remove('ck-theme-switching');
+      }
+    } else {
+      themeDidMountRef.current = true;
+      root.setAttribute('data-theme', theme);
+    }
     try {
       window.localStorage.setItem(THEME_KEY, theme);
     } catch {
@@ -1694,18 +1711,6 @@ export default function App() {
             <span className="ck-nav-item-left">
               <Settings size={16} />
               <span className="ck-nav-text">Settings</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="ck-nav-item"
-            onClick={toggleTheme}
-            title={theme === 'dark' ? 'Switch to light slate theme' : 'Switch to midnight dark theme'}
-          >
-            <span className="ck-nav-item-left">
-              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-              <span className="ck-nav-text">{theme === 'dark' ? 'Light Slate' : 'Midnight Dark'}</span>
             </span>
           </button>
 

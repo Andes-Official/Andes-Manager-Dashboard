@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
 import { auth, db, searchOrdersInDatabase } from '../../firebase';
 import { logManagerActivity } from '../../lib/staffActivityLog';
@@ -1648,6 +1648,7 @@ export default function ManagerManualBagOrderModal({
 
       let appliedOrderChangesToTarget = false;
       let appliedOrderChangesToPrev = false;
+      let targetOrderLoaded = null;
 
       if (activeBag) {
         const prevSlotId = String(activeBag.slot_id || '').trim();
@@ -1662,7 +1663,7 @@ export default function ManagerManualBagOrderModal({
             : form.bag_stage || (rawOrderInput && form.status === 'unassigned' ? 'at_store_intake' : null);
         const isCrateSlot = nextSlotId === 'CR1' || nextSlotId === 'CR2';
 
-        const targetOrderLoaded =
+        targetOrderLoaded =
           effectiveStatusInput !== 'unassigned' && rawOrderInput
             ? await fetchFreshOrderDoc(rawOrderInput, activeBag.current_collection)
             : null;
