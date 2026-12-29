@@ -60,7 +60,7 @@ function canonicalAreasList(rawList) {
   }
   return out;
 }
-import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf } from '../../lib/orders';
+import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf, isWalkInOrder, isPureStoreWalkIn } from '../../lib/orders';
 import { reconcileExclusiveWashLines, SERVICE_BUCKETS, washBucketFromHint } from '../../lib/orderBagDetails';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
 export { isSubscriptionRow, stageOf };
@@ -1469,6 +1469,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   };
 
   const orderNumber = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
+  const isWalkIn = isWalkInOrder({ ...row.order, id: row.id });
+  const isPureStoreOnly = isPureStoreWalkIn({ ...row.order, id: row.id });
+  const isWalkInHomeDelivery = isWalkIn && !isPureStoreOnly;
 
   const copyId = (e) => {
     e.stopPropagation();
@@ -1776,10 +1779,15 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         </span>
         <span className="b2c-schedule-item" title="Assigned rider for current leg">
           <Bike size={13} style={{ color: '#2563eb' }} />
-          {row.order?.isWalkIn || String(row.order?.source || row.order?.orderSource || '').toLowerCase() === 'walk_in' || String(row.id || '').startsWith('walkin_') ? (
+          {isPureStoreOnly ? (
             <strong style={{ color: '#1e3a8a' }}>Walk-in · Store Only</strong>
           ) : (
             <>
+              {isWalkInHomeDelivery && (
+                <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', marginRight: 4 }}>
+                  Walk-in · Home Delivery
+                </span>
+              )}
               <span><strong style={{ color: '#1e293b' }}><Highlight text={resolveOrderRiderDisplay(row.order).label} tokens={searchTokens} /></strong></span>
               {!isClosedOrder(row.orderStatus) && (() => {
                 const stNorm = String(row.order?.status || row.orderStatus || '').toLowerCase().trim();
@@ -1926,28 +1934,66 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
           {row.lines.map((l) => {
             const r = row.rider.find((x) => x.name === l.name);
             const edited = row.corrected && r && (Math.round(num(r.kg) * 100) !== Math.round(num(l.kg) * 100) || num(r.qty) !== num(l.qty));
+            const lineRate = num(l.rate ?? r?.rate);
+            const lineAmt = num(l.amount ?? r?.amount);
+            const lineIsKg = isKgLine(l);
             return (
               <tr key={l.name}>
                 <td>
                   <strong><Highlight text={l.name} tokens={searchTokens} /></strong>
                   <span className="ops-muted"> · <Highlight text={groupLabel[l.group] || l.group} tokens={searchTokens} /></span>
+                  {l.isExtra && (
+                    <span style={{ marginLeft: 5, fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border-strong)', color: 'var(--ck-text-dim)' }}>
+                      Extra
+                    </span>
+                  )}
                 </td>
                 <td className="ops-num">
-                  {isKgLine(l) && (
+                  {lineIsKg && (
                     <span style={{ fontWeight: 700, color: num(l.kg) <= 0 ? '#b45309' : undefined }}>
                       {num(l.kg) > 0 ? fmtKg(l.kg) : 'Weight pending'} ·{' '}
                     </span>
                   )}
                   <span>{l.qty} pcs</span>
+                  {lineRate > 0 && (
+                    <span className="ops-muted"> · ₹{lineRate}/{lineIsKg ? 'kg' : 'pc'}</span>
+                  )}
+                  {lineAmt > 0 && (
+                    <span style={{ fontWeight: 700, color: 'var(--ck-text)', marginLeft: 6 }}>₹{Math.round(lineAmt)}</span>
+                  )}
                   {edited && (
                     <div className="ops-was">
-                      rider: {isKgLine(r) && `${fmtKg(r.kg)} · `}{r.qty} pcs
+                      rider: {lineIsKg && `${fmtKg(r.kg)} · `}{r.qty} pcs
                     </div>
                   )}
                 </td>
               </tr>
             );
           })}
+          {(() => {
+            const itemsSub = num(row.order?.breakdown?.perKg?.subtotal) + num(row.order?.breakdown?.perPiece?.subtotal) ||
+              row.lines.reduce((s, l) => s + num(l.amount), 0);
+            const delFee = Math.max(num(row.order?.deliveryFee), num(row.order?.deliveryCharge));
+            const convFee = num(row.order?.convenienceFee);
+            const wallet = num(row.payment?.walletUsed ?? row.order?.walletAmountUsed);
+            const disc = num(row.order?.couponDiscount) + num(row.order?.promotionDiscount) + num(row.order?.passSteamIroningDiscount);
+            const canonicalTotal = num(row.order?.totalCost ?? row.order?.breakdown?.total ?? row.amount ?? 0);
+            if (!itemsSub && !delFee && !disc && !wallet) return null;
+            return (
+              <tr style={{ borderTop: '1px solid var(--ck-border)' }}>
+                <td colSpan={2} style={{ paddingTop: 6, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
+                    {itemsSub > 0 && <span>Items: <strong style={{ color: 'var(--ck-text)' }}>₹{Math.round(itemsSub)}</strong></span>}
+                    <span>Delivery: <strong style={{ color: delFee <= 0 ? 'var(--ck-ok)' : 'var(--ck-text)' }}>{delFee <= 0 ? 'FREE' : `₹${Math.round(delFee)}`}</strong></span>
+                    {convFee > 0 && <span>Convenience: <strong>₹{Math.round(convFee)}</strong></span>}
+                    {disc > 0 && <span>Discount: <strong style={{ color: 'var(--ck-ok)' }}>-₹{Math.round(disc)}</strong></span>}
+                    {wallet > 0 && <span>Wallet: <strong>-₹{Math.round(wallet)}</strong></span>}
+                    <span>Total: <strong style={{ color: 'var(--ck-text)' }}>₹{Math.round(canonicalTotal)}</strong></span>
+                  </div>
+                </td>
+              </tr>
+            );
+          })()}
         </tbody>
       </table>
 
@@ -2011,7 +2057,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       />
 
       <ReceiptStrip row={row} />
-      <HistoryList history={row.verification?.history} />
+      <HistoryList history={row.verification?.history} orderId={row.id} />
     </div>
   );
 }

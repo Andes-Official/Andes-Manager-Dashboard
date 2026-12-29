@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { Sheet, fmtKg } from './shared';
 import { calculateB2cPrice, SERVICE_GROUPS, groupOf } from '../../lib/orders';
+import { fetchDeliveryPolicy } from '../../firebase';
 import {
   fetchActiveRiders,
   createWalkInOrder,
@@ -647,14 +648,24 @@ export default function CreateWalkInOrderSheet({
   };
 
   const dummyOrder = useMemo(() => ({
+    id: 'walkin_preview',
+    isWalkIn: orderChannelType === 'walk_in',
+    isStorePickup: orderChannelType === 'walk_in' && !deliverySelected,
+    deliverySelected: Boolean(deliverySelected),
     ratePerKg: serviceOptions.find((o) => o.group === 'wash_fold')?.rate || 59,
-    deliveryCharge: 0,
     convenienceFee: 0,
-  }), [serviceOptions]);
+  }), [serviceOptions, orderChannelType, deliverySelected]);
+
+  const [deliveryPolicy, setDeliveryPolicy] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    fetchDeliveryPolicy().then((p) => { if (alive && p) setDeliveryPolicy(p); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   const priceInfo = useMemo(() => {
-    return calculateB2cPrice(dummyOrder, lines, catalog);
-  }, [dummyOrder, lines, catalog]);
+    return calculateB2cPrice(dummyOrder, lines, catalog, deliveryPolicy);
+  }, [dummyOrder, lines, catalog, deliveryPolicy]);
 
   const finalAmount = customTotal !== '' && !isNaN(Number(customTotal))
     ? Number(customTotal)

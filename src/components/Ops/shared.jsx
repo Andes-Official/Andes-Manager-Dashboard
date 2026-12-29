@@ -1,4 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '../../firebase';
 import { X, CheckCircle2, Pencil, Ban, RotateCcw, Loader2, History, Lock, Trash2 } from 'lucide-react';
 
 export const todayStr = () => {
@@ -436,25 +438,117 @@ const ACTION_LABEL = {
   cancel: 'Cancelled',
   restore: 'Restored',
   update_payment: 'Payment updated',
+  order_edited: 'Order edited',
+  order_created: 'Order created',
+  workbench_edit: 'Order edited',
+  assign_rider: 'Rider assigned',
+  unassign_rider: 'Rider unassigned',
+  status_change: 'Status changed',
+  reschedule: 'Rescheduled',
+  cancel_order: 'Cancelled',
+  edit_details: 'Details edited',
+  channel_change: 'Channel changed',
 };
 
-export function HistoryList({ history }) {
+const PORTAL_CHIP = {
+  manager_dashboard: 'Manager Web',
+  manager_site: 'Manager Web',
+  manager: 'Manager Web',
+  store_app: 'Store App',
+  admin_portal: 'Admin Portal',
+  b2b: 'Admin Portal',
+  rider_app: 'Rider App',
+  user_app: 'User App',
+  website: 'Website',
+  system: 'System',
+  server: 'System',
+  billing_fix: 'System',
+};
+
+function parseHistMs(v) {
+  if (!v) return 0;
+  if (typeof v === 'number') return v;
+  if (typeof v?.toMillis === 'function') return v.toMillis();
+  if (typeof v?.toDate === 'function') return v.toDate().getTime();
+  if (typeof v === 'object' && Number.isFinite(v.seconds)) return v.seconds * 1000;
+  const p = Date.parse(String(v));
+  return Number.isNaN(p) ? 0 : p;
+}
+
+export function HistoryList({ history, orderId = '' }) {
   const [open, setOpen] = useState(false);
-  if (!history?.length) return null;
+  const [editLogs, setEditLogs] = useState([]);
+
+  useEffect(() => {
+    const oid = String(orderId || '').trim();
+    if (!oid) {
+      setEditLogs([]);
+      return undefined;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'order_edit_logs'), where('orderId', '==', oid), limit(50)),
+      (snap) => setEditLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      () => {},
+    );
+    return () => unsub();
+  }, [orderId]);
+
+  const merged = React.useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const d of editLogs) {
+      const eid = String(d.editId || d.id || '').trim();
+      if (eid) seen.add(eid);
+      out.push({
+        key: `log_${d.id}`,
+        atMs: parseHistMs(d.atMs || d.at),
+        at: parseHistMs(d.atMs || d.at),
+        action: d.action || 'order_edited',
+        by: d.byName || d.by || 'system',
+        portal: PORTAL_CHIP[String(d.via || '').toLowerCase()] || d.via || '',
+        reason: d.reason || d.summary || '',
+        changes: Array.isArray(d.changes) ? d.changes : [],
+      });
+    }
+    for (let i = 0; i < (history || []).length; i++) {
+      const h = history[i];
+      if (!h) continue;
+      const eid = String(h.editId || '').trim();
+      if (eid && seen.has(eid)) continue;
+      out.push({
+        key: `ver_${i}`,
+        atMs: parseHistMs(h.at),
+        at: parseHistMs(h.at),
+        action: h.action || 'update',
+        by: h.by || '',
+        portal: PORTAL_CHIP[String(h.portal || '').toLowerCase()] || h.portal || '',
+        reason: h.reason || '',
+        changes: Array.isArray(h.changes) ? h.changes : [],
+      });
+    }
+    return out.sort((a, b) => b.atMs - a.atMs);
+  }, [editLogs, history]);
+
+  if (!merged.length) return null;
   return (
     <div className="history">
       <button className="history-toggle" onClick={() => setOpen(!open)}>
-        <History size={12} /> {open ? 'Hide' : 'Show'} history ({history.length})
+        <History size={12} /> {open ? 'Hide' : 'Show'} history ({merged.length})
       </button>
       {open && (
         <ul className="history-list">
-          {[...history].reverse().map((h, i) => (
-            <li key={i}>
-              <strong>{ACTION_LABEL[h.action] || h.action}</strong>
-              {' · '}{new Date(h.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })}
-              {h.by && ` · ${h.by.split('@')[0]}`}
+          {merged.map((h) => (
+            <li key={h.key}>
+              <strong>{ACTION_LABEL[h.action] || String(h.action).replace(/_/g, ' ')}</strong>
+              {h.portal && <span style={{ marginLeft: 5, fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>{h.portal}</span>}
+              {' · '}{h.at ? new Date(h.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '—'}
+              {h.by && ` · ${String(h.by).split('@')[0]}`}
               {h.reason && <div className="history-reason">“{h.reason}”</div>}
-              {h.changes?.map((c, j) => <div key={j} className="history-change">{c.field}: {c.from} → {c.to}</div>)}
+              {h.changes?.map((c, j) => (
+                <div key={j} className="history-change">
+                  {c.label || c.field}: {c.from === null || c.from === undefined || c.from === '' ? '—' : (typeof c.from === 'object' ? JSON.stringify(c.from) : String(c.from))} → {c.to === null || c.to === undefined || c.to === '' ? '—' : (typeof c.to === 'object' ? JSON.stringify(c.to) : String(c.to))}
+                </div>
+              ))}
             </li>
           ))}
         </ul>
