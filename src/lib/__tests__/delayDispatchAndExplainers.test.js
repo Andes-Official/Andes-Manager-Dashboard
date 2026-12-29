@@ -6,7 +6,15 @@ import {
   todayIstDay,
   tsValueToMs,
 } from '../delayClassification.js';
-import { isPureStoreWalkIn, isWalkInDropOff } from '../dispatchTracker.js';
+import {
+  buildCanonicalRiderIndex,
+  buildRiderBreakdownRows,
+  classifyOrderForDispatch,
+  getRiderDispatchOrders,
+  isPureStoreWalkIn,
+  isWalkInDropOff,
+  UNASSIGNED_RIDER_KEY,
+} from '../dispatchTracker.js';
 import {
   actualDeliveredDayOf,
   isTestOrderLike,
@@ -287,4 +295,101 @@ test('managerExplainers has unique item ids across all groups and exposes array'
     }
   }
   assert.equal(getExplainerItem('nope', 'nope'), null);
+});
+
+test('managerExplainers delays_issues documents P0, P1, P2, and HOLD tiers plainly', () => {
+  const item = getExplainerItem('delays_issues', 'delay_tree');
+  assert.ok(item);
+  const joined = item.rules.join(' ');
+  assert.match(joined, /P0 \(Critical\)/);
+  assert.match(joined, /P1 \(High\)/);
+  assert.match(joined, /P2 \(Early Warning\)/);
+  assert.match(joined, /HOLD \(Customer Delayed\)/);
+});
+
+test('buildRiderBreakdownRows computes fleetSummary, done/total counts, and keeps totalOpen active-leg-only', () => {
+  const riders = [
+    { id: 'r1', name: 'Maruti', phone: '9000000001', onDuty: true, assignedAreas: ['Kothrud'] },
+    { id: 'r2', name: 'Pritam', phone: '9000000002', onDuty: false, assignedAreas: ['Bavdhan'] },
+  ];
+  const riderIndex = buildCanonicalRiderIndex(riders);
+  const rawOrders = [
+    // r1: pending pickup today (open)
+    { id: 'o1', status: 'Pending', pickupDate: REF_DAY, riderId: 'r1', pickupRiderId: 'r1', address: 'Kothrud' },
+    // r1: completed pickup today (NOT open, counts in done & handled)
+    { id: 'o2', status: 'Reached Laundry Facility', pickupDate: REF_DAY, dropDate: '2026-12-31', pickupRiderId: 'r1', pickedUpAt: '2026-12-29T05:00:00Z', address: 'Kothrud' },
+    // r1: delivered today (NOT open, counts in done & handled)
+    { id: 'o3', status: 'Delivered', pickupDate: '2026-12-27', dropDate: REF_DAY, deliveryRiderId: 'r1', deliveredAt: '2026-12-29T06:00:00Z', address: 'Kothrud' },
+    // r1: delayed pickup (open + delayed)
+    { id: 'o4', status: 'Pending', pickupDate: '2026-12-27', riderId: 'r1', pickupRiderId: 'r1', address: 'Kothrud' },
+    // r2: future pickup (open + upcoming)
+    { id: 'o5', status: 'Pending', pickupDate: '2026-12-31', riderId: 'r2', pickupRiderId: 'r2', address: 'Bavdhan' },
+    // unassigned pickup today (goes to UNASSIGNED row)
+    { id: 'o6', status: 'Pending', pickupDate: REF_DAY, address: 'Karve Nagar' },
+    // walk-in self-pickup (excluded from rider breakdown)
+    { id: 'w1', isStorePickup: true, status: 'Ready for Pickup', address: 'Store Counter' },
+  ];
+  const classified = rawOrders
+    .map((o) => classifyOrderForDispatch(o, { referenceDay: REF_DAY, nowMs: NOW_MS, riderIndex }))
+    .filter(Boolean);
+
+  const { rows, fleetSummary } = buildRiderBreakdownRows(classified, riders);
+  const r1 = rows.find((r) => r.riderId === 'r1');
+  const r2 = rows.find((r) => r.riderId === 'r2');
+  const u = rows.find((r) => r.riderId === UNASSIGNED_RIDER_KEY);
+
+  assert.ok(r1 && r2 && u);
+  assert.equal(r1.phone, '9000000001');
+  assert.deepEqual(r1.assignedAreas, ['Kothrud']);
+  assert.equal(r1.pickupsTodayPending, 1);
+  assert.equal(r1.pickupsTodayDone, 1);
+  assert.equal(r1.deliveriesTodayDone, 1);
+  assert.equal(r1.totalDoneToday, 2);
+  assert.equal(r1.totalDelayed, 1);
+  assert.equal(r1.totalOpen, 2); // o1 + o4 only (completed o2/o3 excluded!)
+  assert.equal(r1.totalHandled, 4); // 2 open + 2 done
+  assert.equal(r1.completionPct, 67); // 2 done / 3 today scheduled (o1, o2, o3)
+
+  assert.equal(r2.totalOpen, 1);
+  assert.equal(r2.totalDoneToday, 0);
+  assert.equal(r2.totalUpcoming, 1);
+
+  assert.equal(fleetSummary.totalRiders, 2);
+  assert.equal(fleetSummary.onDutyRiders, 1);
+  assert.equal(fleetSummary.offDutyRiders, 1);
+  assert.equal(fleetSummary.activeRidersCount, 2);
+  assert.equal(fleetSummary.assignedOpen, 3);
+  assert.equal(fleetSummary.unassignedOpen, 1);
+  assert.equal(fleetSummary.pickupsDoneToday, 1);
+  assert.equal(fleetSummary.deliveriesDoneToday, 1);
+  assert.equal(fleetSummary.totalDoneToday, 2);
+  assert.equal(fleetSummary.assignedHandled, 5);
+  assert.equal(fleetSummary.totalHandledAll, 6);
+});
+
+test('getRiderDispatchOrders cleanly separates pending, completed, upcoming, and excludes walk-ins', () => {
+  const riders = [{ id: 'r1', name: 'Maruti', onDuty: true }];
+  const riderIndex = buildCanonicalRiderIndex(riders);
+  const rawOrders = [
+    { id: 'p_open', status: 'Pending', pickupDate: REF_DAY, pickupRiderId: 'r1', riderId: 'r1', address: 'Kothrud' },
+    { id: 'p_done', status: 'Picked Up', pickupDate: REF_DAY, dropDate: '2026-12-31', pickupRiderId: 'r1', pickedUpAt: '2026-12-29T04:00:00Z', address: 'Kothrud' },
+    { id: 'd_open', status: 'Out for Delivery', dropDate: REF_DAY, deliveryRiderId: 'r1', riderId: 'r1', address: 'Kothrud' },
+    { id: 'd_done', status: 'Delivered', dropDate: REF_DAY, deliveryRiderId: 'r1', deliveredAt: '2026-12-29T07:00:00Z', address: 'Kothrud' },
+    { id: 'up1', status: 'Pending', pickupDate: '2026-12-31', pickupRiderId: 'r1', riderId: 'r1', address: 'Kothrud' },
+    { id: 'walkin_1', isStorePickup: true, status: 'Ready for Pickup', riderId: 'r1', address: 'Store' },
+  ];
+  const classified = rawOrders
+    .map((o) => classifyOrderForDispatch(o, { referenceDay: REF_DAY, nowMs: NOW_MS, riderIndex }))
+    .filter(Boolean);
+
+  const res = getRiderDispatchOrders(classified, 'r1');
+  assert.deepEqual(res.pendingPickups.map((x) => x.id), ['p_open']);
+  assert.deepEqual(res.completedPickups.map((x) => x.id), ['p_done']);
+  assert.deepEqual(res.pendingDeliveries.map((x) => x.id), ['d_open']);
+  assert.deepEqual(res.completedDeliveries.map((x) => x.id), ['d_done']);
+  assert.deepEqual(res.upcoming.map((x) => x.id), ['up1']);
+  assert.equal(res.open.length, 2);
+  assert.equal(res.completed.length, 2);
+  assert.equal(res.all.length, 5);
+  assert.ok(!res.all.some((x) => x.item.id === 'walkin_1'));
 });

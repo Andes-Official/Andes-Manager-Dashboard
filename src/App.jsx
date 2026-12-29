@@ -2,7 +2,7 @@ import React, { Suspense, useState, useEffect, useMemo, useRef, useCallback } fr
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Plus, Loader2, Users, LogOut, LayoutDashboard, Building2, AlertCircle, AlertTriangle,
-  Search, X, Clock, ShieldAlert, Settings, Download, Store, Grid3X3, Star, Layers,
+  Search, X, Clock, ShieldAlert, Settings, Download, Store, Grid3X3, Star,
   QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList,
   MapPin, Truck, Lock, ChevronDown, Check, Sun, Moon, ArrowLeftRight, Menu,
   Eye, EyeOff, PanelLeftClose, PanelLeftOpen, HelpCircle,
@@ -2434,21 +2434,23 @@ export default function App() {
         subtitle="Edit services, bags, weights, details & payment reconciliation"
         widthClass="max-w-[920px]"
       >
-        <div>
-          <Suspense fallback={<CockpitSkeleton variant="table" rows={6} />}>
-            <OrderWorkbenchTab
-              initialOrderId={workbenchOrderId}
-              deepLinkOrderId={workbenchOrderId}
-              onOrderLoaded={(id) => setWorkbenchOrderId(id)}
-              isViewer={isViewer}
-              user={user}
-              activeStore={activeStore}
-              permissions={effectivePerms}
-              isAdmin={isAdmin}
-              isDeveloper={isDeveloper}
-            />
-          </Suspense>
-        </div>
+        <ErrorBoundary key={`editor-${workbenchOrderId || 'none'}`} fallbackLabel="Order Editor" onReset={() => setOrderEditorOpen(false)}>
+          <div>
+            <Suspense fallback={<CockpitSkeleton variant="table" rows={6} />}>
+              <OrderWorkbenchTab
+                initialOrderId={workbenchOrderId}
+                deepLinkOrderId={workbenchOrderId}
+                onOrderLoaded={(id) => setWorkbenchOrderId(id)}
+                isViewer={isViewer}
+                user={user}
+                activeStore={activeStore}
+                permissions={effectivePerms}
+                isAdmin={isAdmin}
+                isDeveloper={isDeveloper}
+              />
+            </Suspense>
+          </div>
+        </ErrorBoundary>
       </SlideOverDrawer>
 
       {/* Mobile Near-Native Bottom Navigation Bar (4 core tabs + Floating Bluish QR Scan FAB) */}
@@ -2713,30 +2715,35 @@ export default function App() {
       )}
 
       {createOrderModal.open && (
-        <Suspense fallback={null}>
-          <CreateWalkInOrderSheet
-            initialBag={createOrderModal.initialBag}
-            freeBags={createOrderModal.bags}
-            slots={createOrderModal.slots}
-            recentRows={data.b2cRows}
-            activeStore={activeStore}
-            onCreated={(created) => {
-              const ordNum = created?.globalOrderNumber ? `#${created.globalOrderNumber}` : '';
-              const bagTxt = created?.linkedBags?.length
-                ? ` · Linked ${created.linkedBags.map((b) => b.bagCode).join(', ')}`
-                : '';
-              setOrderCreatedBanner(`Order ${ordNum} created${bagTxt}`);
-              if (orderBannerTimerRef.current) window.clearTimeout(orderBannerTimerRef.current);
-              orderBannerTimerRef.current = window.setTimeout(() => setOrderCreatedBanner(null), 5000);
-              if (!isOutlet && created?.id) {
-                setFocusId(created.id);
-                setTab('orders');
-                setOrdersSub('all');
-              }
-            }}
-            onClose={() => setCreateOrderModal({ open: false, initialBag: null, bags: null, slots: null })}
-          />
-        </Suspense>
+        <ErrorBoundary
+          fallbackLabel="Create Order sheet"
+          onReset={() => setCreateOrderModal({ open: false, initialBag: null, bags: null, slots: null })}
+        >
+          <Suspense fallback={null}>
+            <CreateWalkInOrderSheet
+              initialBag={createOrderModal.initialBag}
+              freeBags={createOrderModal.bags}
+              slots={createOrderModal.slots}
+              recentRows={data.b2cRows}
+              activeStore={activeStore}
+              onCreated={(created) => {
+                const ordNum = created?.globalOrderNumber ? `#${created.globalOrderNumber}` : '';
+                const bagTxt = created?.linkedBags?.length
+                  ? ` · Linked ${created.linkedBags.map((b) => b.bagCode).join(', ')}`
+                  : '';
+                setOrderCreatedBanner(`Order ${ordNum} created${bagTxt}`);
+                if (orderBannerTimerRef.current) window.clearTimeout(orderBannerTimerRef.current);
+                orderBannerTimerRef.current = window.setTimeout(() => setOrderCreatedBanner(null), 5000);
+                if (!isOutlet && created?.id) {
+                  setFocusId(created.id);
+                  setTab('orders');
+                  setOrdersSub('all');
+                }
+              }}
+              onClose={() => setCreateOrderModal({ open: false, initialBag: null, bags: null, slots: null })}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Post-deletion quick report banner (Admin only) */}
@@ -2803,17 +2810,26 @@ export default function App() {
 
       {/* Deletion Reports Modal (Strictly Admin-only) */}
       {canSeeDeletionReports && deletionModalOpen && (
-        <DeletionReportsModal
-          initialReport={activeDeletionReport}
-          canExportData={effectivePerms.canExportData}
-          onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
-        />
+        <ErrorBoundary
+          fallbackLabel="Deletion Reports"
+          onReset={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
+        >
+          <DeletionReportsModal
+            initialReport={activeDeletionReport}
+            canExportData={effectivePerms.canExportData}
+            onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
+          />
+        </ErrorBoundary>
       )}
 
       {/* Unified Global Search Modal (Cmd+K / Ctrl+K / /all) */}
       {globalSearchOpen && (
-        <Suspense fallback={null}>
-          <GlobalSearchModal
+        <ErrorBoundary
+          fallbackLabel="Global Search"
+          onReset={() => { setGlobalSearchOpen(false); setGlobalSearchSeed(''); }}
+        >
+          <Suspense fallback={null}>
+            <GlobalSearchModal
             open={globalSearchOpen}
             initialQuery={globalSearchSeed}
             onClose={() => {
@@ -2903,6 +2919,7 @@ export default function App() {
             onSignOut={handleSignOut}
           />
         </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Camera QR Scanner Modal (Mobile FAB + Topbar + Floor/Scan) */}
@@ -2918,58 +2935,66 @@ export default function App() {
 
       {/* Unified Settings Modal (Print/Prefs/Lock: all staff | Security: Admin-only | Maps API: Dev-only) */}
       {settingsModalOpen && (
-        <ManagerSettingsModal
-          userUid={user?.uid || null}
-          userEmail={user?.email || ''}
-          isAdmin={isAdmin}
-          isDeveloper={isDeveloper}
-          theme={theme}
-          initialTab={settingsInitialTab}
-          onToggleTheme={toggleTheme}
-          onClose={closeSettingsModal}
-          onPasswordChanged={(msg) => {
-            setSettingsModalOpen(false);
-            handleForcedLogout(msg);
-          }}
-        />
+        <ErrorBoundary fallbackLabel="Settings modal" onReset={closeSettingsModal}>
+          <ManagerSettingsModal
+            userUid={user?.uid || null}
+            userEmail={user?.email || ''}
+            isAdmin={isAdmin}
+            isDeveloper={isDeveloper}
+            theme={theme}
+            initialTab={settingsInitialTab}
+            onToggleTheme={toggleTheme}
+            onClose={closeSettingsModal}
+            onPasswordChanged={(msg) => {
+              setSettingsModalOpen(false);
+              handleForcedLogout(msg);
+            }}
+          />
+        </ErrorBoundary>
       )}
       {/* Help, Shortcuts & Logic Guide Drawer */}
-      <ManagerLogicGuideDrawer
-        open={logicGuideOpen}
-        onClose={() => setLogicGuideOpen(false)}
-        initialGroup={tab === 'inventory' ? 'inventory' : tab}
-        initialMode={logicGuideMode}
-        isDeveloper={isDeveloper}
-      />
+      <ErrorBoundary key={`guide-${logicGuideOpen ? 'open' : 'closed'}`} fallbackLabel="Help & Logic Guide" onReset={() => setLogicGuideOpen(false)}>
+        <ManagerLogicGuideDrawer
+          open={logicGuideOpen}
+          onClose={() => setLogicGuideOpen(false)}
+          initialGroup={tab === 'inventory' ? 'inventory' : tab}
+          initialMode={logicGuideMode}
+          isDeveloper={isDeveloper}
+        />
+      </ErrorBoundary>
 
       {/* Global Uniform Order Details Drawer (portaled at z-index 9400) */}
       {globalOrderDetails && (
-        <Suspense fallback={null}>
-          <GlobalOrderDetailsHost
-            target={globalOrderDetails}
-            onClose={closeGlobalOrderDetails}
-            onManageBags={openOrderBagsModal}
-            onOpenCustomer={openGlobalCustomer}
-            onOpenRider={openGlobalRider}
-            onOpenBag={openGlobalBag}
-            onOpenOrderEditor={openOrderEditor}
-            showRawPhone={Boolean(isAdmin || isDeveloper)}
-            isAdmin={isAdmin}
-            isDeveloper={isDeveloper}
-            isViewer={isViewer}
-          />
-        </Suspense>
+        <ErrorBoundary key={`details-${globalOrderDetails.id}`} fallbackLabel="Order Details drawer" onReset={closeGlobalOrderDetails}>
+          <Suspense fallback={null}>
+            <GlobalOrderDetailsHost
+              target={globalOrderDetails}
+              onClose={closeGlobalOrderDetails}
+              onManageBags={openOrderBagsModal}
+              onOpenCustomer={openGlobalCustomer}
+              onOpenRider={openGlobalRider}
+              onOpenBag={openGlobalBag}
+              onOpenOrderEditor={openOrderEditor}
+              showRawPhone={Boolean(isAdmin || isDeveloper)}
+              isAdmin={isAdmin}
+              isDeveloper={isDeveloper}
+              isViewer={isViewer}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Global Interconnected Customer Dossier Drawer (portaled at z-index 9250) */}
       {globalCustomer && (
-        <Suspense fallback={null}>
-          <CustomerDrawer
-            customer={globalCustomer}
-            categories={data.categories}
-            onClose={() => setGlobalCustomer(null)}
-          />
-        </Suspense>
+        <ErrorBoundary fallbackLabel="Customer Dossier drawer" onReset={() => setGlobalCustomer(null)}>
+          <Suspense fallback={null}>
+            <CustomerDrawer
+              customer={globalCustomer}
+              categories={data.categories}
+              onClose={() => setGlobalCustomer(null)}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
           </div>

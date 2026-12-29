@@ -632,6 +632,7 @@ export default function OrderDetailsDrawer({
                   padding: '14px 12px',
                   overflowX: 'auto',
                   overflowY: 'hidden',
+                  WebkitOverflowScrolling: 'touch',
                 }}
               >
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(86px, 1fr))', gap: 2 }}>

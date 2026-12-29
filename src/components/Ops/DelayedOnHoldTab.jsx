@@ -652,8 +652,8 @@ export default function DelayedOnHoldTab({
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', flex: '1 1 240px', justifyContent: 'flex-end' }}>
+          <div style={{ position: 'relative', flex: '1 1 200px', minWidth: 0 }}>
             <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ck-text-muted)' }} />
             <input
               type="text"
@@ -661,7 +661,7 @@ export default function DelayedOnHoldTab({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Order #, name, phone, bag, rack..."
-              style={{ paddingLeft: 30, minWidth: 210, height: 34 }}
+              style={{ paddingLeft: 30, width: '100%', minWidth: 0, height: 34 }}
             />
           </div>
           <div
@@ -814,7 +814,7 @@ export default function DelayedOnHoldTab({
                         {label}
                       </button>
                       <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
-                        <StatusPill tone={delayInfo.isWalkIn ? 'blue' : 'blue'} size="xs" label={delayInfo.priorityTier} />
+                        <StatusPill tone={delayInfo.isWalkIn ? 'blue' : 'blue'} size="xs" label={delayInfo.priorityTier} title={delayInfo.priorityLabel || delayInfo.delayText} />
                         {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
                       </div>
                     </td>
@@ -948,7 +948,7 @@ export default function DelayedOnHoldTab({
                     >
                       Order {label}
                     </button>
-                    <StatusPill tone="blue" size="xs" label={delayInfo.priorityTier} />
+                    <StatusPill tone="blue" size="xs" label={delayInfo.priorityTier} title={delayInfo.priorityLabel || delayInfo.delayText} />
                     {overdueHrs && <StatusPill tone="danger" size="xs" label={overdueHrs} />}
                     {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
                   </div>

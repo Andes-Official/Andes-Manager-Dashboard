@@ -1276,7 +1276,7 @@ export default function AllOrdersTab({
               if (e.target.value !== 'all') setDateFilter('');
             }}
             aria-label="Filter by date range"
-            style={{ width: 'auto', minWidth: 126, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
+            style={{ width: 'auto', minWidth: 0, flex: '1 1 130px', maxWidth: '100%', height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
           >
             <option value="all">All Recent</option>
             <option value="today">Today</option>
@@ -1290,7 +1290,7 @@ export default function AllOrdersTab({
             value={STAGE_SUB_OPTIONS.some((s) => s.id === statusTab) ? statusTab : 'all'}
             onChange={(e) => setStatusTab(e.target.value)}
             aria-label="Filter by detailed stage"
-            style={{ width: 'auto', minWidth: 152, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
+            style={{ width: 'auto', minWidth: 0, flex: '1 1 140px', maxWidth: '100%', height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
           >
             {STAGE_SUB_OPTIONS.filter((s) => s.id !== 'conflicts' || statusCounts.conflicts > 0 || statusTab === 'conflicts').map((s) => (
               <option key={s.id} value={s.id}>

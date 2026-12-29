@@ -181,8 +181,11 @@ export const MANAGER_EXPLAINERS = {
         formula: 'P0/P1/P2 Pickup (1) > P0/P1/P2 Processing (2) > P0/P1 Delivery (3) > Customer Delayed (4) > Walk-In (separate tab)',
         algorithm: 'One shared live snapshot powers the sidebar badge, Overview alert bar, and Delays & Issues tab so counts are always identical. Walk-in orders never appear in Delivery Delayed or Ops Delays.',
         rules: [
+          'P0 (Critical): Pickup delayed 48h+ (2+ days), Delivery delayed 2+ days, or any Stuck order (3+ days / 72h+). Always sorted first.',
+          'P1 (High): Pickup delayed 24 to 48h (1 day), Processing in-store delayed 1 to 2 days (24 to 72h), or Delivery delayed under 2 days.',
+          'P2 (Early Warning): Pickup or Processing just past SLA (under 24h overdue).',
+          'HOLD (Customer Delayed): Rescheduled, Not Available, Unreachable, Customer Denied, Rider Denied, or Rewash, isolated from operational delays.',
           'SLA baseline: 24h for Ultra-Fast orders, 48h for Standard orders when no explicit drop date is set.',
-          'Customer Delayed (Rescheduled, Not Available, Unreachable, Customer Denied, Rider Denied, Rewash) is isolated from operational delays.',
           'Walk-In orders sit in their own dedicated Walk-Ins tab in both Orders and Delays & Issues.',
           'Terminal orders (delivered/cancelled via status, rawStatus, or zoneStatus) and test orders are excluded immediately.',
           'Orders with pickupDay or dropDay in the future are never marked overdue.',

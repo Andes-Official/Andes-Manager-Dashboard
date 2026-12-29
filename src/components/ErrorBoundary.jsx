@@ -26,12 +26,17 @@ export default class ErrorBoundary extends React.Component {
       return;
     }
     this.setState({ hasError: false, error: null });
+    if (typeof this.props.onReset === 'function') {
+      try { this.props.onReset(); } catch { /* ignore */ }
+    }
   };
 
   render() {
     if (this.state.hasError) {
       const chunkErr = isChunkLoadError(this.state.error);
-      const info = chunkErr ? null : classifyError(this.state.error, 'This view');
+      const label = this.props.fallbackLabel || 'This view';
+      const hasOnReset = typeof this.props.onReset === 'function';
+      const info = chunkErr ? null : classifyError(this.state.error, label);
       return (
         <div
           className="ck-bento"
@@ -82,7 +87,7 @@ export default class ErrorBoundary extends React.Component {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}>
             <button type="button" className="ck-btn-primary" onClick={this.handleReset}>
               <RefreshCw size={14} />
-              {chunkErr ? 'Reload page' : 'Try again'}
+              {chunkErr ? 'Reload page' : (hasOnReset ? 'Close & Recover' : 'Try again')}
             </button>
             <button type="button" className="ck-btn-secondary" onClick={() => window.location.reload()}>
               Reload page

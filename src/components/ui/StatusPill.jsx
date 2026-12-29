@@ -96,13 +96,13 @@ const TONE_MAP = {
   gray: 'ck-pill-neutral',
 };
 
-export default function StatusPill({ status, tone, label, size = 'sm', className = '' }) {
+export default function StatusPill({ status, tone, label, size = 'sm', className = '', title }) {
   const resolvedTone = tone ? (TONE_MAP[tone] || 'ck-pill-neutral') : (TONE_MAP[inferTone(status)] || 'ck-pill-neutral');
   const sizeClass = size === 'xs' ? 'ck-pill-xs' : size === 'md' ? 'ck-pill-md' : 'ck-pill-sm';
   const text = label !== undefined && label !== null && label !== '' ? label : formatStatusLabel(status);
 
   return (
-    <span className={`ck-pill ${sizeClass} ${resolvedTone} ${className}`.trim()}>
+    <span className={`ck-pill ${sizeClass} ${resolvedTone} ${className}`.trim()} title={title}>
       {text}
     </span>
   );

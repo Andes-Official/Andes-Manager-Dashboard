@@ -23,7 +23,7 @@ import {
   UserMinus,
   X,
 } from 'lucide-react';
-import { collection, deleteDoc, doc, getDocs, limit, onSnapshot, query, runTransaction, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDocs, limit, onSnapshot, query, runTransaction, serverTimestamp, setDoc, Timestamp, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import {
   adminMassReassignRider,
@@ -47,6 +47,7 @@ import { IN_STORE_STATUSES, resolveActiveLegAndRider } from '../../lib/orders';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatShortIstDateTime } from '../../lib/delayClassification';
+import { extractActualDeliveredMs, extractActualPickedUpMs } from '../../lib/dispatchTracker';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
@@ -119,6 +120,17 @@ function formatOrderTotal(o) {
 
 function todayIst() {
   return new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+}
+
+function useViewportWidth() {
+  const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return width;
 }
 
 function getOrderAddress(o) {
@@ -340,13 +352,15 @@ export default function RidersTab({
   const { openCustomer, openOrderDetails, openOrderEditor, openBag } = useOpsNavigation();
   const flashTimerRef = useRef(null);
   const portalNode = (node) => (typeof document !== 'undefined' ? createPortal(node, document.body) : node);
+  const isMobile = useViewportWidth() < 768;
   const [riders, setRiders] = useState(null);
   const [liveLocationsMap, setLiveLocationsMap] = useState({});
   const [openOrders, setOpenOrders] = useState([]);
   const [allNonClosedOrders, setAllNonClosedOrders] = useState([]);
-  const [drawerTab, setDrawerTab] = useState('active'); // active | in_store | upcoming | history
+  const [drawerTab, setDrawerTab] = useState('active'); // active | completed | in_store | upcoming | history
   const [drawerOrderSearch, setDrawerOrderSearch] = useState('');
   const [drawerDbOrders, setDrawerDbOrders] = useState([]);
+  const [drawerTodayOrders, setDrawerTodayOrders] = useState([]);
   const [drawerDbLoading, setDrawerDbLoading] = useState(false);
   const [riderShifts, setRiderShifts] = useState({});
   const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
@@ -361,10 +375,18 @@ export default function RidersTab({
   const [areaFilter, setAreaFilter] = useState('all'); // all | no_area | <canonical area>
   const [drawerRiderId, setDrawerRiderId] = useState('');
   useEffect(() => {
-    const target = String(initialRiderId || '').trim();
-    if (!target || !riders) return;
+    const raw = String(initialRiderId || '').trim();
+    if (!raw || !riders) return;
+    const stripped = raw.startsWith('name:') ? raw.slice(5).trim() : raw;
+    const lower = stripped.toLowerCase();
     const hit = riders.find(
-      (r) => String(r.id) === target || String(r.uid || '') === target || String(r.riderId || '') === target
+      (r) =>
+        String(r.id) === raw
+        || String(r.uid || '') === raw
+        || String(r.riderId || '') === raw
+        || String(r.name || '').trim().toLowerCase() === lower
+        || String(r.fullName || '').trim().toLowerCase() === lower
+        || String(r.displayName || '').trim().toLowerCase() === lower
     );
     if (hit) setDrawerRiderId(hit.id);
     onInitialRiderHandled?.();
@@ -675,6 +697,36 @@ export default function RidersTab({
   );
 
   // Direct Firestore search fallback inside Rider Profile Drawer (catches exact #3574 / historical orders)
+  useEffect(() => {
+    if (!drawerRider) {
+      setDrawerTodayOrders([]);
+      return undefined;
+    }
+    let alive = true;
+    const today = todayIst();
+    const startMs = Date.parse(`${today}T00:00:00+05:30`);
+    const endMs = startMs + 86400e3;
+    const startTs = Timestamp.fromMillis(startMs);
+    const endTs = Timestamp.fromMillis(endMs);
+    Promise.all([
+      getDocs(query(collection(db, 'cartdetails'), where('updatedAt', '>=', startTs), where('updatedAt', '<', endTs), limit(400))).catch(() => null),
+      getDocs(query(collection(db, 'cartdetails'), where('deliveredAt', '>=', startTs), where('deliveredAt', '<', endTs), limit(400))).catch(() => null),
+    ]).then(([uSnap, dSnap]) => {
+      if (!alive) return;
+      const byId = new Map();
+      [uSnap, dSnap].forEach((snap) => {
+        if (!snap) return;
+        snap.docs.forEach((docSnap) => {
+          byId.set(docSnap.id, { id: docSnap.id, _collection: 'cartdetails', ...(docSnap.data() || {}) });
+        });
+      });
+      setDrawerTodayOrders([...byId.values()]);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [drawerRider]);
+
   useEffect(() => {
     if (!drawerRider) {
       setDrawerDbOrders([]);
@@ -1608,6 +1660,90 @@ export default function RidersTab({
           <div style={{ padding: 32, textAlign: 'center', fontSize: 13, color: 'var(--ck-text-muted)', fontWeight: 600 }}>
             No matching riders found.
           </div>
+        ) : isMobile ? (
+          <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 9 }}>
+            {filteredRiders.map((r) => {
+              const areas = canonicalizeRiderAreas(r.assignedAreas);
+              const assignedList = ordersByRiderId.get(r.id) || [];
+              const activeAssigned = assignedList.filter((x) => !x.isFuture);
+              const dailyLoad = dailyLoadByRiderId.get(r.id) || 0;
+              const loadPct = Math.min(100, Math.round((dailyLoad / Math.max(1, riderDailyOrderCap)) * 100));
+              const atCap = dailyLoad >= riderDailyOrderCap;
+              const nearCap = dailyLoad >= riderDailyOrderCap * 0.8;
+              const delayedCount = activeAssigned.filter((x) => x.delayInfo?.isOperationalDelay).length;
+              return (
+                <div
+                  key={r.id}
+                  onClick={() => setDrawerRiderId(r.id)}
+                  className="ck-bento"
+                  style={{ padding: '12px 13px', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 8, cursor: 'pointer' }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--ck-text)' }}>{r.name || 'Rider'}</div>
+                      <div className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 1 }}>
+                        {maskPhone(r.phone, showRawPhone) || r.email || '—'} · {activeAssigned.length} active
+                        {delayedCount > 0 ? ` · ${delayedCount} delayed` : ''}
+                      </div>
+                    </div>
+                    <span
+                      className={`ck-pill ck-pill-xs ${r.onDuty ? 'ck-pill-blue' : 'ck-pill-neutral'}`}
+                      onClick={(e) => { if (canEditRiders) { e.stopPropagation(); toggleRiderDuty(r); } }}
+                    >
+                      {r.onDuty ? 'On Duty' : 'Off Duty'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ flex: 1, height: 6, borderRadius: 999, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${loadPct}%`,
+                          height: '100%',
+                          borderRadius: 999,
+                          background: atCap ? 'var(--ck-danger-solid)' : nearCap ? 'var(--ck-warn)' : 'var(--ck-accent)',
+                        }}
+                      />
+                    </div>
+                    <span className="tabular" style={{ fontSize: 11, fontWeight: 700, color: atCap ? 'var(--ck-danger)' : 'var(--ck-text-dim)', flexShrink: 0 }}>
+                      {dailyLoad} / {riderDailyOrderCap}
+                    </span>
+                  </div>
+                  {areas.length > 0 ? (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                      {areas.slice(0, 4).map((a) => (
+                        <span key={a} className="ck-pill ck-pill-xs ck-pill-blue">{a}</span>
+                      ))}
+                      {areas.length > 4 && <span className="ck-pill ck-pill-xs ck-pill-neutral">+{areas.length - 4}</span>}
+                    </div>
+                  ) : (
+                    <span className="ck-pill ck-pill-xs ck-pill-warn" style={{ alignSelf: 'flex-start' }}>
+                      No region assigned
+                    </span>
+                  )}
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerRiderId(r.id)}
+                      className="ck-btn-primary"
+                      style={{ flex: 1, padding: '6px 10px', fontSize: 12 }}
+                    >
+                      View Orders ({assignedList.length})
+                    </button>
+                    {onOpenRiderDispatch && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRiderDispatch(r.id)}
+                        className="ck-btn-secondary"
+                        style={{ padding: '6px 10px', fontSize: 12 }}
+                      >
+                        Dispatch
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         ) : (
           <table className="ck-table">
             <thead>
@@ -2146,8 +2282,35 @@ export default function RidersTab({
         const dInStore = allNonClosedOrders
           .filter((o) => isOrderInStore(o) && orderMatchesRiderKeys(o, dKeySet))
           .map(wrapOrderForDrawer);
+        const msToIstDay = (ms) => (ms > 0 ? new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10) : '');
+        const matchesPickupByRider = (o) => {
+          const pk = String(o.pickupRiderId || (!String(o.deliveryRiderId || '').trim() ? (o.riderId || '') : '')).trim();
+          return Boolean(pk && dKeySet.has(pk));
+        };
+        const matchesDeliveryByRider = (o) => {
+          const dk = String(o.deliveryRiderId || o.riderId || '').trim();
+          return Boolean(dk && dKeySet.has(dk));
+        };
+        const dCompletedMap = new Map();
+        let dTodayPickupsDone = 0;
+        let dTodayDeliveriesDone = 0;
+        drawerTodayOrders.forEach((o) => {
+          if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) return;
+          const st = String(o.rawStatus || o.status || o.zoneStatus || '').toLowerCase().trim();
+          if (st.includes('cancel')) return;
+          const pkDay = msToIstDay(extractActualPickedUpMs(o));
+          const delDay = msToIstDay(extractActualDeliveredMs(o));
+          const didPickupToday = pkDay === today && matchesPickupByRider(o);
+          const didDeliverToday = delDay === today && CLOSED_ORDER_STATUSES.has(st) && matchesDeliveryByRider(o);
+          if (didPickupToday) dTodayPickupsDone += 1;
+          if (didDeliverToday) dTodayDeliveriesDone += 1;
+          if (didPickupToday || didDeliverToday) {
+            dCompletedMap.set(o.id, wrapOrderForDrawer(o));
+          }
+        });
+        const dCompletedToday = [...dCompletedMap.values()];
         const dHistoryMap = new Map();
-        [...dOrders, ...dInStore].forEach((x) => dHistoryMap.set(x.order.id, x));
+        [...dOrders, ...dInStore, ...dCompletedToday].forEach((x) => dHistoryMap.set(x.order.id, x));
         drawerDbOrders.forEach((o) => {
           if (orderMatchesRiderKeys(o, dKeySet) && !dHistoryMap.has(o.id)) {
             dHistoryMap.set(o.id, wrapOrderForDrawer(o));
@@ -2172,6 +2335,7 @@ export default function RidersTab({
         };
         const dPickups = dOrders.filter((x) => x.leg === 'pickup' && !x.isFuture && matchDrawerQ(x)).sort(compareDelayedOrders);
         const dDeliveries = dOrders.filter((x) => x.leg === 'delivery' && !x.isFuture && matchDrawerQ(x)).sort(compareDelayedOrders);
+        const dCompletedFiltered = dCompletedToday.filter(matchDrawerQ);
         const dInStoreFiltered = dInStore.filter(matchDrawerQ);
         const dUpcoming = dOrders
           .filter((x) => x.isFuture && matchDrawerQ(x))
@@ -2476,7 +2640,7 @@ export default function RidersTab({
               style={{ width: '100%', maxWidth: 640, height: '100%', background: 'var(--ck-canvas)', borderLeft: '1px solid var(--ck-border-strong)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--ck-shadow-lg)' }}
             >
               {/* Drawer Header */}
-              <div style={{ padding: '16px 20px', background: 'var(--ck-rail)', borderBottom: '1px solid var(--ck-border)', color: 'var(--ck-text)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+              <div style={{ padding: isMobile ? '12px 14px' : '16px 20px', background: 'var(--ck-rail)', borderBottom: '1px solid var(--ck-border)', color: 'var(--ck-text)', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                     <strong style={{ fontSize: 17 }}>{drawerRider.name || 'Rider'}</strong>
@@ -2510,7 +2674,7 @@ export default function RidersTab({
                 </button>
               </div>
 
-              <div style={{ flex: 1, overflowY: 'auto', padding: 18, display: 'flex', flexDirection: 'column', gap: 14, background: 'var(--ck-canvas)' }}>
+              <div style={{ flex: 1, overflowY: 'auto', padding: isMobile ? 13 : 18, display: 'flex', flexDirection: 'column', gap: 14, background: 'var(--ck-canvas)', WebkitOverflowScrolling: 'touch' }}>
                 {/* Daily Load Bar */}
                 <div className="ck-bento" style={{ padding: 13 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 7, gap: 8, flexWrap: 'wrap' }}>
@@ -2558,6 +2722,28 @@ export default function RidersTab({
                   )}
                 </div>
 
+                {/* Today's Progress Summary (Completed Today separated from Active-Leg Load) */}
+                <div className="ck-bento" style={{ padding: 13, display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>Done Today</div>
+                    <div className="tabular" style={{ fontSize: 18, fontWeight: 800, color: 'var(--ck-ok)', marginTop: 2 }}>
+                      {dTodayPickupsDone + dTodayDeliveriesDone}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>Pickups Done</div>
+                    <div className="tabular" style={{ fontSize: 18, fontWeight: 800, color: 'var(--ck-text)', marginTop: 2 }}>
+                      {dTodayPickupsDone}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>Drops Done</div>
+                    <div className="tabular" style={{ fontSize: 18, fontWeight: 800, color: 'var(--ck-text)', marginTop: 2 }}>
+                      {dTodayDeliveriesDone}
+                    </div>
+                  </div>
+                </div>
+
                 {/* Shift Card (rider_shifts) */}
                 <div className="ck-bento" style={{ padding: 13, display: 'flex', flexDirection: 'column', gap: 9 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
@@ -2568,7 +2754,7 @@ export default function RidersTab({
                       {dShift?.status === 'checked_in' ? 'Checked In' : dShift?.status === 'checked_out' ? 'Checked Out' : 'Not Logged'}
                     </span>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, fontSize: 11.5 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, fontSize: 11.5 }}>
                     <div style={{ background: 'var(--ck-surface-2)', borderRadius: 9, padding: '7px 10px', border: '1px solid var(--ck-border)' }}>
                       <div style={{ fontSize: 9.5, fontWeight: 700, color: 'var(--ck-text-muted)' }}>CHECK-IN</div>
                       <div className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>{dShift ? formatIstTime(dShift.check_in_at_ms || toMillis(dShift.check_in_at)) : '—'}</div>
@@ -2633,6 +2819,7 @@ export default function RidersTab({
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {[
                       ['active', `Active (${dPickups.length + dDeliveries.length})`],
+                      ['completed', `Completed Today (${dCompletedFiltered.length})`],
                       ['in_store', `In Store (${dInStoreFiltered.length})`],
                       ['upcoming', `Upcoming (${dUpcoming.length})`],
                       ['history', `History / All (${dHistoryFiltered.length})`],
@@ -2649,6 +2836,21 @@ export default function RidersTab({
                     ))}
                   </div>
                 </div>
+
+                {drawerTab === 'completed' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-ok)' }}>
+                      Completed Today ({dCompletedFiltered.length})
+                    </div>
+                    {dCompletedFiltered.length === 0 ? (
+                      <div className="ck-bento" style={{ borderStyle: 'dashed', padding: 14, fontSize: 12, color: 'var(--ck-text-muted)', textAlign: 'center' }}>
+                        No pickups or deliveries completed by this rider today yet.
+                      </div>
+                    ) : (
+                      dCompletedFiltered.map(renderDrawerCard)
+                    )}
+                  </div>
+                )}
 
                 {(drawerTab === 'in_store' || dQ) && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

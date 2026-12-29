@@ -653,11 +653,13 @@ function matchesSearch(item, queryLower) {
   return hay.includes(queryLower) || hay.includes(cleanQ);
 }
 
-function emptyRiderRow(id, name, onDuty = false) {
+function emptyRiderRow(id, name, onDuty = false, meta = {}) {
   return {
     riderId: id,
     riderName: name,
     onDuty,
+    phone: String(meta.phone || '').trim(),
+    assignedAreas: Array.isArray(meta.assignedAreas) ? meta.assignedAreas : [],
     pickupsTodayPending: 0,
     pickupsTodayDone: 0,
     pickupsTodayTotal: 0,
@@ -671,6 +673,12 @@ function emptyRiderRow(id, name, onDuty = false) {
     pickupsFuture: 0,
     deliveriesFuture: 0,
     deliveriesFutureInStore: 0,
+    totalDoneToday: 0,
+    totalTodayScheduled: 0,
+    totalDelayed: 0,
+    totalUpcoming: 0,
+    totalHandled: 0,
+    completionPct: 0,
     totalOpen: 0,
   };
 }
@@ -680,7 +688,7 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
   const rowsById = new Map();
 
   for (const r of index.list) {
-    rowsById.set(r.id, emptyRiderRow(r.id, r.name, r.onDuty));
+    rowsById.set(r.id, emptyRiderRow(r.id, r.name, r.onDuty, { phone: r.phone, assignedAreas: r.assignedAreas }));
   }
 
   const ensureRow = (key, name) => {
@@ -740,6 +748,14 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
       + row.deliveriesDelayed
       + row.pickupsFuture
       + row.deliveriesFuture;
+    row.totalDoneToday = row.pickupsTodayDone + row.deliveriesTodayDone;
+    row.totalTodayScheduled = row.pickupsTodayTotal + row.deliveriesTodayTotal;
+    row.totalDelayed = row.pickupsDelayed + row.deliveriesDelayed;
+    row.totalUpcoming = row.pickupsFuture + row.deliveriesFuture;
+    row.totalHandled = row.totalOpen + row.totalDoneToday;
+    row.completionPct = row.totalTodayScheduled > 0
+      ? Math.round((row.totalDoneToday / row.totalTodayScheduled) * 100)
+      : 0;
 
     const hasAnyActivity =
       row.pickupsTodayTotal > 0
@@ -771,18 +787,192 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
     totalRow.pickupsFuture += row.pickupsFuture;
     totalRow.deliveriesFuture += row.deliveriesFuture;
     totalRow.deliveriesFutureInStore += row.deliveriesFutureInStore;
+    totalRow.totalDoneToday += row.totalDoneToday;
+    totalRow.totalTodayScheduled += row.totalTodayScheduled;
+    totalRow.totalDelayed += row.totalDelayed;
+    totalRow.totalUpcoming += row.totalUpcoming;
+    totalRow.totalHandled += row.totalHandled;
     totalRow.totalOpen += row.totalOpen;
   }
+
+  totalRow.completionPct = totalRow.totalTodayScheduled > 0
+    ? Math.round((totalRow.totalDoneToday / totalRow.totalTodayScheduled) * 100)
+    : 0;
 
   allRows.sort((a, b) => {
     if (a.riderId === UNASSIGNED_RIDER_KEY) return -1;
     if (b.riderId === UNASSIGNED_RIDER_KEY) return 1;
     if (a.totalOpen !== b.totalOpen) return b.totalOpen - a.totalOpen;
+    if (a.totalDoneToday !== b.totalDoneToday) return b.totalDoneToday - a.totalDoneToday;
     if (a.onDuty !== b.onDuty) return a.onDuty ? -1 : 1;
     return a.riderName.localeCompare(b.riderName);
   });
 
-  return { rows: allRows, totalRow, inStoreSummary };
+  const realRows = allRows.filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY);
+  const unassignedRow = allRows.find((r) => r.riderId === UNASSIGNED_RIDER_KEY) || null;
+  const onDutyRiders = realRows.filter((r) => r.onDuty === true).length;
+  const fleetSummary = {
+    totalRiders: realRows.length,
+    onDutyRiders,
+    offDutyRiders: Math.max(0, realRows.length - onDutyRiders),
+    activeRidersCount: realRows.filter((r) => r.totalHandled > 0 || r.deliveriesTodayInStore > 0).length,
+    assignedOpen: realRows.reduce((s, r) => s + r.totalOpen, 0),
+    unassignedOpen: unassignedRow ? unassignedRow.totalOpen : 0,
+    totalDoneToday: totalRow.totalDoneToday,
+    pickupsDoneToday: totalRow.pickupsTodayDone,
+    deliveriesDoneToday: totalRow.deliveriesTodayDone,
+    assignedHandled: realRows.reduce((s, r) => s + r.totalHandled, 0),
+    totalHandledAll: totalRow.totalHandled,
+  };
+
+  return { rows: allRows, totalRow, inStoreSummary, fleetSummary };
+}
+
+/**
+ * Splits a rider's non-walk-in dispatch orders cleanly by leg attribution so
+ * clicking a rider in Dispatch shows every open, completed, assigned-in-store,
+ * and upcoming order without inflating active-leg load or mixing legs.
+ */
+export function getRiderDispatchOrders(classifiedOrders = [], riderId) {
+  const empty = {
+    pendingPickups: [],
+    completedPickups: [],
+    pendingDeliveries: [],
+    completedDeliveries: [],
+    inStoreAssigned: [],
+    upcoming: [],
+    open: [],
+    completed: [],
+    all: [],
+  };
+  if (!riderId) return empty;
+  const isUnassigned = riderId === UNASSIGNED_RIDER_KEY;
+
+  const sortOpen = (a, b) => {
+    const aDelay = a.pickupBucket === 'pickup_delayed' || a.deliveryBucket === 'delivery_delayed' || a.deliveryBucket === 'delivery_in_store_delayed';
+    const bDelay = b.pickupBucket === 'pickup_delayed' || b.deliveryBucket === 'delivery_delayed' || b.deliveryBucket === 'delivery_in_store_delayed';
+    if (aDelay !== bDelay) return aDelay ? -1 : 1;
+    if (aDelay && bDelay) {
+      const cmp = compareDelayedOrders(a, b);
+      if (cmp !== 0) return cmp;
+    }
+    return (b.bookedMs || 0) - (a.bookedMs || 0);
+  };
+
+  const sortFuture = (a, b) => {
+    const da = a.pickupBucket === 'pickup_future' ? (a.pickupDay || '9999') : (a.dropDay || '9999');
+    const db = b.pickupBucket === 'pickup_future' ? (b.pickupDay || '9999') : (b.dropDay || '9999');
+    return String(da).localeCompare(String(db)) || ((b.bookedMs || 0) - (a.bookedMs || 0));
+  };
+
+  const pendingPickups = [];
+  const completedPickups = [];
+  const pendingDeliveries = [];
+  const completedDeliveries = [];
+  const inStoreAssigned = [];
+  const upcomingMap = new Map();
+  const entryMap = new Map();
+
+  const registerEntry = (item, leg, isDoneForLeg) => {
+    if (!item?.id) return;
+    if (!entryMap.has(item.id)) {
+      entryMap.set(item.id, { item, legs: new Set(), doneLegs: new Set(), openLegs: new Set() });
+    }
+    const rec = entryMap.get(item.id);
+    rec.legs.add(leg);
+    if (isDoneForLeg) rec.doneLegs.add(leg);
+    else rec.openLegs.add(leg);
+  };
+
+  for (const item of classifiedOrders || []) {
+    if (!item || item.isPureStoreWalkIn || item.walkInBucket) continue;
+
+    if (item.pickupBucket && item.pickupRiderKey === riderId) {
+      if (item.pickupBucket === 'pickup_delayed' || item.pickupBucket === 'pickup_today_pending') {
+        pendingPickups.push(item);
+        registerEntry(item, 'pickup', false);
+      } else if (item.pickupBucket === 'pickup_today_done') {
+        completedPickups.push(item);
+        registerEntry(item, 'pickup', true);
+      } else if (item.pickupBucket === 'pickup_future') {
+        upcomingMap.set(item.id, item);
+        registerEntry(item, 'pickup', false);
+      }
+    }
+
+    if (item.deliveryBucket && item.deliveryBucket !== 'delivery_today_cleanup') {
+      const skipUnassignedStore = isUnassigned && item.isInStoreUnassignedDelivery;
+      if (!skipUnassignedStore && !item.isInStoreUnassignedDelivery && item.deliveryRiderKey === riderId) {
+        if (item.deliveryBucket === 'delivery_delayed' || item.deliveryBucket === 'delivery_today_pending') {
+          pendingDeliveries.push(item);
+          registerEntry(item, 'delivery', false);
+        } else if (item.deliveryBucket === 'delivery_today_done') {
+          completedDeliveries.push(item);
+          registerEntry(item, 'delivery', true);
+        } else if (
+          item.deliveryBucket === 'delivery_today_in_store'
+          || item.deliveryBucket === 'delivery_in_store_delayed'
+          || item.deliveryBucket === 'delivery_future_in_store'
+        ) {
+          inStoreAssigned.push(item);
+          registerEntry(item, 'delivery', false);
+        } else if (item.deliveryBucket === 'delivery_future') {
+          upcomingMap.set(item.id, item);
+          registerEntry(item, 'delivery', false);
+        }
+      } else if (!skipUnassignedStore && isUnassigned && item.deliveryRiderKey === riderId) {
+        if (item.deliveryBucket === 'delivery_delayed' || item.deliveryBucket === 'delivery_today_pending') {
+          pendingDeliveries.push(item);
+          registerEntry(item, 'delivery', false);
+        } else if (item.deliveryBucket === 'delivery_today_done') {
+          completedDeliveries.push(item);
+          registerEntry(item, 'delivery', true);
+        } else if (item.deliveryBucket === 'delivery_future') {
+          upcomingMap.set(item.id, item);
+          registerEntry(item, 'delivery', false);
+        }
+      }
+    }
+  }
+
+  pendingPickups.sort(sortOpen);
+  pendingDeliveries.sort(sortOpen);
+  inStoreAssigned.sort(sortOpen);
+  completedPickups.sort((a, b) => (b.actualPickedUpMs || b.bookedMs || 0) - (a.actualPickedUpMs || a.bookedMs || 0));
+  completedDeliveries.sort((a, b) => (b.actualDeliveredMs || b.bookedMs || 0) - (a.actualDeliveredMs || a.bookedMs || 0));
+  const upcoming = [...upcomingMap.values()].sort(sortFuture);
+
+  const dedupe = (list) => {
+    const m = new Map();
+    for (const x of list) if (x?.id && !m.has(x.id)) m.set(x.id, x);
+    return [...m.values()];
+  };
+
+  const open = dedupe([...pendingPickups, ...pendingDeliveries]).sort(sortOpen);
+  const completed = dedupe([...completedPickups, ...completedDeliveries]);
+  const all = [...entryMap.values()]
+    .map((rec) => ({
+      item: rec.item,
+      legs: [...rec.legs],
+      isCompletedForRider: rec.doneLegs.size > 0 && rec.openLegs.size === 0,
+      hasOpenLegForRider: rec.openLegs.size > 0,
+    }))
+    .sort((a, b) => {
+      if (a.isCompletedForRider !== b.isCompletedForRider) return a.isCompletedForRider ? 1 : -1;
+      return sortOpen(a.item, b.item);
+    });
+
+  return {
+    pendingPickups,
+    completedPickups,
+    pendingDeliveries,
+    completedDeliveries,
+    inStoreAssigned,
+    upcoming,
+    open,
+    completed,
+    all,
+  };
 }
 
 export function summarizeDispatch(
