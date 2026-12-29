@@ -17,7 +17,7 @@ import {
   cancelOrderAsManager,
   maskPhone,
 } from '../../firebase';
-import { RollingNumber, SlideOverDrawer, StatusPill, formatStatusLabel } from '../ui';
+import { MetricFormulaEye, RollingNumber, SlideOverDrawer, StatusPill, formatStatusLabel } from '../ui';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
   buildB2cRow,
@@ -961,6 +961,12 @@ export default function AllOrdersTab({
             <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ck-text)' }}>
               Today &amp; Schedule{riderFilter !== 'all' ? ` · ${riderFilter === 'unassigned' ? 'Unassigned' : riderFilter}` : ''}
             </span>
+            <MetricFormulaEye
+              title="Today & Schedule Buckets"
+              formula="Pickups use pickupDay · Deliveries use dropDay (IST)"
+              algorithm="Pure store walk-ins never enter rider pickup/delivery buckets. Type /all or press Ctrl/Cmd+K for global database search."
+              source="dispatchTracker.js"
+            />
             <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
               {statusCounts.all} orders{hideTestOrders ? ' (tests hidden)' : ''} · {statusCounts.active} active · {statusCounts.unassigned} unassigned
             </span>

@@ -9,7 +9,7 @@ import {
 } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { Sheet, EmptyState } from '../Ops/shared';
-import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
+import { ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
@@ -382,7 +382,16 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
               cursor: 'pointer',
             }}
           >
-            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{k.label}</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{k.label}</div>
+              {k.id === 'all' && (
+                <MetricFormulaEye
+                  title="Operational Issues Queue"
+                  formula="Sorted newest-first · manager_issues"
+                  algorithm="Tracks B2B & B2C complaints, damage, missing items, and rewash flags with photo proof and order links."
+                />
+              )}
+            </div>
             <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: k.color, marginTop: 4 }}><RollingNumber value={k.value} /></div>
             <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>{k.sub}</div>
           </button>

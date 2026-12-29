@@ -107,27 +107,56 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
   );
 
   const unlockWithDeveloperOverride = useCallback(
-    async ({ devEmail, devPassword }) => {
+    async ({ devEmail, devPassword, clearPin = false }) => {
       if (!uid) throw new Error('No active session.');
       await verifyDeveloperOverrideCredentials({
         email: devEmail,
         password: devPassword,
         firebaseConfig,
       });
-      const current = readUserLockConfig(uid);
-      if (current) {
-        const next = saveUserLockConfig(uid, {
-          ...current,
-          locked: false,
-          lockedReason: '',
-        });
-        setConfig({ uid, ...next });
+      if (clearPin) {
+        removeUserLockConfig(uid);
+        setConfig(null);
+      } else {
+        const current = readUserLockConfig(uid);
+        if (current) {
+          const next = saveUserLockConfig(uid, {
+            ...current,
+            locked: false,
+            lockedReason: '',
+          });
+          setConfig({ uid, ...next });
+        }
       }
       setIsLocked(false);
       setLockReason('');
       return true;
     },
     [uid, firebaseConfig],
+  );
+
+  const developerQuickOverride = useCallback(
+    ({ clearPin = false } = {}) => {
+      if (!uid || !isDeveloper) return false;
+      if (clearPin) {
+        removeUserLockConfig(uid);
+        setConfig(null);
+      } else {
+        const current = readUserLockConfig(uid);
+        if (current) {
+          const next = saveUserLockConfig(uid, {
+            ...current,
+            locked: false,
+            lockedReason: '',
+          });
+          setConfig({ uid, ...next });
+        }
+      }
+      setIsLocked(false);
+      setLockReason('');
+      return true;
+    },
+    [uid, isDeveloper],
   );
 
   const disablePin = useCallback(
@@ -184,6 +213,7 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
     () => ({
       isEnabled,
       isLocked,
+      isDeveloper,
       lockReason,
       timeoutSeconds,
       lockNow,
@@ -191,11 +221,13 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
       updateTimeout,
       unlockWithPin,
       unlockWithDeveloperOverride,
+      developerQuickOverride,
       disablePin,
     }),
     [
       isEnabled,
       isLocked,
+      isDeveloper,
       lockReason,
       timeoutSeconds,
       lockNow,
@@ -203,6 +235,7 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
       updateTimeout,
       unlockWithPin,
       unlockWithDeveloperOverride,
+      developerQuickOverride,
       disablePin,
     ],
   );
@@ -220,6 +253,7 @@ export function useScreenLock() {
     return {
       isEnabled: false,
       isLocked: false,
+      isDeveloper: false,
       lockReason: '',
       timeoutSeconds: DEFAULT_LOCK_TIMEOUT_SECONDS,
       lockNow: () => {},
@@ -227,6 +261,7 @@ export function useScreenLock() {
       updateTimeout: () => {},
       unlockWithPin: async () => false,
       unlockWithDeveloperOverride: async () => false,
+      developerQuickOverride: () => false,
       disablePin: async () => {},
     };
   }

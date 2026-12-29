@@ -6,6 +6,8 @@ import { subscribeInventoryLogs, saveInventoryLog, deleteInventoryLog, clearAllI
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import JuteBagsSection from './JuteBagsSection';
 import { STOCK_SECTIONS, CLEANLINESS_AREAS } from '../../config/inventoryItems';
+import { MetricFormulaEye } from '../ui';
+import { getExplainerItem } from '../../lib/managerExplainers';
 
 /* ---------------- helpers ---------------- */
 
@@ -234,7 +236,10 @@ function StockSection({ section, rows, openings, date, onChange, inputRemainingM
   return (
     <section className="ck-bento inv-section" id={`inv-${section.key}`} style={{ padding: 16 }}>
       <div className="inv-section-head">
-        <div className="panel-title" style={{ marginBottom: 0 }}>{section.label}</div>
+        <div className="panel-title" style={{ marginBottom: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span>{section.label}</span>
+          <MetricFormulaEye {...(getExplainerItem('inventory', 'inventory_override') || {})} />
+        </div>
         <span className="inv-hint">
           {inputRemainingMode
             ? 'Tap + to log stock added · Enter remaining (Used = inventory − remaining)'

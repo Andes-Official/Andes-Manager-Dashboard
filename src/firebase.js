@@ -2493,7 +2493,7 @@ export async function updateOrderServicesAndItems(orderId, {
       area_zone: patch.area || orderData.area || orderData.address || '',
       current_service: lb.service,
       service_lane: lb.lane,
-      slot_id: lb.slotId || '',
+      slot_id: lb.slotId ? String(lb.slotId).trim().toUpperCase() : null,
       cloth_count: lb.clothCount,
       service_breakdown: compactBreakdown,
       order_total_pieces: totalClothes,
@@ -2594,13 +2594,20 @@ export async function createWalkInOrder({
     : (initialOrderStatus || (cleanBags.length > 0 || ch.isWalkIn ? 'reached laundry facility' : 'pending'));
 
   const cleanLines = reconcileExclusiveWashLines(
-    (lines || []).map((l) => ({
-      name: l.name || 'Service',
-      group: l.group || 'other',
-      kg: Math.round((Number(l.kg) || 0) * 100) / 100,
-      qty: Number(l.qty) || 1,
-      rate: Number(l.rate) || 0,
-    })),
+    (lines || []).map((l) => {
+      const grp = l.group || 'other';
+      const isKg = grp === 'wash_fold' || grp === 'wash_iron';
+      const rawQty = Number(l.qty);
+      return {
+        name: l.name || 'Service',
+        group: grp,
+        kg: Math.round((Number(l.kg) || 0) * 100) / 100,
+        qty: isKg
+          ? Math.max(0, Number.isFinite(rawQty) ? Math.round(rawQty) : 0)
+          : Math.max(1, Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : 1),
+        rate: Number(l.rate) || 0,
+      };
+    }),
   );
 
   const totalKg = Math.round(cleanLines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
@@ -2815,7 +2822,7 @@ export async function createWalkInOrder({
       bags: linkedBagEntries,
       bagFlow: 'per-order-v2',
     } : {}),
-    ...(deliverySelected ? {
+    ...((deliverySelected || dropDate || walkInRequestedTime) ? {
       dropDate: dropDate || today,
       dropDay: dropDate || today,
       dropSlot: dropSlot || '18:00 - 22:00',
@@ -2864,7 +2871,23 @@ export async function createWalkInOrder({
     updatedBy: actorEmail,
   };
 
-  // Pre-read chosen slots so usedUnits & bagIds stay exact inside the atomic writeBatch
+  // Pre-read chosen bags (prevent hijacking active bags) & slots (enforce 3/3 non-crate capacity)
+  if (linkedBagEntries.length > 0) {
+    const bagSnaps = await Promise.all(
+      linkedBagEntries.map((lb) => getDoc(doc(db, 'jute_bags', lb.bagId)).catch(() => null)),
+    );
+    bagSnaps.forEach((snap, idx) => {
+      const lb = linkedBagEntries[idx];
+      if (!snap?.exists()) return;
+      const bData = { id: snap.id, ...snap.data() };
+      const st = String(bData.status || '').toLowerCase().trim();
+      const freeSet = new Set(['unassigned', 'free', 'available', 'returned', 'retired', '']);
+      if (bData.current_order_id && !freeSet.has(st)) {
+        throw new Error(`Bag ${lb.bagCode || lb.bagId} is already in use on Order #${bData.order_global_number || bData.current_order_id}. Free it first.`);
+      }
+    });
+  }
+
   const uniqueSlots = [...new Set(linkedBagEntries.map((b) => b.slotId).filter(Boolean))];
   const slotDataById = {};
   if (uniqueSlots.length > 0) {
@@ -2874,6 +2897,19 @@ export async function createWalkInOrder({
     slotSnaps.forEach((s) => {
       if (s?.exists()) slotDataById[s.id] = s.data() || {};
     });
+    const pendingPerSlot = {};
+    linkedBagEntries.forEach((lb) => {
+      if (!lb.slotId) return;
+      const sid = String(lb.slotId).trim().toUpperCase();
+      pendingPerSlot[sid] = (pendingPerSlot[sid] || 0) + 1;
+    });
+    for (const [sid, addingCount] of Object.entries(pendingPerSlot)) {
+      if (sid === 'CR1' || sid === 'CR2') continue;
+      const curIds = Array.isArray(slotDataById[sid]?.bagIds) ? slotDataById[sid].bagIds : [];
+      if (curIds.length + addingCount > 3) {
+        throw new Error(`Rack slot ${sid} cannot hold more than 3 bags (currently ${curIds.length}/3, adding ${addingCount}).`);
+      }
+    }
   }
 
   const batch = writeBatch(db);
@@ -2901,7 +2937,7 @@ export async function createWalkInOrder({
       ...(hasCoords ? { area_lat: pinLat, area_lng: pinLng } : {}),
       current_service: lb.service,
       service_lane: lb.lane,
-      slot_id: lb.slotId || '',
+      slot_id: lb.slotId ? String(lb.slotId).trim().toUpperCase() : null,
       cloth_count: lb.clothCount,
       cloth_count_verified: lb.clothCount,
       verified_cloth_count: lb.clothCount,
@@ -3250,13 +3286,18 @@ export async function addJuteBag(rawId) {
     return bagId;
 }
 
-/** Frees a bag and removes it from the order it was on (same as a rider release). */
+/** Frees a bag, clears slot occupancy & conflict flags, and removes all alias references from its order. */
 export async function unassignJuteBag(bagId) {
     const ref = doc(db, 'jute_bags', bagId);
     await runTransaction(db, async (tx) => {
+        // All reads must happen before any writes in Firestore transactions.
         const snap = await tx.get(ref);
         if (!snap.exists()) throw new Error(`Bag "${bagId}" no longer exists.`);
-        const orderId = snap.data().current_order_id || null;
+        const bData = snap.data() || {};
+        const orderId = bData.current_order_id || null;
+        const slotIds = Array.from(
+            new Set([bData.slot_id, bData.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
+        );
         const orders = [];
         if (orderId) {
             for (const c of ['cartdetails', 'hostels_orders']) {
@@ -3265,16 +3306,57 @@ export async function unassignJuteBag(bagId) {
                 if (oSnap.exists()) orders.push([oRef, oSnap.data()]);
             }
         }
+        const slotSnaps = [];
+        for (const sid of slotIds) {
+            const sRef = doc(db, 'dark_store_slots', sid);
+            const sSnap = await tx.get(sRef);
+            if (sSnap.exists()) slotSnaps.push([sRef, sSnap.data()]);
+        }
+
+        const aliases = [bagId, bData.short_code, bData.pending_short_code].filter(Boolean);
         for (const [oRef, data] of orders) {
-            const patch = { juteBagIds: arrayRemove(bagId), deliveryJuteBagIds: arrayRemove(bagId) };
-            if (Array.isArray(data.bags)) patch.bags = data.bags.filter((b) => String(b?.bagId ?? '') !== bagId);
+            const patch = {
+                juteBagIds: arrayRemove(...aliases),
+                deliveryJuteBagIds: arrayRemove(...aliases),
+                readyBagIds: arrayRemove(...aliases),
+                conflictBagIds: arrayRemove(...aliases),
+            };
+            if (Array.isArray(data.bags)) {
+                const upperSet = new Set(aliases.map((a) => String(a).trim().toUpperCase()));
+                patch.bags = data.bags.filter((b) => {
+                    const id = String(b?.bagId ?? b?.bag_id ?? b?.id ?? '').trim().toUpperCase();
+                    return !id || !upperSet.has(id);
+                });
+            }
             tx.update(oRef, patch);
+        }
+        for (const [sRef, sData] of slotSnaps) {
+            const nextIds = (Array.isArray(sData.bagIds) ? sData.bagIds : []).filter((x) => x !== bagId);
+            tx.update(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() });
         }
         tx.update(ref, {
             status: 'unassigned',
+            bag_stage: '',
+            service_lane: null,
+            slot_id: null,
             current_order_id: null,
+            current_collection: null,
             current_customer_name: null,
             current_service: null,
+            order_global_number: null,
+            cloth_count: null,
+            cloth_count_verified: null,
+            verified_cloth_count: null,
+            weight_kg: null,
+            order_total_kg: null,
+            order_total_pieces: null,
+            service_breakdown: null,
+            split_note: '',
+            conflict_flag: false,
+            conflict_reason: null,
+            conflict_slot_id: null,
+            conflict_order_id: null,
+            awaiting_crate_return: true,
             updated_at: serverTimestamp(),
         });
         bagHistory(tx, bagId, 'unassigned', orderId);

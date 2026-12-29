@@ -725,12 +725,7 @@ export default function CreateWalkInOrderSheet({
       return;
     }
 
-    const hasFold = lines.some((l) => l.group === 'wash_fold');
-    const hasIron = lines.some((l) => l.group === 'wash_iron');
-    if (hasFold && hasIron) {
-      setError('An order cannot have both Wash & Fold and Wash & Iron at the same time.');
-      return;
-    }
+    // Both Wash & Fold and Wash & Iron may coexist on multi-service orders.
 
     const hasWeightOrClothes = lines.some((l) => Number(l.kg) > 0 || Number(l.qty) > 0)
       || selectedBags.some((b) => Number(b.clothCount) > 0);
@@ -1514,13 +1509,10 @@ export default function CreateWalkInOrderSheet({
                   onChange={(e) => updateLine(i, 'name', e.target.value)}
                 >
                   {serviceOptions.map((opt, idx) => {
-                    const otherWash = lines.find((ol, oIdx) => oIdx !== i && isWashGroup(ol.group))?.group;
-                    const blockedOpposite = Boolean(otherWash && isWashGroup(opt.group) && opt.group !== otherWash);
                     const dupSameWash = lines.some((ol, oIdx) => oIdx !== i && isWashGroup(ol.group) && ol.group === opt.group);
                     return (
-                      <option key={idx} value={opt.name} disabled={blockedOpposite || dupSameWash}>
+                      <option key={idx} value={opt.name} disabled={dupSameWash}>
                         {opt.name} ({groupLabel[opt.group] || opt.group}) — ₹{opt.rate}{opt.isKg ? '/kg' : '/pc'}
-                        {blockedOpposite ? ' (Conflicts with active wash)' : ''}
                       </option>
                     );
                   })}

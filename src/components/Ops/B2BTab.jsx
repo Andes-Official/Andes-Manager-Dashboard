@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto, auth, db } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
-import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
+import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { num, round1, calculateB2bBatchRevenue, hasManualB2bAmount, calculateBatchWeight, isHostel99Client, isAalayClient, getAalayCycleRange } from '../../lib/orders';
 import {
@@ -1191,6 +1191,12 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
               <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                 <span>B2B Institutional Ledger</span>
                 <StatusPill tone="blue" size="xs" label={rangeLabel(range)} />
+                <MetricFormulaEye
+                  title="B2B Batch Reconciliation"
+                  formula="Total kg, pieces & revenue summed across verified managerB2bEntries"
+                  algorithm="Hostel and commercial batches stay separated from B2C retail orders so bulk loads never skew consumer AOV."
+                  source="B2BTab.jsx · managerB2bEntries"
+                />
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 1 }}>
                 Hostels, hotels &amp; corporate batches logged separately from retail orders
@@ -1243,6 +1249,61 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
           ))}
         </div>
       </div>
+
+      {/* Top Hostels & Clients Throughput/Revenue Chart */}
+      {businessTally.items.length > 0 && (
+        <CockpitChart
+          title="Top Hostels & Clients (Revenue)"
+          subtitle="Click a bar to filter batches by client"
+          height={Math.min(260, Math.max(150, businessTally.items.slice(0, 8).length * 28 + 44))}
+          option={{
+            grid: { left: 10, right: 32, top: 10, bottom: 20, containLabel: true },
+            tooltip: {
+              trigger: 'axis',
+              axisPointer: { type: 'shadow' },
+              formatter: (params) => {
+                const p = params?.[0];
+                if (!p) return '';
+                const rev = [...businessTally.items].slice(0, 8).reverse()[p.dataIndex];
+                return `<b>${rev.client}</b><br/>Revenue: <b>₹${Math.round(rev.revenue).toLocaleString('en-IN')}</b><br/>${fmtKg(rev.kg)} · ${rev.batches} batch${rev.batches === 1 ? '' : 'es'}`;
+              },
+            },
+            xAxis: {
+              type: 'value',
+              axisLabel: { formatter: (v) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`) },
+            },
+            yAxis: {
+              type: 'category',
+              data: [...businessTally.items].slice(0, 8).reverse().map((b) => (b.client.length > 18 ? `${b.client.slice(0, 17)}…` : b.client)),
+            },
+            series: [
+              {
+                name: 'Revenue',
+                type: 'bar',
+                barMaxWidth: 18,
+                data: [...businessTally.items].slice(0, 8).reverse().map((b) => ({ value: Math.round(b.revenue), client: b.client })),
+                itemStyle: {
+                  borderRadius: [0, 6, 6, 0],
+                  color: {
+                    type: 'linear',
+                    x: 0,
+                    y: 0,
+                    x2: 1,
+                    y2: 0,
+                    colorStops: [
+                      { offset: 0, color: '#2563eb' },
+                      { offset: 1, color: '#38bdf8' },
+                    ],
+                  },
+                },
+              },
+            ],
+          }}
+          onChartClick={(p) => {
+            if (p?.data?.client) setPickedClient(p.data.client);
+          }}
+        />
+      )}
 
       {/* Main Responsive Split: Entries | Sticky Business Tally */}
       <div

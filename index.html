@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/andes-logo.svg" />
+    <link rel="icon" type="image/svg+xml" href="/favicon-manager.svg?v=4" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0b0c0f" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -18,6 +18,13 @@
     <link rel="apple-touch-icon" href="/andes-logo.png" />
     <meta name="description" content="Andes laundry operations cockpit for B2B hostel batches, dispatch, floor bags, and B2C orders" />
     <title>Andes Manager</title>
+    <script>
+      try {
+        if (location.hostname.indexOf('preview.') === 0) {
+          document.title = 'Andes Manager · Preview';
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -20,7 +20,7 @@ import { isCancelledOrder, receiptTotals } from '../../lib/orders';
 import { classifyOrderDelay } from '../../lib/delayClassification';
 import { bagIsInCirculation } from '../../lib/darkStore';
 import { isPureStoreWalkIn } from '../../lib/dispatchTracker';
-import { MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { CockpitChart, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 
 const todayIst = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
@@ -345,6 +345,7 @@ export default function OverviewTab({
   const isWidePipeline = vpWidth >= 1020;
   const isMediumPipeline = vpWidth >= 600 && vpWidth < 1020;
   const [chartMetric, setChartMetric] = useState('revenue');
+  const [pipelineView, setPipelineView] = useState('grid'); // 'grid' | 'chart'
 
   const t = useMemo(() => receiptTotals(rows, range || { from: '', to: '' }), [rows, range]);
   const bagText = t.missingBags > 0 ? ` · ${t.missingBags} bag${t.missingBags === 1 ? '' : 's'} missing` : '';
@@ -540,6 +541,102 @@ export default function OverviewTab({
 
   const rackPct = pulse.totalSlots > 0 ? Math.min(100, Math.round((pulse.occupiedSlots / pulse.totalSlots) * 100)) : 0;
 
+  const pipelineChartOption = useMemo(() => {
+    const stages = [
+      { label: 'Placed', val: pipeline.counts.placed, color: '#2589f5' },
+      { label: 'Picked Up', val: pipeline.counts.picked_up, color: '#38bdf8' },
+      { label: 'At Store', val: pipeline.counts.at_store, color: '#a78bfa' },
+      { label: 'Ready', val: pipeline.counts.ready, color: '#f59e0b' },
+      { label: 'Out for Deliv.', val: pipeline.counts.out_for_delivery, color: '#60a5fa' },
+      { label: 'Delivered', val: pipeline.counts.delivered, color: '#10b981' },
+    ];
+    return {
+      grid: { left: 10, right: 24, top: 14, bottom: 18, containLabel: true },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params) => {
+          const p = params?.[0];
+          if (!p) return '';
+          const pct = pipeline.total > 0 ? Math.round((p.value / pipeline.total) * 100) : 0;
+          return `<b>${p.name}</b><br/>${p.value} orders (${pct}%)`;
+        },
+      },
+      xAxis: { type: 'value', minInterval: 1 },
+      yAxis: { type: 'category', data: [...stages].reverse().map((s) => s.label) },
+      series: [
+        {
+          name: 'Orders',
+          type: 'bar',
+          barMaxWidth: 16,
+          data: [...stages].reverse().map((s) => ({ value: s.val, itemStyle: { color: s.color, borderRadius: [0, 6, 6, 0] } })),
+          label: { show: true, position: 'right', formatter: '{c}', fontSize: 11, fontWeight: 600 },
+        },
+      ],
+    };
+  }, [pipeline]);
+
+  const rackGaugeOption = useMemo(() => {
+    const col = rackPct >= 90 ? '#ef4444' : rackPct >= 70 ? '#f59e0b' : '#2589f5';
+    return {
+      series: [
+        {
+          type: 'gauge',
+          startAngle: 205,
+          endAngle: -25,
+          min: 0,
+          max: 100,
+          radius: '96%',
+          center: ['50%', '62%'],
+          progress: { show: true, roundCap: true, width: 10, itemStyle: { color: col } },
+          axisLine: {
+            roundCap: true,
+            lineStyle: {
+              width: 10,
+              color: [[1, theme === 'light' ? 'rgba(17,19,24,0.08)' : 'rgba(255,255,255,0.09)']],
+            },
+          },
+          pointer: { show: false },
+          axisTick: { show: false },
+          splitLine: { show: false },
+          axisLabel: { show: false },
+          title: { show: true, offsetCenter: [0, '26%'], fontSize: 10, color: theme === 'light' ? '#525866' : '#9ba1ad' },
+          detail: {
+            offsetCenter: [0, '-4%'],
+            fontSize: 20,
+            fontWeight: 700,
+            color: theme === 'light' ? '#111318' : '#f0f1f4',
+            formatter: '{value}%',
+          },
+          data: [{ value: rackPct, name: `${pulse.occupiedSlots}/${pulse.totalSlots || 0} slots` }],
+        },
+      ],
+    };
+  }, [rackPct, pulse.occupiedSlots, pulse.totalSlots, theme]);
+
+  const bagDonutOption = useMemo(() => {
+    const items = [
+      { name: 'Racks', value: pulse.rackBags, color: '#2589f5' },
+      { name: 'Crates', value: pulse.crateBags, color: '#a78bfa' },
+      { name: 'Free', value: pulse.freeBags, color: theme === 'light' ? '#cbd5e1' : '#3f4552' },
+      { name: 'Conflicts', value: pulse.conflictBags, color: '#ef4444' },
+    ].filter((x) => x.value > 0);
+    if (!items.length) return null;
+    return {
+      tooltip: { trigger: 'item', formatter: (p) => `<b>${p.name}</b>: ${p.value} bags (${p.percent}%)` },
+      series: [
+        {
+          type: 'pie',
+          radius: ['52%', '80%'],
+          center: ['50%', '50%'],
+          itemStyle: { borderColor: theme === 'light' ? '#ffffff' : '#14161a', borderWidth: 2 },
+          label: { show: false },
+          data: items.map((x) => ({ name: x.name, value: x.value, itemStyle: { color: x.color } })),
+        },
+      ],
+    };
+  }, [pulse.rackBags, pulse.crateBags, pulse.freeBags, pulse.conflictBags, theme]);
+
   const pipelineStages = [
     {
       id: 'placed',
@@ -608,12 +705,42 @@ export default function OverviewTab({
             </h2>
             <MetricFormulaEye
               title="Shift Pipeline Stages"
-              formula="Placed → Picked Up → At Store → Ready → Out for Delivery → Delivered"
+              formula="Placed -> Picked Up -> At Store -> Ready -> Out for Delivery -> Delivered"
+              algorithm="Each non-cancelled, non-rewash order maps into exactly one live stage from effectiveOrderStatus and storeReceipt."
+              rules={[
+                'Cancelled and rewash orders are omitted from stage totals.',
+                'Picked Up promotes to At Store when a store receipt is recorded.',
+              ]}
               source="Loaded order rows in selected range"
-              note="Computed strictly in-memory from non-cancelled, non-rewash orders (zero extra Firestore reads). Click any stage to jump to Orders."
+              note="Computed strictly in-memory (zero extra reads). Click any stage to jump to Orders."
             />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
+            <div style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 7, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)' }}>
+              {[
+                { id: 'grid', label: 'Cards' },
+                { id: 'chart', label: 'Funnel' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setPipelineView(m.id)}
+                  style={{
+                    padding: '2px 8px',
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    borderRadius: 5,
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: pipelineView === m.id ? 'var(--ck-surface)' : 'transparent',
+                    color: pipelineView === m.id ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                    fontFamily: 'var(--ck-font)',
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
             <span className="tabular">
               <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{pipeline.total}</strong> in range
             </span>
@@ -625,6 +752,17 @@ export default function OverviewTab({
           </div>
         </div>
 
+        {pipelineView === 'chart' ? (
+          <div style={{ padding: '10px 14px 12px' }}>
+            <CockpitChart
+              option={pipelineChartOption}
+              height={186}
+              empty={pipeline.total === 0}
+              emptyText="No active orders in range to plot pipeline."
+              style={{ border: 'none', padding: 0, boxShadow: 'none', background: 'transparent' }}
+            />
+          </div>
+        ) : (
         <div
           style={{
             display: 'grid',
@@ -695,6 +833,7 @@ export default function OverviewTab({
             );
           })}
         </div>
+        )}
       </section>
 
       {/* 2. Primary 4 KPI Cards (Refined Hairline Bento + Quiet Status Dots) */}
@@ -1039,6 +1178,34 @@ export default function OverviewTab({
               </h2>
             </div>
             <StatusPill tone={pulse.loaded ? 'ok' : 'blue'} size="xs" label={pulse.loaded ? 'LIVE' : 'SYNCING'} />
+          </div>
+
+          {/* Rack Occupancy Gauge + Bag Circulation Donut */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
+            <CockpitChart
+              title="Racks A–J"
+              explainer={{
+                title: 'Rack Occupancy %',
+                formula: 'occupiedSlots / totalActiveSlots * 100',
+                algorithm: 'Excludes crates CR1/CR2 and excluded slots so free bags never inflate shelf usage.',
+              }}
+              option={rackGaugeOption}
+              height={128}
+              style={{ padding: '10px 10px 6px', background: 'var(--ck-surface-2)' }}
+            />
+            <CockpitChart
+              title="Bag Mix"
+              explainer={{
+                title: 'Bag Circulation Rule',
+                formula: 'In circulation = linked active order && status not free/returned/retired',
+                algorithm: 'Splits active rack bags, unassigned crate bags, free bags, and flagged conflicts.',
+              }}
+              option={bagDonutOption}
+              height={128}
+              empty={!bagDonutOption}
+              emptyText="No bags"
+              style={{ padding: '10px 10px 6px', background: 'var(--ck-surface-2)' }}
+            />
           </div>
 
           {/* Rack Occupancy Bar */}

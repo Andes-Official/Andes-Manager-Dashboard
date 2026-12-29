@@ -855,6 +855,15 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     setError('');
     try {
+      const freshNewBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
+      if (freshNewBagSnap?.exists()) {
+        const freshNewData = { id: freshNewBagSnap.id, ...freshNewBagSnap.data() };
+        if (bagIsInCirculation(freshNewData) && freshNewData.current_order_id !== savedOrderId) {
+          setError(`Bag ${bagDisplayCode(freshNewData)} is already active on Order #${freshNewData.order_global_number || freshNewData.current_order_id}. Choose a Free bag.`);
+          setSaving(false);
+          return;
+        }
+      }
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const freshLoaded = await fetchFreshOrderDoc(savedOrderId, activeBag.current_collection);
@@ -930,6 +939,10 @@ export default function ManagerManualBagOrderModal({
         latest_bag_note: '',
         priority_pinned: false,
         priority_pin_note: '',
+        conflict_flag: false,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
         assigned_worker_id: null,
         assigned_worker_name: null,
         assigned_worker_role: null,
@@ -942,8 +955,11 @@ export default function ManagerManualBagOrderModal({
       );
 
       if (curSlot) {
-        const sl = slots.find((s) => s.slotId === curSlot);
-        const nextIds = Array.from(new Set([...(sl?.bagIds || []).filter((id) => id !== activeBag.id), newBag.id]));
+        const freshSlotSnap = await getDoc(doc(db, 'dark_store_slots', curSlot)).catch(() => null);
+        const curIds = freshSlotSnap?.exists() && Array.isArray(freshSlotSnap.data()?.bagIds)
+          ? freshSlotSnap.data().bagIds
+          : (slots.find((s) => s.slotId === curSlot)?.bagIds || []);
+        const nextIds = Array.from(new Set([...curIds.filter((id) => id !== activeBag.id), newBag.id]));
         batch.set(
           doc(db, 'dark_store_slots', curSlot),
           { slotId: curSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
@@ -1055,6 +1071,28 @@ export default function ManagerManualBagOrderModal({
     setError('');
     setScanOpFeedback(null);
     try {
+      const freshSplitBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
+      if (freshSplitBagSnap?.exists()) {
+        const fsb = { id: freshSplitBagSnap.id, ...freshSplitBagSnap.data() };
+        if (bagIsInCirculation(fsb) && fsb.current_order_id !== savedOrderId) {
+          setError(`Bag ${bagDisplayCode(fsb)} is already active on Order #${fsb.order_global_number || fsb.current_order_id}.`);
+          setSaving(false);
+          return;
+        }
+      }
+      const cleanSlotCheck = String(splitSlotId || '').trim().toUpperCase();
+      let freshSplitSlotSnap = null;
+      if (cleanSlotCheck) {
+        freshSplitSlotSnap = await getDoc(doc(db, 'dark_store_slots', cleanSlotCheck)).catch(() => null);
+        if (cleanSlotCheck !== 'CR1' && cleanSlotCheck !== 'CR2' && freshSplitSlotSnap?.exists()) {
+          const curSlotIds = Array.isArray(freshSplitSlotSnap.data()?.bagIds) ? freshSplitSlotSnap.data().bagIds : [];
+          if (!curSlotIds.includes(newBag.id) && curSlotIds.length >= 3) {
+            setError(`Rack slot ${cleanSlotCheck} is full (3/3 bags). Choose another slot.`);
+            setSaving(false);
+            return;
+          }
+        }
+      }
       const actorEmail = auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const freshLoaded = await fetchFreshOrderDoc(savedOrderId, activeBag.current_collection);
@@ -1109,8 +1147,10 @@ export default function ManagerManualBagOrderModal({
       batch.set(doc(db, 'jute_bags', newBag.id), newBagPayload, { merge: true });
 
       if (cleanSlot) {
-        const sl = slots.find((s) => s.slotId === cleanSlot);
-        const nextIds = Array.from(new Set([...(sl?.bagIds || []), newBag.id]));
+        const curIds = freshSplitSlotSnap?.exists() && Array.isArray(freshSplitSlotSnap.data()?.bagIds)
+          ? freshSplitSlotSnap.data().bagIds
+          : (slots.find((s) => s.slotId === cleanSlot)?.bagIds || []);
+        const nextIds = Array.from(new Set([...curIds, newBag.id]));
         batch.set(
           doc(db, 'dark_store_slots', cleanSlot),
           { slotId: cleanSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
@@ -1225,6 +1265,28 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     setError('');
     try {
+      const freshSplitBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
+      if (freshSplitBagSnap?.exists()) {
+        const fsb = { id: freshSplitBagSnap.id, ...freshSplitBagSnap.data() };
+        if (bagIsInCirculation(fsb) && fsb.current_order_id !== savedOrderId) {
+          setError(`Bag ${bagDisplayCode(fsb)} is already active on Order #${fsb.order_global_number || fsb.current_order_id}.`);
+          setSaving(false);
+          return;
+        }
+      }
+      const cleanSlotCheck = String(splitSlotId || '').trim().toUpperCase();
+      let freshSplitSlotSnap = null;
+      if (cleanSlotCheck) {
+        freshSplitSlotSnap = await getDoc(doc(db, 'dark_store_slots', cleanSlotCheck)).catch(() => null);
+        if (cleanSlotCheck !== 'CR1' && cleanSlotCheck !== 'CR2' && freshSplitSlotSnap?.exists()) {
+          const curSlotIds = Array.isArray(freshSplitSlotSnap.data()?.bagIds) ? freshSplitSlotSnap.data().bagIds : [];
+          if (!curSlotIds.includes(newBag.id) && curSlotIds.length >= 3) {
+            setError(`Rack slot ${cleanSlotCheck} is full (3/3 bags). Choose another slot.`);
+            setSaving(false);
+            return;
+          }
+        }
+      }
       const actorEmail = auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const actorUid = auth.currentUser?.uid || '';
@@ -1246,15 +1308,11 @@ export default function ManagerManualBagOrderModal({
       });
 
       if (freshPrev?.id) {
-        const nextOldBags = (Array.isArray(freshPrev.bags) ? freshPrev.bags : []).filter((x) => (x?.bagId || x?.bag_id) !== activeBag.id);
-        const filterOut = (arr) => (Array.isArray(arr) ? arr.filter((x) => x !== activeBag.id) : undefined);
+        const { patch: strippedPatch } = stripBagAliasesFromOrderDoc(freshPrev, [activeBag.id, activeBag.short_code]);
         const oldPatch = {
-          bags: nextOldBags,
-          juteBagIds: filterOut(freshPrev.juteBagIds) || [],
+          ...strippedPatch,
           updatedAt: serverTimestamp(),
         };
-        if (Array.isArray(freshPrev.readyBagIds)) oldPatch.readyBagIds = filterOut(freshPrev.readyBagIds);
-        if (Array.isArray(freshPrev.deliveryJuteBagIds)) oldPatch.deliveryJuteBagIds = filterOut(freshPrev.deliveryJuteBagIds);
         if (isConflictReassign) {
           Object.assign(oldPatch, {
             status: 'delivered',
@@ -1298,9 +1356,9 @@ export default function ManagerManualBagOrderModal({
         ? Array.from(new Set([activeBag.slot_id, activeBag.conflict_slot_id].filter(Boolean)))
         : (isCrateSlot ? [activeBag.slot_id] : []);
       for (const sid of slotsToClear) {
-        const slDoc = slots.find((s) => s.slotId === sid);
-        if (slDoc) {
-          const nextIds = (slDoc.bagIds || []).filter((x) => x !== activeBag.id);
+        const freshSlSnap = await getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null);
+        if (freshSlSnap?.exists()) {
+          const nextIds = (Array.isArray(freshSlSnap.data()?.bagIds) ? freshSlSnap.data().bagIds : []).filter((x) => x !== activeBag.id);
           batch.set(
             doc(db, 'dark_store_slots', sid),
             { slotId: sid, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
@@ -1406,6 +1464,28 @@ export default function ManagerManualBagOrderModal({
     setSendingNote(true);
     setError('');
     try {
+      const freshSplitBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
+      if (freshSplitBagSnap?.exists()) {
+        const fsb = { id: freshSplitBagSnap.id, ...freshSplitBagSnap.data() };
+        if (bagIsInCirculation(fsb) && fsb.current_order_id !== savedOrderId) {
+          setError(`Bag ${bagDisplayCode(fsb)} is already active on Order #${fsb.order_global_number || fsb.current_order_id}.`);
+          setSaving(false);
+          return;
+        }
+      }
+      const cleanSlotCheck = String(splitSlotId || '').trim().toUpperCase();
+      let freshSplitSlotSnap = null;
+      if (cleanSlotCheck) {
+        freshSplitSlotSnap = await getDoc(doc(db, 'dark_store_slots', cleanSlotCheck)).catch(() => null);
+        if (cleanSlotCheck !== 'CR1' && cleanSlotCheck !== 'CR2' && freshSplitSlotSnap?.exists()) {
+          const curSlotIds = Array.isArray(freshSplitSlotSnap.data()?.bagIds) ? freshSplitSlotSnap.data().bagIds : [];
+          if (!curSlotIds.includes(newBag.id) && curSlotIds.length >= 3) {
+            setError(`Rack slot ${cleanSlotCheck} is full (3/3 bags). Choose another slot.`);
+            setSaving(false);
+            return;
+          }
+        }
+      }
       const actorEmail = auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const authorName = String(auth.currentUser?.displayName || actorEmail || 'Manager').trim();
@@ -1545,6 +1625,15 @@ export default function ManagerManualBagOrderModal({
     }
     setSaving(true);
     try {
+      const freshNewBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
+      if (freshNewBagSnap?.exists()) {
+        const freshNewData = { id: freshNewBagSnap.id, ...freshNewBagSnap.data() };
+        if (bagIsInCirculation(freshNewData) && freshNewData.current_order_id !== savedOrderId) {
+          setError(`Bag ${bagDisplayCode(freshNewData)} is already active on Order #${freshNewData.order_global_number || freshNewData.current_order_id}. Choose a Free bag.`);
+          setSaving(false);
+          return;
+        }
+      }
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const reason = form.reason.trim() || 'Manual dark store override';
@@ -1789,7 +1878,11 @@ export default function ManagerManualBagOrderModal({
           priority_pin_note: effectiveStatus === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
           ...(effectiveStatus === 'unassigned'
             ? {
-                assigned_worker_id: null,
+                conflict_flag: false,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        assigned_worker_id: null,
                 assigned_worker_name: null,
                 assigned_worker_role: null,
                 assigned_worker_at: null,

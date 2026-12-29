@@ -49,7 +49,7 @@ import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normaliz
 import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatShortIstDateTime } from '../../lib/delayClassification';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
-import { RollingNumber } from '../ui';
+import { CockpitChart, MetricFormulaEye, RollingNumber } from '../ui';
 import LiveTeamMapTab from './LiveTeamMapTab';
 import TrackingStatusLegend from './TrackingStatusLegend';
 
@@ -1457,7 +1457,15 @@ export default function RidersTab({
       {/* KPI Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
         <div className="ck-bento" style={{ padding: 14 }}>
-          <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)' }}>Active Riders</div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)' }}>Active Riders</span>
+            <MetricFormulaEye
+              title="12-Minute Live Status & Active-Leg Load"
+              formula="Active Load = active pickup-leg orders + active delivery-leg orders"
+              algorithm="Only pings within 12 minutes count as live. Load strictly counts the rider owning the current leg (not historical union)."
+              source="RidersTab.jsx"
+            />
+          </div>
           <div style={{ marginTop: 4, fontSize: 24, fontWeight: 800, color: 'var(--ck-text)' }}>
             <RollingNumber value={stats.total} />
           </div>
@@ -1478,6 +1486,41 @@ export default function RidersTab({
           <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>Rest covered by proximity</div>
         </div>
       </div>
+
+      {/* Fleet Active-Leg Load Chart */}
+      {liveRows.length > 0 && (
+        <CockpitChart
+          title="Fleet Active-Leg Load & Live Status"
+          subtitle="Active-leg order count per rider (color indicates live 12m telemetry status)"
+          explainer={{
+            title: 'Active-Leg Load Rule',
+            formula: 'Count = orders where rider owns current pickup OR delivery leg',
+            algorithm: 'Prevents completed pickups from inflating current rider load. Blue = in transit/on duty live, Amber = standby, Slate = offline.',
+          }}
+          height={185}
+          option={{
+            grid: { left: 10, right: 18, top: 14, bottom: 26, containLabel: true },
+            tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+            xAxis: {
+              type: 'category',
+              data: liveRows.slice(0, 12).map((r) => (r.name.length > 10 ? `${r.name.slice(0, 9)}…` : r.name)),
+            },
+            yAxis: { type: 'value', minInterval: 1 },
+            series: [{
+              name: 'Active Orders',
+              type: 'bar',
+              barMaxWidth: 26,
+              data: liveRows.slice(0, 12).map((r) => ({
+                value: r.activeOrderCount || 0,
+                itemStyle: {
+                  color: r.statusBucket === 'in_transit' ? '#10b981' : r.statusBucket === 'on_duty' ? '#2589f5' : r.statusBucket === 'standby' ? '#f59e0b' : '#64748b',
+                  borderRadius: [5, 5, 0, 0],
+                },
+              })),
+            }],
+          }}
+        />
+      )}
 
       {/* Search & Filter Toolbar */}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>

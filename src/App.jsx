@@ -5,7 +5,7 @@ import {
   Search, X, Clock, ShieldAlert, Settings, Download, Store, Grid3X3, Star, Layers,
   QrCode, Package, Footprints, WashingMachine, Columns3, Navigation, ClipboardList,
   MapPin, Truck, Lock, ChevronDown, Check, Sun, Moon, ArrowLeftRight, Menu,
-  Eye, EyeOff, PanelLeftClose, PanelLeftOpen,
+  Eye, EyeOff, PanelLeftClose, PanelLeftOpen, HelpCircle,
 } from 'lucide-react';
 import AndesLogo from './components/AndesLogo';
 import ConsoleNoticeHost from './components/ConsoleNoticeHost';
@@ -19,6 +19,7 @@ import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
 import DeletionReportsModal from './components/Ops/DeletionReportsModal';
 import ManagerSettingsModal from './components/ManagerSettingsModal';
+import ManagerLogicGuideDrawer from './components/Ops/ManagerLogicGuideDrawer';
 import DeployUpdateBanner from './components/DeployUpdateBanner';
 import PreviewEnvBadge from './components/PreviewEnvBadge';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
@@ -582,7 +583,7 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
 
 /* ---------------- main app ---------------- */
 
-function TopbarUtilityControls({ onOpenSearch, onOpenScanner, onToggleTheme, theme }) {
+function TopbarUtilityControls({ onOpenSearch, onOpenScanner, onOpenGuide, onToggleTheme, theme }) {
   const { showMetricFormulas, toggleMetricFormulas } = useConsolePreferences();
   const { isEnabled: isLockEnabled, lockNow } = useScreenLock();
   const shortcuts = getShortcutLabels();
@@ -622,6 +623,15 @@ function TopbarUtilityControls({ onOpenSearch, onOpenScanner, onToggleTheme, the
         title={showMetricFormulas ? 'Hide formula eyes (this session)' : 'Show formula eyes (this session)'}
       >
         {showMetricFormulas ? <Eye size={15} /> : <EyeOff size={15} />}
+      </button>
+      <button
+        type="button"
+        className="ck-icon-btn"
+        onClick={onOpenGuide}
+        aria-label="Logic and algorithms guide"
+        title="Logic & Algorithms Guide"
+      >
+        <HelpCircle size={15} />
       </button>
       {isLockEnabled && (
         <button
@@ -733,6 +743,7 @@ export default function App() {
   const [activeDeletionReport, setActiveDeletionReport] = useState(null);
   const [deletionToast, setDeletionToast] = useState(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [logicGuideOpen, setLogicGuideOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchSeed, setGlobalSearchSeed] = useState('');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
@@ -1339,7 +1350,7 @@ export default function App() {
           <PreviewEnvBadge />
           <div className="ck-auth-card">
             <div style={{ display: 'flex', alignItems: 'center', gap: 11, marginBottom: 20 }}>
-              <AndesLogo size={38} />
+              <AndesLogo size={38} stopPropagation />
               <div>
                 <div style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.025em', lineHeight: 1.15 }}>Andes Manager</div>
                 <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)', marginTop: 2 }}>Operations Cockpit</div>
@@ -1536,7 +1547,7 @@ export default function App() {
           >
           <div className={`ck-shell ${railCollapsed ? 'is-rail-collapsed' : ''}`}>
             <ConsoleNoticeHost />
-            <ScreenLockOverlay userEmail={user?.email || ''} />
+            <ScreenLockOverlay userEmail={user?.email || ''} userRole={roleLabel} onSignOut={handleSignOut} />
             <DeployUpdateBanner />
             <PreviewEnvBadge />
 
@@ -1752,6 +1763,7 @@ export default function App() {
             <TopbarUtilityControls
               onOpenSearch={() => setGlobalSearchOpen(true)}
               onOpenScanner={openQrScanner}
+              onOpenGuide={() => setLogicGuideOpen(true)}
               onToggleTheme={toggleTheme}
               theme={theme}
             />
@@ -2609,6 +2621,13 @@ export default function App() {
           }}
         />
       )}
+      {/* Logic & Algorithms Guide Drawer */}
+      <ManagerLogicGuideDrawer
+        open={logicGuideOpen}
+        onClose={() => setLogicGuideOpen(false)}
+        initialGroup={tab === 'inventory' ? 'inventory' : tab}
+      />
+
       {/* Global Interconnected Customer Dossier Drawer (portaled at z-index 9250) */}
       {globalCustomer && (
         <Suspense fallback={null}>

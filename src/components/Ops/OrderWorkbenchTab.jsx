@@ -48,7 +48,8 @@ import {
 import { resolveDeliveryFeeForOrder } from '../../lib/orders';
 import { HistoryList } from './shared';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
-import { ConfirmDeleteModal, StatusPill, formatStatusLabel } from '../ui';
+import { ConfirmDeleteModal, MetricFormulaEye, StatusPill, formatStatusLabel } from '../ui';
+import { getExplainerItem } from '../../lib/managerExplainers';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { logManagerActivity } from '../../lib/staffActivityLog';
@@ -983,6 +984,29 @@ export default function OrderWorkbenchTab({
     setAttachBusy(true);
     try {
       const col = orderForm?.collection || 'cartdetails';
+      // Fetch fresh bag, order, and slot state to prevent active-bag hijacks or stale slot overwrites.
+      const [freshBagSnap, freshOrderSnap, freshSlotSnap] = await Promise.all([
+        getDoc(doc(db, 'jute_bags', targetBag.id)).catch(() => null),
+        getDoc(doc(db, col, orderDoc.id)).catch(() => null),
+        cleanSlot ? getDoc(doc(db, 'dark_store_slots', cleanSlot)).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (freshBagSnap?.exists()) {
+        const liveBag = { id: freshBagSnap.id, ...freshBagSnap.data() };
+        if (bagIsInCirculation(liveBag) && String(liveBag.current_order_id || '').trim() !== orderDoc.id) {
+          setAttachErr(`Bag ${bagDisplayCode(liveBag)} is already active on Order #${liveBag.order_global_number || liveBag.current_order_id}.`);
+          setAttachBusy(false);
+          return;
+        }
+      }
+      if (cleanSlot && cleanSlot !== 'CR1' && cleanSlot !== 'CR2' && freshSlotSnap?.exists()) {
+        const curSlotIds = Array.isArray(freshSlotSnap.data()?.bagIds) ? freshSlotSnap.data().bagIds : [];
+        if (!curSlotIds.includes(targetBag.id) && curSlotIds.length >= 3) {
+          setAttachErr(`Rack slot ${cleanSlot} is full (3/3 bags). Choose another slot.`);
+          setAttachBusy(false);
+          return;
+        }
+      }
+      const liveOrder = freshOrderSnap?.exists() ? freshOrderSnap.data() : orderDoc;
       const wt = String(attachWeightKg).trim() !== '' ? Math.max(0, round1(attachWeightKg)) : null;
       const pcs = String(attachPieces).trim() !== '' ? Math.max(0, Math.round(toNum(attachPieces))) : null;
       const svcLabel = canonicalServiceDisplay(attachLane);
@@ -995,11 +1019,11 @@ export default function OrderWorkbenchTab({
         current_service: svcLabel,
         current_order_id: orderDoc.id,
         current_collection: col,
-        current_customer_name: orderForm?.customerName || orderDoc.userName || '',
-        order_global_number: orderDoc.globalOrderNumber || null,
+        current_customer_name: orderForm?.customerName || liveOrder.userName || '',
+        order_global_number: liveOrder.globalOrderNumber || null,
         slot_id: cleanSlot || null,
         split_note: attachNote.trim(),
-        area_zone: orderForm?.area || orderDoc.area || '',
+        area_zone: orderForm?.area || liveOrder.area || '',
         ...(wt !== null ? { weight_kg: wt } : {}),
         ...(pcs !== null ? { cloth_count: pcs, cloth_count_verified: pcs, verified_cloth_count: pcs } : {}),
         awaiting_crate_return: false,
@@ -1007,15 +1031,17 @@ export default function OrderWorkbenchTab({
         updated_at: serverTimestamp(),
       }), { merge: true });
       if (cleanSlot) {
-        const sl = slots.find((s) => s.slotId === cleanSlot);
-        const nextIds = Array.from(new Set([...(sl?.bagIds || []), targetBag.id]));
+        const curIds = freshSlotSnap?.exists() && Array.isArray(freshSlotSnap.data()?.bagIds)
+          ? freshSlotSnap.data().bagIds
+          : (slots.find((s) => s.slotId === cleanSlot)?.bagIds || []);
+        const nextIds = Array.from(new Set([...curIds, targetBag.id]));
         batch.set(doc(db, 'dark_store_slots', cleanSlot), { slotId: cleanSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
       }
-      const nextBags = Array.isArray(orderDoc.bags) ? [...orderDoc.bags] : [];
+      const nextBags = Array.isArray(liveOrder.bags) ? [...liveOrder.bags] : [];
       if (!nextBags.some((x) => (x?.bagId || x?.bag_id) === targetBag.id)) {
         nextBags.push({ bagId: targetBag.id, bagCode, service: svcLabel, lane: attachLane, ...(wt !== null ? { weightKg: wt } : {}), ...(pcs !== null ? { clothCount: pcs } : {}), ...(attachNote.trim() ? { splitNote: attachNote.trim() } : {}) });
       }
-      const nextJuteIds = Array.from(new Set([...(Array.isArray(orderDoc.juteBagIds) ? orderDoc.juteBagIds : []), targetBag.id]));
+      const nextJuteIds = Array.from(new Set([...(Array.isArray(liveOrder.juteBagIds) ? liveOrder.juteBagIds : []), targetBag.id]));
       batch.set(doc(db, col, orderDoc.id), { bags: nextBags, juteBagIds: nextJuteIds, bagFlow: 'per-order-v2', updatedAt: serverTimestamp() }, { merge: true });
       await batch.commit();
 
@@ -1087,9 +1113,19 @@ export default function OrderWorkbenchTab({
   const executeReleaseBag = async (bagRow) => {
     try {
       const col = orderForm?.collection || 'cartdetails';
-      const batch = writeBatch(db);
-      const bagSnap = await getDoc(doc(db, 'jute_bags', bagRow.id)).catch(() => null);
+      const [bagSnap, freshOrderSnap] = await Promise.all([
+        getDoc(doc(db, 'jute_bags', bagRow.id)).catch(() => null),
+        getDoc(doc(db, col, orderDoc.id)).catch(() => null),
+      ]);
       const liveBag = bagSnap?.exists() ? bagSnap.data() || {} : null;
+      const liveOrder = freshOrderSnap?.exists() ? freshOrderSnap.data() || {} : orderDoc;
+      const slotsToClean = Array.from(
+        new Set([bagRow.orig_slot_id, liveBag?.slot_id, liveBag?.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
+      );
+      const slotSnaps = await Promise.all(
+        slotsToClean.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      );
+      const batch = writeBatch(db);
       const bagBelongsHere = liveBag && (!liveBag.current_order_id || String(liveBag.current_order_id).trim() === orderDoc.id);
       if (bagBelongsHere && !bagRow.is_orphan) {
         batch.set(doc(db, 'jute_bags', bagRow.id), {
@@ -1100,14 +1136,13 @@ export default function OrderWorkbenchTab({
           awaiting_crate_return: true, updated_at: serverTimestamp(),
         }, { merge: true });
       }
-      if (bagRow.orig_slot_id) {
-        const sl = slots.find((s) => s.slotId === bagRow.orig_slot_id);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => x !== bagRow.id);
-          batch.set(doc(db, 'dark_store_slots', bagRow.orig_slot_id), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-        }
-      }
-      const { patch: stripPatch } = stripBagAliasesFromOrderDoc(orderDoc, [bagRow.id, bagRow.code]);
+      slotSnaps.forEach((sSnap, idx) => {
+        const sid = slotsToClean[idx];
+        if (!sSnap?.exists()) return;
+        const nextIds = (Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : []).filter((x) => x !== bagRow.id);
+        batch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      });
+      const { patch: stripPatch } = stripBagAliasesFromOrderDoc(liveOrder, [bagRow.id, bagRow.code, liveBag?.short_code]);
       batch.set(doc(db, col, orderDoc.id), { ...stripPatch, updatedAt: serverTimestamp() }, { merge: true });
       await batch.commit();
       logManagerActivity(db, auth, { action: 'order_workbench_bag_released', details: `Released bag ${bagRow.code} from #${orderDoc.globalOrderNumber || orderDoc.id}`, metadata: { orderId: orderDoc.id, bagId: bagRow.id } });
@@ -1539,7 +1574,68 @@ export default function OrderWorkbenchTab({
     try {
       const col = orderForm?.collection || 'cartdetails';
       const restorePayload = { ...orderDoc };
-      await deleteDoc(doc(db, col, String(orderDoc.id)));
+      // Atomically free every bag linked to this order and update their rack slot counts before deleting the order.
+      const linkedSnap = await getDocs(
+        query(collection(db, 'jute_bags'), where('current_order_id', '==', String(orderDoc.id))),
+      ).catch(() => null);
+      const bagsToFreeMap = new Map();
+      if (linkedSnap) {
+        linkedSnap.docs.forEach((d) => bagsToFreeMap.set(d.id, { id: d.id, ...d.data() }));
+      }
+      bagEdits.forEach((b) => {
+        if (!b.is_orphan && b.id && !bagsToFreeMap.has(b.id)) {
+          bagsToFreeMap.set(b.id, { id: b.id, slot_id: b.orig_slot_id || b.slot_id || '' });
+        }
+      });
+      const freedBagIds = Array.from(bagsToFreeMap.keys());
+      const slotIdsToClean = Array.from(
+        new Set(
+          Array.from(bagsToFreeMap.values())
+            .flatMap((b) => [b.slot_id, b.conflict_slot_id])
+            .map((x) => String(x || '').trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      );
+      const slotSnaps = await Promise.all(
+        slotIdsToClean.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      );
+      const delBatch = writeBatch(db);
+      freedBagIds.forEach((bid) => {
+        delBatch.set(doc(db, 'jute_bags', bid), {
+          status: 'unassigned',
+          bag_stage: '',
+          service_lane: null,
+          slot_id: null,
+          current_order_id: null,
+          current_collection: null,
+          current_customer_name: null,
+          current_service: null,
+          order_global_number: null,
+          cloth_count: null,
+          cloth_count_verified: null,
+          verified_cloth_count: null,
+          weight_kg: null,
+          order_total_kg: null,
+          order_total_pieces: null,
+          service_breakdown: null,
+          split_note: '',
+          conflict_flag: false,
+          conflict_reason: null,
+          conflict_slot_id: null,
+          conflict_order_id: null,
+          awaiting_crate_return: true,
+          updated_at: serverTimestamp(),
+        }, { merge: true });
+      });
+      const freedSet = new Set(freedBagIds);
+      slotSnaps.forEach((sSnap, idx) => {
+        if (!sSnap?.exists()) return;
+        const sid = slotIdsToClean[idx];
+        const nextIds = (Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : []).filter((id) => !freedSet.has(id));
+        delBatch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      });
+      delBatch.delete(doc(db, col, String(orderDoc.id)));
+      await delBatch.commit();
       await recordManagerDeletionReport(db, auth, {
         category: 'order_delete',
         actionLabel: `Deleted Order #${orderDoc.globalOrderNumber || orderDoc.id} from Order Editor`,
@@ -1552,6 +1648,7 @@ export default function OrderWorkbenchTab({
           amount: Number(orderDoc.totalCost ?? orderDoc.totalAmount ?? 0) || 0,
           status: orderDoc.status || 'unknown',
           reason,
+          freedBags: freedBagIds,
           restorePayload,
         }],
       });
@@ -2080,6 +2177,7 @@ export default function OrderWorkbenchTab({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <Package size={16} color="var(--ck-accent-2)" />
                 <strong style={{ fontSize: 13.5, color: 'var(--ck-text)' }}>3. Jute Bags, Contents &amp; Weight (kg)</strong>
+                <MetricFormulaEye {...(getExplainerItem('workbench', 'bagless_and_release') || {})} />
                 <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{bagTotals.count} bag(s) · {bagTotals.kg} kg · {bagTotals.pcs} pcs</span>
               </div>
               {!isViewer && (
@@ -2128,7 +2226,9 @@ export default function OrderWorkbenchTab({
             )}
 
             {bagEdits.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: 18, color: 'var(--ck-text-muted)', fontSize: 12 }}>No jute bags attached to this order yet.</div>
+              <div style={{ textAlign: 'center', padding: 18, color: 'var(--ck-text-muted)', fontSize: 12 }}>
+                Proceeding without bags (0 attached). Orders can progress and complete without jute bags.
+              </div>
             ) : bagEdits.map((b, idx) => (
               <div key={b.id} style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 12, padding: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -2300,7 +2400,10 @@ export default function OrderWorkbenchTab({
 
             <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 14 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 13 }}>
-                <strong style={{ fontSize: 13.5, color: 'var(--ck-text)', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>Live Bill &amp; Balance Summary</strong>
+                <strong style={{ fontSize: 13.5, color: 'var(--ck-text)', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span>Live Bill &amp; Balance Summary</span>
+                  <MetricFormulaEye {...(getExplainerItem('workbench', 'bill_formula') || {})} />
+                </strong>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Per-Kg Services ({billSummary.totalServiceKg} kg)</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>₹{billSummary.kgSubtotal.toLocaleString('en-IN')}</strong></div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Per-Piece Services ({billSummary.totalServicePcs} pcs)</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>₹{billSummary.pieceSubtotal.toLocaleString('en-IN')}</strong></div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Delivery + Convenience Fees</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>+ ₹{(billSummary.deliveryFee + billSummary.convenienceFee).toLocaleString('en-IN')}</strong></div>

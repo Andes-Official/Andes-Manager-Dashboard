@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { fetchSubscribersAndPasses } from '../../firebase';
 import { EmptyState } from './shared';
-import { RollingNumber, SlidingTabs, StatusPill } from '../ui';
+import { MetricFormulaEye, RollingNumber, SlidingTabs, StatusPill } from '../ui';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 const fmtDate = (ms) => (ms
@@ -221,6 +221,11 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
           <span className={`ck-dot ${isPassView ? 'ck-dot-blue' : 'ck-dot-violet'}`} />
           <span>{isPassView ? 'Independent perks pass (free delivery ≥₹149, ₹10 iron)' : 'Monthly laundry kg / piece plans'}</span>
+          <MetricFormulaEye
+            title="Subscriptions vs Andes Pass"
+            formula="planKind === 'perks' || planId starts with 'andes_pass' -> Andes Pass"
+            algorithm="Separates monthly laundry plans from perks passes by exact purchase date so revenue and redemptions never double-count."
+          />
         </div>
       </div>
 

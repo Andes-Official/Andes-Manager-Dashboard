@@ -1,17 +1,29 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Eye } from 'lucide-react';
+import { Eye, Info, X } from 'lucide-react';
 import { useConsolePreferences } from '../../context/ConsolePreferencesContext';
 
 /**
- * Portaled calculation formula popover so tooltips escape overflow:hidden cards cleanly.
+ * Portaled formula, algorithm & rule popover so explanations escape overflow:hidden cards cleanly.
  */
-export default function MetricFormulaEye({ title = 'How this is calculated', formula = '', source = '', note = '' }) {
+export default function MetricFormulaEye({
+  title = 'How this is calculated',
+  formula = '',
+  algorithm = '',
+  rules = null,
+  source = '',
+  note = '',
+  variant = 'eye',
+}) {
   const { showMetricFormulas } = useConsolePreferences();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
   const btnRef = useRef(null);
   const popRef = useRef(null);
+
+  const hasContent = Boolean(
+    formula || algorithm || (Array.isArray(rules) && rules.length > 0) || source || note,
+  );
 
   useEffect(() => {
     if (!open) return undefined;
@@ -19,10 +31,17 @@ export default function MetricFormulaEye({ title = 'How this is calculated', for
       const el = btnRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      const popW = 264;
-      const left = Math.min(Math.max(12, r.left + r.width / 2 - popW / 2), window.innerWidth - popW - 12);
-      const top = r.bottom + 8 + 130 > window.innerHeight ? Math.max(12, r.top - 124) : r.bottom + 8;
-      setPos({ top, left });
+      const popW = Math.min(308, Math.max(240, window.innerWidth - 24));
+      const estH = 210;
+      const left = Math.min(
+        Math.max(12, r.left + r.width / 2 - popW / 2),
+        window.innerWidth - popW - 12,
+      );
+      const top =
+        r.bottom + 8 + estH > window.innerHeight && r.top > estH + 16
+          ? Math.max(12, r.top - estH - 8)
+          : Math.min(window.innerHeight - 80, r.bottom + 8);
+      setPos({ top, left, width: popW });
     };
     updatePos();
     const onDocClick = (e) => {
@@ -44,7 +63,9 @@ export default function MetricFormulaEye({ title = 'How this is calculated', for
     };
   }, [open]);
 
-  if (!showMetricFormulas || (!formula && !source && !note)) return null;
+  if (!showMetricFormulas || !hasContent) return null;
+
+  const Icon = variant === 'info' ? Info : Eye;
 
   return (
     <>
@@ -74,7 +95,7 @@ export default function MetricFormulaEye({ title = 'How this is calculated', for
           transition: 'background 120ms ease, color 120ms ease',
         }}
       >
-        <Eye size={12.5} />
+        <Icon size={12.5} />
       </button>
 
       {open && typeof document !== 'undefined' && createPortal(
@@ -87,19 +108,39 @@ export default function MetricFormulaEye({ title = 'How this is calculated', for
             position: 'fixed',
             top: pos.top,
             left: pos.left,
-            width: 264,
+            width: pos.width || 300,
+            maxHeight: '60vh',
+            overflowY: 'auto',
             zIndex: 11500,
             borderRadius: 12,
             border: '1px solid var(--ck-border-strong)',
             background: 'var(--ck-surface)',
             color: 'var(--ck-text)',
-            padding: '11px 12px',
+            padding: '12px 13px',
             boxShadow: 'var(--ck-shadow-lg)',
             fontFamily: 'var(--ck-font)',
           }}
         >
-          <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 4 }}>
-            {title}
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)', lineHeight: 1.3 }}>
+              {title}
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              aria-label="Close explanation"
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--ck-text-muted)',
+                cursor: 'pointer',
+                padding: 2,
+                display: 'inline-flex',
+                flexShrink: 0,
+              }}
+            >
+              <X size={13} />
+            </button>
           </div>
           {formula && (
             <div
@@ -112,13 +153,27 @@ export default function MetricFormulaEye({ title = 'How this is calculated', for
                 border: '1px solid var(--ck-border)',
                 borderRadius: 8,
                 padding: '6px 8px',
+                marginBottom: algorithm || rules?.length ? 7 : 0,
               }}
             >
               {formula}
             </div>
           )}
+          {algorithm && (
+            <div style={{ fontSize: 11, color: 'var(--ck-text)', lineHeight: 1.45, marginBottom: rules?.length ? 6 : 0 }}>
+              <strong style={{ color: 'var(--ck-text-dim)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.04em' }}>How it works: </strong>
+              {algorithm}
+            </div>
+          )}
+          {Array.isArray(rules) && rules.length > 0 && (
+            <ul style={{ margin: '4px 0 0', paddingLeft: 16, fontSize: 10.8, color: 'var(--ck-text-dim)', lineHeight: 1.45 }}>
+              {rules.map((r, i) => (
+                <li key={i} style={{ marginBottom: 2 }}>{r}</li>
+              ))}
+            </ul>
+          )}
           {source && (
-            <div style={{ marginTop: 6, fontSize: 10.5, color: 'var(--ck-text-dim)' }}>
+            <div style={{ marginTop: 7, fontSize: 10.5, color: 'var(--ck-text-dim)', borderTop: '1px solid var(--ck-border)', paddingTop: 6 }}>
               <strong style={{ color: 'var(--ck-text)' }}>Source:</strong> {source}
             </div>
           )}

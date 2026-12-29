@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
+    "test": "node --import ./scripts/node-esm-loader.mjs --test \"src/lib/__tests__/*.test.js\"",
     "preview": "vite preview"
   },
   "dependencies": {

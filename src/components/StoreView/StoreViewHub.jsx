@@ -70,7 +70,7 @@ import {
   subscribeRiderShifts,
   subscribeStoreConfig,
 } from '../../firebase';
-import { ConfirmDeleteModal, RollingNumber, StatusPill } from '../ui';
+import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
@@ -2845,6 +2845,85 @@ export default function StoreViewHub({
       {/* 1. FLOOR MAP & RACKS */}
       {section === 'floor' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* Rack Capacity & 5-Lane Bag Mix Visual Strip */}
+          {(() => {
+            const rackBars = racks
+              .filter((r) => !r.excluded)
+              .map((r) => {
+                const rSlots = slotsByRack.get(r.code) || [];
+                const isCrate = isCrateRack(r);
+                const cap = isCrate
+                  ? Math.max(25, rSlots.reduce((s, sl) => s + Number(sl.capacity || 25), 0))
+                  : Math.max(rSlots.length * 3, rSlots.reduce((s, sl) => s + Number(sl.capacity || 1), 0), 3);
+                const used = rSlots.reduce((s, sl) => s + (bagsBySlot.get(sl.slotId)?.length || 0), 0);
+                return { code: r.code, used, free: Math.max(0, cap - used) };
+              });
+            const laneCounts = {};
+            for (const b of bags) {
+              if (b?.retired_legacy_bag || !bagIsInCirculation(b)) continue;
+              const l = String(b.service_lane || 'wash_fold');
+              laneCounts[l] = (laneCounts[l] || 0) + 1;
+            }
+            const laneColors = { wash_fold: '#2563eb', wash_iron: '#4f46e5', iron_only: '#0284c7', dry_clean: '#d97706', shoes: '#ea580c' };
+            const laneData = WORKFLOW_LANES.map((wl) => ({
+              name: wl.label,
+              value: laneCounts[wl.id] || 0,
+              itemStyle: { color: laneColors[wl.id] || wl.color },
+            })).filter((x) => x.value > 0);
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
+                <CockpitChart
+                  title="Rack Capacity by Zone (A–J & Crates)"
+                  subtitle="Used vs open capacity per rack"
+                  explainer={{
+                    title: '5-Lane Routing & Delivery Racks',
+                    formula: 'Floor Racks A–F (intake/finish) · G–J (area delivery, max 3/slot) · CR1/CR2 (unassigned)',
+                    algorithm: 'Maps every item to Wash & Fold, Wash & Iron, Iron Only, Dry Clean, or Shoes & Bags (48h SLA). Rack C handles intake overflow.',
+                    source: 'darkStore.js · recommendBagPlacement()',
+                  }}
+                  height={165}
+                  empty={!rackBars.length}
+                  option={{
+                    grid: { left: 10, right: 14, top: 12, bottom: 26, containLabel: true },
+                    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                    legend: { bottom: 0, itemWidth: 9, itemHeight: 8 },
+                    xAxis: { type: 'category', data: rackBars.map((r) => r.code) },
+                    yAxis: { type: 'value', minInterval: 1 },
+                    series: [
+                      { name: 'Used', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.used), itemStyle: { color: '#2589f5' } },
+                      { name: 'Free', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.free), itemStyle: { color: 'rgba(148,163,184,0.28)', borderRadius: [3, 3, 0, 0] } },
+                    ],
+                  }}
+                />
+                <CockpitChart
+                  title="5-Lane Active Bag Mix"
+                  subtitle="Bags currently in circulation by lane"
+                  explainer={{
+                    title: 'Clarity Q Priority & 24h Stale Rules',
+                    formula: 'Pinned(+10k) + AutoSLA(+10k) + OverdueStart(+6k) + Delayed(+5k) + Express(+3k) + StartToday(+2.5k) + ageHours',
+                    algorithm: 'Ranks active bags for floor staff; flags non-exempt bags sitting >24h on racks.',
+                    source: 'darkStore.js · computeBagPriorityMeta()',
+                  }}
+                  height={165}
+                  empty={!laneData.length}
+                  emptyText="No active bags in circulation."
+                  option={{
+                    tooltip: { trigger: 'item', formatter: (p) => `<b>${p.name}</b>: ${p.value} bags (${p.percent}%)` },
+                    legend: { bottom: 0, itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 10 } },
+                    series: [{
+                      type: 'pie',
+                      roseType: 'area',
+                      radius: ['22%', '68%'],
+                      center: ['50%', '40%'],
+                      itemStyle: { borderRadius: 4 },
+                      label: { show: false },
+                      data: laneData,
+                    }],
+                  }}
+                />
+              </div>
+            );
+          })()}
           {conflictBags.length > 0 && (
             <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -3442,8 +3521,14 @@ export default function StoreViewHub({
             }}
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div style={{ fontSize: 12, fontWeight: 800, color: queuePolicy.transitionQuietMode ? 'var(--ck-warn)' : 'var(--ck-accent-2)' }}>
-                Worker Queue Cutoff &amp; Customer Transition Mode
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: queuePolicy.transitionQuietMode ? 'var(--ck-warn)' : 'var(--ck-accent-2)' }}>
+                <span>Worker Queue Cutoff &amp; Customer Transition Mode</span>
+                <MetricFormulaEye
+                  title="Clarity Q Priority Scoring"
+                  formula="Pinned(+10000) + AutoSLA(+10000) + OverdueStart(+6000) + Delayed(+5000) + Express(+3000) + StartToday(+2500) + ageHours"
+                  algorithm="Strictly checks ALL active sibling bags on the same order for full delivery readiness (1/2 vs 2/2). Shoes & Bags are included in Start Today so 48h SLA items start on Day 1."
+                  source="darkStore.js · computeBagPriorityMeta()"
+                />
               </div>
               <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
                 Worker App: <strong style={{ color: 'var(--ck-text)' }}>{queuePolicy.workerNewOrdersOnly ? `New / <= ${queuePolicy.workerMaxOrderAgeHours}h only` : 'All active bags'}</strong>

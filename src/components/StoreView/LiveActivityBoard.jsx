@@ -43,6 +43,8 @@ import {
 } from '../../lib/orderBagDetails';
 import { STORE_HQ, resolveActivatedArea, extractOrderCoordinates } from '../../lib/puneAreas';
 import { downloadCsvFile, downloadExcelWorkbook, printActivityReportPdf } from '../../lib/reportExport';
+import { MetricFormulaEye } from '../ui';
+import { getExplainerItem } from '../../lib/managerExplainers';
 
 const LOG_LABELS = {
   check_in: 'Checked In',
@@ -1683,8 +1685,9 @@ export default function LiveActivityBoard({
       {boardType === 'audit' && (
         <div className="ck-bento" style={{ padding: 0, overflow: 'hidden' }}>
           <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--ck-border)' }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>
-              Rack Overrides &amp; Bag Audit Feed
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+              <span>Rack Overrides &amp; Bag Audit Feed</span>
+              <MetricFormulaEye {...(getExplainerItem('team_live', 'rack_override_audit') || {})} />
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
               Rack-full moves, undos, swaps, splits, and QR confirmations on {selectedDate}.

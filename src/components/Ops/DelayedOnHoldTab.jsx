@@ -39,7 +39,7 @@ import {
 } from '../../lib/delayClassification';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
-import { RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { CockpitChart, MetricFormulaEye, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 const CLOSED_QUERY_STATUSES = [
@@ -508,6 +508,74 @@ export default function DelayedOnHoldTab({ staffUser, isAdmin = false, isDevelop
           </button>
         ))}
       </div>
+
+      {/* Delay Category & Aging Breakdown Charts */}
+      {(stats.opsTotal > 0 || stats.customer > 0) && (() => {
+        const catData = [
+          { name: 'Pickup (P0)', value: stats.pickup, color: '#ef4444' },
+          { name: 'Processing', value: stats.processing, color: '#f59e0b' },
+          { name: 'Delivery', value: stats.delivery, color: '#fb923c' },
+          { name: 'Customer Hold', value: stats.customer, color: '#a78bfa' },
+        ].filter((x) => x.value > 0);
+        const aging = { '<24h': 0, '1–2d': 0, '2–4d': 0, '4d+': 0 };
+        for (const item of opsDelayedList) {
+          const hrs = Number(item.delayInfo?.delayHours ?? (item.delayInfo?.delayDays || 0) * 24);
+          if (hrs < 24) aging['<24h'] += 1;
+          else if (hrs < 48) aging['1–2d'] += 1;
+          else if (hrs < 96) aging['2–4d'] += 1;
+          else aging['4d+'] += 1;
+        }
+        return (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 10 }}>
+            <CockpitChart
+              title="Delay & Hold Split"
+              explainer={{
+                title: 'Order Delay Priority Tree',
+                formula: 'P0 Pickup (1) > P0/P1 Processing (2) > P1 Delivery (3) > Customer Hold (4)',
+                algorithm: '24h SLA for Ultra-Fast, 48h for Standard. Customer holds (rescheduled, unavailable, denied, rewash) stay isolated from ops delays.',
+                source: 'delayClassification.js · classifyOrderDelay()',
+              }}
+              height={160}
+              option={{
+                tooltip: { trigger: 'item', formatter: (p) => `<b>${p.name}</b>: ${p.value} (${p.percent}%)` },
+                legend: { bottom: 0, itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 10 } },
+                series: [{
+                  type: 'pie',
+                  radius: ['46%', '74%'],
+                  center: ['50%', '40%'],
+                  label: { show: false },
+                  data: catData.map((x) => ({ name: x.name, value: x.value, itemStyle: { color: x.color } })),
+                }],
+              }}
+            />
+            <CockpitChart
+              title="Ops Delay Aging Buckets"
+              subtitle="Overdue operational orders by delay duration"
+              height={160}
+              empty={stats.opsTotal === 0}
+              emptyText="No operational delays"
+              option={{
+                grid: { left: 10, right: 16, top: 14, bottom: 24, containLabel: true },
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'category', data: Object.keys(aging) },
+                yAxis: { type: 'value', minInterval: 1 },
+                series: [{
+                  name: 'Orders',
+                  type: 'bar',
+                  barMaxWidth: 28,
+                  data: Object.entries(aging).map(([k, v]) => ({
+                    value: v,
+                    itemStyle: {
+                      color: k === '4d+' ? '#ef4444' : k === '2–4d' ? '#f97316' : k === '1–2d' ? '#f59e0b' : '#38bdf8',
+                      borderRadius: [5, 5, 0, 0],
+                    },
+                  })),
+                }],
+              }}
+            />
+          </div>
+        );
+      })()}
 
       <div
         className="ck-surface"
