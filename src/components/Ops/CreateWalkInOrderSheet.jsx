@@ -14,6 +14,7 @@ import {
   fetchCreateOrderBagContext,
   fetchPricesCatalog,
   validateCustomerName,
+  validatePhoneNumber,
 } from '../../firebase';
 import { bagDisplayCode, bagIsInCirculation, parseBagCode, WORKFLOW_LANES } from '../../lib/darkStore';
 import { ALL_AREA_NAMES, resolveActivatedArea } from '../../lib/puneAreas';
@@ -717,8 +718,9 @@ export default function CreateWalkInOrderSheet({
     }
 
     const cleanPhone = customerPhone.replace(/\D/g, '');
-    if (cleanPhone.length > 0 && cleanPhone.length < 10) {
-      setError('Phone number should be at least 10 digits (or leave it completely blank if unknown).');
+    const phoneErr = validatePhoneNumber(cleanPhone, { required: false });
+    if (phoneErr) {
+      setError(phoneErr);
       return;
     }
 

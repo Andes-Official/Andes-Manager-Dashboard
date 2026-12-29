@@ -329,6 +329,7 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
     isOperationalDelay: false,
     isCustomerHold: false,
     isCustomerDelayed: false,
+    isStuck: false,
     isWalkIn: false,
     phase,
     category: 'on_time',
@@ -430,18 +431,26 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
         ? Math.max(1, Math.floor((effectiveNowMs - slaMs) / 3600e3))
         : delayDays * 24;
       const dayWord = delayDays === 1 ? 'day' : 'days';
+      const isStuck = delayDays >= 3 || delayHours >= 72;
+      const tier = (isStuck || delayHours >= 48) ? 'P0' : delayHours >= 24 ? 'P1' : 'P2';
+      const tierLabel = tier === 'P0'
+        ? (isStuck ? 'P0 · Stuck Pickup' : 'P0 · Urgent Pickup')
+        : tier === 'P1'
+          ? 'P1 · Pickup Delayed'
+          : 'P2 · Early Pickup Delay';
       return {
         ...base,
         isDelayed: true,
         isOperationalDelay: true,
+        isStuck,
         category: 'pickup_delay',
         categoryLabel: 'Pickup Delay',
         delayDays,
         delayHours,
         delayText: delayDays >= 1 ? `Pickup delayed by ${delayDays} ${dayWord}` : `Pickup delayed by ${delayHours}h`,
         priorityRank: 1,
-        priorityTier: 'P0',
-        priorityLabel: 'P0 · Urgent Pickup',
+        priorityTier: tier,
+        priorityLabel: tierLabel,
       };
     }
     return base;
@@ -464,18 +473,26 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
         delayDays = delayHours >= 24 ? Math.floor(delayHours / 24) : 0;
       }
       const dayWord = delayDays === 1 ? 'day' : 'days';
+      const isStuck = delayDays >= 3 || delayHours >= 72;
+      const tier = isStuck ? 'P0' : delayHours >= 24 ? 'P1' : 'P2';
+      const tierLabel = tier === 'P0'
+        ? 'P0 · Stuck Processing'
+        : tier === 'P1'
+          ? 'P1 · High Processing'
+          : 'P2 · Early Processing Delay';
       return {
         ...base,
         isDelayed: true,
         isOperationalDelay: true,
+        isStuck,
         category: 'processing_delay',
         categoryLabel: 'Processing Delay',
         delayDays,
         delayHours,
         delayText: delayDays >= 1 ? `Processing delayed by ${delayDays} ${dayWord}` : `Processing delayed by ${delayHours}h`,
         priorityRank: 2,
-        priorityTier: delayDays >= 2 ? 'P0' : 'P1',
-        priorityLabel: delayDays >= 2 ? 'P0 · Critical Processing' : 'P1 · High Processing',
+        priorityTier: tier,
+        priorityLabel: tierLabel,
       };
     }
     return base;
@@ -496,18 +513,24 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
         delayDays = delayHours >= 24 ? Math.floor(delayHours / 24) : 0;
       }
       const dayWord = delayDays === 1 ? 'day' : 'days';
+      const isStuck = delayDays >= 3 || delayHours >= 72;
+      const tier = (isStuck || delayDays >= 2) ? 'P0' : 'P1';
+      const tierLabel = tier === 'P0'
+        ? (isStuck ? 'P0 · Stuck Delivery' : 'P0 · Critical Delivery')
+        : 'P1 · High Delivery';
       return {
         ...base,
         isDelayed: true,
         isOperationalDelay: true,
+        isStuck,
         category: 'delivery_delay',
         categoryLabel: 'Delivery Delay',
         delayDays,
         delayHours,
         delayText: delayDays >= 1 ? `Delivery delayed by ${delayDays} ${dayWord}` : `Delivery delayed by ${delayHours}h`,
         priorityRank: 3,
-        priorityTier: delayDays >= 2 ? 'P0' : 'P1',
-        priorityLabel: delayDays >= 2 ? 'P0 · Critical Delivery' : 'P1 · High Delivery',
+        priorityTier: tier,
+        priorityLabel: tierLabel,
       };
     }
   }
@@ -674,6 +697,8 @@ export function summarizeLiveDelays(
       ((a.delayInfo.bookedMs || 0) - (b.delayInfo.bookedMs || 0))
     ));
 
+  const stuckList = opsDelayedList.filter((x) => x.delayInfo.isStuck);
+
   let pickup = 0;
   let processing = 0;
   let delivery = 0;
@@ -686,12 +711,14 @@ export function summarizeLiveDelays(
   return {
     classifiedOrders,
     opsDelayedList,
+    stuckList,
     customerDelayedList,
     walkInList,
     counts: {
       pickup,
       processing,
       delivery,
+      stuck: stuckList.length,
       customer: customerDelayedList.length,
       walkIn: walkInList.length,
       opsTotal: pickup + processing + delivery,

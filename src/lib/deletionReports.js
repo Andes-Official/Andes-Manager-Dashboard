@@ -19,9 +19,24 @@ export const DELETION_CATEGORIES = {
   manager_delete: { label: 'Manager Removed', bg: '#f1f5f9', fg: '#334155' },
 };
 
+export const DELETION_CATEGORY_ALIASES = {
+  b2c_orders: 'order_delete',
+  b2c_order: 'order_delete',
+  b2c_order_delete: 'order_delete',
+  cartdetails_delete: 'order_delete',
+  order_deleted: 'order_delete',
+  b2b_order_delete: 'b2b_entry_delete',
+};
+
+export function normalizeDeletionCategory(cat) {
+  const raw = String(cat || 'deletion').trim().toLowerCase().replace(/\s+/g, '_');
+  return DELETION_CATEGORY_ALIASES[raw] || raw;
+}
+
 export function getCategoryMeta(cat) {
-  return DELETION_CATEGORIES[cat] || {
-    label: String(cat || 'Deletion').replace(/_/g, ' '),
+  const key = normalizeDeletionCategory(cat);
+  return DELETION_CATEGORIES[key] || {
+    label: String(cat || 'Deletion').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
     bg: '#f1f5f9',
     fg: '#334155',
   };
@@ -110,14 +125,37 @@ function writeSession(list) {
   }
 }
 
-function mergeReports(cloudList, localList) {
-  const map = new Map();
+function primaryRecordKey(r) {
+  const recs = Array.isArray(r?.records) ? r.records : [];
+  const first = recs[0] || {};
+  const k = first.orderNumber || first.globalOrderNumber || first.id || first.uid || first.code || r?.actionLabel || '';
+  return String(k).trim().toLowerCase();
+}
+
+export function mergeDeletionReports(cloudList = [], localList = []) {
+  const byId = new Map();
   for (const r of [...localList, ...cloudList]) {
     if (!r || !r.id) continue;
-    const prev = map.get(r.id);
-    if (!prev || (r.synced && !prev.synced)) map.set(r.id, r);
+    const normCat = normalizeDeletionCategory(r.category);
+    const normalized = { ...r, category: normCat };
+    const prev = byId.get(r.id);
+    if (!prev || (normalized.synced && !prev.synced)) byId.set(r.id, normalized);
   }
-  return Array.from(map.values()).sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+  const bySignature = new Map();
+  for (const r of byId.values()) {
+    const recKey = primaryRecordKey(r);
+    const bucket5s = Math.floor((Number(r.createdAtMs) || 0) / 5000);
+    const sig = recKey ? `${r.category}|${recKey}|${bucket5s}` : r.id;
+    const prev = bySignature.get(sig);
+    if (!prev || (r.synced && !prev.synced) || (!prev.synced && Number(r.createdAtMs || 0) > Number(prev.createdAtMs || 0))) {
+      bySignature.set(sig, r);
+    }
+  }
+  return Array.from(bySignature.values()).sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+}
+
+function mergeReports(cloudList, localList) {
+  return mergeDeletionReports(cloudList, localList);
 }
 
 export async function recordManagerDeletionReport(db, auth, {

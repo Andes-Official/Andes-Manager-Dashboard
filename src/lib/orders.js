@@ -15,11 +15,34 @@ export const SERVICE_GROUPS = [
   { id: 'wash_fold', label: 'Wash & Fold', byKg: true },
   { id: 'dry_clean', label: 'Dry Cleaning', byKg: false },
   { id: 'iron', label: 'Only Iron', byKg: false },
-  { id: 'other', label: 'Other (shoes, household…)', byKg: false },
+  { id: 'shoes', label: 'Footwear & Bags', byKg: false },
+  { id: 'household', label: 'Household & Bedding', byKg: false },
+  { id: 'other', label: 'Other', byKg: false },
 ];
 
 export const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
 export const round1 = (n) => Math.round(num(n) * 10) / 10;
+
+export function formatPieces(n) {
+  const count = Math.round(num(n));
+  return `${count} ${count === 1 ? 'pc' : 'pcs'}`;
+}
+
+export function formatInrSigned(n) {
+  const v = Math.round(num(n));
+  if (v < 0) return `-₹${Math.abs(v).toLocaleString('en-IN')}`;
+  return `₹${v.toLocaleString('en-IN')}`;
+}
+
+export function resolveOrderNumberDisplay(order) {
+  if (!order) return '#—';
+  const gn = order.globalOrderNumber;
+  if (gn !== null && gn !== undefined && Number(gn) > 0) return `#${gn}`;
+  const on = order.orderNumber;
+  if (on !== null && on !== undefined && /^\d+$/.test(String(on).trim())) return `#${String(on).trim()}`;
+  const id = String(order.id || '').trim();
+  return id ? `#${id.slice(-6).toUpperCase()}` : '#—';
+}
 
 export function isPlaceholderPhone(raw) {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -27,6 +50,44 @@ export function isPlaceholderPhone(raw) {
   if (/^(\d)\1+$/.test(digits)) return true;
   if (/^0{5,}/.test(digits)) return true;
   return false;
+}
+
+const SNAKE_SERVICE_NAMES = {
+  wash_fold: 'Wash & Fold',
+  wash_and_fold: 'Wash & Fold',
+  wash_iron: 'Wash & Iron',
+  wash_and_iron: 'Wash & Iron',
+  dry_clean: 'Dry Cleaning',
+  dry_cleaning: 'Dry Cleaning',
+  iron_only: 'Only Iron',
+  only_iron: 'Only Iron',
+  steam_iron: 'Steam Iron',
+  shoes: 'Footwear & Bags',
+  footwear: 'Footwear & Bags',
+};
+
+export function cleanServiceName(raw) {
+  let k = String(raw ?? '').trim();
+  if (!k) return '';
+  if (k.toLowerCase().endsWith('_piece')) k = k.slice(0, -6);
+  if (k.startsWith('Iron_')) {
+    const last = k.lastIndexOf('_');
+    if (last > 4) k = k.slice(5, last) || 'Iron';
+  }
+  k = k.replace(/_(regular|instant|premium|express|deal)$/i, '').trim();
+  const snakeHit = SNAKE_SERVICE_NAMES[k.toLowerCase().replace(/\s+/g, '_')];
+  if (snakeHit) return snakeHit;
+  if (/^[a-z]+(_[a-z]+)+$/i.test(k)) {
+    k = k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+  const lower = k.toLowerCase();
+  if (lower === 'wash & iron (wash & steam iron)' || lower === 'wash & iron (steam iron)') {
+    return 'Wash & Steam Iron';
+  }
+  if (lower.startsWith('wash & iron (') && k.endsWith(')')) {
+    return k.slice('wash & iron ('.length, -1).trim() || k;
+  }
+  return k;
 }
 
 const META_KEYS = new Set([
@@ -41,21 +102,7 @@ const qtyOf = (val) => (typeof val === 'number'
 // "Iron_Saree Ironing_regular" -> "Saree Ironing"
 // "Wash & Iron (Wash & Steam Iron)_regular" -> "Wash & Steam Iron"
 export function cleanName(key) {
-  let k = String(key).trim();
-  if (k.toLowerCase().endsWith('_piece')) k = k.slice(0, -6);
-  if (k.startsWith('Iron_')) {
-    const last = k.lastIndexOf('_');
-    if (last > 4) k = k.slice(5, last) || 'Iron';
-  }
-  k = k.replace(/_(regular|instant)$/i, '').trim();
-  const lower = k.toLowerCase();
-  if (lower === 'wash & iron (wash & steam iron)' || lower === 'wash & iron (steam iron)') {
-    return 'Wash & Steam Iron';
-  }
-  if (lower.startsWith('wash & iron (') && k.endsWith(')')) {
-    return k.slice('wash & iron ('.length, -1).trim() || k;
-  }
-  return k;
+  return cleanServiceName(key);
 }
 
 // Same formats the server's normalizeServices() accepts.
@@ -92,12 +139,17 @@ function washGroup(name) {
 
 /** Service group for a line name; `categories` maps lower-case price name -> price category. */
 export function groupOf(rawKey, categories = {}) {
-  const wash = washGroup(cleanName(rawKey));
+  const cleaned = cleanName(rawKey);
+  const wash = washGroup(cleaned);
   if (wash) return wash;
-  const name = cleanName(rawKey).toLowerCase();
+  const name = cleaned.toLowerCase();
   const cat = String(categories[name] || '').toLowerCase();
+  if (name.includes('wash & iron') || name.includes('wash and iron')) return 'wash_iron';
+  if (name.includes('wash & fold') || name.includes('wash and fold')) return 'wash_fold';
   if (cat.includes('dry') || name.includes('dry clean')) return 'dry_clean';
   if (String(rawKey).startsWith('Iron_') || cat.includes('iron') || /\b(iron|ironing|press)\b/.test(name)) return 'iron';
+  if (/\b(shoe|shoes|sneaker|sneakers|boot|boots|sandal|loafer|heels|footwear|bag|handbag|backpack|suitcase|luggage)\b/.test(name)) return 'shoes';
+  if (/\b(bed\s*sheet|bedsheet|blanket|duvet|quilt|comforter|curtain|pillow|towel|linen|bedding|carpet|rug|sofa)\b/.test(name)) return 'household';
   return 'other';
 }
 
@@ -782,7 +834,7 @@ export function getPaymentInfo(order, verification) {
     gateway = 'Razorpay';
   }
 
-  let methodLabel = 'Cash (COD)';
+  let methodLabel = 'UPI';
   if (rawMethod === 'wallet' || (walletUsed > 0 && amount === 0 && isPaid)) {
     methodLabel = 'Wallet';
   } else if (gateway) {
@@ -795,8 +847,10 @@ export function getPaymentInfo(order, verification) {
     methodLabel = walletUsed > 0 ? 'Wallet + Card' : 'Card';
   } else if (rawMethod.includes('wallet')) {
     methodLabel = 'Wallet';
-  } else if (rawMethod === 'cod' || rawMethod.includes('cash')) {
-    methodLabel = walletUsed > 0 ? 'Wallet + Cash (COD)' : (order?.paymentMethodOnDelivery ? 'Cash (Rider)' : 'Cash (COD)');
+  } else if (rawMethod === 'cash') {
+    methodLabel = walletUsed > 0 ? 'Wallet + Cash' : 'Cash';
+  } else if (rawMethod === 'cod' || rawMethod.includes('doorstep')) {
+    methodLabel = walletUsed > 0 ? 'Wallet + UPI' : 'UPI';
   } else if (rawMethod) {
     methodLabel = rawMethod.toUpperCase();
   }
@@ -1660,7 +1714,16 @@ export function partitionRangeOrders(mappedRows = [], range = null) {
   const nonTest = inRangeRows.filter((r) => !isTestOrderLike(r));
   const walkInRows = nonTest.filter((r) => isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
   const riderRows = nonTest.filter((r) => !isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
-  const subRows = nonTest.filter((r) => isSubscriptionRow(r) && !r.rewash?.isRewash);
+  const subInRangeCheck = (r) => {
+    if (!range?.from || !range?.to) return true;
+    if (isRowInDateRange(r, range)) return true;
+    if (r.isDelivered) {
+      const dd = actualDeliveredDayOf(r);
+      return Boolean(dd && dd >= range.from && dd <= range.to);
+    }
+    return false;
+  };
+  const subRows = mappedRows.filter((r) => !isTestOrderLike(r) && isSubscriptionRow(r) && !r.rewash?.isRewash && subInRangeCheck(r));
 
   const pipelineCounts = {
     placed: 0,
@@ -1764,7 +1827,72 @@ export function paymentCollectedDayOf(row) {
   return row?.pickupDay || '';
 }
 
-/** True only for weighed, non-cancelled active/delivered orders with unpaid amount > 0. */
+/** True when a non-cancelled, non-rewash, non-test, non-subscription order counts toward revenue (Ready, Out for delivery, or Delivered). */
+export function isRevenueEligibleOrder(row) {
+  if (!row) return false;
+  if (
+    row.status === 'cancelled' ||
+    isCancelledOrder(row.order || {}) ||
+    row.rewash?.isRewash ||
+    isTestOrderLike(row) ||
+    isSubscriptionRow(row)
+  ) {
+    return false;
+  }
+  const p = classifyPipelineStage(row);
+  return p === 'ready' || p === 'out_for_delivery' || p === 'delivered';
+}
+
+/**
+ * Canonical order bill calculation shared by OrderRow cards and OrderDetailsDrawer
+ * so line items, fees, discounts, wallet, total, paid, and due always agree.
+ */
+export function computeCanonicalOrderBill(row) {
+  const o = row?.order || {};
+  const lines = Array.isArray(row?.lines) ? row.lines : [];
+  const lineSum = lines.reduce((s, l) => {
+    const isKg = l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron';
+    if (isKg && num(l.kg) <= 0) return s;
+    const amt = num(l.amount) || (num(l.rate) > 0 ? Math.round((isKg ? num(l.kg) : num(l.qty)) * num(l.rate)) : 0);
+    return s + amt;
+  }, 0);
+  const bdKg = num(o?.breakdown?.perKg?.subtotal);
+  const bdPc = num(o?.breakdown?.perPiece?.subtotal);
+  const hasUnweighedKg = lines.some((l) => (l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron') && num(l.kg) <= 0);
+  const itemsSubtotal = Math.round((bdKg + bdPc) > 0 ? (bdKg + bdPc) : lineSum);
+  const deliveryFee = Math.round(Math.max(num(o?.deliveryFee), num(o?.deliveryCharge)));
+  const convenienceFee = Math.round(num(o?.convenienceFee));
+  const discount = Math.round(num(o?.couponDiscount) + num(o?.promotionDiscount) + num(o?.passSteamIroningDiscount));
+  const walletUsed = Math.round(num(row?.payment?.walletUsed ?? o?.walletAmountUsed));
+  const isPlanCovered = isSubscriptionRow(row) && num(o?.totalCost ?? row?.payment?.amount ?? 0) <= 0;
+  const weightPending = Boolean(row?.weightPending || (!row?.isDelivered && hasUnweighedKg && itemsSubtotal <= 0));
+  const rawCanonical = Math.round(num(row?.verification?.payment?.amount ?? o?.totalCost ?? o?.breakdown?.total ?? row?.payment?.amount ?? 0));
+  const computedGross = Math.max(0, itemsSubtotal + deliveryFee + convenienceFee - discount - walletUsed);
+  const total = rawCanonical > 0
+    ? rawCanonical
+    : (isPlanCovered ? 0 : computedGross);
+  const isPaid = Boolean(row?.payment?.isPaid);
+  const paid = isPaid ? total : 0;
+  const due = isPaid ? 0 : total;
+  const hasSubtotalMismatch = !weightPending && itemsSubtotal > 0 && rawCanonical > 0 && Math.abs(computedGross - rawCanonical) > 2;
+  return {
+    itemsSubtotal,
+    deliveryFee,
+    convenienceFee,
+    discount,
+    walletUsed,
+    total,
+    paid,
+    due,
+    isPaid,
+    weightPending,
+    hasUnweighedKg,
+    isPlanCovered,
+    hasSubtotalMismatch,
+  };
+}
+
+/** True only for weighed, non-cancelled Ready/Out-for-Delivery/Delivered orders with unpaid amount > 0. */
 export function isConfirmedUnpaidDue(row) {
   if (!row) return false;
   if (
@@ -1777,8 +1905,8 @@ export function isConfirmedUnpaidDue(row) {
   }
   if (row.payment?.isPaid === true || num(row.payment?.amount) <= 0) return false;
   if (row.weightPending === true) return false;
-  if (stageOf(row) === 'placed') return false;
-  return true;
+  const pStage = classifyPipelineStage(row);
+  return pStage === 'ready' || pStage === 'out_for_delivery' || pStage === 'delivered';
 }
 
 /** Settled collected-payment rows whose collection date falls inside range. */
@@ -1814,14 +1942,23 @@ export function b2cTotals(rows, range = null) {
     g.clothes += num(l.qty);
   }));
 
-  // Overview B2C order revenue counts Regular orders delivered in the selected range
-  // (prevents cross-month double counting and excludes pending/processing/subscription/test orders).
-  const deliveredRegular = allLive.filter((r) => {
-    if (isSubscriptionRow(r) || !r.isDelivered) return false;
-    return hasRange ? inRange(actualDeliveredDayOf(r)) : true;
+  // Revenue = non-cancelled, non-rewash, non-test, non-subscription orders that are
+  // Ready for delivery, Out for delivery, or Delivered in range.
+  const revEligible = allLive.filter((r) => {
+    if (!isRevenueEligibleOrder(r)) return false;
+    if (!hasRange) return true;
+    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
+    return inRange(r.dropDay) || inRange(r.pickupDay);
   });
   const totalRevenue = Math.round(
-    deliveredRegular.reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)), 0)
+    revEligible.reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)), 0)
+  );
+  const walkInLive = live.filter((r) => isWalkInOrder(r.order || r));
+  const walkInRevenue = Math.round(
+    walkInLive.filter((r) => {
+      const p = classifyPipelineStage(r);
+      return p === 'ready' || p === 'out_for_delivery' || p === 'delivered';
+    }).reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.amount ?? 0)), 0)
   );
 
   return {
@@ -1831,6 +1968,9 @@ export function b2cTotals(rows, range = null) {
     clothes: live.reduce((s, r) => s + r.clothes, 0),
     verified: live.filter((r) => r.status === 'verified').length,
     totalRevenue,
+    revenueOrderCount: revEligible.length,
+    walkInOrders: walkInLive.length,
+    walkInRevenue,
     groups: Object.fromEntries(Object.entries(groups).map(([id, g]) => [id, { orders: g.orders.size, kg: Math.round(g.kg * 100) / 100, clothes: g.clothes, rows: g.rows }])),
   };
 }
@@ -1840,9 +1980,7 @@ export function b2bTotals(entries) {
   const totalKg = live.reduce((s, e) => {
     const directKg = num(e.kg);
     if (directKg > 0) return s + directKg;
-    // Fall back to estimated item weights if kg was not entered directly
-    const itemKg = (e.items || []).reduce((is, it) => is + (num(it.qty) * getEstimatedItemWeight(it.name)), 0);
-    return s + itemKg;
+    return s + calculateBatchWeight(e.items);
   }, 0);
 
   // Group Hostel 99 batches by date
@@ -1892,9 +2030,14 @@ export function receiptTotals(rows, range) {
   const riderLive = live.filter((r) => !isWalkInOrder(r.order || r));
   const walkInLive = live.filter((r) => isWalkInOrder(r.order || r));
   const picked = riderLive.filter((r) => r.pickedUp && inRange(r.pickupDay));
-  const received = picked.filter((r) => r.receipt);
-  const awaiting = picked.filter((r) => !r.receipt);
-  const mismatched = received.filter((r) => r.bagDiff !== 0);
+  const isAtStoreOrBeyond = (r) => {
+    if (r.receipt) return true;
+    const p = classifyPipelineStage(r);
+    return p === 'at_store' || p === 'ready' || p === 'out_for_delivery' || p === 'delivered';
+  };
+  const received = picked.filter(isAtStoreOrBeyond);
+  const awaiting = picked.filter((r) => !isAtStoreOrBeyond(r));
+  const mismatched = picked.filter((r) => r.receipt && r.bagDiff !== 0);
   const missingBags = mismatched.reduce((t, r) => t + (r.bagDiff < 0 ? -r.bagDiff : 0), 0);
   const delivered = riderLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
   const walkInsInRange = walkInLive.filter((r) => isRowInDateRange(r, range));
@@ -1903,8 +2046,18 @@ export function receiptTotals(rows, range) {
   const collectedCash = Math.round(paidRows.filter(isCashPaymentRow).reduce((t, r) => t + (r.payment.amount || 0), 0));
   const collectedUpi = Math.round(paidRows.filter((r) => !isCashPaymentRow(r)).reduce((t, r) => t + (r.payment.amount || 0), 0));
   const collected = collectedUpi + collectedCash;
-  const dueRows = live.filter((r) => isConfirmedUnpaidDue(r) && isRowInDateRange(r, range));
+  const dueRows = live.filter((r) => {
+    if (!isConfirmedUnpaidDue(r)) return false;
+    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
+    return inRange(r.dropDay) || inRange(r.pickupDay);
+  });
   const due = Math.round(dueRows.reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const revenueRows = live.filter((r) => {
+    if (!isRevenueEligibleOrder(r)) return false;
+    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
+    return inRange(r.dropDay) || inRange(r.pickupDay);
+  });
+  const revenue = Math.round(revenueRows.reduce((t, r) => t + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.amount ?? 0)), 0));
   return {
     pickedUp: picked.length,
     received: received.length,
@@ -1920,6 +2073,8 @@ export function receiptTotals(rows, range) {
     collectedCount: paidRows.length,
     due,
     dueCount: dueRows.length,
+    revenue,
+    revenueCount: revenueRows.length,
   };
 }
 

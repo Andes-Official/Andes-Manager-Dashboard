@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { bagIsInCirculation } from '../lib/darkStore';
-import { resolveOrderPhase, summarizeLiveDelays } from '../lib/delayClassification';
+import { resolveOrderPhase, summarizeLiveDelays, classifyOrderDelay } from '../lib/delayClassification';
+import { classifyOrderForDispatch, countCanonicalUnassigned } from '../lib/dispatchTracker';
+import { isTestOrderLike } from '../lib/walkIn';
 
 const CLOSED_QUERY_STATUSES = [
   'delivered',
@@ -87,12 +89,58 @@ export default function useLiveDelayData(enabled = true) {
     [orders, bagsByOrder],
   );
 
+  const unassignedCount = useMemo(() => {
+    const classified = [];
+    const bagMap = new Map(Object.entries(bagsByOrder || {}));
+    for (const o of orders) {
+      if (!o || isTestOrderLike(o)) continue;
+      const item = classifyOrderForDispatch(o, {
+        bags: bagsByOrder[o.id] || [],
+        liveBagsByOrderId: bagMap,
+      });
+      if (item) classified.push(item);
+    }
+    return countCanonicalUnassigned(classified);
+  }, [orders, bagsByOrder]);
+
+  const footwearStats = useMemo(() => {
+    const shoeBagOrderIds = new Set();
+    for (const [oid, list] of Object.entries(bagsByOrder || {})) {
+      for (const b of list || []) {
+        const lane = String(b?.service_lane || '').toLowerCase().trim();
+        const svc = String(b?.current_service || '').toLowerCase().trim();
+        const slot = String(b?.slot_id || b?.rack_slot || '').trim().toUpperCase();
+        if (lane === 'shoes' || svc.includes('shoe') || svc.includes('footwear') || /^[A-Z]U\d+$/.test(slot)) {
+          shoeBagOrderIds.add(oid);
+        }
+      }
+    }
+    let count = 0;
+    let overdue = 0;
+    for (const o of orders) {
+      if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) continue;
+      if (resolveOrderPhase(o) === 'terminal' || isTestOrderLike(o)) continue;
+      const isShoe = shoeBagOrderIds.has(o.id)
+        || o.hasShoes
+        || o.shoeStage
+        || (o.shoePairs && o.shoePairs > 0)
+        || /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/.test(JSON.stringify(o.services || o.bags || '').toLowerCase());
+      if (!isShoe) continue;
+      count += 1;
+      const d = classifyOrderDelay(o, { bags: bagsByOrder[o.id] || [] });
+      if (d.isOperationalDelay) overdue += 1;
+    }
+    return { count, overdue };
+  }, [orders, bagsByOrder]);
+
   return {
     loading,
     error,
     refresh,
     orders,
     bagsByOrder,
+    unassignedCount,
+    footwearStats,
     ...summary,
   };
 }

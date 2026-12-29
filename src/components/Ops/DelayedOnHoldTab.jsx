@@ -160,14 +160,16 @@ export default function DelayedOnHoldTab({
     refresh,
     bagsByOrder,
     opsDelayedList,
+    stuckList: rawStuckList,
     customerDelayedList,
     walkInList,
     counts: stats,
   } = activeDelays;
+  const stuckList = rawStuckList || opsDelayedList.filter((x) => x.delayInfo?.isStuck);
 
   const [actionError, setActionError] = useState(null);
   const error = actionError || feedError;
-  const [tab, setTab] = useState('delayed'); // delayed | denied | walkins
+  const [tab, setTab] = useState('delayed'); // delayed | stuck | denied | walkins
   const [delayCatFilter, setDelayCatFilter] = useState('all');
   const [holdFilter, setHoldFilter] = useState('all');
   const [walkInFilter, setWalkInFilter] = useState('all');
@@ -188,6 +190,8 @@ export default function DelayedOnHoldTab({
     if (initialIntent.tab === 'denied') {
       setTab('denied');
       setHoldFilter('all');
+    } else if (initialIntent.tab === 'stuck') {
+      setTab('stuck');
     } else if (initialIntent.tab === 'walkins') {
       setTab('walkins');
       setWalkInFilter('all');
@@ -204,7 +208,7 @@ export default function DelayedOnHoldTab({
 
   const delayCharts = useMemo(() => {
     const catData = [
-      { name: 'Pickup (P0)', value: stats.pickup, color: '#ef4444' },
+      { name: 'Pickup', value: stats.pickup, color: '#ef4444' },
       { name: 'Processing', value: stats.processing, color: '#f59e0b' },
       { name: 'Delivery', value: stats.delivery, color: '#fb923c' },
       { name: 'Customer Delayed', value: stats.customer, color: '#a78bfa' },
@@ -251,7 +255,7 @@ export default function DelayedOnHoldTab({
   }, [stats, opsDelayedList]);
 
   const visibleList = useMemo(() => {
-    const base = tab === 'delayed' ? opsDelayedList : tab === 'denied' ? customerDelayedList : walkInList;
+    const base = tab === 'delayed' ? opsDelayedList : tab === 'stuck' ? stuckList : tab === 'denied' ? customerDelayedList : walkInList;
     const q = search.trim().toLowerCase();
     return base.filter(({ order: o, bags, delayInfo }) => {
       if (tab === 'delayed' && delayCatFilter !== 'all' && delayInfo.category !== delayCatFilter) {
@@ -445,9 +449,10 @@ export default function DelayedOnHoldTab({
   };
 
   const kpiCards = [
-    { label: 'Pickup Delayed (P0)', value: stats.pickup, color: 'var(--ck-danger)', onClick: () => { setTab('delayed'); setDelayCatFilter('pickup_delay'); } },
+    { label: 'Pickup Delayed', value: stats.pickup, color: 'var(--ck-danger)', onClick: () => { setTab('delayed'); setDelayCatFilter('pickup_delay'); } },
     { label: 'Processing Delayed', value: stats.processing, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('processing_delay'); } },
     { label: 'Delivery Delayed', value: stats.delivery, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('delivery_delay'); } },
+    { label: 'Stuck (>3d)', value: stuckList.length, color: 'var(--ck-danger)', onClick: () => setTab('stuck') },
     { label: 'Customer Delayed', value: stats.customer, color: 'var(--ck-violet)', onClick: () => { setTab('denied'); setHoldFilter('all'); } },
     { label: 'Walk-In Orders', value: stats.walkIn || 0, color: 'var(--ck-accent-2)', onClick: () => { setTab('walkins'); setWalkInFilter('all'); } },
     { label: 'Ops Delayed Total', value: stats.opsTotal, color: 'var(--ck-accent-2)', onClick: () => { setTab('delayed'); setDelayCatFilter('all'); } },
@@ -562,6 +567,19 @@ export default function DelayedOnHoldTab({
             }}
           >
             <AlertTriangle size={13} style={{ color: 'var(--ck-warn)' }} /> Ops Delays ({opsDelayedList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('stuck')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'stuck' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'stuck' ? 'var(--ck-danger)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'stuck' ? 700 : 500,
+              boxShadow: tab === 'stuck' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
+          >
+            <AlertTriangle size={13} style={{ color: 'var(--ck-danger)' }} /> Stuck &gt;3d ({stuckList.length})
           </button>
           <button
             type="button"
@@ -724,8 +742,12 @@ export default function DelayedOnHoldTab({
             <tbody>
               {visibleList.map(({ order: o, bags, delayInfo }) => {
                 const label = orderLabel(o);
-                const phone = o.userMobile || o.phone || o.mobile || '';
-                const bagCodes = bags.map((b) => bagDisplayCode(b)).filter(Boolean);
+                const rawPhone = o.userMobile || o.phone || o.mobile || '';
+                const phoneDigits = String(rawPhone).replace(/\D/g, '');
+                const isBadPhone = Boolean(phoneDigits && (/^(\d)\1{9}$/.test(phoneDigits.slice(-10)) || /^0{6,}/.test(phoneDigits)));
+                const phone = isBadPhone ? '' : rawPhone;
+                const displayPhone = isBadPhone ? 'No valid phone' : (phone ? maskPhone(phone, showRawPhone) : '');
+                const bagCodes = [...new Set(bags.map((b) => bagDisplayCode(b)).filter(Boolean))];
                 const attempts = attemptCountOf(o);
                 const isPinned = Boolean(o.priorityPinned || o.isPriority);
                 const tone = delayInfo.isWalkIn && !delayInfo.isCustomerHold
@@ -751,15 +773,17 @@ export default function DelayedOnHoldTab({
                       <button type="button" className="ck-link-btn" style={{ fontWeight: 600 }} onClick={() => openCustomer({ userId: o.userId || o.uid || '', name: o.userName || 'Customer', phone, address: o.address || '', orderId: o.id, order: o })}>
                         {o.userName || 'Customer'}
                       </button>
-                      <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{[o.area, phone ? maskPhone(phone, showRawPhone) : ''].filter(Boolean).join(' · ') || '—'}</div>
+                      <div style={{ fontSize: 11.5, color: isBadPhone ? 'var(--ck-danger)' : 'var(--ck-text-dim)' }}>{[o.area, displayPhone].filter(Boolean).join(' · ') || '—'}</div>
                     </td>
                     <td>
                       <StatusPill tone={tone} size="xs" label={delayInfo.delayText} />
-                      <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>{formatStatusLabel(effectiveOrderStatus(o) || 'pending')}</div>
+                      <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+                        {delayInfo.isCustomerHold ? 'Customer Delayed' : formatStatusLabel(effectiveOrderStatus(o) || 'pending')}
+                      </div>
                     </td>
                     <td className="tabular" style={{ fontSize: 11.5, whiteSpace: 'nowrap', color: 'var(--ck-text-dim)' }}>
                       <div>P: {formatShortIstDate(delayInfo.pickupDay)}</div>
-                      <div>D: {formatShortIstDate(delayInfo.dropDay)}</div>
+                      <div>{delayInfo.isCustomerHold ? 'D: On hold' : `D: ${formatShortIstDate(delayInfo.dropDay)}`}</div>
                     </td>
                     <td style={{ fontSize: 12 }}>
                       <div>{delayInfo.isWalkIn ? 'Store Counter' : (o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned')}</div>
@@ -773,7 +797,7 @@ export default function DelayedOnHoldTab({
                             <Flag size={11} />
                           </button>
                         )}
-                        <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => openContact(o)}>
+                        <button type="button" className="ck-btn-secondary" disabled={isBadPhone} title={isBadPhone ? 'No valid phone number on order' : undefined} style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => !isBadPhone && openContact(o)}>
                           <MessageCircle size={11} /> WA
                         </button>
                         <button type="button" className="ck-btn-ghost" style={{ padding: '4px 8px', fontSize: 11, border: '1px solid var(--ck-border)' }} onClick={() => setOpenDispMenuId(dispOpen ? null : `tbl_${o.id}`)}>
@@ -809,10 +833,13 @@ export default function DelayedOnHoldTab({
         >
           {visibleList.map(({ order: o, bags, delayInfo }) => {
             const label = orderLabel(o);
-            const phone = o.userMobile || o.phone || o.mobile || '';
-            const displayPhone = phone ? maskPhone(phone, showRawPhone) : '';
-            const bagCodes = bags.map((b) => bagDisplayCode(b)).filter(Boolean);
-            const racks = bags.map((b) => String(b.slot_id || '').trim()).filter(Boolean);
+            const rawPhone = o.userMobile || o.phone || o.mobile || '';
+            const phoneDigits = String(rawPhone).replace(/\D/g, '');
+            const isBadPhone = Boolean(phoneDigits && (/^(\d)\1{9}$/.test(phoneDigits.slice(-10)) || /^0{6,}/.test(phoneDigits)));
+            const phone = isBadPhone ? '' : rawPhone;
+            const displayPhone = isBadPhone ? 'No valid phone' : (phone ? maskPhone(phone, showRawPhone) : '');
+            const bagCodes = [...new Set(bags.map((b) => bagDisplayCode(b)).filter(Boolean))];
+            const racks = [...new Set(bags.map((b) => String(b.slot_id || '').trim()).filter(Boolean))];
             const attempts = attemptCountOf(o);
             const lastContact = toDate(o.lastContactAttemptAt);
             const nextCheck = toDate(o.nextWeeklyCheckAt);
@@ -888,11 +915,15 @@ export default function DelayedOnHoldTab({
                   <span>·</span>
                   <span>Pickup: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDate(delayInfo.pickupDay)}</strong></span>
                   <span>·</span>
-                  <span>Drop: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDate(delayInfo.dropDay)}</strong></span>
+                  <span>Drop: <strong style={{ color: 'var(--ck-text)' }}>{delayInfo.isCustomerHold && delayInfo.delayDays >= 2 ? `On hold (${delayInfo.delayDays}d)` : formatShortIstDate(delayInfo.dropDay)}</strong></span>
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
-                  <StatusPill tone="neutral" size="xs" label={formatStatusLabel(effectiveOrderStatus(o) || 'pending')} />
+                  <StatusPill
+                    tone={delayInfo.isCustomerHold ? 'violet' : 'neutral'}
+                    size="xs"
+                    label={delayInfo.isCustomerHold ? 'Customer Delayed' : formatStatusLabel(effectiveOrderStatus(o) || 'pending')}
+                  />
                   <span>
                     Rider:{' '}
                     {delayInfo.isWalkIn ? (

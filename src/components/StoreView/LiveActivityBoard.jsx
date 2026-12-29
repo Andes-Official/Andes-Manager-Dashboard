@@ -589,6 +589,65 @@ export default function LiveActivityBoard({
     [bags],
   );
 
+  const actorNameById = useMemo(() => {
+    const m = new Map();
+    for (const w of workers || []) {
+      const name = String(w.name || '').trim();
+      if (!name) continue;
+      if (w.id) {
+        m.set(String(w.id).trim().toLowerCase(), name);
+        m.set(`worker_${String(w.id).trim()}`.toLowerCase(), name);
+      }
+      if (w.uid) m.set(String(w.uid).trim().toLowerCase(), name);
+      if (w.internal_email) m.set(String(w.internal_email).trim().toLowerCase(), name);
+    }
+    for (const r of riders || []) {
+      const name = String(r.name || '').trim();
+      if (!name) continue;
+      if (r.id) m.set(String(r.id).trim().toLowerCase(), name);
+      if (r.uid) m.set(String(r.uid).trim().toLowerCase(), name);
+      if (r.email) m.set(String(r.email).trim().toLowerCase(), name);
+    }
+    return m;
+  }, [workers, riders]);
+
+  const orderByIdMap = useMemo(() => {
+    const m = new Map();
+    for (const o of orders || []) {
+      if (o?.id) m.set(String(o.id).trim(), o);
+    }
+    return m;
+  }, [orders]);
+
+  const formatActorDisplay = (ev) => {
+    if (ev?.worker_name && String(ev.worker_name).trim()) return String(ev.worker_name).trim();
+    const rawActor = String(ev?.actor_id || ev?.by || '').trim();
+    if (rawActor) {
+      const mapped = actorNameById.get(rawActor.toLowerCase());
+      if (mapped) return mapped;
+      if (rawActor.includes('@')) return rawActor.split('@')[0];
+      if (!/^[A-Za-z0-9_-]{18,}$/.test(rawActor)) return rawActor;
+    }
+    return 'Store App';
+  };
+
+  const formatOrderRef = (orderId, orderNumber) => {
+    if (orderNumber) return `#${String(orderNumber).replace(/^#/, '')}`;
+    const oid = String(orderId || '').trim();
+    if (!oid) return '';
+    const ord = orderByIdMap.get(oid);
+    if (ord?.globalOrderNumber) return `#${ord.globalOrderNumber}`;
+    return `#${oid.slice(-6).toUpperCase()}`;
+  };
+
+  const formatRoleLabel = (role) => {
+    const raw = String(role || '').trim();
+    if (!raw) return 'Staff';
+    const mapped = WORKER_ROLE_LABELS[inferWorkerRoleId(raw)];
+    if (mapped) return mapped;
+    return raw.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  };
+
   const auditEvents = useMemo(() => {
     const auditTypes = new Set([
       'slot_override_rack_full',
@@ -689,9 +748,10 @@ export default function LiveActivityBoard({
 
       const activeCheckInDate = tsToDate(sh?.check_in_at);
       const sessionElapsed = (checkedIn || onBreak) && activeCheckInDate ? Math.max(0, Math.round((nowMs - activeCheckInDate.getTime()) / 60000)) : 0;
+      const recordedBreakInBlock = Math.max(0, Number(sh?.break_minutes || 0) - Number(sh?.prior_break_minutes || 0));
       const workedMins = isToday && (checkedIn || onBreak)
-        ? Number(sh?.worked_minutes || 0) + Math.max(0, sessionElapsed - activeBreakMins)
-        : Number(sh?.worked_minutes || 0);
+        ? Number(sh?.prior_worked_minutes || 0) + Math.max(0, sessionElapsed - recordedBreakInBlock - activeBreakMins)
+        : Number(sh?.worked_minutes || sh?.prior_worked_minutes || 0);
 
       const latestLogDate = tsToDate(myLogs[0]?.timestamp || myLogs[0]?.timestampMs);
       const latestBagDate = tsToDate(myBagEvents[0]?.timestamp || myBagEvents[0]?.at);
@@ -701,16 +761,16 @@ export default function LiveActivityBoard({
       const bagsDone = Math.max(Number(sh?.bags_processed || 0), myBagEvents.length);
       let column = 'signed_out';
       let subStatus = checkedOut ? 'Checked Out' : 'Not Signed In';
-      if (onBreak) {
+      if (!isToday && (onBreak || checkedIn || betweenBlocks || reopened)) {
+        column = 'signed_out';
+        subStatus = onBreak ? 'Unclosed Break' : 'Shift Not Closed';
+      } else if (onBreak) {
         column = 'on_break';
         subStatus = betweenBlocks ? 'Break Between Shifts' : 'On Break';
       } else if (checkedIn) {
         const recentlyCheckedIn = activeCheckInDate && Math.round((nowMs - activeCheckInDate.getTime()) / 60000) <= 45;
         const activeOnBags = bagsDone > 0 || (latestBagDate && Math.round((nowMs - latestBagDate.getTime()) / 60000) <= 60);
-        if (!isToday) {
-          column = bagsDone > 0 ? 'working' : 'idle';
-          subStatus = 'Shift Not Closed';
-        } else if (activeOnBags || recentlyCheckedIn || minsSinceLast <= 45) {
+        if (activeOnBags || recentlyCheckedIn || minsSinceLast <= 45) {
           column = 'working';
           subStatus = bagsDone > 0 ? 'Active Floor Work' : 'Checked In';
         } else {
@@ -859,7 +919,7 @@ export default function LiveActivityBoard({
     }
 
     return (riders || [])
-      .filter((r) => !r.removedAt)
+      .filter((r) => !r.removedAt && r.isActive !== false && r.role !== 'admin' && r.role !== 'riderManager')
       .map((r) => {
         const rid = r.id;
         const rEmail = String(r.email || '').toLowerCase();
@@ -953,7 +1013,7 @@ export default function LiveActivityBoard({
             orderId: String(ev.order_id || '').trim(),
             orderNumber: ev.order_number || '',
             customerName: ev.customer_name || ev.current_customer_name || '',
-            detail: ev.order_id ? `Order #${ev.order_id}` : '',
+            detail: ev.order_id ? `Order ${formatOrderRef(ev.order_id, ev.order_number)}` : '',
             location: null,
           })),
         ].sort((a, b) => Number(tsToDate(b.time)?.getTime() || 0) - Number(tsToDate(a.time)?.getTime() || 0));
@@ -1239,7 +1299,7 @@ export default function LiveActivityBoard({
             >
               <option value="all">All Roles</option>
               {workerRolesList.map((r) => (
-                <option key={r} value={r}>{r}</option>
+                <option key={r} value={r}>{formatRoleLabel(r)}</option>
               ))}
             </select>
           )}
@@ -1748,7 +1808,7 @@ export default function LiveActivityBoard({
                         )}
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', paddingLeft: 14 }}>
-                        {ev.worker_name || ev.actor_id || ev.by || 'Staff'}
+                        {formatActorDisplay(ev)}
                         {ev.actor_app ? ` (${ev.actor_app})` : ev.portal ? ` (${ev.portal})` : ''}
                         {ev.order_id ? (
                           <>
@@ -1759,7 +1819,7 @@ export default function LiveActivityBoard({
                               style={{ color: 'var(--ck-text-dim)', fontWeight: 600, fontSize: 11 }}
                               onClick={() => openOrderEditor(ev.order_id)}
                             >
-                              #{ev.order_number || ev.order_id}
+                              {formatOrderRef(ev.order_id, ev.order_number)}
                             </button>
                           </>
                         ) : null}

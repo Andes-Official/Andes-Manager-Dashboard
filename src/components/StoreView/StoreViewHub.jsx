@@ -111,7 +111,7 @@ import { normalizeAreaKey } from '../../lib/puneAreas';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
-import { buildB2cRow } from '../../lib/orders';
+import { buildB2cRow, isTestOrderLike } from '../../lib/orders';
 import {
   formatBreakPolicySummary,
   formatHhmm12,
@@ -124,7 +124,7 @@ import {
 import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import BagHoverPopover from './BagHoverPopover';
-import { evaluateStaleRackBag } from '../../lib/delayClassification';
+import { evaluateStaleRackBag, resolveOrderPhase } from '../../lib/delayClassification';
 import LiveActivityBoard from './LiveActivityBoard';
 import LiveTeamMapTab from '../Ops/LiveTeamMapTab';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
@@ -215,10 +215,16 @@ const tsToMs = (val) => {
 function computeElapsedWorkedMins(sh, nowMs) {
   if (!sh) return 0;
   const st = String(sh.status || '').toLowerCase();
+  const shDay = String(sh.date || '').slice(0, 10);
+  if (shDay && shDay < todayIst()) {
+    return Math.max(0, Math.round(Number(sh.worked_minutes || sh.prior_worked_minutes || 0)));
+  }
   const checkedOut = st === 'checked_out' || (Boolean(sh.check_out_at) && st !== 'between_blocks' && st !== 'reopened');
   if (checkedOut) return Math.max(0, Math.round(Number(sh.worked_minutes || 0)));
-  const prior = Math.max(0, Number(sh.prior_worked_minutes ?? sh.worked_minutes ?? 0));
-  if (st === 'between_blocks' || st === 'reopened') return Math.round(prior);
+  if (st === 'between_blocks' || st === 'reopened') {
+    return Math.max(0, Math.round(Number(sh.prior_worked_minutes ?? sh.worked_minutes ?? 0)));
+  }
+  const prior = Math.max(0, Number(sh.prior_worked_minutes || 0));
   const ciMs = tsToMs(sh.check_in_at);
   if (!ciMs) return Math.round(prior);
   const totalSinceCheckIn = Math.max(0, Math.floor((nowMs - ciMs) / 60000));
@@ -292,6 +298,7 @@ export default function StoreViewHub({
   const [orders, setOrders] = useState([]);
   const [extraLinkedOrders, setExtraLinkedOrders] = useState({});
   const fetchedLinkedIdsRef = useRef(new Set());
+  const [missingLinkedOrderIds, setMissingLinkedOrderIds] = useState(() => new Set());
   const [coreLoaded, setCoreLoaded] = useState(() => ({
     bags: storeViewCache.bags.length > 0,
     orders: false,
@@ -753,7 +760,7 @@ export default function StoreViewHub({
     const m = new Map();
     for (const b of bags) {
       if (b?.retired_legacy_bag) continue;
-      const slot = String(b?.slot_id || '').trim();
+      const slot = String(b?.slot_id || b?.rack_slot || b?.conflict_slot_id || '').trim().toUpperCase();
       if (!slot) continue;
       const isCrate = slot === 'CR1' || slot === 'CR2';
       if (!isCrate && !bagIsInCirculation(b) && !b?.conflict_flag) continue;
@@ -986,8 +993,10 @@ export default function StoreViewHub({
       }
     }
     return orders.filter((o) => {
-      const st = String(o.status || '').toLowerCase().trim();
-      if (['delivered', 'completed', 'cancelled', 'archived'].includes(st)) return false;
+      if (!o || o.deleted === true || o.isDeleted === true || isTestOrderLike(o)) return false;
+      if (resolveOrderPhase(o) === 'terminal') return false;
+      const st = effectiveOrderStatus(o);
+      if (['delivered', 'delivered_at_next_door', 'delivered at next door', 'completed', 'cancelled', 'canceled', 'archived', 'refunded', 'abandoned'].includes(st)) return false;
       if (shoeBagOrderIds.has(o.id)) return true;
       if (o.hasShoes || o.shoeStage || (o.shoePairs && o.shoePairs > 0)) return true;
       const raw = JSON.stringify(o.services || o.bags || '').toLowerCase();
@@ -1056,16 +1065,26 @@ export default function StoreViewHub({
         if (snap?.exists()) return [oid, { id: snap.id, _collection: 'cartdetails', ...(snap.data() || {}) }];
         const hSnap = await getDoc(doc(db, 'hostels_orders', oid)).catch(() => null);
         if (hSnap?.exists()) return [oid, { id: hSnap.id, _collection: 'hostels_orders', ...(hSnap.data() || {}) }];
-        return null;
+        return [oid, null];
       }),
     ).then((pairs) => {
       if (!alive) return;
       const additions = {};
+      const missingNow = [];
       for (const p of pairs) {
-        if (p) additions[p[0]] = p[1];
+        if (!p) continue;
+        if (p[1]) additions[p[0]] = p[1];
+        else missingNow.push(p[0]);
       }
       if (Object.keys(additions).length > 0) {
         setExtraLinkedOrders((prev) => ({ ...prev, ...additions }));
+      }
+      if (missingNow.length > 0) {
+        setMissingLinkedOrderIds((prev) => {
+          const next = new Set(prev);
+          for (const id of missingNow) next.add(id);
+          return next;
+        });
       }
     });
     return () => { alive = false; };
@@ -2542,12 +2561,14 @@ export default function StoreViewHub({
       if (b.retired_legacy_bag) continue;
       all += 1;
       const inCirc = bagIsInCirculation(b);
+      const isConflict = Boolean(b.conflict_flag);
       if (inCirc) circulation += 1;
-      else free += 1;
+      else if (!isConflict) free += 1;
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
+      const isPendingPaste = !activeShort && pendingShort;
       if (activeShort) migrated += 1;
-      else if (pendingShort) pending += 1;
+      else if (isPendingPaste) pending += 1;
       else legacy += 1;
     }
     return { all, circulation, free, migrated, pending, legacy };
@@ -2560,14 +2581,16 @@ export default function StoreViewHub({
     let staleCount = 0;
     const out = bags.filter((b) => {
       const inCirc = bagIsInCirculation(b);
+      const isConflict = Boolean(b.conflict_flag);
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
+      const isPendingPaste = !activeShort && pendingShort;
       if (bagFilter === 'all' && b.retired_legacy_bag && !q) return false;
       if (bagFilter === 'circulation' && (b.retired_legacy_bag || !inCirc)) return false;
-      if (bagFilter === 'free' && (b.retired_legacy_bag || inCirc)) return false;
+      if (bagFilter === 'free' && (b.retired_legacy_bag || inCirc || isConflict)) return false;
       if (bagFilter === 'migrated' && (b.retired_legacy_bag || !activeShort)) return false;
-      if (bagFilter === 'legacy' && (b.retired_legacy_bag || activeShort || pendingShort)) return false;
-      if (bagFilter === 'pending' && (b.retired_legacy_bag || !pendingShort)) return false;
+      if (bagFilter === 'legacy' && (b.retired_legacy_bag || activeShort || isPendingPaste)) return false;
+      if (bagFilter === 'pending' && (b.retired_legacy_bag || !isPendingPaste)) return false;
       if (inCirc && maxStaleHours > 0) {
         const ms = tsToMs(b.assigned_at || b.updated_at);
         const ageH = ms ? (now - ms) / 3600e3 : 0;
@@ -2928,7 +2951,7 @@ export default function StoreViewHub({
         {[
           { label: 'Unprocessed B2C', val: unprocessedOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
           { label: 'Ready for Delivery', val: readyOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-ok', color: 'var(--ck-ok)', onClick: () => { setSection('orders'); setOrderView('ready'); } },
-          { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, loaded: coreLoaded.bags, dot: 'ck-dot-amber', color: 'var(--ck-text)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
+          { label: 'Bags In Circulation', val: bagCounts.circulation, loaded: coreLoaded.bags, dot: 'ck-dot-amber', color: 'var(--ck-text)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
           { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-violet', color: 'var(--ck-text)', onClick: () => setSection('footwear') },
           { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => setSection('ops') },
           { label: 'Complaints', val: complaintsLoaded ? complaints.length : 0, loaded: section !== 'ops' || complaintsLoaded, dot: complaints.length > 0 ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.length > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
@@ -5046,6 +5069,15 @@ export default function StoreViewHub({
                   const isScannedRow = scannedBagRowId === b.id;
                   const bOrdId = String(b.current_order_id || '').trim();
                   const bOrd = bOrdId ? ordersByIdMap.get(bOrdId) || null : null;
+                  const isConflictBag = Boolean(b.conflict_flag);
+                  const isCancelledRowBag = Boolean(
+                    inCirc && bOrdId && (
+                      b.order_cancelled === true ||
+                      bOrd?.deleted === true ||
+                      (bOrd && /cancel/i.test(effectiveOrderStatus(bOrd)))
+                    ),
+                  );
+                  const isOrphanRowBag = Boolean(inCirc && bOrdId && !bOrd && !isCancelledRowBag && missingLinkedOrderIds.has(bOrdId));
                   return (
                     <tr
                       key={b.id}
@@ -5069,7 +5101,17 @@ export default function StoreViewHub({
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <strong style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, color: 'var(--ck-text)' }}>{activeShort || b.id}</strong>
-                          <StatusPill tone={inCirc ? 'warn' : 'ok'} size="xs" label={inCirc ? 'In Circulation' : 'Free'} />
+                          {isConflictBag ? (
+                            <StatusPill tone="danger" size="xs" label="Conflict" />
+                          ) : (
+                            <StatusPill tone={inCirc ? 'warn' : 'ok'} size="xs" label={inCirc ? 'In Circulation' : 'Free'} />
+                          )}
+                          {isCancelledRowBag && (
+                            <StatusPill tone="danger" size="xs" label="Cancelled · Release" />
+                          )}
+                          {isOrphanRowBag && (
+                            <StatusPill tone="warn" size="xs" label="Order missing · Check" />
+                          )}
                           {activeShort && activeShort !== b.id && (
                             <span style={{ fontSize: 10.5, fontFamily: 'ui-monospace, monospace', color: 'var(--ck-text-muted)' }}>Old: {b.id}</span>
                           )}
@@ -5571,6 +5613,11 @@ export default function StoreViewHub({
                             {(sh?.check_in_at || sh?.worked_minutes > 0) && (
                               <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', marginTop: 2 }}>
                                 {working ? 'Live: ' : 'Worked: '}{fmtWorkedMins(computeElapsedWorkedMins(sh, nowMs))}
+                                {working && Number(sh?.prior_worked_minutes || 0) > 0 && (
+                                  <span style={{ color: 'var(--ck-text-muted)', marginLeft: 4 }}>
+                                    (incl. {fmtWorkedMins(sh.prior_worked_minutes)} prior)
+                                  </span>
+                                )}
                               </div>
                             )}
                           </td>

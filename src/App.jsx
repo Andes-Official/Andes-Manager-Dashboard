@@ -25,6 +25,7 @@ import PreviewEnvBadge from './components/PreviewEnvBadge';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
+import { isPortalPreviewHost } from './lib/portalEnv';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData, { clearRangeCache } from './hooks/useDayData';
 import useLiveDelayData from './hooks/useLiveDelayData';
@@ -243,6 +244,8 @@ function parseUrlState() {
 
     let tab = fallback.tab;
     let ordersSub = ['placed', 'pickedup', 'delivered', 'walkins', 'collected', 'sub_orders', 'subscribers'].includes(rawSub) ? rawSub : 'all';
+    const rawView = sp.get('view') || '';
+    const subscribersView = rawView === 'andes_pass' ? 'andes_pass' : 'subscriptions';
     let delaysSub = rawSub === 'issues' ? 'issues' : 'delays';
     let teamSub = TEAM_SUB_IDS.has(rawSub) ? rawSub : 'live_board';
     let sv = FLOOR_SECTION_IDS.has(rawSv) ? rawSv : 'floor';
@@ -304,6 +307,7 @@ function parseUrlState() {
       stage: stageParam,
       filter: filterParam,
       orderId: rawOrder,
+      subscribersView,
     };
   } catch {
     return fallback;
@@ -761,7 +765,7 @@ export default function App() {
   const [b2cStage, setB2cStage] = useState(initialUrl.stage);
   const [b2cSearch, setB2cSearch] = useState('');
   const [subsLight, setSubsLight] = useState(null);
-  const [subscribersTabView, setSubscribersTabView] = useState('subscriptions');
+  const [subscribersTabView, setSubscribersTabView] = useState(initialUrl.subscribersView || 'subscriptions');
   const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState('print');
   const [adding, setAdding] = useState(false);
@@ -1132,6 +1136,8 @@ export default function App() {
       setFocusId(id);
       if (filter === 'customer_delayed') {
         setDelaysIntent({ tab: 'denied', cat: 'all', nonce: Date.now() });
+      } else if (filter === 'stuck') {
+        setDelaysIntent({ tab: 'stuck', cat: 'all', nonce: Date.now() });
       } else if (filter === 'walkins') {
         setDelaysIntent({ tab: 'walkins', cat: 'all', nonce: Date.now() });
       } else if (filter === 'pickup_delay' || filter === 'processing_delay' || filter === 'delivery_delay') {
@@ -1139,6 +1145,11 @@ export default function App() {
       } else {
         setDelaysIntent({ tab: 'delayed', cat: 'all', nonce: Date.now() });
       }
+      return;
+    }
+    if (rawTarget === 'dispatch' && filter === 'unassigned') {
+      setTab('dispatch');
+      setDispatchIntent({ bucket: 'all', riderId: '__unassigned__', nonce: Date.now() });
       return;
     }
     if (rawTarget === 'all_orders') {
@@ -1314,11 +1325,14 @@ export default function App() {
       if (activeStore?.id) sp.set('store', activeStore.id);
       if (tab && tab !== 'overview' && tab !== 'outlet_overview') sp.set('tab', tab);
       const today = todayStr();
-      if (range?.from && range.from !== today) sp.set('from', range.from);
-      if (range?.to && range.to !== today) sp.set('to', range.to);
+      if (range?.from && range?.to && (range.from !== today || range.to !== today)) {
+        sp.set('from', range.from);
+        sp.set('to', range.to);
+      }
       if (tab === 'orders') {
         if (ordersSub && ordersSub !== 'all') sp.set('sub', ordersSub);
-        if (b2cStage && b2cStage !== 'placed') sp.set('stage', b2cStage);
+        if (ordersSub === 'sub_orders' && b2cStage && b2cStage !== 'sub-placed') sp.set('stage', b2cStage);
+        if (ordersSub === 'subscribers' && subscribersTabView === 'andes_pass') sp.set('view', 'andes_pass');
         if (b2cFilter && b2cFilter !== 'all') sp.set('filter', b2cFilter);
       } else if (tab === 'delays_issues' && delaysSub !== 'delays') {
         sp.set('sub', delaysSub);
@@ -1335,7 +1349,51 @@ export default function App() {
     } catch {
       // ignore URL sync errors
     }
-  }, [canUseApp, activeStore?.id, tab, ordersSub, delaysSub, teamSub, svSection, svRack, range?.from, range?.to, b2cStage, b2cFilter, orderEditorOpen, workbenchOrderId]);
+  }, [canUseApp, activeStore?.id, tab, ordersSub, delaysSub, teamSub, svSection, svRack, range?.from, range?.to, b2cStage, b2cFilter, subscribersTabView, orderEditorOpen, workbenchOrderId]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prefix = isPortalPreviewHost() ? '[Preview] ' : '';
+    const subLabels = {
+      all: 'All Orders',
+      placed: 'Placed',
+      pickedup: 'Picked Up',
+      delivered: 'Delivered',
+      walkins: 'Walk-Ins',
+      collected: 'Collected',
+      sub_orders: 'Subscriptions',
+      subscribers: subscribersTabView === 'andes_pass' ? 'Andes Pass' : 'Subscribers',
+    };
+    const teamLabels = {
+      live_board: 'Live Activity',
+      ops: 'Workers & Shifts',
+      riders: 'Riders',
+      live_map: 'Live Team Map',
+    };
+    const floorLabels = {
+      floor: 'Floor Map',
+      priority: 'Priority Queue',
+      bags: 'Jute Bags',
+      scan: 'Scan Bag',
+      footwear: 'Footwear & Bags',
+    };
+    const pageName = tab === 'overview'
+      ? 'Home'
+      : tab === 'orders'
+        ? `Orders · ${subLabels[ordersSub] || 'All'}`
+        : tab === 'dispatch'
+          ? 'Dispatch'
+          : tab === 'floor'
+            ? `Floor & Bags · ${floorLabels[svSection] || 'Map'}`
+            : tab === 'delays_issues'
+              ? `Delays & Issues · ${delaysSub === 'issues' ? 'Issues' : 'Delays'}`
+              : tab === 'team_live'
+                ? `Team & Live · ${teamLabels[teamSub] || 'Activity'}`
+                : tab === 'b2b'
+                  ? 'B2B'
+                  : (DARK_STORE_TABS.find((t) => t.id === tab)?.label || OUTLET_TABS.find((t) => t.id === tab)?.label || 'Operations');
+    document.title = `${prefix}${pageName} · Andes Manager`;
+  }, [tab, ordersSub, subscribersTabView, svSection, delaysSub, teamSub]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -1544,7 +1602,7 @@ export default function App() {
     { id: 'delivered', label: 'Delivered', count: stageCounts.delivered },
     { id: 'walkins', label: 'Walk-Ins', count: walkInActiveCount },
     { id: 'sub_orders', label: 'Subscriptions', count: subActiveCount },
-    { id: 'subscribers', label: 'Subscribers & Pass', count: subsLight ? subsList.length + passList.length : undefined },
+    { id: 'subscribers', label: 'Subscribers & Pass', count: subsLight ? subsList.filter((s) => !s.isInternal).length + passList.filter((p) => !p.isInternal).length : undefined },
   ];
 
   const handleOrdersSubChange = (nextSub) => {
@@ -1575,7 +1633,7 @@ export default function App() {
   const subtitle = isOutlet
     ? `${activeStore.label} · Counter & inter-store operations`
     : tab === 'overview'
-      ? `${rangeLabel(range)} · ${toVerify ? `${toVerify} to verify` : 'all verified'}`
+      ? `${rangeLabel(range)} · ${data.loading ? 'Loading…' : (toVerify ? `${toVerify} to verify` : 'all verified')}`
       : tab === 'orders'
         ? `${activeStore.shortLabel} orders · press /all or ${shortcuts.searchText} for global search`
         : tab === 'dispatch'
@@ -2068,6 +2126,7 @@ export default function App() {
                       ) : ordersSub === 'subscribers' ? (
                         <SubscribersTab
                           initialView={subscribersTabView}
+                          onViewChange={setSubscribersTabView}
                           activeStore={activeStore}
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
@@ -2240,6 +2299,7 @@ export default function App() {
                           initialRiderId={pendingRiderId}
                           onInitialRiderHandled={() => setPendingRiderId('')}
                           onOpenRiderDispatch={(riderId) => openDispatch('pickup_today', riderId)}
+                          onOpenLiveMap={() => setTeamSub('live_map')}
                         />
                       ) : teamSub === 'live_map' ? (
                         <LiveTeamMapTab

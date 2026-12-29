@@ -2125,6 +2125,21 @@ export function validateCustomerName(raw) {
   return null;
 }
 
+export function validatePhoneNumber(raw, { required = false } = {}) {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  if (!digits) {
+    return required ? 'Please enter a valid 10-digit phone number.' : null;
+  }
+  const ten = digits.length > 10 ? digits.slice(-10) : digits;
+  if (ten.length < 10) {
+    return 'Phone number should be 10 digits (or leave it blank if unknown).';
+  }
+  if (/^(\d)\1{9}$/.test(ten) || /^0{6,}/.test(digits)) {
+    return 'Enter a real phone number (placeholder numbers like 0000000000 are not allowed).';
+  }
+  return null;
+}
+
 /** Direct indexed lookup by 10-digit phone for Subscription & Andes Pass auto-detection (bypasses 400-doc cache). */
 export async function lookupCustomerByPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -2638,6 +2653,10 @@ export async function createWalkInOrder({
 }) {
   const ch = ORDER_CHANNEL_META[orderChannelType] || ORDER_CHANNEL_META.walk_in;
   const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+  const phoneErr = validatePhoneNumber(cleanPhone, { required: false });
+  if (phoneErr) {
+    throw new Error(phoneErr);
+  }
   const trimmedName = String(customerName || '').trim();
   const nameErr = validateCustomerName(trimmedName);
   if (nameErr) {
@@ -2655,7 +2674,6 @@ export async function createWalkInOrder({
   const verRef = doc(verCol, orderId);
 
   const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-  const orderNum = Math.floor(100000 + Math.random() * 900000);
 
   const resolvedOrderStatus = initialOrderStatus === 'reached store'
     ? 'reached laundry facility'
@@ -2802,9 +2820,9 @@ export async function createWalkInOrder({
   const nowIso = new Date().toISOString();
   const actorEmail = actor();
 
+  // Leave globalOrderNumber unset so AssignCartGlobalOrderNumber assigns the next sequential #37xx number.
   const cartPayload = {
     id: orderId,
-    globalOrderNumber: orderNum,
     ...(cleanUid ? { userId: cleanUid } : {}),
     userName: trimmedName,
     customerName: trimmedName,
@@ -3011,7 +3029,7 @@ export async function createWalkInOrder({
       assigned_by: actorEmail,
       current_order_id: orderId,
       current_collection: 'cartdetails',
-      order_global_number: orderNum,
+      order_global_number: null,
       current_customer_name: trimmedName,
       current_customer_phone: cleanPhone || null,
       area_zone: resolvedArea || defaultAddrLabel || '',
@@ -3114,12 +3132,12 @@ export async function createWalkInOrder({
 
   logMgrStaffActivity(
     'order_created',
-    `Created ${ch.orderChannel} Order #${orderNum} (${trimmedName})${isSubLinked ? ` [Sub: ${resolvedSubId || resolvedSubPlanId}]` : ''}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
+    `Created ${ch.orderChannel} order (${trimmedName})${isSubLinked ? ` [Sub: ${resolvedSubId || resolvedSubPlanId}]` : ''}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
     '',
-    { orderId, orderNumber: orderNum, channel: ch.source, customerName: trimmedName },
+    { orderId, channel: ch.source, customerName: trimmedName },
   );
 
-  return { id: orderId, globalOrderNumber: orderNum, linkedBags: linkedBagEntries };
+  return { id: orderId, globalOrderNumber: null, linkedBags: linkedBagEntries };
 }
 
 export const createManualOrder = createWalkInOrder;
@@ -3559,6 +3577,34 @@ export function subscribeManagerIssues(callback, onError) {
       // A just-saved issue has no server time yet and counts as new.
       .filter((i) => !i.createdAt || i.createdAtDate.getTime() >= ISSUES_HIDDEN_BEFORE_MS)
       .sort((a, b) => b.createdAtDate - a.createdAtDate);
+    callback(list);
+  }, onError);
+}
+
+/** Subscribe to live updates of customer complaints (`normal_complaint`) */
+export function subscribeCustomerComplaints(callback, onError, maxLimit = 200) {
+  const q = query(collection(db, 'normal_complaint'), limit(maxLimit));
+  const toMs = (v) => {
+    if (!v) return 0;
+    if (typeof v?.toMillis === 'function') return v.toMillis();
+    if (typeof v?.toDate === 'function') return v.toDate().getTime();
+    if (typeof v?.seconds === 'number') return v.seconds * 1000;
+    const p = Date.parse(v);
+    return Number.isNaN(p) ? 0 : p;
+  };
+  return onSnapshot(q, (snap) => {
+    const list = snap.docs
+      .map((d) => {
+        const data = d.data() || {};
+        const ms = toMs(data.createdAt) || toMs(data.updatedAt) || toMs(data.timestamp) || 0;
+        return {
+          id: d.id,
+          ...data,
+          createdAtDate: ms ? new Date(ms) : new Date(0),
+          createdAtMs: ms,
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
     callback(list);
   }, onError);
 }

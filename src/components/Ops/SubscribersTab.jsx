@@ -20,7 +20,18 @@ function daysLeftOf(expiryMs) {
 }
 
 function planLabelOf(s) {
-  if (s.planLabel && !/^andes\s*pass$/i.test(s.planLabel)) return s.planLabel;
+  const rawLabel = String(s.planLabel || '').trim();
+  const rawId = String(s.planId || '').trim();
+  const low = `${rawLabel} ${rawId}`.toLowerCase();
+  if (rawLabel && !/^[a-z0-9_]+_[a-z0-9]{5,}$/i.test(rawLabel) && !rawLabel.includes('_') && !/^andes\s*pass$/i.test(rawLabel)) {
+    return rawLabel;
+  }
+  if (low.includes('premium_pass') || low.includes('andes_pass')) return 'Andes Pass';
+  if (low.includes('essential')) return 'Essential Monthly';
+  if (low.includes('plus')) return 'Plus Subscription';
+  if (low.includes('premium')) return 'Premium Monthly';
+  if (low.includes('basic')) return 'Basic Monthly';
+  if (low.includes('student')) return 'Student Monthly';
   if (s.planKind === 'piece' || s.planKind === 'pieces') {
     if (s.planPieces && typeof s.planPieces === 'object') {
       const total = Object.values(s.planPieces).reduce((sum, v) => sum + (Number(v) || 0), 0);
@@ -30,13 +41,32 @@ function planLabelOf(s) {
     }
   }
   if (s.planKg) return `${s.planKg} kg plan`;
-  return s.planId || 'Monthly Plan';
+  return 'Monthly Plan';
+}
+
+function expiryBadgeOf(row) {
+  if (row?.revoked) return { tone: 'danger', label: 'Revoked' };
+  const exp = Number(row?.expiryMs || 0);
+  if (exp > 0 && exp <= Date.now()) return { tone: 'neutral', label: 'Expired' };
+  if (!row?.active) return { tone: 'neutral', label: 'Expired' };
+  const d = exp > 0 ? Math.floor((exp - Date.now()) / 86400000) : null;
+  if (d !== null && d === 0) return { tone: 'warn', label: 'Ends today' };
+  if (d !== null && d <= 7) return { tone: 'warn', label: `${d}d left` };
+  return { tone: 'ok', label: 'Active' };
+}
+
+function displaySubscriberName(row) {
+  const n = String(row?.name || '').trim();
+  if (n && !/^customer$/i.test(n) && !/^unnamed/i.test(n)) return n;
+  if (row?.phone) return String(row.phone).trim();
+  if (row?.email) return String(row.email).split('@')[0];
+  return 'Unnamed Subscriber';
 }
 
 function isExpiringSoon(row) {
-  if (!row?.active || !row?.expiryMs) return false;
-  const d = daysLeftOf(row.expiryMs);
-  return d !== null && d >= 0 && d <= 7;
+  if (!row?.active || !row?.expiryMs || row.expiryMs <= Date.now()) return false;
+  const d = Math.floor((row.expiryMs - Date.now()) / 86400000);
+  return d >= 0 && d <= 7;
 }
 
 const SUBS_CACHE_KEY = 'andes_mgr_subscribers_full_v2';
@@ -87,7 +117,7 @@ function writeCachedData(data) {
   }
 }
 
-export default function SubscribersTab({ initialView = 'subscriptions' }) {
+export default function SubscribersTab({ initialView = 'subscriptions', onViewChange }) {
   const { openCustomer } = useOpsNavigation();
   const [data, setData] = useState(() => readCachedData());
   const [refreshing, setRefreshing] = useState(false);
@@ -215,6 +245,7 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
           onChange={(id) => {
             setView(id);
             setStatusFilter('all');
+            onViewChange?.(id);
           }}
           layoutId="subscribers-product-tabs"
         />
@@ -438,17 +469,12 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
             </thead>
             <tbody>
               {filtered.map((row) => {
-                const daysLeft = daysLeftOf(row.expiryMs);
-                const statusTone = row.revoked ? 'danger' : row.active ? (daysLeft !== null && daysLeft <= 7 ? 'warn' : 'ok') : 'neutral';
-                const statusLabel = row.revoked
-                  ? 'Revoked'
-                  : row.active
-                    ? (daysLeft !== null && daysLeft <= 7 ? `${daysLeft}d left` : 'Active')
-                    : 'Expired';
+                const { tone: statusTone, label: statusLabel } = expiryBadgeOf(row);
                 const usagePct = !isPassView && Number(row.planKg) > 0
                   ? Math.min(100, Math.round(((Number(row.usedKg) || 0) / Number(row.planKg)) * 100))
                   : null;
-                const place = [row.society, row.room].filter(Boolean).join(', ') || row.area || row.address || '—';
+                const place = [row.society, row.room].filter(Boolean).join(', ') || row.area || row.address || 'Location not set';
+                const priceTag = isPassView && Number(row.amount) > 0 && Number(row.amount) < 200 ? 'Promo' : (isPassView && Number(row.amount) >= 200 ? 'Standard' : '');
 
                 return (
                   <tr key={row.uid} onClick={() => openDossier(row)} style={{ cursor: 'pointer' }}>
@@ -461,7 +487,7 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
                             style={{ fontWeight: 600, color: 'var(--ck-text)' }}
                             onClick={(e) => { e.stopPropagation(); openDossier(row); }}
                           >
-                            {row.name || 'Customer'}
+                            {displaySubscriberName(row)}
                           </button>
                           {row.isInternal && <StatusPill tone="neutral" size="xs" label="Internal" />}
                         </div>
@@ -484,7 +510,8 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
                       {isPassView ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                            <StatusPill tone="sky" size="xs" label={row.planLabel || 'Andes Pass'} />
+                            <StatusPill tone="sky" size="xs" label={planLabelOf(row)} />
+                            {priceTag && <StatusPill tone={priceTag === 'Promo' ? 'ok' : 'neutral'} size="xs" label={priceTag} />}
                             {row.legacyFromSubscription && <StatusPill tone="neutral" size="xs" label="Legacy bridge" />}
                             {row.inheritedFromEmployeeBenefit && <StatusPill tone="violet" size="xs" label="Employee Benefit" />}
                           </div>
@@ -545,17 +572,12 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 310px), 1fr))', gap: 10 }}>
           {filtered.map((row) => {
-            const daysLeft = daysLeftOf(row.expiryMs);
-            const statusTone = row.revoked ? 'danger' : row.active ? (daysLeft !== null && daysLeft <= 7 ? 'warn' : 'ok') : 'neutral';
-            const statusLabel = row.revoked
-              ? 'Revoked'
-              : row.active
-                ? (daysLeft !== null && daysLeft <= 7 ? `${daysLeft}d left` : 'Active')
-                : 'Expired';
-            const place = [row.society, row.room, row.area].filter(Boolean).join(' · ') || row.address || '—';
+            const { tone: statusTone, label: statusLabel } = expiryBadgeOf(row);
+            const place = [row.society, row.room, row.area].filter(Boolean).join(' · ') || row.address || 'Location not set';
             const usagePct = !isPassView && Number(row.planKg) > 0
               ? Math.min(100, Math.round(((Number(row.usedKg) || 0) / Number(row.planKg)) * 100))
               : null;
+            const priceTag = isPassView && Number(row.amount) > 0 && Number(row.amount) < 200 ? 'Promo' : (isPassView && Number(row.amount) >= 200 ? 'Standard' : '');
 
             return (
               <div
@@ -580,7 +602,7 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
                         style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}
                         onClick={(e) => { e.stopPropagation(); openDossier(row); }}
                       >
-                        {row.name || 'Customer'}
+                        {displaySubscriberName(row)}
                       </button>
                       {row.isInternal && <StatusPill tone="neutral" size="xs" label="Internal" />}
                     </div>
@@ -600,7 +622,8 @@ export default function SubscribersTab({ initialView = 'subscriptions' }) {
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                    <StatusPill tone={isPassView ? 'sky' : 'violet'} size="xs" label={isPassView ? (row.planLabel || 'Andes Pass') : planLabelOf(row)} />
+                    <StatusPill tone={isPassView ? 'sky' : 'violet'} size="xs" label={planLabelOf(row)} />
+                    {priceTag && <StatusPill tone={priceTag === 'Promo' ? 'ok' : 'neutral'} size="xs" label={priceTag} />}
                     {isPassView && row.hasSubscription && (
                       <StatusPill tone="violet" size="xs" label={`+${row.subscriptionLabel || 'Plan'}`} />
                     )}

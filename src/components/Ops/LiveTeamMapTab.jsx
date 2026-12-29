@@ -546,8 +546,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
           activeArea: activeTask?.area || '',
           pickups: taskBucket.pickups,
           deliveries: taskBucket.deliveries,
-          pickupCount: taskBucket.pickups.length || Number(r.activePickupCount || 0),
-          deliveryCount: taskBucket.deliveries.length || Number(r.activeDeliveryCount || 0),
+          pickupCount: taskBucket.pickups.length,
+          deliveryCount: taskBucket.deliveries.length,
           trail,
         });
       }
@@ -1420,19 +1420,28 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                     </div>
                   )}
 
-                  {item.entityType === 'rider' && item.activeOrderId && (
+                  {item.entityType === 'rider' && item.activeOrderId && (() => {
+                    const isLiveOrder = Boolean(item.isLive || item.inTransit);
+                    const isShiftActive = !isLiveOrder && Boolean(item.isOnShift);
+                    const isDelivery = item.activeLeg === 'delivery';
+                    const legLabel = isLiveOrder
+                      ? (isDelivery ? 'LIVE DELIVERY' : 'LIVE PICKUP')
+                      : isShiftActive
+                        ? (isDelivery ? 'ACTIVE DELIVERY' : 'ACTIVE PICKUP')
+                        : (isDelivery ? 'ASSIGNED DELIVERY (OFFLINE)' : 'ASSIGNED PICKUP (OFFLINE)');
+                    return (
                     <div
                       style={{
                         borderRadius: 9,
-                        border: `1px solid ${item.activeLeg === 'delivery' ? 'var(--ck-violet-border)' : 'var(--ck-accent-border)'}`,
-                        background: item.activeLeg === 'delivery' ? 'var(--ck-violet-soft)' : 'var(--ck-accent-soft)',
+                        border: `1px solid ${!isLiveOrder && !isShiftActive ? 'var(--ck-border-strong)' : isDelivery ? 'var(--ck-violet-border)' : 'var(--ck-accent-border)'}`,
+                        background: !isLiveOrder && !isShiftActive ? 'var(--ck-surface-2)' : isDelivery ? 'var(--ck-violet-soft)' : 'var(--ck-accent-soft)',
                         padding: '5px 9px',
                         fontSize: 11,
                         fontWeight: 700,
-                        color: item.activeLeg === 'delivery' ? 'var(--ck-violet)' : 'var(--ck-accent-2)',
+                        color: !isLiveOrder && !isShiftActive ? 'var(--ck-text-dim)' : isDelivery ? 'var(--ck-violet)' : 'var(--ck-accent-2)',
                       }}
                     >
-                      {item.activeLeg === 'delivery' ? 'LIVE DELIVERY' : 'LIVE PICKUP'} ·{' '}
+                      {legLabel} ·{' '}
                       <button
                         type="button"
                         className="ck-link-btn tabular"
@@ -1462,7 +1471,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                       ) : null}
                       {item.activeArea ? ` (${item.activeArea})` : ''}
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {item.entityType === 'rider' && ((item.pickups?.length || 0) + (item.deliveries?.length || 0) > 0) && (
                     <div>

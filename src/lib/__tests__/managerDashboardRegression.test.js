@@ -8,20 +8,30 @@ import {
 import {
   classifyOrderForDispatch,
   filterDispatchItems,
+  formatDispatchSchedule,
   summarizeDispatch,
 } from '../dispatchTracker.js';
 import {
   buildB2cRow,
   classifyPipelineStage,
+  cleanServiceName,
+  computeCanonicalOrderBill,
+  formatPieces,
   getCollectedPaymentRows,
+  groupOf,
   isConfirmedUnpaidDue,
   isPaymentCollected,
+  isRevenueEligibleOrder,
   isRowInDateRange,
   isWalkInOrder,
   partitionRangeOrders,
   receiptTotals,
   stageOf,
 } from '../orders.js';
+import {
+  mergeDeletionReports,
+  normalizeDeletionCategory,
+} from '../deletionReports.js';
 
 const NOW_MS = Date.parse('2026-12-29T19:30:00+05:30');
 const TODAY = '2026-12-29';
@@ -304,9 +314,14 @@ test('Bug 5: isPaymentCollected and receiptTotals exclude pending, unweighed, ca
     mkPaidRow('p_test_paid', { userName: 'Test Order', status: 'delivered', totalCost: 700, paymentStatus: 'completed', deliveredAt: '2026-12-29T12:00:00+05:30' }),
     // Subscription ₹0 plan-covered delivered -> NOT collected!
     mkPaidRow('p_sub_zero', { status: 'delivered', totalCost: 0, paymentStatus: 'completed', usesSubscription: true, deliveredAt: '2026-12-29T12:00:00+05:30' }),
-    // Weighed, in-store, genuinely unpaid ₹250 -> NOT collected, YES due!
+    // Weighed, in-store (still washing), unpaid ₹250 -> NOT collected, NOT due until ready/out/delivered
     mkPaidRow('p_weighed_due', {
       status: 'washing', totalCost: 250, clothesWeightKg: 3, paymentStatus: 'pending',
+      services: [{ service: 'Wash & Fold', weight: 3 }],
+    }),
+    // Ready for delivery, genuinely unpaid ₹250 -> NOT collected, YES due!
+    mkPaidRow('p_ready_due', {
+      status: 'ready for delivery', totalCost: 250, clothesWeightKg: 3, paymentStatus: 'pending',
       services: [{ service: 'Wash & Fold', weight: 3 }],
     }),
   ];
@@ -326,7 +341,8 @@ test('Bug 5: isPaymentCollected and receiptTotals exclude pending, unweighed, ca
   assert.equal(isPaymentCollected(rows[0]), false);
   assert.equal(isConfirmedUnpaidDue(rows[0]), false);
   assert.equal(isConfirmedUnpaidDue(rows[2]), false);
-  assert.equal(isConfirmedUnpaidDue(rows[10]), true);
+  assert.equal(isConfirmedUnpaidDue(rows[10]), false);
+  assert.equal(isConfirmedUnpaidDue(rows[11]), true);
 });
 
 // ---------------------------------------------------------------------------
@@ -385,4 +401,90 @@ test('Bug 6: Tomorrow filter only includes orders scheduled for Tomorrow, zero 2
   assert.equal(tdRec.delivered, 2);
   assert.equal(isRowInDateRange(rows[2], todayRange), true);
   assert.equal(isRowInDateRange(rows[2], tmwRange), false);
+});
+
+// ---------------------------------------------------------------------------
+// REGRESSION: Redesign canonical helpers (revenue, bill, labels, groups, delays, deletion dedupe, schedule)
+// ---------------------------------------------------------------------------
+test('Revenue eligibility strictly includes non-cancelled, non-rewash, non-test, non-sub ready/out/delivered orders', () => {
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r1', status: 'Ready for Delivery', totalCost: 300 })), true);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r2', status: 'Out for Delivery', totalCost: 300 })), true);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r3', status: 'Delivered', totalCost: 300 })), true);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r4', status: 'Placed', totalCost: 300 })), false);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r5', status: 'Washing', totalCost: 300 })), false);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r6', status: 'Cancelled', totalCost: 300 })), false);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r7', status: 'Delivered', totalCost: 300, isRewash: true })), false);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r8', status: 'Delivered', totalCost: 300, userName: 'Test User' })), false);
+  assert.equal(isRevenueEligibleOrder(rowOf({ id: 'r9', status: 'Delivered', totalCost: 0, usesSubscription: true })), false);
+});
+
+test('computeCanonicalOrderBill computes canonical totals while payment.methodLabel defaults to UPI with Cash fallback', () => {
+  const upiRow = rowOf({
+    id: 'bill_upi', status: 'Ready for Delivery', totalCost: 199, deliveryFee: 0,
+    paymentStatus: 'pending', paymentMethod: 'COD',
+    services: [{ service: 'Sports Shoes', quantity: 1, rate: 199 }],
+  });
+  const upiBill = computeCanonicalOrderBill(upiRow);
+  assert.equal(upiRow.payment.methodLabel, 'UPI');
+  assert.equal(upiBill.total, 199);
+  assert.equal(upiBill.due, 199);
+
+  const cashRow = rowOf({
+    id: 'bill_cash', status: 'Delivered', totalCost: 120, deliveryFee: 0,
+    paymentStatus: 'completed', paymentMethod: 'cash',
+    services: [{ service: 'Wash & Fold', weight: 2, rate: 60 }],
+  });
+  const cashBill = computeCanonicalOrderBill(cashRow);
+  assert.equal(cashRow.payment.methodLabel, 'Cash');
+  assert.equal(cashBill.isPaid, true);
+  assert.equal(cashBill.paid, 120);
+  assert.equal(cashBill.due, 0);
+});
+
+test('formatPieces, cleanServiceName, and groupOf handle shoes & household cleanly', () => {
+  assert.equal(formatPieces(0), '0 pcs');
+  assert.equal(formatPieces(1), '1 pc');
+  assert.equal(formatPieces(5), '5 pcs');
+  assert.equal(cleanServiceName('Dry_Clean_Shirt'), 'Dry Clean Shirt');
+  assert.equal(groupOf('Sports Shoes'), 'shoes');
+  assert.equal(groupOf('Bed Sheet'), 'household');
+});
+
+test('classifyOrderDelay priorityTier distinguishes P0 stuck, P1, and P2 delays', () => {
+  const p2 = classifyOrderDelay(
+    { status: 'Placed', pickupDate: '2026-12-28', slaDeadline: '2026-12-29T10:00:00+05:30' },
+    { bags: [], referenceDay: TODAY, nowMs: NOW_MS },
+  );
+  const p1 = classifyOrderDelay(
+    { status: 'Washing', pickupDate: '2026-12-26', dropDate: '2026-12-27' },
+    { bags: [], referenceDay: TODAY, nowMs: NOW_MS },
+  );
+  const p0 = classifyOrderDelay(
+    { status: 'Washing', pickupDate: '2026-12-24', dropDate: '2026-12-25' },
+    { bags: [], referenceDay: TODAY, nowMs: NOW_MS },
+  );
+  assert.equal(p2.priorityTier, 'P2');
+  assert.equal(p1.priorityTier, 'P1');
+  assert.equal(p1.isStuck, false);
+  assert.equal(p0.priorityTier, 'P0');
+  assert.equal(p0.isStuck, true);
+});
+
+test('mergeDeletionReports normalizes aliases and deduplicates rapid cloud/local duplicates', () => {
+  assert.equal(normalizeDeletionCategory('order_deleted'), normalizeDeletionCategory('order_delete'));
+  const cloud = [
+    { id: 'c1', category: 'order_delete', recordIds: ['ord_1'], createdAtMs: 1700000000000, actionLabel: 'Deleted #3701' },
+  ];
+  const local = [
+    { id: 'l1', category: 'order_deleted', recordIds: ['ord_1'], createdAtMs: 1700000002000, actionLabel: 'Deleted #3701' },
+    { id: 'l2', category: 'b2b_delete', recordIds: ['b2b_9'], createdAtMs: 1700000010000, actionLabel: 'Deleted batch' },
+  ];
+  const merged = mergeDeletionReports(cloud, local);
+  assert.equal(merged.length, 2);
+});
+
+test('formatDispatchSchedule avoids duplicate day strings inside slot labels', () => {
+  const formatted = formatDispatchSchedule('2026-12-29', 'Tue, 29 Dec · 18:00 - 22:00');
+  assert.equal(formatted.includes('Tue, 29 Dec · Tue, 29 Dec'), false);
+  assert.equal(formatted.includes('18:00 - 22:00'), true);
 });

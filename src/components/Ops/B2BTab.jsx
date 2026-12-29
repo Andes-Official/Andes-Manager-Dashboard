@@ -733,6 +733,11 @@ function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onD
             {fmtDay(entry.date)} · Batch {entry.batchNo}
             {entry.note ? ` · ${entry.note}` : ''}
           </div>
+          {isH99 && !isManual && (
+            <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+              Pro-rated from fixed ₹28,000/mo retainer (divided by days in month and daily batches)
+            </div>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <StatusBadge status={entry.status} locked={!!entry.adminLockedAt} />
@@ -1374,7 +1379,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
           </div>
 
           {entries.length === 0 ? (
-            <EmptyState title="No B2B entries for these dates" sub="Tap “Add B2B entry” to log a client batch." />
+            <EmptyState title="No B2B entries for these dates" sub="Tap “Add B2B Entry” to log a client batch." />
           ) : list.length === 0 ? (
             <EmptyState title="No matches" sub="Try another filter or search term." />
           ) : viewMode === 'table' ? (

@@ -38,9 +38,11 @@ import {
   classifyOrderForDispatch,
   DISPATCH_SUB_FILTERS,
   filterDispatchItems,
+  formatDispatchSchedule,
   summarizeDispatch,
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
+import { cleanServiceName } from '../../lib/orders';
 import { formatShortIstDate, formatShortIstDateTime, todayIstDay } from '../../lib/delayClassification';
 import { ALL_AREA_NAMES } from '../../lib/puneAreas';
 import { formatSlot24h } from '../../lib/timeFormat';
@@ -62,9 +64,9 @@ function formatServicesInline(order) {
   const out = [];
   if (Array.isArray(order?.services) && order.services.length > 0) {
     for (const s of order.services) {
-      if (typeof s === 'string') out.push(s);
+      if (typeof s === 'string') out.push(cleanServiceName(s));
       else if (s && typeof s === 'object') {
-        const name = s.serviceName || s.service || s.name || s.title || 'Service';
+        const name = cleanServiceName(s.serviceName || s.service || s.name || s.title || 'Service');
         const qty = s.quantity ?? s.pieces ?? s.count ?? s.weight;
         out.push(qty ? `${name} (${qty})` : name);
       }
@@ -72,7 +74,8 @@ function formatServicesInline(order) {
   } else if (order?.services && typeof order.services === 'object') {
     for (const [k, v] of Object.entries(order.services)) {
       const qty = typeof v === 'number' ? v : Number(v?.quantity ?? v?.qty ?? 0);
-      out.push(qty > 0 ? `${k} × ${qty}` : k);
+      const label = cleanServiceName(k);
+      out.push(qty > 0 ? `${label} × ${qty}` : label);
     }
   }
   return out;
@@ -588,7 +591,7 @@ export default function DispatchBoardTab({
       id: 'pickup_delayed',
       label: 'Pickups Delayed',
       value: counts.pickupDelayed,
-      sub: 'P0 overdue pickups',
+      sub: referenceDay > istToday ? 'Live delays only apply to Today' : 'P0 overdue pickups',
       dotClass: 'ck-dot-rose',
       accentText: 'var(--ck-danger)',
       formula: "count(phase === 'pickup' && category === 'pickup_delay' && !walkInDropOff)",
@@ -599,9 +602,11 @@ export default function DispatchBoardTab({
       id: 'delivery_delayed',
       label: 'Deliveries Delayed',
       value: counts.deliveryDelayed,
-      sub: counts.processingDelayed > 0
-        ? `Delivery leg · +${counts.processingDelayed} store`
-        : 'Overdue delivery leg',
+      sub: referenceDay > istToday
+        ? 'Live delays only apply to Today'
+        : counts.processingDelayed > 0
+          ? `Delivery leg · +${counts.processingDelayed} store`
+          : 'Overdue delivery leg',
       dotClass: 'ck-dot-amber',
       accentText: 'var(--ck-warn)',
       formula: "count(phase === 'delivery' && category === 'delivery_delay')",
@@ -1785,12 +1790,10 @@ export default function DispatchBoardTab({
                         <td className="tabular" style={{ whiteSpace: 'nowrap', fontSize: 11.5 }}>
                           <div style={{ color: 'var(--ck-text-dim)' }}>
                             <span style={{ color: 'var(--ck-text-muted)' }}>P:</span>{' '}
-                            <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatShortIstDate(item.pickupDay)}</strong>
-                            {pSlot ? ` ${pSlot}` : ''}
+                            <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.pickupDay, pSlot)}</strong>
                             <span style={{ color: 'var(--ck-border-strong)', margin: '0 5px' }}>·</span>
                             <span style={{ color: 'var(--ck-text-muted)' }}>D:</span>{' '}
-                            <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatShortIstDate(item.dropDay)}</strong>
-                            {dSlot ? ` ${dSlot}` : ''}
+                            <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.dropDay, dSlot)}</strong>
                           </div>
                           <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
                             Booked {formatShortIstDateTime(item.bookedMs)}
@@ -2076,13 +2079,11 @@ export default function DispatchBoardTab({
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
                             <div>
                               <span style={{ color: 'var(--ck-text-muted)' }}>Pickup:</span>{' '}
-                              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatShortIstDate(item.pickupDay)}</strong>
-                              {pSlot ? ` (${pSlot})` : ''}
+                              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.pickupDay, pSlot)}</strong>
                             </div>
                             <div>
                               <span style={{ color: 'var(--ck-text-muted)' }}>Drop:</span>{' '}
-                              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatShortIstDate(item.dropDay)}</strong>
-                              {dSlot ? ` (${dSlot})` : ''}
+                              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.dropDay, dSlot)}</strong>
                             </div>
                             <div style={{ color: 'var(--ck-text-muted)', fontSize: 10.5 }}>
                               Booked {formatShortIstDateTime(item.bookedMs)}

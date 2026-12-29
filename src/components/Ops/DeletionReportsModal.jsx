@@ -47,6 +47,17 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const categoryEntries = useMemo(() => {
+    const counts = new Map();
+    for (const r of reports) {
+      const k = r.category || 'deletion';
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([k, count]) => ({ key: k, label: getCategoryMeta(k).label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [reports]);
+
   const filteredReports = useMemo(() => {
     const q = search.trim().toLowerCase();
     return reports.filter((r) => {
@@ -314,9 +325,9 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
                 className="ck-input"
                 style={{ width: 'auto', padding: '8px 10px', fontSize: 12, background: 'var(--ck-surface)', fontWeight: 600 }}
               >
-                <option value="all">All categories</option>
-                {Object.entries(DELETION_CATEGORIES).map(([k, v]) => (
-                  <option key={k} value={k}>{v.label}</option>
+                <option value="all">All categories ({reports.length})</option>
+                {categoryEntries.map((entry) => (
+                  <option key={entry.key} value={entry.key}>{entry.label} ({entry.count})</option>
                 ))}
               </select>
               <button

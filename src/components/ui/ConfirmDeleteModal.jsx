@@ -5,6 +5,19 @@ import { Loader2, ShieldAlert, X } from 'lucide-react';
 
 const MIN_REASON_LEN = 15;
 
+export function isMeaningfulAuditReason(raw) {
+  const s = String(raw || '').trim();
+  if (s.length < 5) return false;
+  const letters = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (letters.length < 5) return false;
+  const uniqueChars = new Set(letters).size;
+  if (uniqueChars < 4) return false;
+  if (/(.)\1{4,}/.test(letters)) return false;
+  const tokens = s.split(/\s+/).filter(Boolean);
+  if (tokens.length === 1 && tokens[0].length > 10 && !/[aeiou]/i.test(tokens[0])) return false;
+  return true;
+}
+
 export default function ConfirmDeleteModal({
   open,
   onClose,
@@ -37,15 +50,19 @@ export default function ConfirmDeleteModal({
   }, [open, busy, onClose]);
 
   const trimmedReason = reason.trim();
-  const reasonOk = trimmedReason.length >= MIN_REASON_LEN;
+  const reasonOk = trimmedReason.length >= MIN_REASON_LEN && isMeaningfulAuditReason(trimmedReason);
   const wordOk = confirmText.trim() === 'DELETE';
   const canSubmit = reasonOk && wordOk && !busy;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLocalError('');
-    if (!reasonOk) {
+    if (trimmedReason.length < MIN_REASON_LEN) {
       setLocalError(`Enter an audit reason of at least ${MIN_REASON_LEN} characters.`);
+      return;
+    }
+    if (!isMeaningfulAuditReason(trimmedReason)) {
+      setLocalError('Please enter a real, descriptive reason (no repeated characters or keyboard mash).');
       return;
     }
     if (!wordOk) {

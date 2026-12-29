@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   AlertCircle, Plus, Camera, Image as ImageIcon, Trash2, CheckCircle2,
   Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2, Search
 } from 'lucide-react';
 import {
-  subscribeManagerIssues, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, auth, db,
+  subscribeManagerIssues, subscribeCustomerComplaints, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, auth, db,
 } from '../../firebase';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { Sheet, EmptyState } from '../Ops/shared';
@@ -37,12 +38,60 @@ const B2C_ISSUE_TYPES = [
   'Other',
 ];
 
+function normalizeComplaintDate(raw) {
+  if (!raw) return '';
+  let ms = 0;
+  if (typeof raw?.toMillis === 'function') ms = raw.toMillis();
+  else if (typeof raw?.toDate === 'function') ms = raw.toDate().getTime();
+  else if (typeof raw?.seconds === 'number') ms = raw.seconds * 1000;
+  else if (typeof raw === 'number') ms = raw < 1e12 ? raw * 1000 : raw;
+  else ms = Date.parse(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return new Date(ms).toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function normalizeCustomerComplaint(docItem) {
+  const rawStatus = String(docItem.status || docItem.resolveStatus || '').toLowerCase().trim();
+  const isResolved = docItem.resolved === true || rawStatus === 'resolved' || rawStatus === 'closed';
+  const rawSev = String(docItem.severity || docItem.priority || 'normal').toLowerCase().trim();
+  const severity = rawSev === 'critical' || rawSev === 'urgent' ? 'critical' : rawSev === 'high' ? 'high' : 'normal';
+  const custName = String(docItem.userName || docItem.customerName || docItem.name || '').trim();
+  const orderNo = String(docItem.globalOrderNumber || docItem.orderNumber || docItem.orderNo || '').trim().replace(/^#/, '');
+  const linkedEntity = custName
+    ? `${custName}${orderNo ? ` (Order #${orderNo})` : ''}`
+    : (orderNo ? `Order #${orderNo}` : 'Customer');
+  const photoUrl = docItem.photoUrl || docItem.imageUrl || (Array.isArray(docItem.photoUrls) ? docItem.photoUrls[0] : '') || (Array.isArray(docItem.images) ? docItem.images[0] : '') || '';
+  return {
+    ...docItem,
+    sourceType: 'customer_complaint',
+    scope: 'b2c',
+    status: isResolved ? 'resolved' : (rawStatus === 'checking' || rawStatus === 'in_progress' ? 'checking' : 'pending'),
+    severity,
+    linkedEntity,
+    issueType: String(docItem.category || docItem.issueType || docItem.subject || docItem.type || 'Customer Complaint').trim(),
+    description: String(docItem.description || docItem.complaint || docItem.message || docItem.reason || '').trim(),
+    date: docItem.date || normalizeComplaintDate(docItem.createdAt || docItem.updatedAt || docItem.timestamp) || 'Recent',
+    reportedBy: docItem.reportedBy || docItem.userEmail || 'Customer App',
+    photoUrl,
+    orderId: docItem.orderId || docItem.order_id || '',
+    userId: docItem.userId || docItem.uid || '',
+    phone: docItem.phone || docItem.userMobile || docItem.mobile || '',
+  };
+}
+
 export default function IssuesTab({ clients = [], canDelete = false, permissions = {}, isAdmin = false }) {
   const { notify } = useConsoleNotice();
   const { openCustomer, openOrderEditor, openOrderInAllOrders } = useOpsNavigation();
   const allowDelete = Boolean(isAdmin || permissions?.canDelete || canDelete);
-  const [issues, setIssues] = useState([]);
+  const [opsIssues, setOpsIssues] = useState([]);
+  const [customerComplaints, setCustomerComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [sourceFilter, setSourceFilter] = useState('all'); // 'all' | 'ops' | 'customer'
   const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'critical' | 'resolved'
   const [searchQuery, setSearchQuery] = useState('');
   const [reporting, setReporting] = useState(false);
@@ -81,21 +130,55 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
   // Delete Confirm State
   const [deleteConfirmIssue, setDeleteConfirmIssue] = useState(null);
 
-  // Subscribe to live issues
+  // Subscribe to live manager issues + customer complaints
   useEffect(() => {
     setLoading(true);
-    const unsub = subscribeManagerIssues(
+    let opsDone = false;
+    let complaintsDone = false;
+    const markDone = () => {
+      if (opsDone && complaintsDone) setLoading(false);
+    };
+    const unsubOps = subscribeManagerIssues(
       (list) => {
-        setIssues(list);
-        setLoading(false);
+        setOpsIssues((list || []).map((item) => ({ ...item, sourceType: 'manager_issue' })));
+        opsDone = true;
+        markDone();
       },
       (err) => {
         console.error('Error fetching manager issues:', err);
-        setLoading(false);
-      }
+        opsDone = true;
+        markDone();
+      },
     );
-    return () => unsub();
+    const unsubComplaints = subscribeCustomerComplaints(
+      (list) => {
+        setCustomerComplaints((list || []).map(normalizeCustomerComplaint));
+        complaintsDone = true;
+        markDone();
+      },
+      (err) => {
+        console.error('Error fetching customer complaints:', err);
+        complaintsDone = true;
+        markDone();
+      },
+      200,
+    );
+    return () => {
+      unsubOps();
+      unsubComplaints();
+    };
   }, []);
+
+  const allCombinedIssues = useMemo(
+    () => [...opsIssues, ...customerComplaints],
+    [opsIssues, customerComplaints],
+  );
+
+  const issues = useMemo(() => {
+    if (sourceFilter === 'ops') return opsIssues;
+    if (sourceFilter === 'customer') return customerComplaints;
+    return allCombinedIssues;
+  }, [sourceFilter, opsIssues, customerComplaints, allCombinedIssues]);
 
   // Update default issueType when scope changes
   useEffect(() => {
@@ -197,10 +280,18 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
   const handleToggleResolve = async (issue) => {
     const nextStatus = issue.status === 'resolved' ? 'pending' : 'resolved';
     try {
-      await updateManagerIssue(issue.id, {
-        status: nextStatus,
-        resolveStatus: nextStatus === 'resolved' ? 'Resolved' : 'Unresolved',
-      });
+      if (issue.sourceType === 'customer_complaint') {
+        await updateDoc(doc(db, 'normal_complaint', issue.id), {
+          status: nextStatus === 'resolved' ? 'Resolved' : 'Pending',
+          resolved: nextStatus === 'resolved',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateManagerIssue(issue.id, {
+          status: nextStatus,
+          resolveStatus: nextStatus === 'resolved' ? 'Resolved' : 'Unresolved',
+        });
+      }
     } catch (err) {
       console.error('Failed to update issue status:', err);
       notify.error(err, { title: 'Could not update issue status', action: 'IssuesTab.handleToggleResolve' });
@@ -386,9 +477,9 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
               <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{k.label}</div>
               {k.id === 'all' && (
                 <MetricFormulaEye
-                  title="Operational Issues Queue"
-                  formula="Sorted newest-first · manager_issues"
-                  algorithm="Tracks B2B & B2C complaints, damage, missing items, and rewash flags with photo proof and order links."
+                  title="Operational Issues & Customer Complaints"
+                  formula="manager_issues + normal_complaint (sorted newest-first)"
+                  algorithm="Tracks B2B & B2C ops issues alongside live customer complaints from the Customer App with photo proof and order links."
                 />
               )}
             </div>
@@ -398,46 +489,84 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
         ))}
       </div>
 
-      {/* 2. Clean 1-Row Filter Bar + Search + Report Button */}
+      {/* 2. Clean Filter Bar + Search + Report Button */}
       <div className="ck-surface" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px' }}>
-        <div
-          style={{
-            display: 'inline-flex',
-            flexWrap: 'wrap',
-            gap: 3,
-            padding: 3,
-            borderRadius: 10,
-            background: 'var(--ck-surface-2)',
-            border: '1px solid var(--ck-border)',
-          }}
-        >
-          {[
-            { id: 'all', label: `All (${metrics.total})` },
-            { id: 'pending', label: `Pending (${metrics.pending})` },
-            { id: 'critical', label: `Critical (${metrics.critical})` },
-            { id: 'b2b', label: `B2B (${issues.filter((i) => i.scope === 'b2b').length})` },
-            { id: 'b2c', label: `B2C (${issues.filter((i) => i.scope === 'b2c').length})` },
-            { id: 'resolved', label: `Resolved (${metrics.resolved})` },
-          ].map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilter(f.id)}
-              style={{
-                padding: '5px 10px',
-                borderRadius: 7,
-                border: 'none',
-                cursor: 'pointer',
-                fontSize: 12,
-                background: filter === f.id ? 'var(--ck-surface)' : 'transparent',
-                color: filter === f.id ? 'var(--ck-text)' : 'var(--ck-text-dim)',
-                fontWeight: filter === f.id ? 700 : 500,
-                boxShadow: filter === f.id ? 'var(--ck-shadow-sm)' : 'none',
-              }}
-            >
-              {f.label}
-            </button>
-          ))}
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <div
+            style={{
+              display: 'inline-flex',
+              flexWrap: 'wrap',
+              gap: 3,
+              padding: 3,
+              borderRadius: 10,
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border)',
+            }}
+          >
+            {[
+              { id: 'all', label: `All Issues (${allCombinedIssues.length})` },
+              { id: 'ops', label: `Ops Issues (${opsIssues.length})` },
+              { id: 'customer', label: `Customer Complaints (${customerComplaints.length})` },
+            ].map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSourceFilter(s.id)}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 7,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  background: sourceFilter === s.id ? 'var(--ck-accent-soft)' : 'transparent',
+                  color: sourceFilter === s.id ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
+                  fontWeight: sourceFilter === s.id ? 700 : 500,
+                }}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            style={{
+              display: 'inline-flex',
+              flexWrap: 'wrap',
+              gap: 3,
+              padding: 3,
+              borderRadius: 10,
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border)',
+            }}
+          >
+            {[
+              { id: 'all', label: `All (${metrics.total})` },
+              { id: 'pending', label: `Pending (${metrics.pending})` },
+              { id: 'critical', label: `Critical (${metrics.critical})` },
+              { id: 'b2b', label: `B2B (${issues.filter((i) => i.scope === 'b2b').length})` },
+              { id: 'b2c', label: `B2C (${issues.filter((i) => i.scope === 'b2c').length})` },
+              { id: 'resolved', label: `Resolved (${metrics.resolved})` },
+            ].map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 7,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  background: filter === f.id ? 'var(--ck-surface)' : 'transparent',
+                  color: filter === f.id ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                  fontWeight: filter === f.id ? 700 : 500,
+                  boxShadow: filter === f.id ? 'var(--ck-shadow-sm)' : 'none',
+                }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -495,7 +624,10 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
               >
                 {/* Header: Scope, Severity, Status */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {item.sourceType === 'customer_complaint' && (
+                      <StatusPill tone="sky" size="xs" label="Customer Complaint" />
+                    )}
                     <StatusPill tone={item.scope === 'b2b' ? 'blue' : 'violet'} size="xs" label={item.scope === 'b2b' ? 'B2B' : 'B2C'} />
                     <StatusPill tone={isCritical ? 'danger' : isHigh ? 'warn' : 'neutral'} size="xs" label={(item.severity || 'normal').toUpperCase()} />
                   </div>
@@ -599,23 +731,29 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                 {/* Footer Action */}
                 <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--ck-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="ck-btn-secondary"
-                      style={{ fontSize: 11.5, padding: '5px 10px' }}
-                      onClick={() => openEditModal(item)}
-                    >
-                      <Edit2 size={12} /> Edit
-                    </button>
-                    {allowDelete && (
-                      <button
-                        type="button"
-                        className="ck-btn-ghost"
-                        style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-danger)' }}
-                        onClick={() => setDeleteConfirmIssue(item)}
-                      >
-                        <Trash2 size={12} /> Delete
-                      </button>
+                    {item.sourceType !== 'customer_complaint' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="ck-btn-secondary"
+                          style={{ fontSize: 11.5, padding: '5px 10px' }}
+                          onClick={() => openEditModal(item)}
+                        >
+                          <Edit2 size={12} /> Edit
+                        </button>
+                        {allowDelete && (
+                          <button
+                            type="button"
+                            className="ck-btn-ghost"
+                            style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-danger)' }}
+                            onClick={() => setDeleteConfirmIssue(item)}
+                          >
+                            <Trash2 size={12} /> Delete
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>From Customer App</span>
                     )}
                   </div>
 

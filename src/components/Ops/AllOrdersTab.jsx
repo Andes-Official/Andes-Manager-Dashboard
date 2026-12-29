@@ -21,6 +21,10 @@ import { MetricFormulaEye, RollingNumber, SlideOverDrawer, StatusPill, formatSta
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
   buildB2cRow,
+  classifyPipelineStage,
+  cleanServiceName,
+  formatPieces,
+  isRowInDateRange,
   isSubscriptionRow,
   isTestOrderLike,
   isPaymentCollected,
@@ -32,6 +36,7 @@ import {
   SERVICE_GROUPS,
   resolveOrderRiderDisplay,
 } from '../../lib/orders';
+import OrderDetailsDrawer from './OrderDetailsDrawer';
 import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
 import {
   buildCanonicalRiderIndex,
@@ -75,12 +80,12 @@ const PRIMARY_LIFECYCLE_TABS = [
 
 const STAGE_SUB_OPTIONS = [
   { id: 'all', label: 'All Stages' },
-  { id: 'placed', label: 'New / Placed' },
-  { id: 'pickup', label: 'Pickup' },
-  { id: 'store', label: 'In Progress' },
+  { id: 'placed', label: 'Placed' },
+  { id: 'picked_up', label: 'Picked Up' },
+  { id: 'at_store', label: 'At Store' },
   { id: 'ready', label: 'Order Ready' },
-  { id: 'delivery', label: 'Out for Delivery' },
-  { id: 'completed', label: 'Completed' },
+  { id: 'out_for_delivery', label: 'Out for Delivery' },
+  { id: 'completed', label: 'Delivered' },
   { id: 'cancelled', label: 'Cancelled' },
   { id: 'conflicts', label: 'Conflicts' },
 ];
@@ -176,12 +181,12 @@ function resolveRiderInfo(row, ridersById) {
 function summarizeLines(row) {
   if (Array.isArray(row.lines) && row.lines.length > 0) {
     return row.lines.map((l) => {
-      const name = String(l.name || 'Laundry').trim();
+      const name = cleanServiceName(l.name || 'Laundry');
       const isKg = l.group === 'wash_fold' || l.group === 'wash_iron';
       const kg = Number(l.kg) || 0;
       const qty = Number(l.qty) || 0;
       if (isKg && kg > 0) {
-        return qty > 0 ? `${name} (${kg} kg · ${qty} pcs)` : `${name} (${kg} kg)`;
+        return qty > 0 ? `${name} (${kg} kg · ${formatPieces(qty)})` : `${name} (${kg} kg)`;
       }
       if (qty > 0) return `${name} × ${qty}`;
       return name;
@@ -192,7 +197,7 @@ function summarizeLines(row) {
     return rawSvcs
       .map((s) => {
         if (!s || typeof s !== 'object') return null;
-        const name = String(s.serviceName || s.service || s.name || '').trim();
+        const name = cleanServiceName(s.serviceName || s.service || s.name || '');
         const qty = Number(s.quantity || s.pieces || 0);
         if (!name) return null;
         return qty > 0 ? `${name} × ${qty}` : name;
@@ -201,8 +206,9 @@ function summarizeLines(row) {
   }
   if (rawSvcs && typeof rawSvcs === 'object') {
     return Object.entries(rawSvcs).map(([k, v]) => {
+      const name = cleanServiceName(k);
       const qty = typeof v === 'number' ? v : Number(v?.quantity || v?.qty || 0);
-      return qty > 0 ? `${k} × ${qty}` : k;
+      return qty > 0 ? `${name} × ${qty}` : name;
     });
   }
   return [];
@@ -349,6 +355,7 @@ export default function AllOrdersTab({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [scheduleFilter, setScheduleFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('');
+  const [datePreset, setDatePreset] = useState('all'); // 'all' | 'today' | 'yesterday' | 'week' | 'month'
   const [planFilter, setPlanFilter] = useState('all'); // 'all' | 'subscription' | 'pass'
   const [paymentFilter, setPaymentFilter] = useState('all'); // 'all' | 'collected' | 'unpaid'
   const [hideCancelled, setHideCancelled] = useState(true);
@@ -686,43 +693,60 @@ export default function AllOrdersTab({
     }
   };
 
+  const activeDateRange = useMemo(() => {
+    if (dateFilter) return { from: dateFilter, to: dateFilter };
+    if (datePreset === 'all') return null;
+    const shift = (d, delta) => {
+      const ms = Date.parse(`${d}T12:00:00+05:30`);
+      return new Date(ms + delta * 86400e3 + 5.5 * 3600e3).toISOString().slice(0, 10);
+    };
+    if (datePreset === 'today') return { from: istToday, to: istToday };
+    if (datePreset === 'yesterday') {
+      const y = shift(istToday, -1);
+      return { from: y, to: y };
+    }
+    if (datePreset === 'week') return { from: shift(istToday, -6), to: istToday };
+    if (datePreset === 'month') return { from: `${istToday.slice(0, 8)}01`, to: istToday };
+    return null;
+  }, [dateFilter, datePreset, istToday]);
+
   const statusCounts = useMemo(() => {
     const c = {
       all: 0,
       active: 0,
       overdue: 0,
       placed: 0,
-      unassigned: 0,
-      pickup: 0,
-      store: 0,
+      picked_up: 0,
+      at_store: 0,
       ready: 0,
-      delivery: 0,
+      out_for_delivery: 0,
+      unassigned: 0,
       completed: 0,
       cancelled: 0,
       conflicts: 0,
     };
     enrichedRows.forEach((r) => {
       if (hideTestOrders && isTestOrderLike(r)) return;
+      if (activeDateRange && !isRowInDateRange(r, activeDateRange)) return;
       const isCanc = isCancelledOrder(r.order || {}) || /cancel/i.test(String(r.orderStatus || ''));
       if (r.order?.conflictFlag) c.conflicts += 1;
       if (isCanc) {
         c.cancelled += 1;
-        if (!hideCancelled) c.all += 1;
         return;
       }
       c.all += 1;
-      if (r._bucket === 'closed') {
+      const pStage = classifyPipelineStage(r);
+      if (pStage === 'delivered' || r._bucket === 'closed') {
         c.completed += 1;
       } else {
         c.active += 1;
-        if (r._delayInfo?.isOperationalDelay || r.isDelayed) c.overdue += 1;
-        if (r._isReady) c.ready += 1;
+        if (r._delayInfo?.isOperationalDelay) c.overdue += 1;
         if (!r._riderInfo?.isAssigned) c.unassigned += 1;
-        if (c[r._bucket] !== undefined) c[r._bucket] += 1;
+        if (pStage && c[pStage] !== undefined) c[pStage] += 1;
       }
     });
     return c;
-  }, [enrichedRows, hideCancelled, hideTestOrders]);
+  }, [enrichedRows, hideTestOrders, activeDateRange]);
 
   const filteredRows = useMemo(() => {
     let base = enrichedRows;
@@ -744,21 +768,22 @@ export default function AllOrdersTab({
 
     return base.filter((r) => {
       const isCanc = isCancelledOrder(r.order || {}) || /cancel/i.test(String(r.orderStatus || ''));
+      const pStage = classifyPipelineStage(r);
       if (statusTab === 'cancelled') {
         if (!isCanc) return false;
       } else if (statusTab === 'completed') {
-        if (isCanc || r._bucket !== 'closed') return false;
+        if (isCanc || (pStage !== 'delivered' && r._bucket !== 'closed')) return false;
       } else if (statusTab === 'conflicts') {
         if (!r.order?.conflictFlag) return false;
         if (hideCancelled && isCanc) return false;
       } else if (statusTab === 'active') {
-        if (isCanc || r._bucket === 'closed') return false;
+        if (isCanc || pStage === 'delivered' || r._bucket === 'closed') return false;
       } else if (statusTab === 'overdue') {
-        if (isCanc || r._bucket === 'closed' || !(r._delayInfo?.isOperationalDelay || r.isDelayed)) return false;
-      } else if (statusTab === 'ready') {
-        if (isCanc || r._bucket === 'closed' || !r._isReady) return false;
+        if (isCanc || pStage === 'delivered' || r._bucket === 'closed' || !r._delayInfo?.isOperationalDelay) return false;
+      } else if (['placed', 'picked_up', 'at_store', 'ready', 'out_for_delivery'].includes(statusTab)) {
+        if (isCanc || pStage !== statusTab) return false;
       } else if (statusTab === 'unassigned') {
-        if (isCanc || r._bucket === 'closed' || r._riderInfo?.isAssigned) return false;
+        if (isCanc || pStage === 'delivered' || r._bucket === 'closed' || r._riderInfo?.isAssigned) return false;
       } else if (statusTab !== 'all') {
         if (isCanc || r._bucket !== statusTab) return false;
       } else if (hideCancelled && isCanc) {
@@ -769,10 +794,7 @@ export default function AllOrdersTab({
         const hitCat = (r.lines || []).some((l) => l.group === categoryFilter);
         if (!hitCat) return false;
       }
-      if (dateFilter) {
-        const matchesDay = r.pickupDay === dateFilter || r.dropDay === dateFilter;
-        if (!matchesDay) return false;
-      }
+      if (activeDateRange && !isRowInDateRange(r, activeDateRange)) return false;
       if (scheduleFilter !== 'all') {
         const d = r._dispatch;
         if (!d) return false;
@@ -791,6 +813,8 @@ export default function AllOrdersTab({
 
       if (channelFilter === 'subscription') {
         if (!isSubscriptionRow(r)) return false;
+      } else if (channelFilter === 'walk_in') {
+        if (!isWalkInOrder(r.order || r)) return false;
       } else if (channelFilter !== 'all') {
         if ((r.leadSource || 'other') !== channelFilter) return false;
       }
@@ -825,7 +849,7 @@ export default function AllOrdersTab({
 
       return true;
     });
-  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, dateFilter, planFilter, paymentFilter, hideCancelled, hideTestOrders]);
+  }, [enrichedRows, isSearching, searchIndex, searchTokens, statusTab, channelFilter, riderFilter, areaFilter, categoryFilter, scheduleFilter, activeDateRange, planFilter, paymentFilter, hideCancelled, hideTestOrders]);
 
   const groupedByRider = useMemo(() => {
     if (!groupByRider) return [];
@@ -1196,6 +1220,23 @@ export default function AllOrdersTab({
               </button>
             )}
           </div>
+
+          <select
+            className="ck-input"
+            value={datePreset}
+            onChange={(e) => {
+              setDatePreset(e.target.value);
+              if (e.target.value !== 'all') setDateFilter('');
+            }}
+            aria-label="Filter by date range"
+            style={{ width: 'auto', minWidth: 126, height: 40, padding: '0 10px', margin: 0, boxSizing: 'border-box' }}
+          >
+            <option value="all">All Recent</option>
+            <option value="today">Today</option>
+            <option value="yesterday">Yesterday</option>
+            <option value="week">Last 7 days</option>
+            <option value="month">This month</option>
+          </select>
 
           <select
             className="ck-input"
@@ -1796,8 +1837,9 @@ export default function AllOrdersTab({
         }}
       >
         <span className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
-          Showing {filteredRows.length} of {statusCounts.all} orders
-          {hideTestOrders ? ' (tests hidden)' : ''}
+          {statusTab === 'cancelled'
+            ? `Showing ${filteredRows.length} cancelled order${filteredRows.length === 1 ? '' : 's'}`
+            : `Showing ${filteredRows.length} of ${statusCounts.all} orders${hideTestOrders ? ' (tests hidden)' : ''}`}
         </span>
         {hasMore ? (
           <button
@@ -1817,79 +1859,26 @@ export default function AllOrdersTab({
         )}
       </div>
 
-      {/* Portaled Order Controls SlideOverDrawer (zIndex 9150, below global CustomerDrawer 9250 & Sheets 9600) */}
-      <SlideOverDrawer
-        open={Boolean(selectedRow)}
-        onClose={() => {
-          if (!hasChildOverlayOpen) setSelectedOrderId(null);
-        }}
-        zIndex={9150}
-        widthClass="max-w-[780px]"
-        title={selectedRow ? (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <CustomerAvatar
-              userId={selectedRow.order?.userId || selectedRow.order?.uid || ''}
-              phone={selectedRow.phone}
-              name={selectedRow.customer}
-              size={30}
-            />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              Order {selectedRow.globalOrderNumber ? `#${selectedRow.globalOrderNumber}` : `#${selectedRow.id.slice(-6).toUpperCase()}`} · {selectedRow.customer}
-            </span>
-          </span>
-        ) : ''}
-        subtitle={selectedRow ? [
-          formatStatusLabel(selectedRow._dispatch?.isDelivered ? 'delivered' : (selectedRow._dispatch?.statusLabel || selectedRow.orderStatus || 'pending')),
-          selectedRow._area,
-          selectedRow.phone ? maskPhone(selectedRow.phone, showRawPhone) : '',
-        ].filter(Boolean).join(' · ') : undefined}
-        headerActions={selectedRow ? (
-          <button
-            type="button"
-            className="ck-btn-secondary"
-            style={{ padding: '5px 10px', fontSize: 11.5 }}
-            onClick={() => openCustomer({
-              userId: selectedRow.order?.userId || selectedRow.order?.uid || '',
-              name: selectedRow.customer,
-              phone: selectedRow.phone,
-              address: selectedRow.address || '',
-              orderId: selectedRow.id,
-              order: selectedRow.order,
-            })}
-          >
-            <User size={13} /> Customer Dossier
-          </button>
-        ) : null}
-      >
-        {selectedRow && (
-          <OrderRow
-            row={selectedRow}
-            showRawPhone={showRawPhone}
-            highlight={selectedRow.id === focusId}
-            isJustEdited={selectedRow.id === lastEditedId}
-            searchMatch={null}
-            searchTokens={null}
-            onOpenCustomer={openCustomer}
-            onEdit={isViewer ? undefined : setEditing}
-            onCancel={isViewer ? undefined : setCancelling}
-            onEditPayment={isViewer ? undefined : setEditingPayment}
-            onUpgrade={isViewer ? undefined : (row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-            onReschedule={isViewer ? undefined : setRescheduling}
-            onDelay={isViewer ? undefined : setDelaying}
-            onAssign={isViewer ? undefined : setAssigning}
-            onEditDetails={isViewer ? undefined : setEditingDetails}
-            onChangeStatus={isViewer ? undefined : setChangingStatus}
-            onManageBags={(row) => {
-              setSelectedOrderId(null);
-              onManageBags?.(row);
-            }}
-            onOpenOrderEditor={(row) => {
-              setSelectedOrderId(null);
-              triggerOrderEditor(row?.id || row);
-            }}
-          />
-        )}
-      </SlideOverDrawer>
+      {/* Structured 7-Section Order Details Drawer */}
+      {selectedRow && !hasChildOverlayOpen && (
+        <OrderDetailsDrawer
+          row={selectedRow}
+          showRawPhone={showRawPhone}
+          onClose={() => setSelectedOrderId(null)}
+          onEdit={isViewer ? undefined : (row) => setEditing(row)}
+          onEditPayment={isViewer ? undefined : (row) => setEditingPayment(row)}
+          onEditDetails={isViewer ? undefined : (row) => setEditingDetails(row)}
+          onAssign={isViewer ? undefined : (row) => setAssigning(row)}
+          onManageBags={isViewer ? undefined : (row) => { setSelectedOrderId(null); onManageBags?.(row); }}
+          onReschedule={isViewer ? undefined : (row) => setRescheduling(row)}
+          onChangeStatus={isViewer ? undefined : (row) => setChangingStatus(row)}
+          onDelay={isViewer ? undefined : (row) => setDelaying(row)}
+          onUpgrade={isViewer ? undefined : (row, upgrade) => setUpgrading({ id: row.id, upgrade })}
+          onCancel={isViewer ? undefined : (row) => setCancelling(row)}
+          onOpenCustomer={openCustomer}
+          onOpenOrderEditor={(row) => { setSelectedOrderId(null); triggerOrderEditor(row?.id || row); }}
+        />
+      )}
 
       {/* Reused B2C Control Sheets */}
       {liveEditing && (

@@ -23,6 +23,48 @@ import { bagDisplayCode } from './darkStore.js';
 
 export const UNASSIGNED_RIDER_KEY = '__unassigned__';
 
+/**
+ * Deduplicates day prefix inside dispatch schedule strings so
+ * "P: 29 Dec Tue, 29 Dec · 18:00 - 22:00" becomes "P: Tue, 29 Dec · 18:00 - 22:00".
+ */
+export function formatDispatchSchedule(dayStr, slotStr = '') {
+  const cleanDay = String(dayStr || '').trim();
+  const cleanSlot = String(slotStr || '').trim();
+  if (!cleanDay && !cleanSlot) return '—';
+  if (!cleanSlot) return cleanDay;
+  if (!cleanDay) return cleanSlot;
+  const escaped = cleanDay.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const dayNoWeekday = cleanDay.replace(/^[A-Za-z]{3},\s*/, '').trim();
+  const escShort = dayNoWeekday.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stripped = cleanSlot
+    .replace(new RegExp(`^(?:[A-Za-z]{3},\\s*)?${escaped}\\s*[·•,-]?\\s*`, 'i'), '')
+    .replace(new RegExp(`^(?:[A-Za-z]{3},\\s*)?${escShort}\\s*[·•,-]?\\s*`, 'i'), '')
+    .trim();
+  if (!stripped) return cleanDay;
+  const hasWeekdayPrefix = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3}/i.test(stripped);
+  return hasWeekdayPrefix ? stripped : `${cleanDay} · ${stripped}`;
+}
+
+/**
+ * Canonical unassigned active-leg order count shared across Overview, Orders, Dispatch, and Riders.
+ */
+export function countCanonicalUnassigned(classifiedOrders = []) {
+  const ids = new Set();
+  for (const item of classifiedOrders || []) {
+    if (!item || item.isPureStoreWalkIn || item.walkInBucket || item.isDelivered) continue;
+    const isActivePickupUnassigned =
+      (item.pickupBucket === 'pickup_today_pending' || item.pickupBucket === 'pickup_delayed' || item.pickupBucket === 'pickup_future')
+      && !item.pickupRiderAssigned;
+    const isActiveDeliveryUnassigned =
+      (item.deliveryBucket === 'delivery_today_pending' || item.deliveryBucket === 'delivery_delayed' || item.deliveryBucket === 'delivery_future')
+      && !item.deliveryRiderAssigned;
+    if (isActivePickupUnassigned || isActiveDeliveryUnassigned) {
+      ids.add(item.id);
+    }
+  }
+  return ids.size;
+}
+
 const TERMINAL_STATUS_VALUES = new Set(['delivered', 'delivered_at_next_door', 'completed']);
 
 const PURE_STORE_ADDRESS_RE = /^(store\s*walk[-\s]*in|walk[-\s]*in|andes(\s+laundry(\s+store)?)?|dark\s*store|self\s*pickup|store\s*pickup|counter|shop|unknown|n\/a|-)$/i;
@@ -400,6 +442,7 @@ export function classifyOrderForDispatch(
     || phase === 'delivery';
 
   const delayInfo = classifyOrderDelay(order, { bags, referenceDay, nowMs });
+  const isFutureView = referenceDay > todayIstDay(nowMs);
   const pickupDay = resolvePickupDay(order) || delayInfo.pickupDay || '';
   const dropDay = resolveDropDay(order) || delayInfo.dropDay || '';
   const bookedDay = delayInfo.bookedMs ? msToIstDay(delayInfo.bookedMs) : '';
@@ -467,12 +510,14 @@ export function classifyOrderForDispatch(
       walkInBucket = 'walkin_in_store';
     }
   } else {
-    // Pickup bucket
+    // Pickup bucket (future-date views never project live operational delays onto tomorrow)
     if (phase === 'pickup') {
-      if (delayInfo.category === 'pickup_delay' && !walkInDropOff) {
+      if (!isFutureView && delayInfo.category === 'pickup_delay' && !walkInDropOff) {
         pickupBucket = 'pickup_delayed';
       } else if (pickupDay && pickupDay > referenceDay) {
         pickupBucket = 'pickup_future';
+      } else if (isFutureView && pickupDay && pickupDay < referenceDay) {
+        pickupBucket = null;
       } else if (!delayInfo.isCustomerHold) {
         pickupBucket = 'pickup_today_pending';
       } else if (!pickupDay || pickupDay === referenceDay) {
@@ -490,17 +535,19 @@ export function classifyOrderForDispatch(
         deliveryBucket = isManualBackdatedCleanup ? 'delivery_today_cleanup' : 'delivery_today_done';
       }
     } else if (phase === 'delivery' || rawStatus.includes('partial')) {
-      if (delayInfo.category === 'delivery_delay') {
+      if (!isFutureView && delayInfo.category === 'delivery_delay') {
         deliveryBucket = 'delivery_delayed';
       } else if (dropDay && dropDay > referenceDay) {
         deliveryBucket = 'delivery_future';
+      } else if (isFutureView && dropDay && dropDay < referenceDay) {
+        deliveryBucket = null;
       } else if (!delayInfo.isCustomerHold) {
         deliveryBucket = 'delivery_today_pending';
       } else if (!dropDay || dropDay === referenceDay) {
         deliveryBucket = 'delivery_today_pending';
       }
     } else if (phase === 'processing') {
-      if (delayInfo.category === 'processing_delay') {
+      if (!isFutureView && delayInfo.category === 'processing_delay') {
         deliveryBucket = 'delivery_in_store_delayed';
       } else if (dropDay === referenceDay) {
         deliveryBucket = 'delivery_today_in_store';

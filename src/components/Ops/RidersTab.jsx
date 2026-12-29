@@ -50,7 +50,6 @@ import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatSho
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { CockpitChart, MetricFormulaEye, RollingNumber } from '../ui';
-import LiveTeamMapTab from './LiveTeamMapTab';
 import TrackingStatusLegend from './TrackingStatusLegend';
 
 const CLOSED_ORDER_STATUSES = new Set([
@@ -334,6 +333,7 @@ export default function RidersTab({
   initialRiderId = '',
   onInitialRiderHandled = null,
   onOpenRiderDispatch = null,
+  onOpenLiveMap = null,
 }) {
   const { notify } = useConsoleNotice();
   const { openCustomer, openOrderEditor, openBag } = useOpsNavigation();
@@ -349,7 +349,6 @@ export default function RidersTab({
   const [riderShifts, setRiderShifts] = useState({});
   const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
   const [pastDaysAlert, setPastDaysAlert] = useState(null);
-  const [viewMode, setViewMode] = useState('roster'); // roster | live
   const [liveFilter, setLiveFilter] = useState('all'); // all | live | in_transit | on_duty
   const [focusedRiderId, setFocusedRiderId] = useState('');
   const [expandedTrailId, setExpandedTrailId] = useState('');
@@ -428,7 +427,6 @@ export default function RidersTab({
   const showRawPhone = Boolean(isAdmin || isDeveloper);
 
   useEffect(() => {
-    if (viewMode === 'live') return undefined;
     return onSnapshot(
       query(collection(db, 'riders'), limit(300)),
       (snap) => {
@@ -436,7 +434,7 @@ export default function RidersTab({
       },
       (err) => setError(err?.message || 'Could not load riders.')
     );
-  }, [viewMode]);
+  }, []);
 
   useEffect(
     () =>
@@ -451,7 +449,6 @@ export default function RidersTab({
   );
 
   useEffect(() => {
-    if (viewMode === 'live') return undefined;
     const today = todayIst();
     const unsubShifts = subscribeRiderShifts(today, setRiderShifts, () => {});
     const unsubAlert = subscribePastDaysAlert(today, setPastDaysAlert, () => {});
@@ -488,10 +485,9 @@ export default function RidersTab({
       unsubCart();
       unsubHostels();
     };
-  }, [viewMode]);
+  }, []);
 
   useEffect(() => {
-    if (viewMode === 'live') return undefined;
     return onSnapshot(
       query(collection(db, 'rider_live_locations'), limit(300)),
       (snap) => {
@@ -504,7 +500,7 @@ export default function RidersTab({
       },
       () => {}
     );
-  }, [viewMode]);
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -615,6 +611,11 @@ export default function RidersTab({
     }
     return map;
   }, [dispatchRiders, ordersByRiderId]);
+
+  const ridersWithOverdueCount = useMemo(
+    () => dispatchRiders.filter((r) => (ordersByRiderId.get(r.id) || []).some((x) => x.overdue)).length,
+    [dispatchRiders, ordersByRiderId]
+  );
 
   const filteredRiders = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1421,60 +1422,32 @@ export default function RidersTab({
               Mass Reassign
             </button>
           )}
+          {onOpenLiveMap && (
+            <button
+              type="button"
+              onClick={onOpenLiveMap}
+              className="ck-btn-secondary"
+            >
+              <Radio size={13} />
+              Open Live Team Map
+              <span
+                className="tabular"
+                style={{
+                  borderRadius: 999,
+                  padding: '1px 7px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  background: 'var(--ck-accent-soft)',
+                  color: 'var(--ck-accent-2)',
+                }}
+              >
+                {liveStats.liveNow}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* View Switcher: Rider Roster vs Live Rider Tracking */}
-      <div
-        className="ck-bento"
-        style={{
-          display: 'inline-flex',
-          alignSelf: 'flex-start',
-          gap: 4,
-          padding: 4,
-          borderRadius: 12,
-          flexWrap: 'wrap',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setViewMode('roster')}
-          className={viewMode === 'roster' ? 'ck-btn-primary' : 'ck-btn-ghost'}
-          style={{ padding: '7px 14px', fontSize: 12.5, borderRadius: 9 }}
-        >
-          <MapPin size={14} />
-          Rider Roster &amp; Areas
-        </button>
-        <button
-          type="button"
-          onClick={() => setViewMode('live')}
-          className={viewMode === 'live' ? 'ck-btn-primary' : 'ck-btn-ghost'}
-          style={{ padding: '7px 14px', fontSize: 12.5, borderRadius: 9 }}
-        >
-          <Radio size={14} />
-          Live Rider Tracking
-          <span
-            className="tabular"
-            style={{
-              borderRadius: 999,
-              padding: '1px 7px',
-              fontSize: 11,
-              fontWeight: 700,
-              background: viewMode === 'live' ? 'rgba(255,255,255,0.22)' : 'var(--ck-accent-soft)',
-              color: viewMode === 'live' ? '#ffffff' : 'var(--ck-accent-2)',
-            }}
-          >
-            {liveStats.liveNow}
-          </span>
-        </button>
-      </div>
-
-      {viewMode === 'live' ? (
-        <>
-          <LiveTeamMapTab initialEntityFilter="riders" isAdmin={isAdmin} isDeveloper={isDeveloper} />
-        </>
-      ) : (
-        <>
       {/* KPI Strip */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
         <div className="ck-bento" style={{ padding: 14 }}>
@@ -1556,7 +1529,7 @@ export default function RidersTab({
             ['all', 'All'],
             ['on_duty', 'On Duty'],
             ['auto_on', 'Auto-Assign Ready'],
-            ['overdue', `Overdue (${overdueOpenOrdersCount})`],
+            ['overdue', `With Overdue (${ridersWithOverdueCount})`],
             ['no_region', 'No Region'],
           ].map(([key, label]) => (
             <button
@@ -1865,8 +1838,6 @@ export default function RidersTab({
           </table>
         )}
       </div>
-        </>
-      )}
 
       {/* Admin / Dev Rider Profile Edit Modal */}
       {editingProfileRider && portalNode(

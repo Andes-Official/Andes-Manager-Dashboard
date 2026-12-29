@@ -34,9 +34,14 @@ for (const [label, order, expected] of [
     { isDelayed: false, isFutureStop: true },
   ],
   [
-    'picked up yesterday, drop overdue 2d -> P0 processing_delay (rank 2)',
+    'picked up yesterday, drop overdue 2d -> P1 processing_delay (rank 2)',
     { status: 'Washing', pickupDate: '2026-12-26', dropDate: '2026-12-27' },
-    { isDelayed: true, category: 'processing_delay', priorityRank: 2, priorityTier: 'P0' },
+    { isDelayed: true, category: 'processing_delay', priorityRank: 2, priorityTier: 'P1', isStuck: false },
+  ],
+  [
+    'picked up 4d ago, drop overdue 3d -> P0 processing_delay stuck (rank 2)',
+    { status: 'Washing', pickupDate: '2026-12-25', dropDate: '2026-12-26' },
+    { isDelayed: true, category: 'processing_delay', priorityRank: 2, priorityTier: 'P0', isStuck: true },
   ],
   [
     'picked up, drop overdue 1d -> P1 processing_delay (rank 2)',
@@ -197,6 +202,19 @@ test('receiptTotals tracks received, mismatches, missing receipts, and excludes 
       payment: { isPaid: false, amount: 300, method: 'UPI' },
     },
     {
+      id: '3b',
+      status: 'Ready for Delivery',
+      orderStatus: 'Ready for Delivery',
+      pickedUp: true,
+      pickupDay: '2026-12-29',
+      dropDay: '2026-12-30',
+      isDelivered: false,
+      receipt: { bags: 1 },
+      bagDiff: 0,
+      rewash: { isRewash: false },
+      payment: { isPaid: false, amount: 300, method: 'UPI' },
+    },
+    {
       id: '4',
       status: 'Picked Up',
       pickedUp: true,
@@ -210,8 +228,8 @@ test('receiptTotals tracks received, mismatches, missing receipts, and excludes 
     },
   ];
   const res = receiptTotals(rows, { from: '2026-12-29', to: '2026-12-29' });
-  assert.equal(res.pickedUp, 3);
-  assert.equal(res.received, 2);
+  assert.equal(res.pickedUp, 4);
+  assert.equal(res.received, 3);
   assert.equal(res.awaiting, 1);
   assert.equal(res.mismatched, 1);
   assert.equal(res.missingBags, 1);
