@@ -222,7 +222,7 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, passVal, theme
       backgroundColor: 'transparent',
       grid: {
         top: 10,
-        bottom: 24,
+        bottom: 28,
         left: 10,
         right: 84,
         containLabel: true,
@@ -243,12 +243,14 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, passVal, theme
       xAxis: {
         type: 'value',
         splitNumber: 3,
+        minInterval: 1,
         axisLine: { show: false },
         axisTick: { show: false },
         splitLine: { lineStyle: { color: splitLine } },
         axisLabel: {
           color: textMuted,
           fontSize: 10.5,
+          hideOverlap: true,
           formatter: (val) => {
             if (isRevenue) {
               if (val >= 100000) return `₹${(val / 100000).toFixed(1)}L`;
