@@ -1165,6 +1165,54 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
     };
   }, [list, h99CountsByDate, range, aalayCycleRange]);
 
+  const b2bRevenueChartOption = useMemo(() => {
+    const topClients = [...businessTally.items].slice(0, 8).reverse();
+    return {
+      grid: { left: 10, right: 32, top: 10, bottom: 20, containLabel: true },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params) => {
+          const p = params?.[0];
+          if (!p) return '';
+          const rev = topClients[p.dataIndex];
+          if (!rev) return '';
+          return `<b>${rev.client}</b><br/>Revenue: <b>₹${Math.round(rev.revenue).toLocaleString('en-IN')}</b><br/>${fmtKg(rev.kg)} · ${rev.batches} batch${rev.batches === 1 ? '' : 'es'}`;
+        },
+      },
+      xAxis: {
+        type: 'value',
+        axisLabel: { formatter: (v) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`) },
+      },
+      yAxis: {
+        type: 'category',
+        data: topClients.map((b) => (b.client.length > 18 ? `${b.client.slice(0, 17)}…` : b.client)),
+      },
+      series: [
+        {
+          name: 'Revenue',
+          type: 'bar',
+          barMaxWidth: 18,
+          data: topClients.map((b) => ({ value: Math.round(b.revenue), client: b.client })),
+          itemStyle: {
+            borderRadius: [0, 6, 6, 0],
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 1,
+              y2: 0,
+              colorStops: [
+                { offset: 0, color: '#2563eb' },
+                { offset: 1, color: '#38bdf8' },
+              ],
+            },
+          },
+        },
+      ],
+    };
+  }, [businessTally.items]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
       {/* Clear B2B Ledger Header + Aaalay Cycle Badge */}
@@ -1256,51 +1304,9 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
           title="Top Hostels & Clients (Revenue)"
           subtitle="Click a bar to filter batches by client"
           height={Math.min(260, Math.max(150, businessTally.items.slice(0, 8).length * 28 + 44))}
-          option={{
-            grid: { left: 10, right: 32, top: 10, bottom: 20, containLabel: true },
-            tooltip: {
-              trigger: 'axis',
-              axisPointer: { type: 'shadow' },
-              formatter: (params) => {
-                const p = params?.[0];
-                if (!p) return '';
-                const rev = [...businessTally.items].slice(0, 8).reverse()[p.dataIndex];
-                return `<b>${rev.client}</b><br/>Revenue: <b>₹${Math.round(rev.revenue).toLocaleString('en-IN')}</b><br/>${fmtKg(rev.kg)} · ${rev.batches} batch${rev.batches === 1 ? '' : 'es'}`;
-              },
-            },
-            xAxis: {
-              type: 'value',
-              axisLabel: { formatter: (v) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`) },
-            },
-            yAxis: {
-              type: 'category',
-              data: [...businessTally.items].slice(0, 8).reverse().map((b) => (b.client.length > 18 ? `${b.client.slice(0, 17)}…` : b.client)),
-            },
-            series: [
-              {
-                name: 'Revenue',
-                type: 'bar',
-                barMaxWidth: 18,
-                data: [...businessTally.items].slice(0, 8).reverse().map((b) => ({ value: Math.round(b.revenue), client: b.client })),
-                itemStyle: {
-                  borderRadius: [0, 6, 6, 0],
-                  color: {
-                    type: 'linear',
-                    x: 0,
-                    y: 0,
-                    x2: 1,
-                    y2: 0,
-                    colorStops: [
-                      { offset: 0, color: '#2563eb' },
-                      { offset: 1, color: '#38bdf8' },
-                    ],
-                  },
-                },
-              },
-            ],
-          }}
+          option={b2bRevenueChartOption}
           onChartClick={(p) => {
-            if (p?.data?.client) setPickedClient(p.data.client);
+            if (p?.data?.client) setSearchQuery((prev) => (prev === p.data.client ? '' : p.data.client));
           }}
         />
       )}

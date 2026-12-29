@@ -872,6 +872,8 @@ export default function ManagerManualBagOrderModal({
       const targetCol = freshLoaded?.col || orderCollection || activeBag.current_collection || 'cartdetails';
       const batch = writeBatch(db);
       const curSlot = String(form.slot_id || activeBag.slot_id || '').trim().toUpperCase();
+      const prevNewSlot = String(freshNewBagSnap?.exists() ? (freshNewBagSnap.data()?.slot_id || '') : (newBag.slot_id || '')).trim().toUpperCase();
+      const prevActiveSlot = String(activeBag.slot_id || '').trim().toUpperCase();
       const isFreeTarget = form.status === 'unassigned';
       const rawSwapCnt = String(form.cloth_count ?? '').trim();
       const explicitSwapCnt = rawSwapCnt !== '' && Number.isFinite(Number(rawSwapCnt)) && Number(rawSwapCnt) >= 0 ? Math.round(Number(rawSwapCnt)) : null;
@@ -936,17 +938,28 @@ export default function ManagerManualBagOrderModal({
         order_items_summary: '',
         split_note: '',
         bag_notes: [],
-        latest_bag_note: '',
+        latest_bag_note: null,
+        latest_bag_note_at: null,
+        latest_bag_note_by: null,
         priority_pinned: false,
-        priority_pin_note: '',
+        priority_pin_note: null,
+        delivery_rack_override: false,
+        delivery_rack_override_rack: null,
+        delivery_rack_override_reason: null,
         conflict_flag: false,
+        conflict_status: null,
         conflict_reason: null,
         conflict_slot_id: null,
         conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
         assigned_worker_id: null,
         assigned_worker_name: null,
         assigned_worker_role: null,
         assigned_worker_at: null,
+        awaiting_crate_return: true,
       };
       batch.set(
         doc(db, 'jute_bags', activeBag.id),
@@ -954,15 +967,37 @@ export default function ManagerManualBagOrderModal({
         { merge: true },
       );
 
+      // Detach newBag from its previous slot (including CR1/CR2) and activeBag from activeBag.slot_id if different from curSlot
+      if (prevNewSlot && prevNewSlot !== curSlot) {
+        const oldNewSnap = await getDoc(doc(db, 'dark_store_slots', prevNewSlot)).catch(() => null);
+        if (oldNewSnap?.exists()) {
+          const remNewIds = (Array.isArray(oldNewSnap.data()?.bagIds) ? oldNewSnap.data().bagIds : []).filter((id) => id !== newBag.id);
+          batch.set(doc(db, 'dark_store_slots', prevNewSlot), { slotId: prevNewSlot, bagIds: remNewIds, usedUnits: remNewIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      if (prevActiveSlot && prevActiveSlot !== curSlot) {
+        const oldActSnap = await getDoc(doc(db, 'dark_store_slots', prevActiveSlot)).catch(() => null);
+        if (oldActSnap?.exists()) {
+          const remActIds = (Array.isArray(oldActSnap.data()?.bagIds) ? oldActSnap.data().bagIds : []).filter((id) => id !== activeBag.id);
+          batch.set(doc(db, 'dark_store_slots', prevActiveSlot), { slotId: prevActiveSlot, bagIds: remActIds, usedUnits: remActIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
       if (curSlot) {
+        const isCrate = curSlot === 'CR1' || curSlot === 'CR2';
         const freshSlotSnap = await getDoc(doc(db, 'dark_store_slots', curSlot)).catch(() => null);
         const curIds = freshSlotSnap?.exists() && Array.isArray(freshSlotSnap.data()?.bagIds)
           ? freshSlotSnap.data().bagIds
-          : (slots.find((s) => s.slotId === curSlot)?.bagIds || []);
+          : [];
         const nextIds = Array.from(new Set([...curIds.filter((id) => id !== activeBag.id), newBag.id]));
         batch.set(
           doc(db, 'dark_store_slots', curSlot),
-          { slotId: curSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+          {
+            slotId: curSlot,
+            ...(isCrate ? { rackCode: curSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+            bagIds: nextIds,
+            usedUnits: nextIds.length,
+            updatedAt: serverTimestamp(),
+          },
           { merge: true },
         );
       }
@@ -1146,14 +1181,29 @@ export default function ManagerManualBagOrderModal({
       };
       batch.set(doc(db, 'jute_bags', newBag.id), newBagPayload, { merge: true });
 
+      const prevSplitSlot = String(freshSplitBagSnap?.exists() ? (freshSplitBagSnap.data()?.slot_id || '') : (newBag.slot_id || '')).trim().toUpperCase();
+      if (prevSplitSlot && prevSplitSlot !== cleanSlot) {
+        const oldSplitSnap = await getDoc(doc(db, 'dark_store_slots', prevSplitSlot)).catch(() => null);
+        if (oldSplitSnap?.exists()) {
+          const remIds = (Array.isArray(oldSplitSnap.data()?.bagIds) ? oldSplitSnap.data().bagIds : []).filter((id) => id !== newBag.id);
+          batch.set(doc(db, 'dark_store_slots', prevSplitSlot), { slotId: prevSplitSlot, bagIds: remIds, usedUnits: remIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
       if (cleanSlot) {
+        const isCrate = cleanSlot === 'CR1' || cleanSlot === 'CR2';
         const curIds = freshSplitSlotSnap?.exists() && Array.isArray(freshSplitSlotSnap.data()?.bagIds)
           ? freshSplitSlotSnap.data().bagIds
-          : (slots.find((s) => s.slotId === cleanSlot)?.bagIds || []);
+          : [];
         const nextIds = Array.from(new Set([...curIds, newBag.id]));
         batch.set(
           doc(db, 'dark_store_slots', cleanSlot),
-          { slotId: cleanSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+          {
+            slotId: cleanSlot,
+            ...(isCrate ? { rackCode: cleanSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+            bagIds: nextIds,
+            usedUnits: nextIds.length,
+            updatedAt: serverTimestamp(),
+          },
           { merge: true },
         );
       }
@@ -1265,28 +1315,6 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     setError('');
     try {
-      const freshSplitBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
-      if (freshSplitBagSnap?.exists()) {
-        const fsb = { id: freshSplitBagSnap.id, ...freshSplitBagSnap.data() };
-        if (bagIsInCirculation(fsb) && fsb.current_order_id !== savedOrderId) {
-          setError(`Bag ${bagDisplayCode(fsb)} is already active on Order #${fsb.order_global_number || fsb.current_order_id}.`);
-          setSaving(false);
-          return;
-        }
-      }
-      const cleanSlotCheck = String(splitSlotId || '').trim().toUpperCase();
-      let freshSplitSlotSnap = null;
-      if (cleanSlotCheck) {
-        freshSplitSlotSnap = await getDoc(doc(db, 'dark_store_slots', cleanSlotCheck)).catch(() => null);
-        if (cleanSlotCheck !== 'CR1' && cleanSlotCheck !== 'CR2' && freshSplitSlotSnap?.exists()) {
-          const curSlotIds = Array.isArray(freshSplitSlotSnap.data()?.bagIds) ? freshSplitSlotSnap.data().bagIds : [];
-          if (!curSlotIds.includes(newBag.id) && curSlotIds.length >= 3) {
-            setError(`Rack slot ${cleanSlotCheck} is full (3/3 bags). Choose another slot.`);
-            setSaving(false);
-            return;
-          }
-        }
-      }
       const actorEmail = auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const actorUid = auth.currentUser?.uid || '';
@@ -1464,28 +1492,6 @@ export default function ManagerManualBagOrderModal({
     setSendingNote(true);
     setError('');
     try {
-      const freshSplitBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
-      if (freshSplitBagSnap?.exists()) {
-        const fsb = { id: freshSplitBagSnap.id, ...freshSplitBagSnap.data() };
-        if (bagIsInCirculation(fsb) && fsb.current_order_id !== savedOrderId) {
-          setError(`Bag ${bagDisplayCode(fsb)} is already active on Order #${fsb.order_global_number || fsb.current_order_id}.`);
-          setSaving(false);
-          return;
-        }
-      }
-      const cleanSlotCheck = String(splitSlotId || '').trim().toUpperCase();
-      let freshSplitSlotSnap = null;
-      if (cleanSlotCheck) {
-        freshSplitSlotSnap = await getDoc(doc(db, 'dark_store_slots', cleanSlotCheck)).catch(() => null);
-        if (cleanSlotCheck !== 'CR1' && cleanSlotCheck !== 'CR2' && freshSplitSlotSnap?.exists()) {
-          const curSlotIds = Array.isArray(freshSplitSlotSnap.data()?.bagIds) ? freshSplitSlotSnap.data().bagIds : [];
-          if (!curSlotIds.includes(newBag.id) && curSlotIds.length >= 3) {
-            setError(`Rack slot ${cleanSlotCheck} is full (3/3 bags). Choose another slot.`);
-            setSaving(false);
-            return;
-          }
-        }
-      }
       const actorEmail = auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const authorName = String(auth.currentUser?.displayName || actorEmail || 'Manager').trim();
@@ -1520,29 +1526,32 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     setError('');
     try {
+      const cid = String(crateId || '').trim().toUpperCase();
+      const prevSlot = String(activeBag.slot_id || '').trim().toUpperCase();
+      const [prevSnap, crateSnap] = await Promise.all([
+        prevSlot && prevSlot !== cid ? getDoc(doc(db, 'dark_store_slots', prevSlot)).catch(() => null) : Promise.resolve(null),
+        getDoc(doc(db, 'dark_store_slots', cid)).catch(() => null),
+      ]);
       const batch = writeBatch(db);
-      const prevSlot = String(activeBag.slot_id || '').trim();
       batch.set(
         doc(db, 'jute_bags', activeBag.id),
-        { status: 'unassigned', slot_id: crateId, awaiting_crate_return: false, updated_at: serverTimestamp() },
+        { status: 'unassigned', bag_stage: null, slot_id: cid, awaiting_crate_return: false, updated_at: serverTimestamp() },
         { merge: true },
       );
-      if (prevSlot && prevSlot !== crateId) {
-        const oldSl = slots.find((s) => s.slotId === prevSlot);
-        if (oldSl) {
-          const nextOldIds = (oldSl.bagIds || []).filter((x) => x !== activeBag.id);
-          batch.set(
-            doc(db, 'dark_store_slots', prevSlot),
-            { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() },
-            { merge: true },
-          );
-        }
+      if (prevSlot && prevSlot !== cid && prevSnap?.exists()) {
+        const prevIds = Array.isArray(prevSnap.data()?.bagIds) ? prevSnap.data().bagIds : [];
+        const nextOldIds = prevIds.filter((x) => x !== activeBag.id);
+        batch.set(
+          doc(db, 'dark_store_slots', prevSlot),
+          { slotId: prevSlot, bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() },
+          { merge: true },
+        );
       }
-      const crateSl = slots.find((s) => s.slotId === crateId);
-      const nextCrateIds = Array.from(new Set([...(crateSl?.bagIds || []), activeBag.id]));
+      const curCrateIds = crateSnap?.exists() && Array.isArray(crateSnap.data()?.bagIds) ? crateSnap.data().bagIds : [];
+      const nextCrateIds = Array.from(new Set([...curCrateIds, activeBag.id]));
       batch.set(
-        doc(db, 'dark_store_slots', crateId),
-        { slotId: crateId, bagIds: nextCrateIds, usedUnits: nextCrateIds.length, updatedAt: serverTimestamp() },
+        doc(db, 'dark_store_slots', cid),
+        { slotId: cid, rackCode: cid, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25, bagIds: nextCrateIds, usedUnits: nextCrateIds.length, updatedAt: serverTimestamp() },
         { merge: true },
       );
       await batch.commit();
@@ -1625,15 +1634,6 @@ export default function ManagerManualBagOrderModal({
     }
     setSaving(true);
     try {
-      const freshNewBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
-      if (freshNewBagSnap?.exists()) {
-        const freshNewData = { id: freshNewBagSnap.id, ...freshNewBagSnap.data() };
-        if (bagIsInCirculation(freshNewData) && freshNewData.current_order_id !== savedOrderId) {
-          setError(`Bag ${bagDisplayCode(freshNewData)} is already active on Order #${freshNewData.order_global_number || freshNewData.current_order_id}. Choose a Free bag.`);
-          setSaving(false);
-          return;
-        }
-      }
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const reason = form.reason.trim() || 'Manual dark store override';
@@ -1842,7 +1842,7 @@ export default function ManagerManualBagOrderModal({
           slot_id: finalSlotId || null,
           ...((effectiveStatus === 'unassigned' && (finalSlotId === 'CR1' || finalSlotId === 'CR2')) || effectiveStatus !== 'unassigned'
             ? { awaiting_crate_return: false }
-            : {}),
+            : { awaiting_crate_return: true }),
           ...(effectiveStatus === 'unassigned'
             ? {
                 cloth_count: null,
@@ -1861,7 +1861,12 @@ export default function ManagerManualBagOrderModal({
                 order_items_summary: '',
                 split_note: '',
                 bag_notes: [],
-                latest_bag_note: '',
+                latest_bag_note: null,
+                latest_bag_note_at: null,
+                latest_bag_note_by: null,
+                delivery_rack_override: false,
+                delivery_rack_override_rack: null,
+                delivery_rack_override_reason: null,
               }
             : {
                 ...(parsedCnt !== null
@@ -1875,14 +1880,19 @@ export default function ManagerManualBagOrderModal({
           current_customer_name: resolvedCustomerName || targetSynced.current_customer_name || null,
           current_service: resolvedCurrentService,
           priority_pinned: effectiveStatus === 'unassigned' ? false : Boolean(form.priority_pinned),
-          priority_pin_note: effectiveStatus === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
+          priority_pin_note: effectiveStatus === 'unassigned' ? null : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
           ...(effectiveStatus === 'unassigned'
             ? {
                 conflict_flag: false,
-        conflict_reason: null,
-        conflict_slot_id: null,
-        conflict_order_id: null,
-        assigned_worker_id: null,
+                conflict_status: null,
+                conflict_reason: null,
+                conflict_slot_id: null,
+                conflict_order_id: null,
+                conflict_order_number: null,
+                conflict_customer_name: null,
+                conflict_previous_order_id: null,
+                conflict_detected_at: null,
+                assigned_worker_id: null,
                 assigned_worker_name: null,
                 assigned_worker_role: null,
                 assigned_worker_at: null,
@@ -1906,15 +1916,37 @@ export default function ManagerManualBagOrderModal({
         };
         batch.set(doc(db, 'jute_bags', activeBag.id), bagPatch, { merge: true });
 
-        if (prevSlotId && prevSlotId !== finalSlotId) {
-          const oldSlot = slots.find((s) => s.slotId === prevSlotId);
-          const nextOldIds = (oldSlot?.bagIds || []).filter((id) => id !== activeBag.id);
-          batch.set(doc(db, 'dark_store_slots', prevSlotId), { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        const normPrevSlot = String(prevSlotId || '').trim().toUpperCase();
+        const normFinalSlot = String(finalSlotId || '').trim().toUpperCase();
+        const [freshOldSlotSnap, freshNewSlotSnap] = await Promise.all([
+          normPrevSlot && normPrevSlot !== normFinalSlot ? getDoc(doc(db, 'dark_store_slots', normPrevSlot)).catch(() => null) : Promise.resolve(null),
+          normFinalSlot && normFinalSlot !== normPrevSlot ? getDoc(doc(db, 'dark_store_slots', normFinalSlot)).catch(() => null) : Promise.resolve(null),
+        ]);
+        if (normPrevSlot && normPrevSlot !== normFinalSlot && freshOldSlotSnap?.exists()) {
+          const oldIds = Array.isArray(freshOldSlotSnap.data()?.bagIds) ? freshOldSlotSnap.data().bagIds : [];
+          const nextOldIds = oldIds.filter((id) => id !== activeBag.id);
+          batch.set(doc(db, 'dark_store_slots', normPrevSlot), { slotId: normPrevSlot, bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
         }
-        if (finalSlotId && finalSlotId !== prevSlotId) {
-          const newSlot = slots.find((s) => s.slotId === finalSlotId);
-          const nextNewIds = Array.from(new Set([...(newSlot?.bagIds || []), activeBag.id]));
-          batch.set(doc(db, 'dark_store_slots', finalSlotId), { bagIds: nextNewIds, usedUnits: nextNewIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        if (normFinalSlot && normFinalSlot !== normPrevSlot) {
+          const isCrate = normFinalSlot === 'CR1' || normFinalSlot === 'CR2';
+          const curNewIds = freshNewSlotSnap?.exists() && Array.isArray(freshNewSlotSnap.data()?.bagIds) ? freshNewSlotSnap.data().bagIds : [];
+          if (!isCrate && !curNewIds.includes(activeBag.id) && curNewIds.length >= 3) {
+            setError(`Rack ${normFinalSlot} is already full (3/3 max). Pick another slot.`);
+            setSaving(false);
+            return;
+          }
+          const nextNewIds = Array.from(new Set([...curNewIds, activeBag.id]));
+          batch.set(
+            doc(db, 'dark_store_slots', normFinalSlot),
+            {
+              slotId: normFinalSlot,
+              ...(isCrate ? { rackCode: normFinalSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+              bagIds: nextNewIds,
+              usedUnits: nextNewIds.length,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
         }
 
         const aliasSet = new Set(
@@ -1936,36 +1968,36 @@ export default function ManagerManualBagOrderModal({
           batch.set(doc(db, prevOrderLoaded.col, pd.id), prevPatch, { merge: true });
           touchedOrderKeys.add(`${prevOrderLoaded.col}::${pd.id}`);
         }
-        // Sweep orphan order refs when saving as unassigned (even if current_order_id was already empty)
+        // Sweep orphan order refs when saving as unassigned with no known linked order (trimmed query cost)
         if (effectiveStatus === 'unassigned') {
           const rawAliasArr = Array.from(aliasSet);
-          const sweepAliases = Array.from(expandBagAliasSet(rawAliasArr)).slice(0, 8);
+          const sweepAliases = Array.from(new Set([activeBag.id, activeBag.short_code].filter(Boolean))).slice(0, 2);
           for (const colName of ['cartdetails', 'hostels_orders']) {
             for (const a of sweepAliases) {
-              for (const field of ['juteBagIds', 'deliveryJuteBagIds', 'readyBagIds']) {
-                const qs = await getDocs(query(collection(db, colName), where(field, 'array-contains', a), limit(20))).catch(() => null);
-                if (qs) {
-                  qs.docs.forEach((d) => {
-                    const key = `${colName}::${d.id}`;
-                    if (touchedOrderKeys.has(key)) return;
-                    const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
-                    if (!changed) return;
-                    touchedOrderKeys.add(key);
-                    batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
-                  });
-                }
+              const qs = await getDocs(query(collection(db, colName), where('juteBagIds', 'array-contains', a), limit(10))).catch(() => null);
+              if (qs) {
+                qs.docs.forEach((d) => {
+                  const key = `${colName}::${d.id}`;
+                  if (touchedOrderKeys.has(key)) return;
+                  const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
+                  if (!changed) return;
+                  touchedOrderKeys.add(key);
+                  batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
+                });
               }
             }
-            const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(150))).catch(() => null);
-            if (recentSnap) {
-              recentSnap.docs.forEach((d) => {
-                const key = `${colName}::${d.id}`;
-                if (touchedOrderKeys.has(key)) return;
-                const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
-                if (!changed) return;
-                touchedOrderKeys.add(key);
-                batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
-              });
+            if (!prevOrderLoaded?.data?.id) {
+              const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(40))).catch(() => null);
+              if (recentSnap) {
+                recentSnap.docs.forEach((d) => {
+                  const key = `${colName}::${d.id}`;
+                  if (touchedOrderKeys.has(key)) return;
+                  const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
+                  if (!changed) return;
+                  touchedOrderKeys.add(key);
+                  batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
+                });
+              }
             }
           }
         }

@@ -8,6 +8,8 @@ import {
   saveUserLockConfig,
   verifyDeveloperOverrideCredentials,
 } from '../lib/screenLock';
+import { auth, db } from '../firebase';
+import { logManagerActivity } from '../lib/staffActivityLog';
 
 const ScreenLockContext = createContext(null);
 
@@ -114,6 +116,11 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
         password: devPassword,
         firebaseConfig,
       });
+      logManagerActivity(db, auth, {
+        action: 'screen_lock_developer_override',
+        details: `Developer ${devEmail} overrode screen lock for ${email || uid}${clearPin ? ' (cleared PIN)' : ''}`,
+        metadata: { targetUid: uid, clearPin },
+      });
       if (clearPin) {
         removeUserLockConfig(uid);
         setConfig(null);
@@ -132,7 +139,7 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
       setLockReason('');
       return true;
     },
-    [uid, firebaseConfig],
+    [uid, email, firebaseConfig],
   );
 
   const developerQuickOverride = useCallback(
@@ -211,6 +218,7 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
 
   const value = useMemo(
     () => ({
+      uid,
       isEnabled,
       isLocked,
       isDeveloper,
@@ -225,6 +233,7 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
       disablePin,
     }),
     [
+      uid,
       isEnabled,
       isLocked,
       isDeveloper,

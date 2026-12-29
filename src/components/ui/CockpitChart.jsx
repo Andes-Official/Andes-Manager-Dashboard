@@ -12,22 +12,22 @@ function mergeAxis(axis, palette) {
   const apply = (ax) => {
     if (!ax || typeof ax !== 'object') return ax;
     return {
+      ...ax,
       axisLine: {
-        lineStyle: { color: palette.border, ...(ax.axisLine?.lineStyle || {}) },
         ...(ax.axisLine || {}),
+        lineStyle: { color: palette.border, ...(ax.axisLine?.lineStyle || {}) },
       },
       axisTick: { show: false, ...(ax.axisTick || {}) },
       axisLabel: {
         color: palette.muted,
-        fontFamily: 'var(--ck-font), Inter, system-ui, sans-serif',
+        fontFamily: 'Inter, "Plus Jakarta Sans", system-ui, sans-serif',
         fontSize: 10.5,
         ...(ax.axisLabel || {}),
       },
       splitLine: {
-        lineStyle: { color: palette.gridLine, type: 'dashed', ...(ax.splitLine?.lineStyle || {}) },
         ...(ax.splitLine || {}),
+        lineStyle: { color: palette.gridLine, type: 'dashed', ...(ax.splitLine?.lineStyle || {}) },
       },
-      ...ax,
     };
   };
   return Array.isArray(axis) ? axis.map(apply) : apply(axis);
@@ -82,27 +82,35 @@ export default function CockpitChart({
           tooltipBorder: 'rgba(255,255,255,0.14)',
         };
     const out = {
+      ...option,
       backgroundColor: 'transparent',
       textStyle: {
-        color: palette.text,
-        fontFamily: 'Inter, system-ui, sans-serif',
+        fontFamily: 'Inter, "Plus Jakarta Sans", system-ui, sans-serif',
         ...(option.textStyle || {}),
+        color: option.textStyle?.color || palette.text,
       },
       tooltip: {
-        backgroundColor: palette.tooltipBg,
-        borderColor: palette.tooltipBorder,
-        borderWidth: 1,
-        textStyle: { color: palette.text, fontSize: 12, ...(option.tooltip?.textStyle || {}) },
         ...(option.tooltip || {}),
+        backgroundColor: option.tooltip?.backgroundColor || palette.tooltipBg,
+        borderColor: option.tooltip?.borderColor || palette.tooltipBorder,
+        borderWidth: option.tooltip?.borderWidth ?? 1,
+        textStyle: {
+          fontSize: 12,
+          ...(option.tooltip?.textStyle || {}),
+          color: option.tooltip?.textStyle?.color || palette.text,
+        },
       },
       legend: option.legend
         ? {
-            textStyle: { color: palette.muted, fontSize: 11, ...(option.legend?.textStyle || {}) },
             ...(option.legend || {}),
+            textStyle: {
+              fontSize: 11,
+              ...(option.legend?.textStyle || {}),
+              color: option.legend?.textStyle?.color || palette.muted,
+            },
           }
         : undefined,
       grid: option.grid || (option.xAxis || option.yAxis ? { left: 10, right: 16, top: 18, bottom: 26, containLabel: true } : undefined),
-      ...option,
     };
     if (option.xAxis) out.xAxis = mergeAxis(option.xAxis, palette);
     if (option.yAxis) out.yAxis = mergeAxis(option.yAxis, palette);
@@ -111,31 +119,33 @@ export default function CockpitChart({
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || empty || !themedOption) return undefined;
+    if (!el || empty || !themedOption) {
+      if (chartRef.current && !chartRef.current.isDisposed()) {
+        chartRef.current.dispose();
+        chartRef.current = null;
+      }
+      return undefined;
+    }
     let chart = chartRef.current;
-    if (!chart || chart.isDisposed()) {
+    if (!chart || chart.isDisposed() || (typeof chart.getDom === 'function' && chart.getDom() !== el)) {
+      if (chart && !chart.isDisposed()) chart.dispose();
       chart = echarts.init(el, undefined, { renderer: 'canvas' });
       chartRef.current = chart;
     }
     chart.setOption(themedOption, { notMerge: true });
-    chart.off('click');
-    chart.on('click', (params) => onClickRef.current?.(params));
-
-    const ro = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(() => {
-          try { if (chartRef.current && !chartRef.current.isDisposed()) chartRef.current.resize(); } catch { /* ignore */ }
-        })
-      : null;
-    ro?.observe(el);
-
-    return () => { ro?.disconnect(); };
+    if (typeof chart.off === 'function') chart.off('click');
+    if (typeof chart.on === 'function') chart.on('click', (params) => onClickRef.current?.(params));
+    return undefined;
   }, [themedOption, empty]);
 
   useEffect(() => {
-    if (empty && chartRef.current && !chartRef.current.isDisposed()) {
-      chartRef.current.dispose();
-      chartRef.current = null;
-    }
+    const el = hostRef.current;
+    if (!el || empty || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      try { if (chartRef.current && !chartRef.current.isDisposed()) chartRef.current.resize(); } catch { /* ignore */ }
+    });
+    ro.observe(el);
+    return () => { ro.disconnect(); };
   }, [empty]);
 
   useEffect(() => () => {

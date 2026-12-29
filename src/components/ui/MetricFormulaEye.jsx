@@ -32,16 +32,18 @@ export default function MetricFormulaEye({
       if (!el) return;
       const r = el.getBoundingClientRect();
       const popW = Math.min(308, Math.max(240, window.innerWidth - 24));
-      const estH = 210;
+      const measuredH = popRef.current?.offsetHeight || 220;
       const left = Math.min(
         Math.max(12, r.left + r.width / 2 - popW / 2),
         window.innerWidth - popW - 12,
       );
-      const top =
-        r.bottom + 8 + estH > window.innerHeight && r.top > estH + 16
-          ? Math.max(12, r.top - estH - 8)
-          : Math.min(window.innerHeight - 80, r.bottom + 8);
-      setPos({ top, left, width: popW });
+      const rawTop =
+        r.bottom + 8 + measuredH > window.innerHeight && r.top > measuredH + 16
+          ? Math.max(12, r.top - measuredH - 8)
+          : r.bottom + 8;
+      const top = Math.max(12, Math.min(rawTop, window.innerHeight - Math.min(measuredH, window.innerHeight - 24) - 12));
+      const maxHeight = Math.max(140, window.innerHeight - top - 12);
+      setPos({ top, left, width: popW, maxHeight });
     };
     updatePos();
     const onDocClick = (e) => {
@@ -49,7 +51,10 @@ export default function MetricFormulaEye({
       setOpen(false);
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
     window.addEventListener('resize', updatePos);
     window.addEventListener('scroll', updatePos, true);
@@ -109,7 +114,7 @@ export default function MetricFormulaEye({
             top: pos.top,
             left: pos.left,
             width: pos.width || 300,
-            maxHeight: '60vh',
+            maxHeight: pos.maxHeight || '60vh',
             overflowY: 'auto',
             zIndex: 11500,
             borderRadius: 12,

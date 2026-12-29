@@ -42,6 +42,7 @@ import {
   db,
   fetchActiveRiders,
   fetchDeliveryPolicy,
+  fetchPricesCatalog,
   unassignRiderFromOrder,
   maskPhone,
 } from '../../firebase';
@@ -497,6 +498,7 @@ export default function OrderWorkbenchTab({
   const [verDoc, setVerDoc] = useState(null);
   const [linkedBagDocs, setLinkedBagDocs] = useState([]);
   const [freeBags, setFreeBags] = useState([]);
+  const [allJuteBags, setAllJuteBags] = useState([]);
   const [slots, setSlots] = useState([]);
   const [riders, setRiders] = useState([]);
   const [catalog, setCatalog] = useState({ list: [], byKey: {} });
@@ -543,12 +545,18 @@ export default function OrderWorkbenchTab({
   };
 
   useEffect(() => {
-    getDocs(collection(db, 'prices')).then((snap) => setCatalog(buildCatalogList(snap.docs))).catch(() => {});
+    fetchPricesCatalog().then((catMap) => {
+      if (!catMap) return;
+      const docsLike = Object.entries(catMap).map(([id, v]) => ({ id, data: () => v }));
+      setCatalog(buildCatalogList(docsLike));
+    }).catch(() => {});
     fetchActiveRiders().then(setRiders).catch(() => {});
     fetchDeliveryPolicy().then((p) => { if (p) setDeliveryPolicy(p); }).catch(() => {});
     const u1 = onSnapshot(query(collection(db, 'dark_store_slots'), limit(500)), (snap) => setSlots(snap.docs.map((d) => ({ slotId: d.id, ...d.data() }))), () => {});
     const u2 = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
-      const free = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => !b.retired_legacy_bag && !bagIsInCirculation(b));
+      const all = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setAllJuteBags(all);
+      const free = all.filter((b) => !b.retired_legacy_bag && !bagIsInCirculation(b));
       setFreeBags(free.sort((a, b) => bagDisplayCode(a).localeCompare(bagDisplayCode(b))));
     }, () => {});
     const u3 = onSnapshot(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(15)), (snap) => {
@@ -699,7 +707,6 @@ export default function OrderWorkbenchTab({
     let resolvedCol = activeOrderRef.col || 'cartdetails';
     let unsubOrder = () => {};
     let unsubVer = () => {};
-    let unsubBags = () => {};
     let alive = true;
 
     const maybeHydrate = () => {
@@ -731,24 +738,6 @@ export default function OrderWorkbenchTab({
           setServiceLines(extractLinesFromOrder(currentOrder, currentVer, catalog.byKey));
         }
       }, () => {});
-      unsubBags = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
-        if (!alive) return;
-        const allDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        const byKey = new Map();
-        for (const d of allDocs) {
-          for (const k of [d.id, d.short_code, d.pending_short_code]) {
-            const norm = String(k || '').trim().toUpperCase();
-            if (norm) byKey.set(norm, d);
-          }
-        }
-        const matches = allDocs.filter((b) => String(b.current_order_id || '').trim() === targetId);
-        currentBags = matches;
-        currentAllBagsByKey = byKey;
-        setLinkedBagDocs(matches);
-        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty) {
-          setBagEdits(buildBagEditRows(currentOrder, matches, byKey));
-        }
-      }, () => {});
     };
 
     (async () => {
@@ -771,9 +760,31 @@ export default function OrderWorkbenchTab({
       }
     })();
 
-    return () => { alive = false; unsubOrder(); unsubVer(); unsubBags(); };
+    return () => { alive = false; unsubOrder(); unsubVer(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeOrderRef?.id, activeOrderRef?.col]);
+
+  // Derive order-linked bags from the single shared allJuteBags listener (0 duplicate reads).
+  useEffect(() => {
+    const targetId = String(activeOrderRef?.id || '').trim();
+    if (!targetId) {
+      setLinkedBagDocs([]);
+      return;
+    }
+    const byKey = new Map();
+    for (const d of allJuteBags) {
+      for (const k of [d.id, d.short_code, d.pending_short_code]) {
+        const norm = String(k || '').trim().toUpperCase();
+        if (norm) byKey.set(norm, d);
+      }
+    }
+    const matches = allJuteBags.filter((b) => String(b.current_order_id || '').trim() === targetId);
+    setLinkedBagDocs(matches);
+    if (orderDoc && orderDoc.id === targetId && initializedKeyRef.current === `${orderForm?.collection || 'cartdetails'}:${targetId}` && !dirty) {
+      setBagEdits(buildBagEditRows(orderDoc, matches, byKey));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allJuteBags, activeOrderRef?.id]);
 
   const openOrder = (ord) => {
     const id = String(ord?.id || '').trim();
@@ -1006,11 +1017,17 @@ export default function OrderWorkbenchTab({
           return;
         }
       }
-      const liveOrder = freshOrderSnap?.exists() ? freshOrderSnap.data() : orderDoc;
+      const liveBag = freshBagSnap?.exists() ? { id: freshBagSnap.id, ...freshBagSnap.data() } : null;
+      const prevBagSlot = String(liveBag?.slot_id || targetBag.slot_id || '').trim().toUpperCase();
+      const oldSlotSnap = prevBagSlot && prevBagSlot !== cleanSlot
+        ? await getDoc(doc(db, 'dark_store_slots', prevBagSlot)).catch(() => null)
+        : null;
+      const liveOrder = freshOrderSnap?.exists() ? freshOrderSnap.data() || {} : orderDoc;
       const wt = String(attachWeightKg).trim() !== '' ? Math.max(0, round1(attachWeightKg)) : null;
       const pcs = String(attachPieces).trim() !== '' ? Math.max(0, Math.round(toNum(attachPieces))) : null;
       const svcLabel = canonicalServiceDisplay(attachLane);
       const bagCode = bagDisplayCode(targetBag) || targetBag.id;
+      const isStorePickupOrder = Boolean(liveOrder.isStorePickup || orderForm?.isStorePickup || liveOrder.deliverySelected === false);
       const batch = writeBatch(db);
       batch.set(doc(db, 'jute_bags', targetBag.id), cleanObj({
         status: 'at_store',
@@ -1024,18 +1041,39 @@ export default function OrderWorkbenchTab({
         slot_id: cleanSlot || null,
         split_note: attachNote.trim(),
         area_zone: orderForm?.area || liveOrder.area || '',
+        ...(isStorePickupOrder ? { is_store_pickup: true } : { is_store_pickup: false }),
         ...(wt !== null ? { weight_kg: wt } : {}),
         ...(pcs !== null ? { cloth_count: pcs, cloth_count_verified: pcs, verified_cloth_count: pcs } : {}),
         awaiting_crate_return: false,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
         assigned_at: serverTimestamp(),
         updated_at: serverTimestamp(),
       }), { merge: true });
+      if (prevBagSlot && prevBagSlot !== cleanSlot && oldSlotSnap?.exists()) {
+        const remIds = (Array.isArray(oldSlotSnap.data()?.bagIds) ? oldSlotSnap.data().bagIds : []).filter((x) => x !== targetBag.id);
+        batch.set(doc(db, 'dark_store_slots', prevBagSlot), { slotId: prevBagSlot, bagIds: remIds, usedUnits: remIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      }
       if (cleanSlot) {
+        const isCrate = cleanSlot === 'CR1' || cleanSlot === 'CR2';
         const curIds = freshSlotSnap?.exists() && Array.isArray(freshSlotSnap.data()?.bagIds)
           ? freshSlotSnap.data().bagIds
-          : (slots.find((s) => s.slotId === cleanSlot)?.bagIds || []);
+          : [];
         const nextIds = Array.from(new Set([...curIds, targetBag.id]));
-        batch.set(doc(db, 'dark_store_slots', cleanSlot), { slotId: cleanSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        batch.set(doc(db, 'dark_store_slots', cleanSlot), {
+          slotId: cleanSlot,
+          ...(isCrate ? { rackCode: cleanSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+          bagIds: nextIds,
+          usedUnits: nextIds.length,
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
       }
       const nextBags = Array.isArray(liveOrder.bags) ? [...liveOrder.bags] : [];
       if (!nextBags.some((x) => (x?.bagId || x?.bag_id) === targetBag.id)) {
@@ -1129,10 +1167,16 @@ export default function OrderWorkbenchTab({
       const bagBelongsHere = liveBag && (!liveBag.current_order_id || String(liveBag.current_order_id).trim() === orderDoc.id);
       if (bagBelongsHere && !bagRow.is_orphan) {
         batch.set(doc(db, 'jute_bags', bagRow.id), {
-          status: 'unassigned', bag_stage: '', service_lane: null, slot_id: null, current_order_id: null, current_collection: null,
-          current_customer_name: null, current_service: null, order_global_number: null, cloth_count: null, cloth_count_verified: null,
-          verified_cloth_count: null, weight_kg: null, order_total_kg: null, order_total_pieces: null, service_breakdown: null,
-          split_note: '', conflict_flag: false, conflict_reason: null, conflict_slot_id: null, conflict_order_id: null,
+          status: 'unassigned', bag_stage: null, service_lane: null, slot_id: null, current_order_id: null, current_collection: null,
+          current_customer_name: null, current_customer_phone: null, current_service: null, order_global_number: null,
+          area_zone: null, cloth_count: null, cloth_count_verified: null, verified_cloth_count: null, weight_kg: null,
+          order_total_kg: null, order_total_pieces: null, service_breakdown: null, split_note: '', is_store_pickup: false,
+          priority_pinned: false, priority_pin_note: null,
+          assigned_worker_id: null, assigned_worker_name: null, assigned_worker_role: null, assigned_worker_at: null,
+          delivery_rack_override: false, delivery_rack_override_rack: null, delivery_rack_override_reason: null,
+          bag_notes: [], latest_bag_note: null, latest_bag_note_at: null, latest_bag_note_by: null,
+          conflict_flag: false, conflict_status: null, conflict_reason: null, conflict_slot_id: null, conflict_order_id: null,
+          conflict_order_number: null, conflict_customer_name: null, conflict_previous_order_id: null, conflict_detected_at: null,
           awaiting_crate_return: true, updated_at: serverTimestamp(),
         }, { merge: true });
       }
@@ -1214,11 +1258,16 @@ export default function OrderWorkbenchTab({
       setSaveErr('Enter a cancellation reason (at least 3 characters).');
       return;
     }
+    const pendingPerSlot = new Map();
     for (const b of bagEdits) {
       const nextSlot = String(b.slot_id || '').trim().toUpperCase();
-      if (nextSlot && nextSlot !== b.orig_slot_id && nextSlot !== 'CR1' && nextSlot !== 'CR2') {
-        if ((slotOccupancyMap.get(nextSlot) || 0) >= 3) {
-          setSaveErr(`Rack slot ${nextSlot} is full (3/3 bags). Move bag ${b.code} to another slot.`);
+      const prevSlot = String(b.orig_slot_id || '').trim().toUpperCase();
+      if (nextSlot && nextSlot !== prevSlot && nextSlot !== 'CR1' && nextSlot !== 'CR2') {
+        const adding = (pendingPerSlot.get(nextSlot) || 0) + 1;
+        pendingPerSlot.set(nextSlot, adding);
+        const curOcc = slotOccupancyMap.get(nextSlot) || 0;
+        if (curOcc + adding > 3) {
+          setSaveErr(`Rack slot ${nextSlot} cannot hold more than 3 bags (${curOcc}/3 occupied, adding ${adding}). Move bag ${b.code} to another slot.`);
           return;
         }
       }
@@ -1320,7 +1369,13 @@ export default function OrderWorkbenchTab({
           ? Timestamp.fromDate(new Date(`${chosenDeliveredDay}T18:00:00+05:30`))
           : Timestamp.now())
         : null;
-      const shouldReleaseBags = isDeliveredNow && orderForm.autoReleaseBagsOnDeliver !== false && bagEdits.length > 0;
+      const shouldReleaseBags = (isDeliveredNow && orderForm.autoReleaseBagsOnDeliver !== false || nextCancelled) && bagEdits.length > 0;
+      const wasDeliveredPrev = String(orderDoc.status || '').toLowerCase().includes('deliver');
+      const isReopeningFromDelivered = wasDeliveredPrev && !isDeliveredNow;
+      const readyBagIdsFromEdits = bagEdits
+        .filter((b) => !b.is_orphan && String(b.bag_stage || '').trim().toLowerCase() === 'ready_for_dispatch')
+        .map((b) => b.id);
+      const isReadyStatusNow = String(orderForm.status || '').trim().toLowerCase() === 'ready for delivery';
       const preservedDeliveredBagIds = Array.from(new Set([
         ...(Array.isArray(orderDoc.deliveredJuteBagIds) ? orderDoc.deliveredJuteBagIds : []),
         ...bagEdits.map((b) => b.id),
@@ -1425,13 +1480,20 @@ export default function OrderWorkbenchTab({
         },
         bags: shouldReleaseBags ? [] : orderBagsArr,
         juteBagIds: shouldReleaseBags ? [] : bagEdits.map((b) => b.id),
+        ...(isReadyStatusNow ? { readyOnRack: true, deliveryReady: true } : {}),
         ...(shouldReleaseBags ? {
-          deliveredJuteBagIds: preservedDeliveredBagIds,
+          ...(isDeliveredNow ? {
+            deliveredJuteBagIds: preservedDeliveredBagIds,
+            juteBagsDelivered: true,
+            juteBagsDeliveredAt: deliveredTs,
+          } : {}),
           deliveryJuteBagIds: [],
           readyBagIds: [],
-          juteBagsDelivered: true,
-          juteBagsDeliveredAt: deliveredTs,
-        } : {}),
+        } : {
+          readyBagIds: readyBagIdsFromEdits,
+          deliveryJuteBagIds: readyBagIdsFromEdits,
+          ...(isReopeningFromDelivered ? { juteBagsDelivered: false, deliveredJuteBagIds: [] } : {}),
+        }),
         updatedAt: serverTimestamp(),
         updatedBy: actorEmail,
         lastEditedBy: actorEmail,
@@ -1443,9 +1505,23 @@ export default function OrderWorkbenchTab({
         lastEditId: `edt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       };
 
-      const safeOrderPatch = col === 'cartdetails' ? sanitizeCartPatch(rawOrderPatch) : rawOrderPatch;
+      const safeOrderPatch = sanitizeCartPatch(rawOrderPatch);
       const batch = writeBatch(db);
       batch.set(doc(db, col, orderDoc.id), cleanObj(safeOrderPatch), { merge: true });
+
+      const touchedSlotIds = Array.from(new Set(
+        bagEdits.flatMap((b) => [b.orig_slot_id, b.slot_id])
+          .map((x) => String(x || '').trim().toUpperCase())
+          .filter(Boolean),
+      ));
+      const freshSlotSnaps = await Promise.all(
+        touchedSlotIds.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      );
+      const liveSlotIdsMap = new Map();
+      freshSlotSnaps.forEach((sSnap, idx) => {
+        const sid = touchedSlotIds[idx];
+        liveSlotIdsMap.set(sid, sSnap?.exists() && Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : []);
+      });
 
       const slotChanges = new Map();
       if (shouldReleaseBags) {
@@ -1453,14 +1529,16 @@ export default function OrderWorkbenchTab({
           if (!b.is_orphan) {
             batch.set(doc(db, 'jute_bags', b.id), {
               status: 'unassigned',
-              bag_stage: '',
+              bag_stage: null,
               service_lane: null,
               slot_id: null,
               current_order_id: null,
               current_collection: null,
               current_customer_name: null,
+              current_customer_phone: null,
               current_service: null,
               order_global_number: null,
+              area_zone: null,
               cloth_count: null,
               cloth_count_verified: null,
               verified_cloth_count: null,
@@ -1469,10 +1547,29 @@ export default function OrderWorkbenchTab({
               order_total_pieces: null,
               service_breakdown: null,
               split_note: '',
+              is_store_pickup: false,
+              priority_pinned: false,
+              priority_pin_note: null,
+              assigned_worker_id: null,
+              assigned_worker_name: null,
+              assigned_worker_role: null,
+              assigned_worker_at: null,
+              delivery_rack_override: false,
+              delivery_rack_override_rack: null,
+              delivery_rack_override_reason: null,
+              bag_notes: [],
+              latest_bag_note: null,
+              latest_bag_note_at: null,
+              latest_bag_note_by: null,
               conflict_flag: false,
+              conflict_status: null,
               conflict_reason: null,
               conflict_slot_id: null,
               conflict_order_id: null,
+              conflict_order_number: null,
+              conflict_customer_name: null,
+              conflict_previous_order_id: null,
+              conflict_detected_at: null,
               awaiting_crate_return: true,
               updated_at: serverTimestamp(),
               updated_by: actorEmail,
@@ -1480,7 +1577,7 @@ export default function OrderWorkbenchTab({
           }
           const prevSlot = String(b.orig_slot_id || b.slot_id || '').trim().toUpperCase();
           if (prevSlot) {
-            if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(slots.find((s) => s.slotId === prevSlot)?.bagIds || []));
+            if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(liveSlotIdsMap.get(prevSlot) || []));
             slotChanges.get(prevSlot).delete(b.id);
           }
         });
@@ -1491,11 +1588,15 @@ export default function OrderWorkbenchTab({
           const pcs = String(b.cloth_count).trim() !== '' ? Math.max(0, Math.round(toNum(b.cloth_count))) : null;
           const nextSlot = String(b.slot_id || '').trim().toUpperCase();
           const prevSlot = String(b.orig_slot_id || '').trim().toUpperCase();
+          const effectiveBagStage = orderForm.isStorePickup && b.bag_stage === 'ready_for_dispatch'
+            ? 'awaiting_store_pickup'
+            : b.bag_stage;
           batch.set(doc(db, 'jute_bags', b.id), cleanObj({
             service_lane: b.service_lane,
             current_service: canonicalServiceDisplay(b.service_lane),
             split_note: b.split_note.trim(),
-            bag_stage: b.bag_stage,
+            bag_stage: effectiveBagStage,
+            is_store_pickup: Boolean(orderForm.isStorePickup),
             slot_id: nextSlot || null,
             weight_kg: wt,
             cloth_count: pcs,
@@ -1511,19 +1612,26 @@ export default function OrderWorkbenchTab({
           }), { merge: true });
           if (nextSlot !== prevSlot) {
             if (prevSlot) {
-              if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(slots.find((s) => s.slotId === prevSlot)?.bagIds || []));
+              if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(liveSlotIdsMap.get(prevSlot) || []));
               slotChanges.get(prevSlot).delete(b.id);
             }
             if (nextSlot) {
-              if (!slotChanges.has(nextSlot)) slotChanges.set(nextSlot, new Set(slots.find((s) => s.slotId === nextSlot)?.bagIds || []));
+              if (!slotChanges.has(nextSlot)) slotChanges.set(nextSlot, new Set(liveSlotIdsMap.get(nextSlot) || []));
               slotChanges.get(nextSlot).add(b.id);
             }
           }
         });
       }
       slotChanges.forEach((idSet, slotId) => {
+        const isCrate = slotId === 'CR1' || slotId === 'CR2';
         const arr = Array.from(idSet);
-        batch.set(doc(db, 'dark_store_slots', slotId), { slotId, bagIds: arr, usedUnits: arr.length, updatedAt: serverTimestamp() }, { merge: true });
+        batch.set(doc(db, 'dark_store_slots', slotId), {
+          slotId,
+          ...(isCrate ? { rackCode: slotId, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+          bagIds: arr,
+          usedUnits: arr.length,
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
       });
 
       const prevHist = Array.isArray(verDoc?.history) ? verDoc.history : [];
@@ -1576,7 +1684,7 @@ export default function OrderWorkbenchTab({
       const restorePayload = { ...orderDoc };
       // Atomically free every bag linked to this order and update their rack slot counts before deleting the order.
       const linkedSnap = await getDocs(
-        query(collection(db, 'jute_bags'), where('current_order_id', '==', String(orderDoc.id))),
+        query(collection(db, 'jute_bags'), where('current_order_id', '==', String(orderDoc.id)), limit(50)),
       ).catch(() => null);
       const bagsToFreeMap = new Map();
       if (linkedSnap) {
@@ -1603,14 +1711,16 @@ export default function OrderWorkbenchTab({
       freedBagIds.forEach((bid) => {
         delBatch.set(doc(db, 'jute_bags', bid), {
           status: 'unassigned',
-          bag_stage: '',
+          bag_stage: null,
           service_lane: null,
           slot_id: null,
           current_order_id: null,
           current_collection: null,
           current_customer_name: null,
+          current_customer_phone: null,
           current_service: null,
           order_global_number: null,
+          area_zone: null,
           cloth_count: null,
           cloth_count_verified: null,
           verified_cloth_count: null,
@@ -1619,10 +1729,29 @@ export default function OrderWorkbenchTab({
           order_total_pieces: null,
           service_breakdown: null,
           split_note: '',
+          is_store_pickup: false,
+          priority_pinned: false,
+          priority_pin_note: null,
+          assigned_worker_id: null,
+          assigned_worker_name: null,
+          assigned_worker_role: null,
+          assigned_worker_at: null,
+          delivery_rack_override: false,
+          delivery_rack_override_rack: null,
+          delivery_rack_override_reason: null,
+          bag_notes: [],
+          latest_bag_note: null,
+          latest_bag_note_at: null,
+          latest_bag_note_by: null,
           conflict_flag: false,
+          conflict_status: null,
           conflict_reason: null,
           conflict_slot_id: null,
           conflict_order_id: null,
+          conflict_order_number: null,
+          conflict_customer_name: null,
+          conflict_previous_order_id: null,
+          conflict_detected_at: null,
           awaiting_crate_return: true,
           updated_at: serverTimestamp(),
         }, { merge: true });
@@ -1890,6 +2019,7 @@ export default function OrderWorkbenchTab({
                         <button
                           key={r}
                           type="button"
+                          disabled={isViewer}
                           onClick={() => {
                             setCancelReasonChoice(r);
                             setOrderForm({ ...orderForm, cancelReason: r === 'Other' ? '' : r });
@@ -1904,6 +2034,7 @@ export default function OrderWorkbenchTab({
                     })}
                   </div>
                   <input
+                    disabled={isViewer}
                     value={orderForm.cancelReason}
                     onChange={(e) => { setOrderForm({ ...orderForm, cancelReason: e.target.value }); markDirty(); }}
                     placeholder={cancelReasonChoice === 'Other' ? 'Describe cancellation reason (min 3 chars)…' : `Selected: ${cancelReasonChoice} (edit or add context)`}

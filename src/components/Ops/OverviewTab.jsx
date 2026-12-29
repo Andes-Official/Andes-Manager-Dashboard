@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import * as echarts from 'echarts';
 import {
   AlertTriangle,
@@ -495,13 +495,12 @@ export default function OverviewTab({
     try {
       unsubs.push(
         onSnapshot(
-          collection(db, 'store_shifts'),
+          query(collection(db, 'worker_shifts'), where('date', '==', today), limit(100)),
           (snap) => {
             const onFloor = snap.docs.filter((d) => {
               const s = d.data() || {};
-              const dt = String(s.date || s.shift_date || '').slice(0, 10);
               const st = String(s.status || '').toLowerCase();
-              return dt === today && (st === 'checked_in' || st === 'active' || st === 'on_break' || (!s.check_out_at && s.check_in_at));
+              return st === 'checked_in' || st === 'active' || st === 'on_break' || (!s.check_out_at && s.check_in_at);
             }).length;
             setPulse((p) => ({ ...p, workersActive: onFloor }));
           },

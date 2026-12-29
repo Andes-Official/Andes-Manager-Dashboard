@@ -229,10 +229,10 @@ function parseUrlState() {
   try {
     const sp = new URLSearchParams(window.location.search);
     const legacyMode = sp.get('mode');
-    const rawTab = sp.get('tab') || '';
+    const rawTab = String(sp.get('tab') || '').trim().toLowerCase().replace(/-/g, '_');
     const rawSv = sp.get('sv') || '';
     const rawSub = sp.get('sub') || '';
-    const rawOrder = sp.get('order') || '';
+    const rawOrder = sp.get('order') || sp.get('orderId') || '';
     const fromParam = sp.get('from');
     const toParam = sp.get('to');
     const isoRe = /^\d{4}-\d{2}-\d{2}$/;
@@ -286,6 +286,8 @@ function parseUrlState() {
     } else if (rawTab === 'live_map') {
       tab = 'team_live';
       teamSub = 'live_map';
+    } else if (rawTab === 'counter') {
+      tab = 'outlet_overview';
     } else if (rawTab === 'inventory' || rawTab === 'archive') {
       tab = rawTab;
     }
@@ -657,6 +659,40 @@ function TopbarUtilityControls({ onOpenSearch, onOpenScanner, onOpenGuide, onTog
   );
 }
 
+function MobileMoreUtilityButtons({ onClose }) {
+  const { showMetricFormulas, toggleMetricFormulas } = useConsolePreferences();
+  const { isEnabled: isLockEnabled, lockNow } = useScreenLock();
+  return (
+    <>
+      <button
+        type="button"
+        className="ck-btn-secondary"
+        style={{ flex: 1 }}
+        onClick={() => {
+          toggleMetricFormulas();
+          onClose();
+        }}
+      >
+        {showMetricFormulas ? <EyeOff size={14} /> : <Eye size={14} />}
+        {showMetricFormulas ? ' Hide Formulas' : ' Show Formulas'}
+      </button>
+      {isLockEnabled && (
+        <button
+          type="button"
+          className="ck-btn-secondary"
+          style={{ flex: 1 }}
+          onClick={() => {
+            onClose();
+            lockNow('manual');
+          }}
+        >
+          <Lock size={14} /> Lock Screen
+        </button>
+      )}
+    </>
+  );
+}
+
 export default function App() {
   const shortcuts = getShortcutLabels();
   const [railCollapsed, setRailCollapsed] = useState(() => readInitialRailCollapsed());
@@ -889,8 +925,12 @@ export default function App() {
     setTab(next.storeType === 'outlet' ? 'outlet_overview' : 'overview');
   };
 
-  // Load range data for Dark Store operational tabs (kept live so Wave 2 tabs work seamlessly)
-  const needsRangeData = canUseApp && !isOutlet && (tab === 'overview' || tab === 'orders' || tab === 'b2b' || tab === 'delays_issues');
+  // Load range data only when the active Dark Store tab actually consumes it (cuts wasted 23-36d reads)
+  const needsRangeData = canUseApp && !isOutlet && (
+    tab === 'overview'
+    || tab === 'b2b'
+    || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers')
+  );
   const data = useRangeData(range, needsRangeData);
 
   /* auth listener + real-time session revocation watcher */
@@ -1491,9 +1531,12 @@ export default function App() {
     permissions: effectivePerms,
     isAdmin,
     isDeveloper,
+    isViewer,
     user,
     onNavigate: go,
-    onOpenCreateOrder: (opts = {}) => setCreateOrderModal({ open: true, initialBag: opts.initialBag || null, bags: opts.bags || null, slots: opts.slots || null }),
+    onOpenCreateOrder: isViewer
+      ? undefined
+      : (opts = {}) => setCreateOrderModal({ open: true, initialBag: opts.initialBag || null, bags: opts.bags || null, slots: opts.slots || null }),
     onOpenOrderEditor: openOrderEditor,
   };
 
@@ -1515,7 +1558,7 @@ export default function App() {
                   ? `${rangeLabel(range)} · Hostel & commercial laundry batches`
                   : '';
 
-  const headerAction = !isOutlet && tab === 'b2b' ? (
+  const headerAction = isViewer ? null : (!isOutlet && tab === 'b2b' ? (
     <button type="button" className="ck-btn-primary" onClick={() => setAdding(true)}>
       <Plus size={15} />
       <span>Add B2B Entry</span>
@@ -1529,7 +1572,7 @@ export default function App() {
       <Plus size={15} />
       <span>Create Order</span>
     </button>
-  ) : null;
+  ) : null);
 
   const roleLabel = isAdmin ? 'ADMIN' : String(accessState.role || 'manager').toUpperCase();
 
@@ -1553,25 +1596,25 @@ export default function App() {
 
       {/* 1. DESKTOP SIDEBAR (collapsible 224px <-> 64px) */}
       <aside className="ck-sidebar">
-        <div className="ck-sidebar-scroll">
-          <div className="ck-brand-row">
-            <div className="ck-brand">
-              <AndesLogo size={32} />
-              <div className="ck-brand-text">
-                <div className="ck-brand-title">Andes Ops</div>
-                <div className="ck-brand-sub">Manager Cockpit</div>
-              </div>
+        <div className="ck-brand-row" style={{ flexShrink: 0, width: '100%' }}>
+          <div className="ck-brand">
+            <AndesLogo size={32} />
+            <div className="ck-brand-text">
+              <div className="ck-brand-title">Andes Ops</div>
+              <div className="ck-brand-sub">Manager Cockpit</div>
             </div>
-            <button
-              type="button"
-              className="ck-rail-toggle"
-              onClick={toggleRail}
-              title={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            >
-              {railCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
-            </button>
           </div>
+          <button
+            type="button"
+            className="ck-rail-toggle"
+            onClick={toggleRail}
+            title={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={railCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {railCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+          </button>
+        </div>
+        <div className="ck-sidebar-scroll">
 
           {/* Store Switcher (Admin/Dev) OR Locked Store Badge (Manager/Ops) */}
           <div className="ck-store-box" ref={storeMenuRef}>
@@ -1822,6 +1865,15 @@ export default function App() {
             <button
               type="button"
               className="ck-icon-btn"
+              onClick={() => setLogicGuideOpen(true)}
+              aria-label="Logic & Algorithms Guide"
+              title="Logic & Algorithms Guide"
+            >
+              <HelpCircle size={15} />
+            </button>
+            <button
+              type="button"
+              className="ck-icon-btn"
               onClick={() => setGlobalSearchOpen(true)}
               aria-label="Global search"
               title={`Search (${shortcuts.searchText})`}
@@ -1975,6 +2027,7 @@ export default function App() {
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
+                          isViewer={isViewer}
                           deepLinkOrderId={workbenchOrderId}
                         />
                       ) : ordersSub === 'subscribers' ? (
@@ -2326,17 +2379,28 @@ export default function App() {
                 })}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--ck-border)' }}>
+                {!isViewer && (
+                  <button
+                    type="button"
+                    className="ck-btn-primary"
+                    style={{ flex: '1 1 100%' }}
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null });
+                    }}
+                  >
+                    <Plus size={15} /> Create Order
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="ck-btn-primary"
+                  className="ck-btn-secondary"
                   style={{ flex: '1 1 100%' }}
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    setCreateOrderModal({ open: true, initialBag: null, bags: null, slots: null });
-                  }}
+                  onClick={() => { setMobileMoreOpen(false); setLogicGuideOpen(true); }}
                 >
-                  <Plus size={15} /> Create Order
+                  <HelpCircle size={14} /> Logic &amp; Algorithms Guide
                 </button>
+                <MobileMoreUtilityButtons onClose={() => setMobileMoreOpen(false)} />
                 {canSeeDeletionReports && (
                   <button
                     type="button"

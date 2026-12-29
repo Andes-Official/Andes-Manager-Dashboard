@@ -41,7 +41,8 @@ export default function ManagerLogicGuideDrawer({ open, onClose, initialGroup = 
       onClose={onClose}
       title="Logic & Algorithms Guide"
       subtitle="Exact formulas, routing rules, SLA tiers, and scoring behind every Manager number"
-      width={560}
+      widthClass="max-w-[560px]"
+      zIndex={9400}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
         <div style={{ position: 'relative' }}>

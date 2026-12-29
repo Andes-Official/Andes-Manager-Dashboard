@@ -52,6 +52,7 @@ const RESPONSIVE_CSS = `
 export default function OutletTransfersTab({
   activeStore,
   user,
+  isViewer = false,
   onNavigate,
 }) {
   const { notify } = useConsoleNotice();
@@ -653,7 +654,7 @@ export default function OutletTransfersTab({
                 <button
                   type="button"
                   className="ck-btn-primary"
-                  disabled={drawerBusy || selectedItems.length === 0}
+                  disabled={drawerBusy || isViewer || selectedItems.length === 0}
                   onClick={() => handleLockAndHandover(selectedBatch)}
                   style={{ flex: '1 1 200px', minHeight: 42 }}
                 >
@@ -667,7 +668,7 @@ export default function OutletTransfersTab({
                 <button
                   type="button"
                   className={selectedLocked ? 'ck-btn-primary' : 'ck-btn-secondary'}
-                  disabled={drawerBusy}
+                  disabled={drawerBusy || isViewer}
                   onClick={() => handleAssignInboundToShelf(selectedBatch)}
                   style={{ flex: '1 1 200px', minHeight: 42 }}
                 >
@@ -779,7 +780,7 @@ export default function OutletTransfersTab({
                   <button
                     type="button"
                     onClick={() => handleToggleVerifyBag(selectedBatch, it.bagCode)}
-                    disabled={drawerBusy}
+                    disabled={drawerBusy || isViewer}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -1064,7 +1065,7 @@ export default function OutletTransfersTab({
                 <button type="button" className="ck-btn-secondary" disabled={createSaving} onClick={() => setCreateOpen(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="ck-btn-primary" disabled={createSaving}>
+                <button type="submit" className="ck-btn-primary" disabled={createSaving || isViewer}>
                   {createSaving ? 'Creating…' : 'Create Manifest'}
                 </button>
               </div>

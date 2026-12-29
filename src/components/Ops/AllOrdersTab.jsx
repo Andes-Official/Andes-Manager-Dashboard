@@ -302,6 +302,7 @@ export default function AllOrdersTab({
   onOpenDispatch,
   isAdmin = false,
   isDeveloper = false,
+  isViewer = false,
 }) {
   const {
     openCustomer,
@@ -1708,37 +1709,43 @@ export default function AllOrdersTab({
                                   textAlign: 'left',
                                 }}
                               >
-                                <button
-                                  type="button"
-                                  className="ck-store-opt"
-                                  onClick={() => { setOpenMenuRowId(null); setAssigning(row); }}
-                                >
-                                  <span>Assign Rider</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="ck-store-opt"
-                                  onClick={() => { setOpenMenuRowId(null); setEditingPayment(row); }}
-                                >
-                                  <span>Edit Payment</span>
-                                </button>
+                                {!isViewer && (
+                                  <button
+                                    type="button"
+                                    className="ck-store-opt"
+                                    onClick={() => { setOpenMenuRowId(null); setAssigning(row); }}
+                                  >
+                                    <span>Assign Rider</span>
+                                  </button>
+                                )}
+                                {!isViewer && (
+                                  <button
+                                    type="button"
+                                    className="ck-store-opt"
+                                    onClick={() => { setOpenMenuRowId(null); setEditingPayment(row); }}
+                                  >
+                                    <span>Edit Payment</span>
+                                  </button>
+                                )}
                                 {onManageBags && (
                                   <button
                                     type="button"
                                     className="ck-store-opt"
                                     onClick={() => { setOpenMenuRowId(null); onManageBags(row); }}
                                   >
-                                    <span>Manage Bags ({row._bagTags.length})</span>
+                                    <span>{isViewer ? 'View Bags' : 'Manage Bags'} ({row._bagTags.length})</span>
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  className="ck-store-opt"
-                                  style={{ color: 'var(--ck-danger)' }}
-                                  onClick={() => { setOpenMenuRowId(null); setCancelling(row); }}
-                                >
-                                  <span>Cancel Order</span>
-                                </button>
+                                {!isViewer && (
+                                  <button
+                                    type="button"
+                                    className="ck-store-opt"
+                                    style={{ color: 'var(--ck-danger)' }}
+                                    onClick={() => { setOpenMenuRowId(null); setCancelling(row); }}
+                                  >
+                                    <span>Cancel Order</span>
+                                  </button>
+                                )}
                               </div>
                             )}
                           </td>
@@ -1841,15 +1848,15 @@ export default function AllOrdersTab({
             searchMatch={null}
             searchTokens={null}
             onOpenCustomer={openCustomer}
-            onEdit={setEditing}
-            onCancel={setCancelling}
-            onEditPayment={setEditingPayment}
-            onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-            onReschedule={setRescheduling}
-            onDelay={setDelaying}
-            onAssign={setAssigning}
-            onEditDetails={setEditingDetails}
-            onChangeStatus={setChangingStatus}
+            onEdit={isViewer ? undefined : setEditing}
+            onCancel={isViewer ? undefined : setCancelling}
+            onEditPayment={isViewer ? undefined : setEditingPayment}
+            onUpgrade={isViewer ? undefined : (row, upgrade) => setUpgrading({ id: row.id, upgrade })}
+            onReschedule={isViewer ? undefined : setRescheduling}
+            onDelay={isViewer ? undefined : setDelaying}
+            onAssign={isViewer ? undefined : setAssigning}
+            onEditDetails={isViewer ? undefined : setEditingDetails}
+            onChangeStatus={isViewer ? undefined : setChangingStatus}
             onManageBags={(row) => {
               setSelectedOrderId(null);
               onManageBags?.(row);

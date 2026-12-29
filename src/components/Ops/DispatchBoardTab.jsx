@@ -534,6 +534,30 @@ export default function DispatchBoardTab({
   }, [riderFilter, dropdownSummary.breakdown.rows]);
 
   const { counts, breakdown } = summary;
+  const riderLoadChartOption = useMemo(() => {
+    const riderBars = (breakdown.rows || [])
+      .filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY)
+      .slice(0, 12);
+    if (!riderBars.length) return null;
+    return {
+      grid: { left: 10, right: 16, top: 14, bottom: 28, containLabel: true },
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      legend: { bottom: 0, itemWidth: 9, itemHeight: 8 },
+      xAxis: {
+        type: 'category',
+        data: riderBars.map((r) => {
+          const nm = r.riderName || 'Rider';
+          return nm.length > 10 ? `${nm.slice(0, 9)}…` : nm;
+        }),
+      },
+      yAxis: { type: 'value', minInterval: 1 },
+      series: [
+        { name: 'Pickups', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => r.pickupsTodayPending || 0), itemStyle: { color: '#2589f5' } },
+        { name: 'Deliveries', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => r.deliveriesTodayPending || 0), itemStyle: { color: '#10b981' } },
+        { name: 'Delayed', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => (r.pickupsDelayed || 0) + (r.deliveriesDelayed || 0)), itemStyle: { color: '#ef4444', borderRadius: [4, 4, 0, 0] } },
+      ],
+    };
+  }, [breakdown.rows]);
   const subFilters = DISPATCH_SUB_FILTERS[activeBucket] || [];
 
   // STRICT 7-KPI SCOREBOARD PARITY (1-to-1 with DISPATCH_BUCKETS)
@@ -1162,43 +1186,20 @@ export default function DispatchBoardTab({
       </div>
 
       {/* 3. Rider Dispatch Load Stacked Bar Chart */}
-      {(() => {
-        const riderBars = (breakdown.rows || [])
-          .filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY)
-          .slice(0, 12);
-        if (!riderBars.length) return null;
-        return (
-          <CockpitChart
-            title="Rider Dispatch Load"
-            subtitle="Stacked pickups, deliveries & delayed legs per rider (active-leg assignment)"
-            explainer={{
-              title: 'Dispatch Bucket & Active-Leg Rule',
-              formula: 'Pickup buckets -> pickupDay · Delivery buckets -> dropDay',
-              algorithm: 'Counts only active-leg ownership so completed pickups stop inflating load. Future stops never count as delayed.',
-              source: 'dispatchTracker.js · summarizeDispatch()',
-            }}
-            height={175}
-            option={{
-              grid: { left: 10, right: 16, top: 14, bottom: 28, containLabel: true },
-              tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-              legend: { bottom: 0, itemWidth: 9, itemHeight: 8 },
-              xAxis: {
-                type: 'category',
-                data: riderBars.map((r) => {
-                  const nm = r.riderName || 'Rider';
-                  return nm.length > 10 ? `${nm.slice(0, 9)}…` : nm;
-                }),
-              },
-              yAxis: { type: 'value', minInterval: 1 },
-              series: [
-                { name: 'Pickups', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => r.pickupTodayPending ?? r.pickupOpen ?? 0), itemStyle: { color: '#2589f5' } },
-                { name: 'Deliveries', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => r.deliveryTodayPending ?? r.deliveryOpen ?? 0), itemStyle: { color: '#10b981' } },
-                { name: 'Delayed', type: 'bar', stack: 'd', barMaxWidth: 22, data: riderBars.map((r) => (r.pickupDelayed || 0) + (r.deliveryDelayed || 0)), itemStyle: { color: '#ef4444', borderRadius: [4, 4, 0, 0] } },
-              ],
-            }}
-          />
-        );
-      })()}
+      {riderLoadChartOption && (
+        <CockpitChart
+          title="Rider Dispatch Load"
+          subtitle="Stacked pickups, deliveries & delayed legs per rider (active-leg assignment)"
+          explainer={{
+            title: 'Dispatch Bucket & Active-Leg Rule',
+            formula: 'Pickup buckets -> pickupDay · Delivery buckets -> dropDay',
+            algorithm: 'Counts only active-leg ownership so completed pickups stop inflating load. Future stops never count as delayed.',
+            source: 'dispatchTracker.js · summarizeDispatch()',
+          }}
+          height={175}
+          option={riderLoadChartOption}
+        />
+      )}
 
       {/* 3. Sub-Filters + Count + Table/Cards Switcher */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>

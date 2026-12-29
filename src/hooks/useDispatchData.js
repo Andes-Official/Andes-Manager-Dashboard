@@ -71,7 +71,7 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
 
     const unsubs = [
       onSnapshot(
-        query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
+        query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES), limit(400)),
         (snap) => setActiveOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
         onErr,
       ),

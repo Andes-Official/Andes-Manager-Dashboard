@@ -100,12 +100,14 @@ function clearDraftStorage() {
 function makeBagEntry(bagObj, serviceName = 'Wash & Fold', clothCount = '') {
   const id = String(bagObj?.id || bagObj?.bagId || '').trim();
   const code = bagDisplayCode(bagObj) || id;
+  const rawSlot = String(bagObj?.slot_id || '').trim().toUpperCase();
+  const activeSlot = rawSlot === 'CR1' || rawSlot === 'CR2' ? '' : rawSlot;
   return {
     bagId: id,
     bagCode: code,
     service: serviceName || 'Wash & Fold',
     lane: laneForServiceName(serviceName),
-    slotId: String(bagObj?.slot_id || '').trim(),
+    slotId: activeSlot,
     clothCount: clothCount === undefined || clothCount === null ? '' : String(clothCount),
     serviceCustom: false,
   };
@@ -170,10 +172,10 @@ export default function CreateWalkInOrderSheet({
   const [customTotal, setCustomTotal] = useState(() => initialDraft?.customTotal ?? '');
 
   // Delivery Options
-  const [deliverySelected, setDeliverySelected] = useState(true);
-  const [isStorePickup, setIsStorePickup] = useState(true);
-  const [isEmployeeOrder, setIsEmployeeOrder] = useState(false);
-  const [employeeName, setEmployeeName] = useState('');
+  const [deliverySelected, setDeliverySelected] = useState(() => (initialDraft?.deliverySelected !== undefined ? Boolean(initialDraft.deliverySelected) : true));
+  const [isStorePickup, setIsStorePickup] = useState(() => (initialDraft?.isStorePickup !== undefined ? Boolean(initialDraft.isStorePickup) : true));
+  const [isEmployeeOrder, setIsEmployeeOrder] = useState(() => Boolean(initialDraft?.isEmployeeOrder));
+  const [employeeName, setEmployeeName] = useState(() => initialDraft?.employeeName || '');
   const [dropDate, setDropDate] = useState(() => initialDraft?.dropDate || TOMORROW_STR());
   const [dropSlot, setDropSlot] = useState(() =>
     DELIVERY_SLOTS.includes(initialDraft?.dropSlot) ? initialDraft.dropSlot : CANONICAL_SLOT_24H,
@@ -328,8 +330,12 @@ export default function CreateWalkInOrderSheet({
       lines,
       customTotal,
       deliverySelected,
+      isStorePickup,
+      isEmployeeOrder,
+      employeeName,
       dropDate,
       dropSlot,
+      customExactTime,
       assignedRiderId,
       paymentStatus,
       paymentMethod,
@@ -355,8 +361,12 @@ export default function CreateWalkInOrderSheet({
     lines,
     customTotal,
     deliverySelected,
+    isStorePickup,
+    isEmployeeOrder,
+    employeeName,
     dropDate,
     dropSlot,
+    customExactTime,
     assignedRiderId,
     paymentStatus,
     paymentMethod,
@@ -412,8 +422,12 @@ export default function CreateWalkInOrderSheet({
     setLines(DEFAULT_LINES);
     setCustomTotal('');
     setDeliverySelected(true);
+    setIsStorePickup(true);
+    setIsEmployeeOrder(false);
+    setEmployeeName('');
     setDropDate(TOMORROW_STR());
-    setDropSlot(DELIVERY_SLOTS[0]);
+    setDropSlot(CANONICAL_SLOT_24H);
+    setCustomExactTime('16:30');
     setAssignedRiderId('');
     setPaymentStatus('pending');
     setPaymentMethod('upi');
@@ -652,11 +666,11 @@ export default function CreateWalkInOrderSheet({
   const dummyOrder = useMemo(() => ({
     id: 'walkin_preview',
     isWalkIn: orderChannelType === 'walk_in',
-    isStorePickup: orderChannelType === 'walk_in' && !deliverySelected,
-    deliverySelected: Boolean(deliverySelected),
+    isStorePickup: orderChannelType === 'walk_in' && Boolean(isStorePickup),
+    deliverySelected: orderChannelType === 'walk_in' ? !isStorePickup : Boolean(deliverySelected),
     ratePerKg: serviceOptions.find((o) => o.group === 'wash_fold')?.rate || 59,
     convenienceFee: 0,
-  }), [serviceOptions, orderChannelType, deliverySelected]);
+  }), [serviceOptions, orderChannelType, deliverySelected, isStorePickup]);
 
   const [deliveryPolicy, setDeliveryPolicy] = useState(null);
   useEffect(() => {

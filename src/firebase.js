@@ -2480,11 +2480,60 @@ export async function updateOrderServicesAndItems(orderId, {
   }, { merge: true });
 
   const orderStatus = String(orderData.status || '').toLowerCase();
-  const bagStage = orderStatus.includes('ready') ? 'ready_for_dispatch' : 'at_store_intake';
-  addedBagEntries.forEach((lb) => {
+  const isStorePickupOrder = Boolean(orderData.isStorePickup === true || orderData.deliverySelected === false);
+  const bagStage = orderStatus.includes('ready')
+    ? (isStorePickupOrder ? 'awaiting_store_pickup' : 'ready_for_dispatch')
+    : 'at_store_intake';
+  const normAddedBags = addedBagEntries.map((lb) => ({
+    ...lb,
+    slotId: lb.slotId ? String(lb.slotId).trim().toUpperCase() : '',
+  }));
+  const addBagSnaps = normAddedBags.length
+    ? await Promise.all(normAddedBags.map((lb) => getDoc(doc(db, 'jute_bags', lb.bagId)).catch(() => null)))
+    : [];
+  const addPrevSlots = {};
+  addBagSnaps.forEach((snap, idx) => {
+    const lb = normAddedBags[idx];
+    if (!snap?.exists()) return;
+    const bData = snap.data() || {};
+    addPrevSlots[lb.bagId] = String(bData.slot_id || '').trim().toUpperCase();
+    const st = String(bData.status || '').toLowerCase().trim();
+    const freeSet = new Set(['unassigned', 'free', 'available', 'returned', 'retired', '']);
+    if (bData.current_order_id && bData.current_order_id !== orderId && !freeSet.has(st)) {
+      throw new Error(`Bag ${lb.bagCode || lb.bagId} is already active on Order #${bData.order_global_number || bData.current_order_id}.`);
+    }
+  });
+  const addSlotIds = [...new Set([...normAddedBags.map((b) => b.slotId), ...Object.values(addPrevSlots)].filter(Boolean))];
+  const addSlotData = {};
+  if (addSlotIds.length > 0) {
+    const snaps = await Promise.all(addSlotIds.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)));
+    snaps.forEach((s) => { if (s?.exists()) addSlotData[s.id.toUpperCase()] = s.data() || {}; });
+    const pending = {};
+    normAddedBags.forEach((lb) => { if (lb.slotId) pending[lb.slotId] = (pending[lb.slotId] || 0) + 1; });
+    for (const [sid, count] of Object.entries(pending)) {
+      if (sid === 'CR1' || sid === 'CR2') continue;
+      const curIds = Array.isArray(addSlotData[sid]?.bagIds) ? addSlotData[sid].bagIds : [];
+      if (curIds.length + count > 3) {
+        throw new Error(`Rack slot ${sid} cannot hold more than 3 bags (${curIds.length}/3, adding ${count}).`);
+      }
+    }
+  }
+  const addRmBySlot = {};
+  const addInsBySlot = {};
+  normAddedBags.forEach((lb) => {
+    const prevSlot = addPrevSlots[lb.bagId] || '';
+    if (prevSlot && prevSlot !== lb.slotId) {
+      if (!addRmBySlot[prevSlot]) addRmBySlot[prevSlot] = [];
+      addRmBySlot[prevSlot].push(lb.bagId);
+    }
+    if (lb.slotId) {
+      if (!addInsBySlot[lb.slotId]) addInsBySlot[lb.slotId] = [];
+      addInsBySlot[lb.slotId].push(lb.bagId);
+    }
     batch.set(doc(db, 'jute_bags', lb.bagId), {
       status: 'at_store',
       bag_stage: bagStage,
+      is_store_pickup: isStorePickupOrder,
       current_order_id: orderId,
       current_collection: 'cartdetails',
       order_global_number: orderData.globalOrderNumber || null,
@@ -2493,13 +2542,32 @@ export async function updateOrderServicesAndItems(orderId, {
       area_zone: patch.area || orderData.area || orderData.address || '',
       current_service: lb.service,
       service_lane: lb.lane,
-      slot_id: lb.slotId ? String(lb.slotId).trim().toUpperCase() : null,
+      slot_id: lb.slotId || null,
       cloth_count: lb.clothCount,
       service_breakdown: compactBreakdown,
       order_total_pieces: totalClothes,
       order_total_kg: totalKg,
+      awaiting_crate_return: false,
+      conflict_flag: false,
+      conflict_status: null,
+      conflict_reason: null,
+      conflict_slot_id: null,
+      conflict_order_id: null,
       updated_at: serverTimestamp(),
       updated_by: actor(),
+    }, { merge: true });
+  });
+  [...new Set([...Object.keys(addRmBySlot), ...Object.keys(addInsBySlot)])].forEach((sid) => {
+    const isCrate = sid === 'CR1' || sid === 'CR2';
+    const curIds = Array.isArray(addSlotData[sid]?.bagIds) ? addSlotData[sid].bagIds : [];
+    const rmSet = new Set(addRmBySlot[sid] || []);
+    const nextIds = [...new Set([...curIds.filter((id) => !rmSet.has(id)), ...(addInsBySlot[sid] || [])])];
+    batch.set(doc(db, 'dark_store_slots', sid), {
+      slotId: sid,
+      ...(isCrate ? { rackCode: sid, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+      bagIds: nextIds,
+      usedUnits: nextIds.length,
+      updatedAt: serverTimestamp(),
     }, { merge: true });
   });
 
@@ -2872,6 +2940,7 @@ export async function createWalkInOrder({
   };
 
   // Pre-read chosen bags (prevent hijacking active bags) & slots (enforce 3/3 non-crate capacity)
+  const liveBagSlotById = {};
   if (linkedBagEntries.length > 0) {
     const bagSnaps = await Promise.all(
       linkedBagEntries.map((lb) => getDoc(doc(db, 'jute_bags', lb.bagId)).catch(() => null)),
@@ -2880,6 +2949,7 @@ export async function createWalkInOrder({
       const lb = linkedBagEntries[idx];
       if (!snap?.exists()) return;
       const bData = { id: snap.id, ...snap.data() };
+      liveBagSlotById[lb.bagId] = String(bData.slot_id || '').trim().toUpperCase();
       const st = String(bData.status || '').toLowerCase().trim();
       const freeSet = new Set(['unassigned', 'free', 'available', 'returned', 'retired', '']);
       if (bData.current_order_id && !freeSet.has(st)) {
@@ -2888,20 +2958,25 @@ export async function createWalkInOrder({
     });
   }
 
-  const uniqueSlots = [...new Set(linkedBagEntries.map((b) => b.slotId).filter(Boolean))];
+  const normalizedLinkedBags = linkedBagEntries.map((lb) => ({
+    ...lb,
+    slotId: lb.slotId ? String(lb.slotId).trim().toUpperCase() : '',
+  }));
+  const uniqueTargetSlots = [...new Set(normalizedLinkedBags.map((b) => b.slotId).filter(Boolean))];
+  const uniqueOldSlots = [...new Set(Object.values(liveBagSlotById).filter(Boolean))];
+  const allSlotIdsToRead = [...new Set([...uniqueTargetSlots, ...uniqueOldSlots])];
   const slotDataById = {};
-  if (uniqueSlots.length > 0) {
+  if (allSlotIdsToRead.length > 0) {
     const slotSnaps = await Promise.all(
-      uniqueSlots.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      allSlotIdsToRead.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
     );
     slotSnaps.forEach((s) => {
-      if (s?.exists()) slotDataById[s.id] = s.data() || {};
+      if (s?.exists()) slotDataById[s.id.toUpperCase()] = s.data() || {};
     });
     const pendingPerSlot = {};
-    linkedBagEntries.forEach((lb) => {
+    normalizedLinkedBags.forEach((lb) => {
       if (!lb.slotId) return;
-      const sid = String(lb.slotId).trim().toUpperCase();
-      pendingPerSlot[sid] = (pendingPerSlot[sid] || 0) + 1;
+      pendingPerSlot[lb.slotId] = (pendingPerSlot[lb.slotId] || 0) + 1;
     });
     for (const [sid, addingCount] of Object.entries(pendingPerSlot)) {
       if (sid === 'CR1' || sid === 'CR2') continue;
@@ -2916,16 +2991,22 @@ export async function createWalkInOrder({
   batch.set(cartRef, cartPayload);
   batch.set(verRef, verPayload);
 
+  // Prevent Rider App watchReadyBags from pulling counter self-pickup bags onto delivery routes.
+  const isStorePickupWalkIn = Boolean(cartPayload.isStorePickup === true || cartPayload.deliverySelected === false);
   const bagStageOnLink = resolvedOrderStatus === 'ready for delivery'
-    ? 'ready_for_dispatch'
+    ? (isStorePickupWalkIn ? 'awaiting_store_pickup' : 'ready_for_dispatch')
     : 'at_store_intake';
-  const isSingleBag = linkedBagEntries.length === 1;
+  const isSingleBag = normalizedLinkedBags.length === 1;
 
+  const slotRemovedBags = {};
   const slotAddedBags = {};
-  linkedBagEntries.forEach((lb) => {
+  normalizedLinkedBags.forEach((lb) => {
+    const prevSlot = liveBagSlotById[lb.bagId] || '';
+    const nextSlot = lb.slotId || '';
     const bagPatch = {
       status: 'at_store',
       bag_stage: bagStageOnLink,
+      is_store_pickup: isStorePickupWalkIn,
       assigned_at: serverTimestamp(),
       assigned_by: actorEmail,
       current_order_id: orderId,
@@ -2937,7 +3018,7 @@ export async function createWalkInOrder({
       ...(hasCoords ? { area_lat: pinLat, area_lng: pinLng } : {}),
       current_service: lb.service,
       service_lane: lb.lane,
-      slot_id: lb.slotId ? String(lb.slotId).trim().toUpperCase() : null,
+      slot_id: nextSlot || null,
       cloth_count: lb.clothCount,
       cloth_count_verified: lb.clothCount,
       verified_cloth_count: lb.clothCount,
@@ -2947,22 +3028,45 @@ export async function createWalkInOrder({
       service_breakdown: compactBreakdown,
       order_source: ch.source,
       subscription_order: isSubLinked,
+      awaiting_crate_return: false,
+      conflict_flag: false,
+      conflict_status: null,
+      conflict_reason: null,
+      conflict_slot_id: null,
+      conflict_order_id: null,
+      conflict_order_number: null,
+      conflict_customer_name: null,
+      conflict_previous_order_id: null,
+      conflict_detected_at: null,
+      delivery_rack_override: false,
+      delivery_rack_override_rack: null,
+      delivery_rack_override_reason: null,
       updated_at: serverTimestamp(),
       updated_by: actorEmail,
     };
     batch.set(doc(db, 'jute_bags', lb.bagId), bagPatch, { merge: true });
-    if (lb.slotId) {
-      if (!slotAddedBags[lb.slotId]) slotAddedBags[lb.slotId] = [];
-      slotAddedBags[lb.slotId].push(lb.bagId);
+    if (prevSlot && prevSlot !== nextSlot) {
+      if (!slotRemovedBags[prevSlot]) slotRemovedBags[prevSlot] = [];
+      slotRemovedBags[prevSlot].push(lb.bagId);
+    }
+    if (nextSlot) {
+      if (!slotAddedBags[nextSlot]) slotAddedBags[nextSlot] = [];
+      slotAddedBags[nextSlot].push(lb.bagId);
     }
   });
 
-  Object.entries(slotAddedBags).forEach(([sid, addedIds]) => {
+  const touchedSlotIds = [...new Set([...Object.keys(slotRemovedBags), ...Object.keys(slotAddedBags)])];
+  touchedSlotIds.forEach((sid) => {
+    const isCrate = sid === 'CR1' || sid === 'CR2';
     const curIds = Array.isArray(slotDataById[sid]?.bagIds) ? slotDataById[sid].bagIds : [];
-    const nextIds = [...new Set([...curIds, ...addedIds])];
+    const rmSet = new Set(slotRemovedBags[sid] || []);
+    const addArr = slotAddedBags[sid] || [];
+    const nextIds = [...new Set([...curIds.filter((id) => !rmSet.has(id)), ...addArr])];
     batch.set(
       doc(db, 'dark_store_slots', sid),
       {
+        slotId: sid,
+        ...(isCrate ? { rackCode: sid, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
         bagIds: nextIds,
         usedUnits: nextIds.length,
         updatedAt: serverTimestamp(),
@@ -3299,11 +3403,28 @@ export async function unassignJuteBag(bagId) {
             new Set([bData.slot_id, bData.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
         );
         const orders = [];
+        const preferredCols = bData.current_collection
+          ? [bData.current_collection]
+          : ['cartdetails', 'hostels_orders'];
         if (orderId) {
-            for (const c of ['cartdetails', 'hostels_orders']) {
+            for (const c of preferredCols) {
                 const oRef = doc(db, c, orderId);
                 const oSnap = await tx.get(oRef);
                 if (oSnap.exists()) orders.push([oRef, oSnap.data()]);
+            }
+            if (orders.length === 0 && preferredCols.length === 1) {
+                const fallbackCol = preferredCols[0] === 'cartdetails' ? 'hostels_orders' : 'cartdetails';
+                const fRef = doc(db, fallbackCol, orderId);
+                const fSnap = await tx.get(fRef);
+                if (fSnap.exists()) orders.push([fRef, fSnap.data()]);
+            }
+        }
+        const conflictOrderId = String(bData.conflict_order_id || '').trim();
+        if (conflictOrderId && conflictOrderId !== orderId) {
+            for (const c of ['cartdetails', 'hostels_orders']) {
+                const cRef = doc(db, c, conflictOrderId);
+                const cSnap = await tx.get(cRef);
+                if (cSnap.exists()) orders.push([cRef, cSnap.data()]);
             }
         }
         const slotSnaps = [];
@@ -3314,15 +3435,17 @@ export async function unassignJuteBag(bagId) {
         }
 
         const aliases = [bagId, bData.short_code, bData.pending_short_code].filter(Boolean);
+        const upperSet = new Set(aliases.map((a) => String(a).trim().toUpperCase()));
         for (const [oRef, data] of orders) {
             const patch = {
                 juteBagIds: arrayRemove(...aliases),
                 deliveryJuteBagIds: arrayRemove(...aliases),
                 readyBagIds: arrayRemove(...aliases),
+                receivedJuteBagIds: arrayRemove(...aliases),
                 conflictBagIds: arrayRemove(...aliases),
+                updatedAt: serverTimestamp(),
             };
             if (Array.isArray(data.bags)) {
-                const upperSet = new Set(aliases.map((a) => String(a).trim().toUpperCase()));
                 patch.bags = data.bags.filter((b) => {
                     const id = String(b?.bagId ?? b?.bag_id ?? b?.id ?? '').trim().toUpperCase();
                     return !id || !upperSet.has(id);
@@ -3331,19 +3454,21 @@ export async function unassignJuteBag(bagId) {
             tx.update(oRef, patch);
         }
         for (const [sRef, sData] of slotSnaps) {
-            const nextIds = (Array.isArray(sData.bagIds) ? sData.bagIds : []).filter((x) => x !== bagId);
+            const nextIds = (Array.isArray(sData.bagIds) ? sData.bagIds : []).filter((x) => !upperSet.has(String(x || '').trim().toUpperCase()));
             tx.update(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() });
         }
         tx.update(ref, {
             status: 'unassigned',
-            bag_stage: '',
+            bag_stage: null,
             service_lane: null,
             slot_id: null,
             current_order_id: null,
             current_collection: null,
             current_customer_name: null,
+            current_customer_phone: null,
             current_service: null,
             order_global_number: null,
+            area_zone: null,
             cloth_count: null,
             cloth_count_verified: null,
             verified_cloth_count: null,
@@ -3352,10 +3477,29 @@ export async function unassignJuteBag(bagId) {
             order_total_pieces: null,
             service_breakdown: null,
             split_note: '',
+            is_store_pickup: false,
+            priority_pinned: false,
+            priority_pin_note: null,
+            assigned_worker_id: null,
+            assigned_worker_name: null,
+            assigned_worker_role: null,
+            assigned_worker_at: null,
+            delivery_rack_override: false,
+            delivery_rack_override_rack: null,
+            delivery_rack_override_reason: null,
+            bag_notes: [],
+            latest_bag_note: null,
+            latest_bag_note_at: null,
+            latest_bag_note_by: null,
             conflict_flag: false,
+            conflict_status: null,
             conflict_reason: null,
             conflict_slot_id: null,
             conflict_order_id: null,
+            conflict_order_number: null,
+            conflict_customer_name: null,
+            conflict_previous_order_id: null,
+            conflict_detected_at: null,
             awaiting_crate_return: true,
             updated_at: serverTimestamp(),
         });

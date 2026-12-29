@@ -112,6 +112,38 @@ export function listAllSavedBrowserLocks() {
     }));
 }
 
+const LOCK_COOLDOWN_KEY_PREFIX = 'andes_lock_cooldown_v1_';
+
+export function readLockCooldown(uid) {
+  if (!uid || typeof window === 'undefined') return { attempts: 0, cooldownUntil: 0 };
+  try {
+    const raw = window.localStorage.getItem(`${LOCK_COOLDOWN_KEY_PREFIX}${uid}`);
+    if (!raw) return { attempts: 0, cooldownUntil: 0 };
+    const parsed = JSON.parse(raw);
+    const cooldownUntil = Number(parsed?.cooldownUntil) || 0;
+    const attempts = Number(parsed?.attempts) || 0;
+    return {
+      attempts: cooldownUntil > Date.now() ? 0 : attempts,
+      cooldownUntil: cooldownUntil > Date.now() ? cooldownUntil : 0,
+    };
+  } catch {
+    return { attempts: 0, cooldownUntil: 0 };
+  }
+}
+
+export function writeLockCooldown(uid, { attempts = 0, cooldownUntil = 0 } = {}) {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    if (!attempts && !cooldownUntil) {
+      window.localStorage.removeItem(`${LOCK_COOLDOWN_KEY_PREFIX}${uid}`);
+      return;
+    }
+    window.localStorage.setItem(`${LOCK_COOLDOWN_KEY_PREFIX}${uid}`, JSON.stringify({ attempts, cooldownUntil }));
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * Verifies a Developer account via an isolated temporary Firebase app so the
  * currently signed-in Manager session is never disturbed.
@@ -140,6 +172,7 @@ export async function verifyDeveloperOverrideCredentials({ email, password, fire
     const data = snap.exists() ? snap.data() : null;
     const isDev =
       data
+      && data.disabled !== true
       && data.active !== false
       && String(data.role || '').toLowerCase() === 'developer';
     if (!isDev) {

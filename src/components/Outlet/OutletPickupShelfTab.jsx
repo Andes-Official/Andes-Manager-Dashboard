@@ -139,6 +139,7 @@ function slotStyleVars(state) {
 export default function OutletPickupShelfTab({
   activeStore,
   isAdmin = false,
+  isViewer = false,
   user,
 }) {
   const { notify } = useConsoleNotice();
@@ -927,7 +928,7 @@ export default function OutletPickupShelfTab({
                 <button
                   type="button"
                   className="ck-btn-secondary"
-                  disabled={drawerBusy}
+                  disabled={drawerBusy || isViewer}
                   onClick={handleReleaseSlot}
                   title="Clear slot without marking delivered"
                 >
@@ -937,7 +938,7 @@ export default function OutletPickupShelfTab({
                 <button
                   type="button"
                   className="ck-btn-primary"
-                  disabled={drawerBusy || !selectedSlot.isPaid}
+                  disabled={drawerBusy || isViewer || !selectedSlot.isPaid}
                   onClick={handleConfirmHandOff}
                   style={{ flex: 1, minHeight: 44 }}
                 >
@@ -1049,7 +1050,7 @@ export default function OutletPickupShelfTab({
               </div>
             )}
 
-            <button type="submit" className="ck-btn-primary" disabled={drawerBusy} style={{ minHeight: 44 }}>
+            <button type="submit" className="ck-btn-primary" disabled={drawerBusy || isViewer} style={{ minHeight: 44 }}>
               {drawerBusy && <Loader2 size={14} className="spin" />}
               <span>Assign to {selectedSlot.slotId}</span>
             </button>
@@ -1214,7 +1215,7 @@ export default function OutletPickupShelfTab({
                     <button
                       type="button"
                       className="ck-btn-primary"
-                      disabled={drawerBusy}
+                      disabled={drawerBusy || isViewer}
                       onClick={() => handleMarkPaid('upi')}
                       style={{ minHeight: 40 }}
                     >
@@ -1224,7 +1225,7 @@ export default function OutletPickupShelfTab({
                     <button
                       type="button"
                       className="ck-btn-secondary"
-                      disabled={drawerBusy}
+                      disabled={drawerBusy || isViewer}
                       onClick={() => handleMarkPaid('andes_pass')}
                       style={{ minHeight: 38, fontSize: 12 }}
                     >
@@ -1265,7 +1266,7 @@ export default function OutletPickupShelfTab({
                       <button
                         type="button"
                         className="ck-btn-secondary"
-                        disabled={drawerBusy}
+                        disabled={drawerBusy || isViewer}
                         onClick={() => handleMarkPaid('cash')}
                         style={{ borderColor: 'var(--ck-warn-border)', color: 'var(--ck-warn)' }}
                       >

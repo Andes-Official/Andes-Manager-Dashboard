@@ -73,6 +73,7 @@ import {
 import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useScreenLock } from '../../context/ScreenLockContext';
 
 function playScanChime(kind = 'ok') {
   try {
@@ -264,6 +265,7 @@ export default function StoreViewHub({
     if (onSectionChange) onSectionChange(next);
   };
   const { notify: consoleNotify } = useConsoleNotice();
+  const { isLocked: screenLocked } = useScreenLock();
   const { openCustomer, openOrderEditor, openRider } = useOpsNavigation();
   const [actionModal, setActionModal] = useState(null);
   const [overrideTarget, setOverrideTarget] = useState(null);
@@ -630,7 +632,7 @@ export default function StoreViewHub({
           collection(db, 'bag_assignment_history'),
           where('timestamp', '>=', startTs),
           where('timestamp', '<=', endTs),
-          limit(800),
+          limit(250),
         ),
         (snap) => {
           if (alive) {
@@ -649,7 +651,7 @@ export default function StoreViewHub({
             collection(db, 'bag_assignment_history'),
             where('timestamp', '>=', startTs),
             where('timestamp', '<=', endTs),
-            limit(800),
+            limit(250),
           ),
         ).catch(() => ({ docs: [] })),
       ])
@@ -775,6 +777,60 @@ export default function StoreViewHub({
     }
     return m;
   }, [slots]);
+
+  const floorRackChartData = useMemo(() => {
+    const rackBars = racks
+      .filter((r) => !r.excluded)
+      .map((r) => {
+        const rSlots = slotsByRack.get(r.code) || [];
+        const isCrate = r && (r.kind === 'crate' || r.purpose === 'unassigned_crate' || r.code === 'CR1' || r.code === 'CR2');
+        const cap = isCrate
+          ? Math.max(25, rSlots.reduce((sum, sl) => sum + Number(sl.capacity || 25), 0))
+          : Math.max(rSlots.length * 3, rSlots.reduce((sum, sl) => sum + Number(sl.capacity || 1), 0), 3);
+        const used = rSlots.reduce((sum, sl) => sum + (bagsBySlot.get(sl.slotId)?.length || 0), 0);
+        return { code: r.code, used, free: Math.max(0, cap - used) };
+      });
+    const laneCounts = {};
+    for (const b of bags) {
+      if (b?.retired_legacy_bag || !bagIsInCirculation(b)) continue;
+      const l = String(b.service_lane || 'wash_fold');
+      laneCounts[l] = (laneCounts[l] || 0) + 1;
+    }
+    const laneColors = { wash_fold: '#2563eb', wash_iron: '#4f46e5', iron_only: '#0284c7', dry_clean: '#d97706', shoes: '#ea580c' };
+    const laneData = WORKFLOW_LANES.map((wl) => ({
+      name: wl.label,
+      value: laneCounts[wl.id] || 0,
+      itemStyle: { color: laneColors[wl.id] || wl.color },
+    })).filter((x) => x.value > 0);
+    return {
+      rackEmpty: !rackBars.length,
+      laneEmpty: !laneData.length,
+      rackOption: {
+        grid: { left: 10, right: 14, top: 12, bottom: 26, containLabel: true },
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        legend: { bottom: 0, itemWidth: 9, itemHeight: 8 },
+        xAxis: { type: 'category', data: rackBars.map((r) => r.code) },
+        yAxis: { type: 'value', minInterval: 1 },
+        series: [
+          { name: 'Used', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.used), itemStyle: { color: '#2589f5' } },
+          { name: 'Free', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.free), itemStyle: { color: 'rgba(148,163,184,0.28)', borderRadius: [3, 3, 0, 0] } },
+        ],
+      },
+      laneOption: {
+        tooltip: { trigger: 'item', formatter: (p) => `<b>${p.name}</b>: ${p.value} bags (${p.percent}%)` },
+        legend: { bottom: 0, itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 10 } },
+        series: [{
+          type: 'pie',
+          roseType: 'area',
+          radius: ['22%', '68%'],
+          center: ['50%', '40%'],
+          itemStyle: { borderRadius: 4 },
+          label: { show: false },
+          data: laneData,
+        }],
+      },
+    };
+  }, [racks, slotsByRack, bagsBySlot, bags]);
 
   const archivedSlotSet = useMemo(
     () => new Set(slots.filter((s) => s?.archivedLegacy).map((s) => s.slotId)),
@@ -1130,7 +1186,7 @@ export default function StoreViewHub({
 
   // Global "/" focus + rapid <60ms/char USB/BT HID scanner burst detection across Floor/Bags/Priority/Footwear
   useEffect(() => {
-    if (section === 'live_board' || section === 'live_map' || section === 'ops') return undefined;
+    if (screenLocked || section === 'live_board' || section === 'live_map' || section === 'ops') return undefined;
     let burstBuf = '';
     let lastTs = 0;
     let burstFastCount = 0;
@@ -1167,7 +1223,7 @@ export default function StoreViewHub({
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, [section, bags, pinResetModal, moveBagModal, pinBagModal, createBagsModal, overrideTarget, drawerRow]);
+  }, [screenLocked, section, bags, pinResetModal, moveBagModal, pinBagModal, createBagsModal, overrideTarget, drawerRow]);
 
   useEffect(() => {
     if (section !== 'scan') return undefined;
@@ -1519,21 +1575,23 @@ export default function StoreViewHub({
       }
     }
 
-    // Sweep orphan order refs even when bag.current_order_id was already empty
+    // Sweep orphan order refs only when needed (trimmed query cost)
     const aliasArr = Array.from(allAliases);
-    const sweepAliases = Array.from(expandBagAliasSet(aliasArr)).slice(0, 8);
+    const sweepAliases = Array.from(new Set(
+      (freedBags || []).flatMap((b) => [b?.id, b?.short_code]).filter(Boolean).map((x) => String(x).trim()),
+    )).slice(0, 2);
     for (const colName of ['cartdetails', 'hostels_orders']) {
       for (const a of sweepAliases) {
-        for (const field of ['juteBagIds', 'deliveryJuteBagIds', 'readyBagIds']) {
-          const qs = await getDocs(query(collection(db, colName), where(field, 'array-contains', a), limit(25))).catch(() => null);
-          if (qs) {
-            qs.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
-          }
+        const qs = await getDocs(query(collection(db, colName), where('juteBagIds', 'array-contains', a), limit(10))).catch(() => null);
+        if (qs) {
+          qs.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
         }
       }
-      const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(150))).catch(() => null);
-      if (recentSnap) {
-        recentSnap.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
+      if (aliasSetsByOrder.size === 0) {
+        const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(40))).catch(() => null);
+        if (recentSnap) {
+          recentSnap.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
+        }
       }
     }
 
@@ -1608,9 +1666,11 @@ export default function StoreViewHub({
                 deliveredReason: 'manual_rack_inspection',
                 juteBagsDelivered: true,
                 juteBagsDeliveredAt: serverTimestamp(),
-                deliveredJuteBagIds: allAliases.length > 0 ? arrayUnion(...allAliases) : arrayUnion(bag.id),
+                deliveredJuteBagIds: linkedOrderBags.length > 0 ? arrayUnion(...linkedOrderBags.map((b) => b.id)) : arrayUnion(bag.id),
                 juteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
                 deliveryJuteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
+                readyBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
+                receivedJuteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
                 bags: nextBags,
                 conflictFlag: false,
                 conflictStatus: 'resolved',
@@ -1844,12 +1904,13 @@ export default function StoreViewHub({
         for (const colName of cols) {
           const oSnap = await getDoc(doc(db, colName, orderId)).catch(() => null);
           if (oSnap && oSnap.exists()) {
+            const od = oSnap.data() || {};
+            const remainingConflicts = (Array.isArray(od.conflictBagIds) ? od.conflictBagIds : []).filter((x) => x !== bag.id);
+            const allResolved = remainingConflicts.length === 0;
             batch.set(
               doc(db, colName, orderId),
               {
-                conflictFlag: false,
-                conflictStatus: 'resolved',
-                conflictResolved: true,
+                ...(allResolved ? { conflictFlag: false, conflictStatus: 'resolved', conflictResolved: true } : {}),
                 conflictResolvedAt: serverTimestamp(),
                 conflictResolvedBy: actor,
                 conflictResolvedByUid: actorUid,
@@ -1917,7 +1978,25 @@ export default function StoreViewHub({
         assigned_worker_role: null,
         assigned_worker_at: null,
         priority_pinned: false,
-        priority_pin_note: '',
+        priority_pin_note: null,
+        delivery_rack_override: false,
+        delivery_rack_override_rack: null,
+        delivery_rack_override_reason: null,
+        bag_notes: [],
+        latest_bag_note: null,
+        latest_bag_note_at: null,
+        latest_bag_note_by: null,
+        is_store_pickup: false,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
+        awaiting_crate_return: true,
       };
       await setDoc(doc(db, 'jute_bags', bag.id), { ...baseClearPatch, updated_at: serverTimestamp() }, { merge: true });
       if (bag.slot_id) {
@@ -2153,14 +2232,39 @@ export default function StoreViewHub({
           },
           { merge: true },
         );
+        if (targetBag.slot_id && targetBag.slot_id !== oldBag.slot_id) {
+          const prevSlot = String(targetBag.slot_id).trim().toUpperCase();
+          const pSl = slots.find((s) => String(s.slotId || '').toUpperCase() === prevSlot);
+          const prevIds = (pSl?.bagIds || []).filter(
+            (id) => id !== targetId && id !== oldBag.id && !(targetBag.legacy_ids || []).includes(id),
+          );
+          batch.set(
+            doc(db, 'dark_store_slots', prevSlot),
+            {
+              slotId: prevSlot,
+              bagIds: prevIds,
+              usedUnits: prevIds.length,
+              ...(prevSlot === 'CR1' || prevSlot === 'CR2' ? { isCrate: true, capacity: 25 } : {}),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+        }
         if (oldBag.slot_id) {
-          const sl = slots.find((s) => s.slotId === oldBag.slot_id);
+          const oldSlot = String(oldBag.slot_id).trim().toUpperCase();
+          const sl = slots.find((s) => String(s.slotId || '').toUpperCase() === oldSlot);
           const nextIds = Array.from(
             new Set([...(sl?.bagIds || []).filter((id) => id !== oldBag.id), targetId]),
           );
           batch.set(
-            doc(db, 'dark_store_slots', oldBag.slot_id),
-            { slotId: oldBag.slot_id, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+            doc(db, 'dark_store_slots', oldSlot),
+            {
+              slotId: oldSlot,
+              bagIds: nextIds,
+              usedUnits: nextIds.length,
+              ...(oldSlot === 'CR1' || oldSlot === 'CR2' ? { isCrate: true, capacity: 25 } : {}),
+              updatedAt: serverTimestamp(),
+            },
             { merge: true },
           );
         }
@@ -2335,15 +2439,19 @@ export default function StoreViewHub({
       consoleNotify.warn('Passcode must be 4 digits.');
       return;
     }
-    await updateDoc(doc(db, 'salary_workers', w.id), {
-      pin_code: clean,
-      pin_updated_at: new Date().toISOString(),
-      session_revoked_at: Date.now(),
-      session_revoke_reason: 'pin_reset',
-      updatedAt: serverTimestamp(),
-    });
-    setPinResetModal(null);
-    notify(`Reset 4-digit PIN for ${w.name} — active Store App session signed out cleanly`);
+    try {
+      await updateDoc(doc(db, 'salary_workers', w.id), {
+        pin_code: clean,
+        pin_updated_at: new Date().toISOString(),
+        session_revoked_at: Date.now(),
+        session_revoke_reason: 'pin_reset',
+        updatedAt: serverTimestamp(),
+      });
+      setPinResetModal(null);
+      notify(`Reset 4-digit PIN for ${w.name} — active Store App session signed out cleanly`);
+    } catch (err) {
+      notify(err?.message || `Failed to reset PIN for ${w.name}`);
+    }
   };
 
   const reopenWorkerShift = (w) => {
@@ -2353,58 +2461,70 @@ export default function StoreViewHub({
   const executeReopenWorkerShift = async (w) => {
     const actor = auth.currentUser?.email || 'manager';
     const sid = `${w.id}_${todayIst()}`;
-    await setDoc(
-      doc(db, 'worker_shifts', sid),
-      {
+    try {
+      await setDoc(
+        doc(db, 'worker_shifts', sid),
+        {
+          workerId: w.id,
+          workerName: w.name,
+          storeRole: w.store_role || w.role || '',
+          internalEmail: w.internal_email || '',
+          date: todayIst(),
+          check_out_at: null,
+          status: 'reopened',
+          reopened_by: actor,
+          reopened_at: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      await addDoc(collection(db, 'worker_activity_logs'), {
         workerId: w.id,
         workerName: w.name,
         storeRole: w.store_role || w.role || '',
-        internalEmail: w.internal_email || '',
         date: todayIst(),
-        check_out_at: null,
-        status: 'reopened',
-        reopened_by: actor,
-        reopened_at: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    await addDoc(collection(db, 'worker_activity_logs'), {
-      workerId: w.id,
-      workerName: w.name,
-      storeRole: w.store_role || w.role || '',
-      date: todayIst(),
-      action: 'shift_reopened',
-      timestamp: serverTimestamp(),
-      timestampMs: Date.now(),
-      actor,
-      note: `Re-check-in enabled by ${actor}`,
-    });
-    notify(`Allowed re-check-in for ${w.name}`);
+        action: 'shift_reopened',
+        timestamp: serverTimestamp(),
+        timestampMs: Date.now(),
+        actor,
+        note: `Re-check-in enabled by ${actor}`,
+      });
+      notify(`Allowed re-check-in for ${w.name}`);
+    } catch (err) {
+      notify(err?.message || `Failed to reopen shift for ${w.name}`);
+    }
   };
 
   const dismissSignOutWarning = async (w) => {
     const sid = `${w.id}_${todayIst()}`;
-    await setDoc(
-      doc(db, 'worker_shifts', sid),
-      {
-        signed_out_warning: false,
-        signed_out_warning_dismissed_by: auth.currentUser?.email || 'manager',
-        signed_out_warning_dismissed_at: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    notify(`Dismissed sign-out alert for ${w.name}`);
+    try {
+      await setDoc(
+        doc(db, 'worker_shifts', sid),
+        {
+          signed_out_warning: false,
+          signed_out_warning_dismissed_by: auth.currentUser?.email || 'manager',
+          signed_out_warning_dismissed_at: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      notify(`Dismissed sign-out alert for ${w.name}`);
+    } catch (err) {
+      notify(err?.message || `Failed to dismiss alert for ${w.name}`);
+    }
   };
 
   const saveWorkerBreakPolicy = async (w, cleanPolicy) => {
     const { _policyOnly, ...policyFields } = cleanPolicy || {};
-    await updateDoc(doc(db, 'salary_workers', w.id), {
-      ...policyFields,
-      updatedAt: serverTimestamp(),
-    });
-    notify(`Updated break policy for ${w.name}`);
+    try {
+      await updateDoc(doc(db, 'salary_workers', w.id), {
+        ...policyFields,
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Updated break policy for ${w.name}`);
+    } catch (err) {
+      notify(err?.message || `Failed to update break policy for ${w.name}`);
+    }
   };
 
   const activeRackObj = racks.find((r) => r.code === selectedRack) || racks[0] || null;
@@ -2587,7 +2707,25 @@ export default function StoreViewHub({
       assigned_worker_role: null,
       assigned_worker_at: null,
       priority_pinned: false,
-      priority_pin_note: '',
+      priority_pin_note: null,
+      delivery_rack_override: false,
+      delivery_rack_override_rack: null,
+      delivery_rack_override_reason: null,
+      bag_notes: [],
+      latest_bag_note: null,
+      latest_bag_note_at: null,
+      latest_bag_note_by: null,
+      is_store_pickup: false,
+      conflict_flag: false,
+      conflict_status: null,
+      conflict_reason: null,
+      conflict_slot_id: null,
+      conflict_order_id: null,
+      conflict_order_number: null,
+      conflict_customer_name: null,
+      conflict_previous_order_id: null,
+      conflict_detected_at: null,
+      awaiting_crate_return: true,
     };
     for (let i = 0; i < stalePriorityBags.length; i += 200) {
       const batch = writeBatch(db);
@@ -2846,84 +2984,35 @@ export default function StoreViewHub({
       {section === 'floor' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {/* Rack Capacity & 5-Lane Bag Mix Visual Strip */}
-          {(() => {
-            const rackBars = racks
-              .filter((r) => !r.excluded)
-              .map((r) => {
-                const rSlots = slotsByRack.get(r.code) || [];
-                const isCrate = isCrateRack(r);
-                const cap = isCrate
-                  ? Math.max(25, rSlots.reduce((s, sl) => s + Number(sl.capacity || 25), 0))
-                  : Math.max(rSlots.length * 3, rSlots.reduce((s, sl) => s + Number(sl.capacity || 1), 0), 3);
-                const used = rSlots.reduce((s, sl) => s + (bagsBySlot.get(sl.slotId)?.length || 0), 0);
-                return { code: r.code, used, free: Math.max(0, cap - used) };
-              });
-            const laneCounts = {};
-            for (const b of bags) {
-              if (b?.retired_legacy_bag || !bagIsInCirculation(b)) continue;
-              const l = String(b.service_lane || 'wash_fold');
-              laneCounts[l] = (laneCounts[l] || 0) + 1;
-            }
-            const laneColors = { wash_fold: '#2563eb', wash_iron: '#4f46e5', iron_only: '#0284c7', dry_clean: '#d97706', shoes: '#ea580c' };
-            const laneData = WORKFLOW_LANES.map((wl) => ({
-              name: wl.label,
-              value: laneCounts[wl.id] || 0,
-              itemStyle: { color: laneColors[wl.id] || wl.color },
-            })).filter((x) => x.value > 0);
-            return (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
-                <CockpitChart
-                  title="Rack Capacity by Zone (A–J & Crates)"
-                  subtitle="Used vs open capacity per rack"
-                  explainer={{
-                    title: '5-Lane Routing & Delivery Racks',
-                    formula: 'Floor Racks A–F (intake/finish) · G–J (area delivery, max 3/slot) · CR1/CR2 (unassigned)',
-                    algorithm: 'Maps every item to Wash & Fold, Wash & Iron, Iron Only, Dry Clean, or Shoes & Bags (48h SLA). Rack C handles intake overflow.',
-                    source: 'darkStore.js · recommendBagPlacement()',
-                  }}
-                  height={165}
-                  empty={!rackBars.length}
-                  option={{
-                    grid: { left: 10, right: 14, top: 12, bottom: 26, containLabel: true },
-                    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                    legend: { bottom: 0, itemWidth: 9, itemHeight: 8 },
-                    xAxis: { type: 'category', data: rackBars.map((r) => r.code) },
-                    yAxis: { type: 'value', minInterval: 1 },
-                    series: [
-                      { name: 'Used', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.used), itemStyle: { color: '#2589f5' } },
-                      { name: 'Free', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.free), itemStyle: { color: 'rgba(148,163,184,0.28)', borderRadius: [3, 3, 0, 0] } },
-                    ],
-                  }}
-                />
-                <CockpitChart
-                  title="5-Lane Active Bag Mix"
-                  subtitle="Bags currently in circulation by lane"
-                  explainer={{
-                    title: 'Clarity Q Priority & 24h Stale Rules',
-                    formula: 'Pinned(+10k) + AutoSLA(+10k) + OverdueStart(+6k) + Delayed(+5k) + Express(+3k) + StartToday(+2.5k) + ageHours',
-                    algorithm: 'Ranks active bags for floor staff; flags non-exempt bags sitting >24h on racks.',
-                    source: 'darkStore.js · computeBagPriorityMeta()',
-                  }}
-                  height={165}
-                  empty={!laneData.length}
-                  emptyText="No active bags in circulation."
-                  option={{
-                    tooltip: { trigger: 'item', formatter: (p) => `<b>${p.name}</b>: ${p.value} bags (${p.percent}%)` },
-                    legend: { bottom: 0, itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 10 } },
-                    series: [{
-                      type: 'pie',
-                      roseType: 'area',
-                      radius: ['22%', '68%'],
-                      center: ['50%', '40%'],
-                      itemStyle: { borderRadius: 4 },
-                      label: { show: false },
-                      data: laneData,
-                    }],
-                  }}
-                />
-              </div>
-            );
-          })()}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
+            <CockpitChart
+              title="Rack Capacity by Zone (A–J & Crates)"
+              subtitle="Used vs open capacity per rack"
+              explainer={{
+                title: '5-Lane Routing & Delivery Racks',
+                formula: 'Floor Racks A–F (intake/finish) · G–J (area delivery, max 3/slot) · CR1/CR2 (unassigned)',
+                algorithm: 'Maps every item to Wash & Fold, Wash & Iron, Iron Only, Dry Clean, or Shoes & Bags (48h SLA). Rack C handles intake overflow.',
+                source: 'darkStore.js · recommendBagPlacement()',
+              }}
+              height={165}
+              empty={floorRackChartData.rackEmpty}
+              option={floorRackChartData.rackOption}
+            />
+            <CockpitChart
+              title="5-Lane Active Bag Mix"
+              subtitle="Bags currently in circulation by lane"
+              explainer={{
+                title: 'Clarity Q Priority & 24h Stale Rules',
+                formula: 'Pinned(+10k) + AutoSLA(+10k) + OverdueStart(+6k) + Delayed(+5k) + Express(+3k) + StartToday(+2.5k) + ageHours',
+                algorithm: 'Ranks active bags for floor staff; flags non-exempt bags sitting >24h on racks.',
+                source: 'darkStore.js · computeBagPriorityMeta()',
+              }}
+              height={165}
+              empty={floorRackChartData.laneEmpty}
+              emptyText="No active bags in circulation."
+              option={floorRackChartData.laneOption}
+            />
+          </div>
           {conflictBags.length > 0 && (
             <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>

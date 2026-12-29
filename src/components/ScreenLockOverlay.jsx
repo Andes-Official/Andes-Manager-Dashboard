@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, Delete, Lock, LogOut, ShieldCheck } from 'lucide-react';
 import { useScreenLock } from '../context/ScreenLockContext';
+import { readLockCooldown, writeLockCooldown } from '../lib/screenLock';
 import AndesLogo from './AndesLogo';
 
 function formatIstClock() {
@@ -114,6 +115,7 @@ function AnimatedKeyButton({ keyId, pressedInfo, disabled, onClick, variant = 'd
 
 export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSignOut = null }) {
   const {
+    uid,
     isLocked,
     lockReason,
     isDeveloper,
@@ -126,11 +128,18 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
   const [error, setError] = useState('');
   const [unlockSuccess, setUnlockSuccess] = useState(false);
   const [shakeKey, setShakeKey] = useState(0);
-  const [attempts, setAttempts] = useState(0);
-  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [attempts, setAttempts] = useState(() => readLockCooldown(uid).attempts);
+  const [cooldownUntil, setCooldownUntil] = useState(() => readLockCooldown(uid).cooldownUntil);
   const [cooldownLeft, setCooldownLeft] = useState(0);
   const [clock, setClock] = useState(formatIstClock);
   const [showOverride, setShowOverride] = useState(false);
+  const isVerifyingRef = useRef(false);
+
+  useEffect(() => {
+    const saved = readLockCooldown(uid);
+    setAttempts(saved.attempts);
+    setCooldownUntil(saved.cooldownUntil);
+  }, [uid]);
 
   const [pressedMap, setPressedMap] = useState({});
   const releaseTimersRef = useRef({});
@@ -207,45 +216,55 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
 
   const submitPin = useCallback(
     async (candidate) => {
-      if (cooldownLeft > 0) return;
-      const ok = await unlockWithPin(candidate);
-      if (ok) {
-        setUnlockSuccess(true);
-        setError('');
-        setAttempts(0);
+      if (cooldownLeft > 0 || isVerifyingRef.current) return;
+      isVerifyingRef.current = true;
+      try {
+        const ok = await unlockWithPin(candidate);
+        if (ok) {
+          setUnlockSuccess(true);
+          setError('');
+          setAttempts(0);
+          setCooldownUntil(0);
+          writeLockCooldown(uid, { attempts: 0, cooldownUntil: 0 });
+          setPin('');
+          return;
+        }
+        const nextAttempts = attempts + 1;
+        setShakeKey((k) => k + 1);
         setPin('');
-        return;
-      }
-      const nextAttempts = attempts + 1;
-      setAttempts(nextAttempts);
-      setShakeKey((k) => k + 1);
-      setPin('');
-      if (nextAttempts >= 5) {
-        setCooldownUntil(Date.now() + 15000);
-        setAttempts(0);
-        setError('Too many wrong attempts. Wait 15 seconds.');
-      } else {
-        setError('Incorrect 4-digit PIN.');
+        if (nextAttempts >= 5) {
+          const until = Date.now() + 15000;
+          setCooldownUntil(until);
+          setAttempts(0);
+          writeLockCooldown(uid, { attempts: 0, cooldownUntil: until });
+          setError('Too many wrong attempts. Wait 15 seconds.');
+        } else {
+          setAttempts(nextAttempts);
+          writeLockCooldown(uid, { attempts: nextAttempts, cooldownUntil: 0 });
+          setError('Incorrect 4-digit PIN.');
+        }
+      } finally {
+        isVerifyingRef.current = false;
       }
     },
-    [attempts, cooldownLeft, unlockWithPin],
+    [attempts, cooldownLeft, uid, unlockWithPin],
   );
+
+  // Trigger PIN verification in an effect (StrictMode-safe, cancellable on Back/Clear/Override)
+  useEffect(() => {
+    if (!isLocked || showOverride || cooldownLeft > 0 || pin.length !== 4) return undefined;
+    const t = window.setTimeout(() => { submitPin(pin); }, 95);
+    return () => window.clearTimeout(t);
+  }, [isLocked, showOverride, cooldownLeft, pin, submitPin]);
 
   const appendDigit = useCallback(
     (d) => {
-      if (showOverride || cooldownLeft > 0) return;
+      if (showOverride || cooldownLeft > 0 || isVerifyingRef.current) return;
       flashKey(d);
       setError('');
-      setPin((prev) => {
-        if (prev.length >= 4) return prev;
-        const next = `${prev}${d}`;
-        if (next.length === 4) {
-          window.setTimeout(() => submitPin(next), 95);
-        }
-        return next;
-      });
+      setPin((prev) => (prev.length >= 4 ? prev : `${prev}${d}`));
     },
-    [showOverride, cooldownLeft, flashKey, submitPin],
+    [showOverride, cooldownLeft, flashKey],
   );
 
   const backspace = useCallback(() => {
@@ -266,9 +285,14 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
     if (!isLocked || showOverride) return undefined;
     const onKeyDown = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
       const keyId = resolveKeyId(e);
       if (!keyId) return;
       e.preventDefault();
+      e.stopPropagation();
       if (cooldownLeft > 0) return;
       if (keyId === 'backspace') backspace();
       else if (keyId === 'clear') clearDigits();
@@ -323,9 +347,9 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            justifyContent: 'center',
+            justifyContent: 'flex-start',
             overflowY: 'auto',
-            padding: '32px 16px',
+            padding: '20px 16px',
             backgroundColor: 'rgba(0, 0, 0, 0.92)',
             backdropFilter: 'blur(26px)',
             WebkitBackdropFilter: 'blur(26px)',
@@ -352,6 +376,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
             style={{
               position: 'relative',
               zIndex: 1,
+              margin: 'auto 0',
               display: 'flex',
               width: '100%',
               maxWidth: 360,

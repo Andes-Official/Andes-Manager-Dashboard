@@ -96,6 +96,7 @@ const RESPONSIVE_CSS = `
 export default function OutletOverviewIntake({
   activeStore,
   isAdmin = false,
+  isViewer = false,
   user,
   onNavigate,
   onOpenCreateOrder,
@@ -1159,7 +1160,7 @@ export default function OutletOverviewIntake({
               <button
                 type="submit"
                 className="ck-btn-primary"
-                disabled={submitting}
+                disabled={submitting || isViewer}
                 style={{ flex: '1 1 200px', minHeight: 44 }}
               >
                 {submitting && <Loader2 size={15} className="spin" />}

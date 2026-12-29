@@ -427,17 +427,16 @@ export default function RidersTab({
     !isViewer && Boolean(isAdmin || permissions?.canDelete);
   const showRawPhone = Boolean(isAdmin || isDeveloper);
 
-  useEffect(
-    () =>
-      onSnapshot(
-        query(collection(db, 'riders'), limit(300)),
-        (snap) => {
-          setRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        },
-        (err) => setError(err?.message || 'Could not load riders.')
-      ),
-    []
-  );
+  useEffect(() => {
+    if (viewMode === 'live') return undefined;
+    return onSnapshot(
+      query(collection(db, 'riders'), limit(300)),
+      (snap) => {
+        setRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => setError(err?.message || 'Could not load riders.')
+    );
+  }, [viewMode]);
 
   useEffect(
     () =>
@@ -452,6 +451,7 @@ export default function RidersTab({
   );
 
   useEffect(() => {
+    if (viewMode === 'live') return undefined;
     const today = todayIst();
     const unsubShifts = subscribeRiderShifts(today, setRiderShifts, () => {});
     const unsubAlert = subscribePastDaysAlert(today, setPastDaysAlert, () => {});
@@ -467,7 +467,7 @@ export default function RidersTab({
       setOpenOrders(nonClosed.filter((o) => getOrderLeg(o) !== null));
     };
     const unsubCart = onSnapshot(
-      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
+      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES), limit(400)),
       (snap) => {
         cartList = snap.docs.map((d) => ({ id: d.id, _collection: 'cartdetails', ...(d.data() || {}) }));
         mergeAndSet();
@@ -475,7 +475,7 @@ export default function RidersTab({
       () => {}
     );
     const unsubHostels = onSnapshot(
-      query(collection(db, 'hostels_orders'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
+      query(collection(db, 'hostels_orders'), where('status', 'not-in', CLOSED_QUERY_STATUSES), limit(400)),
       (snap) => {
         hostelList = snap.docs.map((d) => ({ id: d.id, _collection: 'hostels_orders', ...(d.data() || {}) }));
         mergeAndSet();
@@ -488,24 +488,23 @@ export default function RidersTab({
       unsubCart();
       unsubHostels();
     };
-  }, []);
+  }, [viewMode]);
 
-  useEffect(
-    () =>
-      onSnapshot(
-        query(collection(db, 'rider_live_locations'), limit(300)),
-        (snap) => {
-          const next = {};
-          snap.docs.forEach((d) => {
-            const norm = normalizeLiveDoc(d.id, d.data());
-            if (norm) next[d.id] = norm;
-          });
-          setLiveLocationsMap(next);
-        },
-        () => {}
-      ),
-    []
-  );
+  useEffect(() => {
+    if (viewMode === 'live') return undefined;
+    return onSnapshot(
+      query(collection(db, 'rider_live_locations'), limit(300)),
+      (snap) => {
+        const next = {};
+        snap.docs.forEach((d) => {
+          const norm = normalizeLiveDoc(d.id, d.data());
+          if (norm) next[d.id] = norm;
+        });
+        setLiveLocationsMap(next);
+      },
+      () => {}
+    );
+  }, [viewMode]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -989,6 +988,28 @@ export default function RidersTab({
       return String(a.name).localeCompare(String(b.name));
     });
   }, [dispatchRiders, liveLocationsMap, nowMs]);
+
+  const fleetLoadChartOption = useMemo(() => ({
+    grid: { left: 10, right: 18, top: 14, bottom: 26, containLabel: true },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    xAxis: {
+      type: 'category',
+      data: liveRows.slice(0, 12).map((r) => (r.name.length > 10 ? `${r.name.slice(0, 9)}…` : r.name)),
+    },
+    yAxis: { type: 'value', minInterval: 1 },
+    series: [{
+      name: 'Active Orders',
+      type: 'bar',
+      barMaxWidth: 26,
+      data: liveRows.slice(0, 12).map((r) => ({
+        value: dailyLoadByRiderId.get(r.id) ?? r.activeOrderCount ?? 0,
+        itemStyle: {
+          color: r.statusBucket === 'in_transit' ? '#10b981' : r.statusBucket === 'on_duty' ? '#2589f5' : r.statusBucket === 'standby' ? '#f59e0b' : '#64748b',
+          borderRadius: [5, 5, 0, 0],
+        },
+      })),
+    }],
+  }), [liveRows, dailyLoadByRiderId]);
 
   const liveStats = useMemo(() => {
     const liveNow = liveRows.filter((r) => r.isLive).length;
@@ -1498,27 +1519,7 @@ export default function RidersTab({
             algorithm: 'Prevents completed pickups from inflating current rider load. Blue = in transit/on duty live, Amber = standby, Slate = offline.',
           }}
           height={185}
-          option={{
-            grid: { left: 10, right: 18, top: 14, bottom: 26, containLabel: true },
-            tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-            xAxis: {
-              type: 'category',
-              data: liveRows.slice(0, 12).map((r) => (r.name.length > 10 ? `${r.name.slice(0, 9)}…` : r.name)),
-            },
-            yAxis: { type: 'value', minInterval: 1 },
-            series: [{
-              name: 'Active Orders',
-              type: 'bar',
-              barMaxWidth: 26,
-              data: liveRows.slice(0, 12).map((r) => ({
-                value: r.activeOrderCount || 0,
-                itemStyle: {
-                  color: r.statusBucket === 'in_transit' ? '#10b981' : r.statusBucket === 'on_duty' ? '#2589f5' : r.statusBucket === 'standby' ? '#f59e0b' : '#64748b',
-                  borderRadius: [5, 5, 0, 0],
-                },
-              })),
-            }],
-          }}
+          option={fleetLoadChartOption}
         />
       )}
 

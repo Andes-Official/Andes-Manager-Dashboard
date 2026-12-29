@@ -293,7 +293,8 @@ test('multi-bag order progresses through all stages and auto-releases bags while
   assert.deepEqual(order.deliveryJuteBagIds, []);
   assert.deepEqual(order.readyBagIds, []);
   assert.deepEqual(order.deliveredJuteBagIds.sort(), ['JB-10', 'JB-11']);
-  assert.equal(bagsMap.get('JB-10').status, 'free');
+  assert.equal(bagsMap.get('JB-10').status, 'unassigned');
+  assert.equal(bagsMap.get('JB-10').bag_stage, null);
   assert.equal(bagsMap.get('JB-10').awaiting_crate_return, true);
   assert.equal(bagsMap.get('JB-11').current_order_id, null);
   assert.equal(slotsMap.get('G1').usedUnits, 0);
@@ -308,7 +309,7 @@ test('cancelling an order releases linked bags without adding to deliveredJuteBa
   const res = advanceOrderLifecycleState({ order, nextStatus: 'Cancelled', bagsMap, slotsMap, nowMs: NOW_MS });
   assert.equal(res.ok, true);
   assert.deepEqual(res.order.deliveredJuteBagIds, []);
-  assert.equal(res.bagsMap.get('JB-20').status, 'free');
+  assert.equal(res.bagsMap.get('JB-20').status, 'unassigned');
   assert.equal(res.slotsMap.get('A1').usedUnits, 0);
 });
 
@@ -392,7 +393,7 @@ test('release bag strips all aliases across every array field and clears conflic
   assert.deepEqual(res.order.receivedJuteBagIds, []);
   assert.deepEqual(res.order.conflictBagIds, []);
   assert.equal(res.order.bags.length, 1);
-  assert.equal(res.bag.status, 'free');
+  assert.equal(res.bag.status, 'unassigned');
   assert.equal(res.bag.conflict_flag, false);
   assert.equal(res.bag.conflict_reason, null);
   assert.equal(res.bag.slot_id, null);
@@ -412,7 +413,7 @@ test('swap bag inherits slot, clears old bag conflicts, and rejects active repla
   const slots = new Map([['A4', { id: 'A4', bagIds: ['JB-OLD'], usedUnits: 1 }]]);
   const okRes = swapBagOnOrderState({ order, oldBag, newBag: freeNew, slotsMap: slots, nowMs: NOW_MS });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.oldBag.status, 'free');
+  assert.equal(okRes.oldBag.status, 'unassigned');
   assert.equal(okRes.oldBag.conflict_flag, false);
   assert.equal(okRes.newBag.slot_id, 'A4');
   assert.equal(okRes.newBag.current_order_id, 'ORD-SW');
@@ -467,8 +468,8 @@ test('permanent delete frees every linked bag (including alias-only link) and de
   const res = deleteOrderAndFreeBagsState({ order, bagsMap, slotsMap, nowMs: NOW_MS });
   assert.equal(res.ok, true);
   assert.equal(res.freedBags.length, 2);
-  assert.equal(res.bagsMap.get('JB-9').status, 'free');
-  assert.equal(res.bagsMap.get('JB-55').status, 'free');
+  assert.equal(res.bagsMap.get('JB-9').status, 'unassigned');
+  assert.equal(res.bagsMap.get('JB-55').status, 'unassigned');
   assert.equal(res.bagsMap.get('JB-SAFE').current_order_id, 'ORD-OTHER');
   assert.equal(res.slotsMap.get('A1').usedUnits, 1);
 });
@@ -630,7 +631,7 @@ for (const status of ['Delivered', 'delivered_at_next_door', 'Completed', 'cance
     const slotsMap = new Map([['J1', { id: 'J1', bagIds: ['JB-T1'], usedUnits: 1 }]]);
     const res = advanceOrderLifecycleState({ order, nextStatus: status, bagsMap, slotsMap, nowMs: NOW_MS });
     assert.equal(res.ok, true);
-    assert.equal(res.bagsMap.get('JB-T1').status, 'free');
+    assert.equal(res.bagsMap.get('JB-T1').status, 'unassigned');
     assert.equal(res.slotsMap.get('J1').usedUnits, 0);
   });
 }
@@ -661,7 +662,7 @@ test('release bag removes bag even when order argument is null (orphan cleanup)'
   const slots = new Map([['F1', { id: 'F1', bagIds: ['JB-ORP'], usedUnits: 1 }]]);
   const res = releaseBagFromOrderState({ order: null, bag, slotsMap: slots, nowMs: NOW_MS });
   assert.equal(res.ok, true);
-  assert.equal(res.bag.status, 'free');
+  assert.equal(res.bag.status, 'unassigned');
   assert.equal(res.bag.conflict_flag, false);
   assert.equal(res.slotsMap.get('F1').usedUnits, 0);
 });
