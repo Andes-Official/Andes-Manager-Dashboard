@@ -13,11 +13,15 @@ export function toDateObj(val) {
       return null;
     }
   }
-  if (typeof val === 'object' && typeof val.seconds === 'number') {
+  if (typeof val === 'object' && typeof val.seconds === 'number' && Number.isFinite(val.seconds)) {
     const d = new Date(val.seconds * 1000);
     return Number.isNaN(d.getTime()) ? null : d;
   }
-  if (typeof val === 'number') {
+  if (typeof val === 'object' && typeof val._seconds === 'number' && Number.isFinite(val._seconds)) {
+    const d = new Date(val._seconds * 1000);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof val === 'number' && Number.isFinite(val)) {
     const d = new Date(val < 1e12 ? val * 1000 : val);
     return Number.isNaN(d.getTime()) ? null : d;
   }
@@ -35,6 +39,7 @@ export function formatIst24h(val, opts = {}) {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    hourCycle: 'h23',
     ...opts,
   });
 }
@@ -47,6 +52,7 @@ export function formatIstTime24h(val) {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
+    hourCycle: 'h23',
   });
 }
 
@@ -55,15 +61,17 @@ export function formatHhmm24(hhmm) {
   const m = s.match(/^(\d{1,2}):(\d{2})$/);
   if (!m) return s;
   const h = Math.min(23, Math.max(0, Number(m[1])));
-  return `${String(h).padStart(2, '0')}:${m[2]}`;
+  const min = Math.min(59, Math.max(0, Number(m[2])));
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
 export function formatSlot24h(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
-  return s.replace(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/gi, (_, hStr, mStr, ap) => {
+  return s.replace(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/gi, (match, hStr, mStr, ap) => {
     let h = Number(hStr);
-    const m = mStr ? String(mStr).padStart(2, '0') : '00';
+    if (h < 1 || h > 12) return match;
+    const m = mStr ? String(Math.min(59, Math.max(0, Number(mStr)))).padStart(2, '0') : '00';
     const upper = String(ap).toUpperCase();
     if (upper === 'PM' && h < 12) h += 12;
     if (upper === 'AM' && h === 12) h = 0;

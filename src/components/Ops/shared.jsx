@@ -1,7 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
-import { X, CheckCircle2, Pencil, Ban, RotateCcw, Loader2, History, Lock, Trash2 } from 'lucide-react';
+import { classifyPipelineStage } from '../../lib/orders';
+import { useOverlayEscape } from '../../lib/overlayStack';
+import {
+  X,
+  CheckCircle2,
+  Pencil,
+  Ban,
+  RotateCcw,
+  Loader2,
+  History,
+  Lock,
+  Trash2,
+  AlertTriangle,
+} from 'lucide-react';
 
 export const todayStr = () => {
   const d = new Date();
@@ -33,43 +47,164 @@ export const fmtDay = (day) => {
   }
 };
 
+const BADGE_CLASS_MAP = {
+  blue: 'ck-pill-blue',
+  sky: 'ck-pill-sky',
+  ok: 'ck-pill-ok',
+  emerald: 'ck-pill-ok',
+  green: 'ck-pill-ok',
+  amber: 'ck-pill-warn',
+  warn: 'ck-pill-warn',
+  red: 'ck-pill-danger',
+  danger: 'ck-pill-danger',
+  rose: 'ck-pill-danger',
+  purple: 'ck-pill-violet',
+  violet: 'ck-pill-violet',
+  rewash: 'ck-pill-violet',
+  'rewash-outline': 'ck-pill-violet',
+  gray: 'ck-pill-neutral',
+  neutral: 'ck-pill-neutral',
+  slate: 'ck-pill-neutral',
+};
+
 export function Badge({ tone = 'gray', children, title }) {
-  return <span className={`badge badge-${tone}`} title={title}>{children}</span>;
+  const pillClass = BADGE_CLASS_MAP[tone] || 'ck-pill-neutral';
+  return (
+    <span className={`ck-pill ck-pill-xs ${pillClass}`} title={title}>
+      {children}
+    </span>
+  );
 }
 
 export function EmptyState({ title, sub }) {
   return (
-    <div className="empty-state">
-      <div className="empty-title">{title}</div>
-      <div className="empty-sub">{sub}</div>
+    <div
+      className="ck-bento"
+      style={{
+        textAlign: 'center',
+        padding: '44px 20px',
+        marginTop: 12,
+        borderStyle: 'dashed',
+        borderColor: 'var(--ck-border-strong)',
+        background: 'var(--ck-surface)',
+        boxShadow: 'none',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 6,
+      }}
+    >
+      <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--ck-text)', letterSpacing: '-0.01em' }}>
+        {title}
+      </div>
+      {sub && (
+        <div style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', maxWidth: 420, lineHeight: 1.45 }}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
 
 export function Sheet({ title, onClose, preventBackdropClose = false, children }) {
   const startedOnBackdropRef = useRef(false);
-  return (
+  useOverlayEscape(!preventBackdropClose, () => onClose?.());
+
+  const modal = (
     <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        startedOnBackdropRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        const startedOnBackdrop = startedOnBackdropRef.current;
-        startedOnBackdropRef.current = false;
-        if (preventBackdropClose) return;
-        if (startedOnBackdrop && e.target === e.currentTarget) onClose?.();
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9650,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16,
       }}
     >
-      <div className="modal-sheet" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="modal-title">{title}</div>
-          <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
+      <div
+        aria-hidden="true"
+        onMouseDown={(e) => {
+          startedOnBackdropRef.current = e.target === e.currentTarget;
+        }}
+        onClick={(e) => {
+          const startedOnBackdrop = startedOnBackdropRef.current;
+          startedOnBackdropRef.current = false;
+          if (preventBackdropClose) return;
+          if (startedOnBackdrop && e.target === e.currentTarget) onClose?.();
+        }}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          zIndex: 0,
+          background: 'var(--ck-backdrop)',
+          backdropFilter: 'blur(6px)',
+          WebkitBackdropFilter: 'blur(6px)',
+        }}
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : 'Dialog'}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: 'relative',
+          zIndex: 2,
+          background: 'var(--ck-surface)',
+          color: 'var(--ck-text)',
+          border: '1px solid var(--ck-border-strong)',
+          borderRadius: 16,
+          width: '100%',
+          maxWidth: 600,
+          maxHeight: '90vh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)',
+          fontFamily: 'var(--ck-font)',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            padding: '14px 18px',
+            borderBottom: '1px solid var(--ck-border)',
+            background: 'var(--ck-surface)',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.015em' }}>
+            {title}
+          </div>
+          <button
+            type="button"
+            className="ck-icon-btn"
+            onClick={onClose}
+            aria-label="Close modal"
+            style={{ width: 28, height: 28, borderRadius: 7 }}
+          >
+            <X size={15} />
+          </button>
         </div>
-        <div className="modal-body">{children}</div>
+        <div
+          style={{
+            padding: '18px 20px 20px',
+            overflowY: 'auto',
+            color: 'var(--ck-text)',
+            background: 'var(--ck-surface)',
+          }}
+        >
+          {children}
+        </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : null;
 }
 
 const lastMonthRange = () => {
@@ -94,47 +229,229 @@ export const rangeLabel = ({ from, to }) => (from === to ? fmtDay(from) : `${fmt
 /** From–to range for the whole dashboard, with quick presets. */
 export function RangeBar({ range, onChange, hideDates = false }) {
   const [pickedId, setPickedId] = useState(null);
-  const matching = PRESETS.filter((p) => { const r = p.range(); return r.from === range.from && r.to === range.to; });
+  const matching = PRESETS.filter((p) => {
+    const r = p.range();
+    return r.from === range.from && r.to === range.to;
+  });
   const active = matching.find((p) => p.id === pickedId) || matching[0];
   const set = (from, to) => {
     setPickedId(null);
     onChange(from <= to ? { from, to } : { from: to, to: from });
   };
   return (
-    <div className="range-bar">
-      <div className="chip-row scroll range-presets">
-        {PRESETS.map((p) => (
-          <button
-            key={p.id}
-            className={`chip ${active?.id === p.id ? 'chip-active' : ''}`}
-            onClick={() => { setPickedId(p.id); onChange(p.range()); }}
-          >
-            {p.label}
-          </button>
-        ))}
+    <div
+      className="ck-bento"
+      style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: 10,
+        flexWrap: 'wrap',
+        padding: '8px 12px',
+        marginBottom: 14,
+        borderRadius: 12,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 3,
+          overflowX: 'auto',
+          flexWrap: 'nowrap',
+          maxWidth: '100%',
+          scrollbarWidth: 'none',
+          padding: 2,
+          borderRadius: 9,
+          background: 'var(--ck-surface-2)',
+          border: '1px solid var(--ck-border)',
+        }}
+      >
+        {PRESETS.map((p) => {
+          const isActive = active?.id === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              style={{
+                border: `1px solid ${isActive ? 'var(--ck-border-strong)' : 'transparent'}`,
+                background: isActive ? 'var(--ck-surface)' : 'transparent',
+                color: isActive ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                borderRadius: 7,
+                padding: '5px 10px',
+                fontSize: 12,
+                fontWeight: isActive ? 600 : 500,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                fontFamily: 'var(--ck-font)',
+                boxShadow: isActive ? 'var(--ck-sheen)' : 'none',
+                transition: 'background 130ms var(--ck-ease), color 130ms var(--ck-ease), border-color 130ms var(--ck-ease)',
+              }}
+              onClick={() => {
+                setPickedId(p.id);
+                onChange(p.range());
+              }}
+            >
+              {p.label}
+            </button>
+          );
+        })}
       </div>
-      {!hideDates && <div className="range-inputs">
-        <label><span>From</span>
-          <input className="form-input" type="date" value={range.from} onChange={(e) => e.target.value && set(e.target.value, range.to)} />
-        </label>
-        <label><span>To</span>
-          <input className="form-input" type="date" value={range.to} onChange={(e) => e.target.value && set(range.from, e.target.value)} />
-        </label>
-      </div>}
+      {!hideDates && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexWrap: 'wrap',
+          }}
+        >
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 11.5,
+              fontWeight: 500,
+              color: 'var(--ck-text-muted)',
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border)',
+              borderRadius: 8,
+              padding: '4px 9px',
+            }}
+          >
+            <span>From</span>
+            <input
+              type="date"
+              value={range.from}
+              onChange={(e) => e.target.value && set(e.target.value, range.to)}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--ck-text)',
+                fontSize: 12,
+                fontWeight: 600,
+                fontFamily: 'var(--ck-font)',
+                outline: 'none',
+                padding: '1px 0',
+              }}
+            />
+          </label>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: 11.5,
+              fontWeight: 500,
+              color: 'var(--ck-text-muted)',
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border)',
+              borderRadius: 8,
+              padding: '4px 9px',
+            }}
+          >
+            <span>To</span>
+            <input
+              type="date"
+              value={range.to}
+              onChange={(e) => e.target.value && set(range.from, e.target.value)}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--ck-text)',
+                fontSize: 12,
+                fontWeight: 600,
+                fontFamily: 'var(--ck-font)',
+                outline: 'none',
+                padding: '1px 0',
+              }}
+            />
+          </label>
+        </div>
+      )}
     </div>
   );
 }
 
-/** Colored stat tile in the same style as the rest of the site. */
+const TILE_DOT_MAP = {
+  blue: 'ck-dot-blue',
+  sky: 'ck-dot-blue',
+  purple: 'ck-dot-violet',
+  violet: 'ck-dot-violet',
+  amber: 'ck-dot-amber',
+  red: 'ck-dot-rose',
+  rose: 'ck-dot-rose',
+  ok: 'ck-dot-ok',
+  emerald: 'ck-dot-ok',
+  gray: 'ck-dot-neutral',
+  neutral: 'ck-dot-neutral',
+};
+
+/** Utilitarian stat tile aligned with graphite-carbon / crisp light tokens. */
 export function Tile({ tone = 'blue', icon, label, value, sub }) {
+  const dotClass = TILE_DOT_MAP[tone] || 'ck-dot-blue';
   return (
-    <div className={`widget-card widget-${tone} ops-tile`}>
-      <div className="widget-header">
-        <span className="widget-label">{label}</span>
-        {icon && <div className={`widget-circle-icon icon-${tone}`}>{icon}</div>}
+    <div
+      className="ck-bento"
+      style={{
+        padding: '14px 16px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        minWidth: 0,
+        borderRadius: 12,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 10.5,
+            fontWeight: 600,
+            textTransform: 'uppercase',
+            letterSpacing: '0.05em',
+            color: 'var(--ck-text-dim)',
+            minWidth: 0,
+          }}
+        >
+          <span className={`ck-dot ${dotClass}`} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+        </span>
+        {icon && (
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--ck-text-muted)',
+              flexShrink: 0,
+            }}
+          >
+            {icon}
+          </span>
+        )}
       </div>
-      <div className="widget-value">{value}</div>
-      {sub && <div className="ops-tile-sub">{sub}</div>}
+      <div
+        className="tabular"
+        style={{
+          fontSize: 25,
+          fontWeight: 700,
+          lineHeight: 1.12,
+          letterSpacing: '-0.025em',
+          color: 'var(--ck-text)',
+        }}
+      >
+        {value}
+      </div>
+      {sub && (
+        <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)', lineHeight: 1.35 }}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
@@ -151,7 +468,11 @@ export function StatusBadge({ status, locked }) {
   return (
     <>
       <Badge tone={s.tone}>{s.label}</Badge>
-      {locked && <Badge tone="blue" title="Admin has counted this record"><Lock size={10} /> Counted by Admin</Badge>}
+      {locked && (
+        <Badge tone="blue" title="Admin has counted this record">
+          <Lock size={10} /> Counted by Admin
+        </Badge>
+      )}
     </>
   );
 }
@@ -198,9 +519,20 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCance
     return !isCancelled && !!(isObject && rowOrStatus.isDelayed);
   }
 
+  if (filter === 'picked_only') {
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'picked_up';
+  }
+
+  if (filter === 'at_store') {
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'at_store';
+  }
+
+  if (filter === 'out_for_delivery') {
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'out_for_delivery';
+  }
+
   if (filter === 'ready') {
-    const st = String(isObject ? (rowOrStatus.effectiveOrderStatus || rowOrStatus.orderStatus || '') : '').toLowerCase();
-    return !isCancelled && st.includes('ready for delivery');
+    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'ready';
   }
 
   if (filter === 'in_progress') {
@@ -226,30 +558,63 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCance
 };
 
 /** Verify / Edit / Cancel (or Restore) / Delete buttons shared by B2B and B2C rows. */
-export function RowActions({ status, locked, busy, onVerify, onEdit, onCancel, onRestore, onDelete, isB2b = false }) {
+export function RowActions({ status, locked, busy, isViewer = false, onVerify, onEdit, onCancel, onRestore, onDelete, isB2b = false }) {
+  if (isViewer || locked) return null;
   if (status === 'cancelled') {
     return (
-      <div className="row-actions">
-        <button className="btn-ghost" disabled={busy} onClick={onRestore}><RotateCcw size={14} /> Restore</button>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+        {onRestore && (
+          <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onRestore}>
+            <RotateCcw size={12.5} /> Restore
+          </button>
+        )}
         {onDelete && (
-          <button className="btn-ghost btn-ghost-red" disabled={busy} onClick={onDelete}><Trash2 size={14} /> Delete</button>
+          <button
+            type="button"
+            className="ck-btn-ghost"
+            style={{ padding: '5px 9px', fontSize: 12, borderRadius: 8, color: 'var(--ck-danger)' }}
+            disabled={busy}
+            onClick={onDelete}
+          >
+            <Trash2 size={12.5} /> Delete
+          </button>
         )}
       </div>
     );
   }
   return (
-    <div className="row-actions">
-      {status !== 'verified' && (
-        <button className="btn-verify" disabled={busy} onClick={onVerify}>
-          {busy ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />} Verify
+    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+      {status !== 'verified' && onVerify && (
+        <button type="button" className="ck-btn-primary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8, boxShadow: 'none' }} disabled={busy} onClick={onVerify}>
+          {busy ? <Loader2 size={12.5} className="spin" /> : <CheckCircle2 size={12.5} />} Verify
         </button>
       )}
-      <button className="btn-ghost" disabled={busy} onClick={onEdit}><Pencil size={14} /> Edit</button>
-      {(!isB2b || status !== 'verified') && (
-        <button className="btn-ghost btn-ghost-red" disabled={busy} onClick={onCancel}><Ban size={14} /> Cancel</button>
+      {onEdit && (
+        <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 12, borderRadius: 8 }} disabled={busy} onClick={onEdit}>
+          <Pencil size={12.5} /> Edit
+        </button>
+      )}
+      {onCancel && (!isB2b || status !== 'verified') && (
+        <button
+          type="button"
+          className="ck-btn-ghost"
+          style={{ padding: '5px 9px', fontSize: 12, borderRadius: 8, color: 'var(--ck-danger)' }}
+          disabled={busy}
+          onClick={onCancel}
+        >
+          <Ban size={12.5} /> Cancel
+        </button>
       )}
       {onDelete && (
-        <button className="btn-ghost btn-ghost-red" disabled={busy} onClick={onDelete}><Trash2 size={14} /> Delete</button>
+        <button
+          type="button"
+          className="ck-btn-ghost"
+          style={{ padding: '5px 9px', fontSize: 12, borderRadius: 8, color: 'var(--ck-danger)' }}
+          disabled={busy}
+          onClick={onDelete}
+        >
+          <Trash2 size={12.5} /> Delete
+        </button>
       )}
     </div>
   );
@@ -301,50 +666,110 @@ export function ConfirmDeleteSheet({
 
   return (
     <Sheet title={`${title} (Step ${step} of ${needsStep2 ? 2 : 1})`} onClose={onClose}>
-      <div style={{ padding: '6px 0 12px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {step === 1 ? (
           <>
-            <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 12, padding: 12, color: '#7f1d1d', fontSize: 13 }}>
-              <div style={{ fontWeight: 800, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 6 }}>
-                What will happen:
+            <div
+              style={{
+                background: 'var(--ck-surface-2)',
+                border: '1px solid var(--ck-danger-border)',
+                borderRadius: 10,
+                padding: '12px 14px',
+                color: 'var(--ck-danger)',
+                fontSize: 13,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontWeight: 700,
+                  fontSize: 10.5,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.055em',
+                  marginBottom: 8,
+                }}
+              >
+                <AlertTriangle size={13.5} /> What will happen
               </div>
-              <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <ul
+                style={{
+                  margin: 0,
+                  paddingLeft: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                  color: 'var(--ck-text)',
+                  fontSize: 12.5,
+                  lineHeight: 1.45,
+                }}
+              >
                 {bullets.map((line, i) => <li key={i}>{line}</li>)}
               </ul>
             </div>
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 12px', border: '1px solid #cbd5e1', borderRadius: 10, fontSize: 13, fontWeight: 600, color: '#0f172a', cursor: 'pointer' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 9,
+                padding: '10px 12px',
+                background: 'var(--ck-surface-2)',
+                border: '1px solid var(--ck-border-strong)',
+                borderRadius: 9,
+                fontSize: 12.5,
+                fontWeight: 500,
+                color: 'var(--ck-text)',
+                cursor: 'pointer',
+              }}
+            >
               <input
                 type="checkbox"
                 checked={acknowledged}
                 onChange={(e) => setAcknowledged(e.target.checked)}
-                style={{ marginTop: 2, accentColor: '#2563eb' }}
+                style={{ marginTop: 2, accentColor: 'var(--ck-accent)' }}
               />
               <span>I understand these consequences and want to proceed.</span>
             </label>
-            {error && <div className="form-error">{error}</div>}
-            <div style={{ display: 'flex', gap: 10 }}>
-              <button type="button" className="btn-ghost" disabled={saving} onClick={onClose} style={{ flex: 1 }}>
+            {error && (
+              <div
+                role="alert"
+                style={{
+                  padding: '9px 11px',
+                  borderRadius: 9,
+                  background: 'var(--ck-danger-soft)',
+                  border: '1px solid var(--ck-danger-border)',
+                  color: 'var(--ck-danger)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                {error}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="ck-btn-secondary" disabled={saving} onClick={onClose} style={{ flex: 1 }}>
                 Cancel
               </button>
               {needsStep2 ? (
                 <button
                   type="button"
-                  className="btn-danger"
+                  className="ck-btn-danger"
                   disabled={!acknowledged}
                   onClick={() => { setError(''); setStep(2); }}
-                  style={{ flex: 1, justifyContent: 'center' }}
+                  style={{ flex: 1, boxShadow: 'none' }}
                 >
                   Continue (1/2)
                 </button>
               ) : (
                 <button
                   type="button"
-                  className="btn-danger"
+                  className="ck-btn-danger"
                   disabled={!acknowledged || saving}
                   onClick={handleConfirm}
-                  style={{ flex: 1, justifyContent: 'center' }}
+                  style={{ flex: 1, boxShadow: 'none' }}
                 >
-                  {saving ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />} {confirmLabel}
+                  {saving ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />} {confirmLabel}
                 </button>
               )}
             </div>
@@ -352,10 +777,12 @@ export function ConfirmDeleteSheet({
         ) : (
           <>
             {requireReason && (
-              <div className="form-row" style={{ marginBottom: 0 }}>
-                <label className="form-label">Audit Reason *</label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
+                  Audit Reason *
+                </label>
                 <input
-                  className="form-input"
+                  className="ck-input"
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                   placeholder="Enter brief reason for audit log"
@@ -364,37 +791,56 @@ export function ConfirmDeleteSheet({
               </div>
             )}
             {keyword && (
-              <div className="form-row" style={{ marginBottom: 0 }}>
-                <label className="form-label">
-                  Type <strong style={{ color: '#b91c1c', fontFamily: 'monospace' }}>{keyword}</strong> to permanently confirm
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                  Type{' '}
+                  <strong style={{ color: 'var(--ck-danger)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                    {keyword}
+                  </strong>{' '}
+                  to permanently confirm
                 </label>
                 <input
-                  className="form-input"
+                  className="ck-input"
                   autoFocus
                   value={typedKeyword}
                   onChange={(e) => setTypedKeyword(e.target.value)}
                   placeholder={keyword}
                   disabled={saving}
-                  style={{ fontFamily: 'monospace', fontWeight: 800, textTransform: 'uppercase' }}
+                  style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontWeight: 700, textTransform: 'uppercase' }}
                 />
               </div>
             )}
-            {error && <div className="form-error">{error}</div>}
-            <div style={{ display: 'flex', gap: 10 }}>
-              <button type="button" className="btn-ghost" disabled={saving} onClick={() => { setError(''); setStep(1); }}>
+            {error && (
+              <div
+                role="alert"
+                style={{
+                  padding: '9px 11px',
+                  borderRadius: 9,
+                  background: 'var(--ck-danger-soft)',
+                  border: '1px solid var(--ck-danger-border)',
+                  color: 'var(--ck-danger)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                {error}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="ck-btn-ghost" disabled={saving} onClick={() => { setError(''); setStep(1); }}>
                 Back
               </button>
-              <button type="button" className="btn-ghost" disabled={saving} onClick={onClose}>
+              <button type="button" className="ck-btn-secondary" disabled={saving} onClick={onClose}>
                 Cancel
               </button>
               <button
                 type="button"
-                className="btn-danger"
+                className="ck-btn-danger"
                 disabled={saving || !reasonOk || !keywordOk}
                 onClick={handleConfirm}
-                style={{ flex: 1, justifyContent: 'center' }}
+                style={{ flex: 1, boxShadow: 'none' }}
               >
-                {saving ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />} {confirmLabel} (2/2)
+                {saving ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />} {confirmLabel} (2/2)
               </button>
             </div>
           </>
@@ -413,19 +859,48 @@ export function ReasonSheet({ title, confirmLabel, onConfirm, onClose }) {
     e.preventDefault();
     if (!reason.trim()) { setError('Write a short reason.'); return; }
     setSaving(true);
-    try { await onConfirm(reason.trim()); onClose(); } catch (err) { setError(err.message); setSaving(false); }
+    setError('');
+    try { await onConfirm(reason.trim()); onClose(); } catch (err) { setError(err?.message || 'Action failed.'); setSaving(false); }
   };
   return (
     <Sheet title={title} onClose={onClose}>
-      <form onSubmit={submit}>
-        <div className="form-row">
-          <label className="form-label">Reason</label>
-          <input className="form-input" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Duplicate entry, customer cancelled" />
+      <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <label style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
+            Reason
+          </label>
+          <input
+            className="ck-input"
+            autoFocus
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Duplicate entry, customer cancelled"
+          />
         </div>
-        {error && <div className="form-error">{error}</div>}
-        <button className="btn-danger" type="submit" disabled={saving} style={{ width: '100%' }}>
-          {saving ? <Loader2 size={16} className="spin" /> : null} {confirmLabel}
-        </button>
+        {error && (
+          <div
+            role="alert"
+            style={{
+              padding: '9px 11px',
+              borderRadius: 9,
+              background: 'var(--ck-danger-soft)',
+              border: '1px solid var(--ck-danger-border)',
+              color: 'var(--ck-danger)',
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {error}
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button type="button" className="ck-btn-secondary" disabled={saving} onClick={onClose}>
+            Cancel
+          </button>
+          <button className="ck-btn-danger" type="submit" disabled={saving} style={{ flex: 1, boxShadow: 'none' }}>
+            {saving ? <Loader2 size={14} className="spin" /> : null} {confirmLabel}
+          </button>
+        </div>
       </form>
     </Sheet>
   );
@@ -481,8 +956,8 @@ export function HistoryList({ history, orderId = '' }) {
 
   useEffect(() => {
     const oid = String(orderId || '').trim();
-    if (!oid) {
-      setEditLogs([]);
+    if (!open || !oid) {
+      if (!oid) setEditLogs([]);
       return undefined;
     }
     const unsub = onSnapshot(
@@ -491,7 +966,7 @@ export function HistoryList({ history, orderId = '' }) {
       () => {},
     );
     return () => unsub();
-  }, [orderId]);
+  }, [orderId, open]);
 
   const merged = React.useMemo(() => {
     const seen = new Set();
@@ -531,21 +1006,85 @@ export function HistoryList({ history, orderId = '' }) {
 
   if (!merged.length) return null;
   return (
-    <div className="history">
-      <button className="history-toggle" onClick={() => setOpen(!open)}>
-        <History size={12} /> {open ? 'Hide' : 'Show'} history ({merged.length})
+    <div style={{ marginTop: 10 }}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        style={{
+          background: 'transparent',
+          border: 'none',
+          padding: '4px 0',
+          color: 'var(--ck-accent-2)',
+          fontSize: 12,
+          fontWeight: 600,
+          cursor: 'pointer',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          fontFamily: 'var(--ck-font)',
+        }}
+      >
+        <History size={12.5} /> {open ? 'Hide' : 'Show'} history ({merged.length})
       </button>
       {open && (
-        <ul className="history-list">
-          {merged.map((h) => (
-            <li key={h.key}>
-              <strong>{ACTION_LABEL[h.action] || String(h.action).replace(/_/g, ' ')}</strong>
-              {h.portal && <span style={{ marginLeft: 5, fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>{h.portal}</span>}
-              {' · '}{h.at ? new Date(h.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '—'}
-              {h.by && ` · ${String(h.by).split('@')[0]}`}
-              {h.reason && <div className="history-reason">“{h.reason}”</div>}
+        <ul
+          style={{
+            listStyle: 'none',
+            padding: '10px 12px',
+            margin: '6px 0 0',
+            borderRadius: 10,
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border)',
+            fontSize: 12,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            color: 'var(--ck-text-dim)',
+          }}
+        >
+          {merged.map((h, i, arr) => (
+            <li
+              key={h.key}
+              style={{
+                paddingBottom: i === arr.length - 1 ? 0 : 8,
+                borderBottom: i === arr.length - 1 ? 'none' : '1px solid var(--ck-border)',
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                <strong style={{ color: 'var(--ck-text)' }}>{ACTION_LABEL[h.action] || String(h.action).replace(/_/g, ' ')}</strong>
+                {h.portal && (
+                  <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)' }}>
+                    {h.portal}
+                  </span>
+                )}
+                <span>·</span>
+                <span className="tabular">
+                  {h.at ? new Date(h.at).toLocaleString('en-IN', {
+                    day: 'numeric',
+                    month: 'short',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                  }) : '—'}
+                </span>
+                {h.by && (
+                  <>
+                    <span>·</span>
+                    <span style={{ color: 'var(--ck-text-muted)' }}>{String(h.by).split('@')[0]}</span>
+                  </>
+                )}
+              </div>
+              {h.reason && (
+                <div style={{ marginTop: 3, fontStyle: 'italic', color: 'var(--ck-text-dim)' }}>
+                  “{h.reason}”
+                </div>
+              )}
               {h.changes?.map((c, j) => (
-                <div key={j} className="history-change">
+                <div
+                  key={j}
+                  className="tabular"
+                  style={{ marginTop: 2, fontSize: 11.5, color: 'var(--ck-warn)', fontWeight: 500 }}
+                >
                   {c.label || c.field}: {c.from === null || c.from === undefined || c.from === '' ? '—' : (typeof c.from === 'object' ? JSON.stringify(c.from) : String(c.from))} → {c.to === null || c.to === undefined || c.to === '' ? '—' : (typeof c.to === 'object' ? JSON.stringify(c.to) : String(c.to))}
                 </div>
               ))}

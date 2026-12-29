@@ -7,10 +7,14 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
+    "test": "node --import ./scripts/node-esm-loader.mjs --test \"src/lib/__tests__/*.test.js\"",
     "preview": "vite preview"
   },
   "dependencies": {
+    "echarts": "^6.1.0",
     "firebase": "^12.18.0",
+    "framer-motion": "^15.0.3",
+    "jsqr": "^1.4.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.34.0",
     "qrcode": "^1.5.4",

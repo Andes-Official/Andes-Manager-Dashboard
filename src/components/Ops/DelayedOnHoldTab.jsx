@@ -1,21 +1,20 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   arrayUnion,
-  collection,
   doc,
   increment,
-  onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   Timestamp,
-  where,
 } from 'firebase/firestore';
 import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   Flag,
+  LayoutGrid,
   Loader2,
   MessageCircle,
   Phone,
@@ -23,31 +22,23 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Store,
+  Table2,
   UserX,
   X,
 } from 'lucide-react';
-import { db } from '../../firebase';
-import { bagDisplayCode, bagIsInCirculation, effectiveOrderStatus } from '../../lib/darkStore';
+import { db, maskPhone } from '../../firebase';
+import { bagDisplayCode, effectiveOrderStatus } from '../../lib/darkStore';
 import {
-  classifyOrderDelay,
-  compareDelayedOrders,
   formatShortIstDate,
   formatShortIstDateTime,
 } from '../../lib/delayClassification';
+import useLiveDelayData from '../../hooks/useLiveDelayData';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
-
-const CLOSED_QUERY_STATUSES = [
-  'delivered',
-  'Delivered',
-  'completed',
-  'Completed',
-  'cancelled',
-  'Cancelled',
-  'canceled',
-  'delivered_at_next_door',
-  'archived',
-];
+import { ActionMenu, CockpitChart, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 const DELAY_CATEGORY_FILTERS = [
   { id: 'all', label: 'All Ops Delays' },
@@ -57,7 +48,7 @@ const DELAY_CATEGORY_FILTERS = [
 ];
 
 const HOLD_FILTERS = [
-  { id: 'all', label: 'All Holds' },
+  { id: 'all', label: 'All Customer Delayed' },
   { id: 'rescheduled', label: 'Rescheduled' },
   { id: 'not_at_location', label: 'Not at Location' },
   { id: 'no_contact', label: 'No Contact' },
@@ -66,7 +57,14 @@ const HOLD_FILTERS = [
   { id: 'rewash', label: 'Rewash' },
 ];
 
-const WA_TEMPLATES = [
+const WALKIN_FILTERS = [
+  { id: 'all', label: 'All Walk-Ins' },
+  { id: 'past_due', label: 'Past Due Date' },
+  { id: 'ready', label: 'Ready at Counter' },
+  { id: 'in_store', label: 'In Store' },
+];
+
+const WA_DELIVERY_TEMPLATES = [
   {
     key: 'ready_delivery',
     title: 'Ready for Delivery',
@@ -87,6 +85,27 @@ const WA_TEMPLATES = [
   },
 ];
 
+const WA_PICKUP_TEMPLATES = [
+  {
+    key: 'pickup_reschedule',
+    title: 'Pickup Reschedule',
+    body: (name, label) =>
+      `Hi ${name}, we noticed your Andes Laundry pickup ${label} is still pending. Please share a convenient time slot today or tomorrow so our rider can collect it.`,
+  },
+  {
+    key: 'pickup_tried',
+    title: 'Rider Tried Reaching You',
+    body: (name, label) =>
+      `Hi ${name}, our rider tried reaching you for pickup of Andes order ${label}. Please reply when you are available so we can reattempt pickup.`,
+  },
+  {
+    key: 'pickup_confirm',
+    title: 'Confirm Pickup Address',
+    body: (name, label) =>
+      `Hi ${name}, could you confirm your address and availability for Andes Laundry pickup ${label}? Our rider is ready to dispatch.`,
+  },
+];
+
 const toDate = (v) => {
   if (!v) return null;
   if (typeof v.toDate === 'function') return v.toDate();
@@ -103,11 +122,6 @@ const fmtDateTime = (d) =>
   d ? d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
 const fmtDay = (d) => (d ? d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' }) : '');
-
-function isTerminal(raw) {
-  const st = `${raw.zoneStatus || ''} ${raw.status || ''}`.toLowerCase();
-  return st.includes('delivered') || st.includes('completed') || st.includes('cancel');
-}
 
 function orderLabel(raw) {
   if (raw.globalOrderNumber && Number(raw.globalOrderNumber) > 0) return `#${raw.globalOrderNumber}`;
@@ -138,109 +152,144 @@ function holdActionLabel(action) {
   }
 }
 
-export default function DelayedOnHoldTab({ staffUser }) {
-  const [orders, setOrders] = useState([]);
-  const [bagsByOrder, setBagsByOrder] = useState({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [tab, setTab] = useState('delayed'); // delayed | denied
+function formatOverdueHours(order, delayInfo) {
+  const now = Date.now();
+  const dueStr = delayInfo?.category === 'pickup_delay' ? delayInfo?.pickupDay : (delayInfo?.dropDay || delayInfo?.pickupDay);
+  if (dueStr && /^\d{4}-\d{2}-\d{2}$/.test(dueStr)) {
+    const dueMs = Date.parse(`${dueStr}T23:59:59+05:30`);
+    if (Number.isFinite(dueMs) && now > dueMs) {
+      const hrs = Math.max(1, Math.round((now - dueMs) / 3600000));
+      return `+${hrs}h`;
+    }
+  }
+  const days = Number(delayInfo?.delayDays || 0);
+  return days >= 1 ? `+${days * 24}h` : '';
+}
+
+export default function DelayedOnHoldTab({
+  staffUser,
+  isAdmin = false,
+  isDeveloper = false,
+  isViewer = false,
+  liveDelays = null,
+  initialIntent = null,
+}) {
+  const { openCustomer, openOrderDetails, openOrderEditor, openBag, openRider } = useOpsNavigation();
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
+  const internalDelays = useLiveDelayData(!liveDelays);
+  const activeDelays = liveDelays || internalDelays;
+  const {
+    loading,
+    error: feedError,
+    refresh,
+    bagsByOrder,
+    opsDelayedList,
+    stuckList: rawStuckList,
+    customerDelayedList,
+    walkInList,
+    counts: stats,
+  } = activeDelays;
+  const stuckList = rawStuckList || opsDelayedList.filter((x) => x.delayInfo?.isStuck);
+
+  const [actionError, setActionError] = useState(null);
+  const error = actionError || feedError;
+  const [tab, setTab] = useState('delayed'); // delayed | stuck | denied | walkins
   const [delayCatFilter, setDelayCatFilter] = useState('all');
   const [holdFilter, setHoldFilter] = useState('all');
+  const [walkInFilter, setWalkInFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
+  const [openDispMenuId, setOpenDispMenuId] = useState(null);
+  const dispAnchorRefs = useRef(new Map());
+  const toastTimerRef = useRef(null);
   const [busyId, setBusyId] = useState('');
   const [toast, setToast] = useState('');
   const [confirmModal, setConfirmModal] = useState(null);
   const [contactModal, setContactModal] = useState(null);
   const [contactTemplate, setContactTemplate] = useState('ready_delivery');
   const [contactText, setContactText] = useState('');
-  const [reloadTick, setReloadTick] = useState(0);
+
+  useOverlayEscape(Boolean(confirmModal), () => { if (!busyId) setConfirmModal(null); });
+  useOverlayEscape(Boolean(contactModal), () => setContactModal(null));
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   const actorName = staffUser?.name || staffUser?.displayName || staffUser?.email?.split('@')[0] || 'Manager';
 
   useEffect(() => {
-    setLoading(true);
-    setError(null);
-    const qOrders = query(
-      collection(db, 'cartdetails'),
-      where('status', 'not-in', CLOSED_QUERY_STATUSES),
-    );
-    const unsubOrders = onSnapshot(
-      qOrders,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .filter((r) => !isTerminal(r));
-        setOrders(list);
-        setLoading(false);
-      },
-      (err) => {
-        setError(err);
-        setLoading(false);
-      },
-    );
-    const unsubBags = onSnapshot(
-      collection(db, 'jute_bags'),
-      (snap) => {
-        const map = {};
-        snap.docs.forEach((d) => {
-          const data = { id: d.id, ...d.data() };
-          if (!bagIsInCirculation(data)) return;
-          const oid = String(data.current_order_id || '').trim();
-          if (oid) {
-            if (!map[oid]) map[oid] = [];
-            map[oid].push(data);
-          }
-        });
-        setBagsByOrder(map);
-      },
-      () => {},
-    );
-    return () => {
-      unsubOrders();
-      unsubBags();
-    };
-  }, [reloadTick]);
+    if (!initialIntent?.nonce) return;
+    if (initialIntent.tab === 'denied') {
+      setTab('denied');
+      setHoldFilter('all');
+    } else if (initialIntent.tab === 'stuck') {
+      setTab('stuck');
+    } else if (initialIntent.tab === 'walkins') {
+      setTab('walkins');
+      setWalkInFilter('all');
+    } else if (initialIntent.tab === 'delayed') {
+      setTab('delayed');
+      setDelayCatFilter(initialIntent.cat || 'all');
+    }
+  }, [initialIntent?.nonce, initialIntent?.tab, initialIntent?.cat]);
 
   const showToast = (msg) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast(msg);
-    setTimeout(() => setToast(''), 4000);
+    toastTimerRef.current = setTimeout(() => setToast(''), 4000);
   };
 
-  const classifiedOrders = useMemo(
-    () =>
-      orders.map((o) => {
-        const bags = bagsByOrder[o.id] || [];
-        const delayInfo = classifyOrderDelay(o, { bags });
-        return { order: o, bags, delayInfo };
-      }),
-    [orders, bagsByOrder],
-  );
-
-  const stats = useMemo(() => {
-    let pickup = 0;
-    let processing = 0;
-    let delivery = 0;
-    let customer = 0;
-    for (const item of classifiedOrders) {
-      if (item.delayInfo.category === 'pickup_delay') pickup += 1;
-      else if (item.delayInfo.category === 'processing_delay') processing += 1;
-      else if (item.delayInfo.category === 'delivery_delay') delivery += 1;
-      else if (item.delayInfo.category === 'customer_delay') customer += 1;
+  const delayCharts = useMemo(() => {
+    const catData = [
+      { name: 'Pickup', value: stats.pickup, color: '#ef4444' },
+      { name: 'Processing', value: stats.processing, color: '#f59e0b' },
+      { name: 'Delivery', value: stats.delivery, color: '#fb923c' },
+      { name: 'Customer Delayed', value: stats.customer, color: '#a78bfa' },
+    ].filter((x) => x.value > 0);
+    const aging = { '<24h': 0, '1–2d': 0, '2–4d': 0, '4d+': 0 };
+    for (const item of opsDelayedList) {
+      const hrs = Number(item.delayInfo?.delayHours ?? (item.delayInfo?.delayDays || 0) * 24);
+      if (hrs < 24) aging['<24h'] += 1;
+      else if (hrs < 48) aging['1–2d'] += 1;
+      else if (hrs < 96) aging['2–4d'] += 1;
+      else aging['4d+'] += 1;
     }
-    return { pickup, processing, delivery, customer, opsTotal: pickup + processing + delivery };
-  }, [classifiedOrders]);
-
-  const opsDelayedList = useMemo(
-    () => classifiedOrders.filter((x) => x.delayInfo.isOperationalDelay).sort(compareDelayedOrders),
-    [classifiedOrders],
-  );
-  const deniedList = useMemo(
-    () => classifiedOrders.filter((x) => x.delayInfo.isCustomerHold).sort(compareDelayedOrders),
-    [classifiedOrders],
-  );
+    return {
+      splitOption: {
+        tooltip: { trigger: 'item', formatter: (p) => `<b>${p.name}</b>: ${p.value} (${p.percent}%)` },
+        legend: { bottom: 0, itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 10 } },
+        series: [{
+          type: 'pie',
+          radius: ['46%', '74%'],
+          center: ['50%', '40%'],
+          label: { show: false },
+          data: catData.map((x) => ({ name: x.name, value: x.value, itemStyle: { color: x.color } })),
+        }],
+      },
+      agingOption: {
+        grid: { left: 10, right: 16, top: 14, bottom: 24, containLabel: true },
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        xAxis: { type: 'category', data: Object.keys(aging) },
+        yAxis: { type: 'value', minInterval: 1 },
+        series: [{
+          name: 'Orders',
+          type: 'bar',
+          barMaxWidth: 28,
+          data: Object.entries(aging).map(([k, v]) => ({
+            value: v,
+            itemStyle: {
+              color: k === '4d+' ? '#ef4444' : k === '2–4d' ? '#f97316' : k === '1–2d' ? '#f59e0b' : '#38bdf8',
+              borderRadius: [5, 5, 0, 0],
+            },
+          })),
+        }],
+      },
+    };
+  }, [stats, opsDelayedList]);
 
   const visibleList = useMemo(() => {
-    const base = tab === 'delayed' ? opsDelayedList : deniedList;
+    const base = tab === 'delayed' ? opsDelayedList : tab === 'stuck' ? stuckList : tab === 'denied' ? customerDelayedList : walkInList;
     const q = search.trim().toLowerCase();
     return base.filter(({ order: o, bags, delayInfo }) => {
       if (tab === 'delayed' && delayCatFilter !== 'all' && delayInfo.category !== delayCatFilter) {
@@ -249,14 +298,20 @@ export default function DelayedOnHoldTab({ staffUser }) {
       if (tab === 'denied' && holdFilter !== 'all' && delayInfo.subReason !== holdFilter) {
         return false;
       }
+      if (tab === 'walkins') {
+        if (walkInFilter === 'past_due' && !(delayInfo.delayDays >= 1)) return false;
+        if (walkInFilter === 'ready' && delayInfo.phase !== 'delivery') return false;
+        if (walkInFilter === 'in_store' && delayInfo.phase === 'delivery') return false;
+      }
       if (!q) return true;
       const bagText = bags.map((b) => `${bagDisplayCode(b)} ${b.slot_id || ''}`).join(' ');
       const hay = `${orderLabel(o)} ${o.id} ${o.userName || ''} ${o.userMobile || o.phone || ''} ${o.area || ''} ${o.deliveryRiderName || o.riderName || ''} ${delayInfo.delayText} ${bagText}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [tab, opsDelayedList, deniedList, delayCatFilter, holdFilter, search]);
+  }, [tab, opsDelayedList, stuckList, customerDelayedList, walkInList, delayCatFilter, holdFilter, walkInFilter, search]);
 
   const escalatePriority = async (order, bags, delayInfo) => {
+    if (isViewer) return;
     const oid = String(order.id || '').trim();
     if (!oid || busyId) return;
     setBusyId(oid);
@@ -286,14 +341,15 @@ export default function DelayedOnHoldTab({ staffUser }) {
       }
       showToast(`Escalated ${orderLabel(order)} (${delayInfo.priorityTier} · ${delayInfo.categoryLabel})`);
     } catch (err) {
-      setError(err);
+      setActionError(err);
       showToast(formatActionableError(err, `Escalate ${orderLabel(order)}`));
     } finally {
       setBusyId('');
     }
   };
 
-  const applyDisposition = async (order, action) => {
+  const applyDisposition = async (order, action, phase = 'delivery') => {
+    if (isViewer) return;
     const oid = String(order.id || '').trim();
     if (!oid || busyId) return;
     const bags = bagsByOrder[oid] || [];
@@ -304,19 +360,24 @@ export default function DelayedOnHoldTab({ staffUser }) {
       const now = serverTimestamp();
       if (action === 'rescheduled') {
         const tomorrowIst = new Date(Date.now() + 5.5 * 3600e3 + 86400e3).toISOString().slice(0, 10);
-        await setDoc(
-          doc(db, 'cartdetails', oid),
-          {
-            holdReason: 'rescheduled',
-            deliveryDenied: true,
-            zoneStatus: 'rescheduled_return',
-            dropDate: tomorrowIst,
-            updatedAt: now,
-          },
-          { merge: true },
-        );
-        for (const b of bags) {
-          await setDoc(doc(db, 'jute_bags', b.id), { bag_stage: 'rescheduled_return', updated_at: now }, { merge: true });
+        const patch = phase === 'pickup'
+          ? {
+              holdReason: 'rescheduled',
+              pickupDate: tomorrowIst,
+              updatedAt: now,
+            }
+          : {
+              holdReason: 'rescheduled',
+              deliveryDenied: true,
+              zoneStatus: 'rescheduled_return',
+              dropDate: tomorrowIst,
+              updatedAt: now,
+            };
+        await setDoc(doc(db, 'cartdetails', oid), patch, { merge: true });
+        if (phase !== 'pickup') {
+          for (const b of bags) {
+            await setDoc(doc(db, 'jute_bags', b.id), { bag_stage: 'rescheduled_return', updated_at: now }, { merge: true });
+          }
         }
       } else if (action === 'rewash') {
         await setDoc(
@@ -379,22 +440,24 @@ export default function DelayedOnHoldTab({ staffUser }) {
       }
       showToast(`Updated ${label} · ${holdActionLabel(action)}`);
     } catch (err) {
-      setError(err);
+      setActionError(err);
       showToast(formatActionableError(err, `Update ${label}`));
     } finally {
       setBusyId('');
     }
   };
 
-  const openContact = (order) => {
+  const openContact = (order, phase = 'delivery') => {
     const first = String(order.userName || 'there').trim().split(' ')[0] || 'there';
     const label = orderLabel(order);
-    setContactTemplate('ready_delivery');
-    setContactText(WA_TEMPLATES[0].body(first, label));
-    setContactModal(order);
+    const tpls = phase === 'pickup' ? WA_PICKUP_TEMPLATES : WA_DELIVERY_TEMPLATES;
+    setContactTemplate(tpls[0].key);
+    setContactText(tpls[0].body(first, label));
+    setContactModal({ order, phase });
   };
 
   const logContactAttempt = async (order, channel, note, openWa = false) => {
+    if (isViewer) return;
     const oid = String(order.id || '').trim();
     if (!oid) return;
     const label = orderLabel(order);
@@ -423,38 +486,51 @@ export default function DelayedOnHoldTab({ staffUser }) {
       }
       setContactModal(null);
     } catch (err) {
-      setError(err);
+      setActionError(err);
       showToast(formatActionableError(err, `Log attempt for ${label}`));
     }
   };
 
   const kpiCards = [
-    { label: 'Pickup Delayed (P0)', value: stats.pickup, bg: '#fff1f2', border: '#fda4af', color: '#be123c', onClick: () => { setTab('delayed'); setDelayCatFilter('pickup_delay'); } },
-    { label: 'Processing Delayed', value: stats.processing, bg: '#fffbeb', border: '#fcd34d', color: '#b45309', onClick: () => { setTab('delayed'); setDelayCatFilter('processing_delay'); } },
-    { label: 'Delivery Delayed', value: stats.delivery, bg: '#fff7ed', border: '#fdba74', color: '#c2410c', onClick: () => { setTab('delayed'); setDelayCatFilter('delivery_delay'); } },
-    { label: 'Customer / Ext. Hold', value: stats.customer, bg: '#eef2ff', border: '#c7d2fe', color: '#3730a3', onClick: () => { setTab('denied'); setHoldFilter('all'); } },
-    { label: 'Ops Delayed Total', value: stats.opsTotal, bg: '#eff6ff', border: '#93c5fd', color: '#1e3a8a', onClick: () => { setTab('delayed'); setDelayCatFilter('all'); } },
+    { label: 'Pickup Delayed', value: stats.pickup, color: 'var(--ck-danger)', onClick: () => { setTab('delayed'); setDelayCatFilter('pickup_delay'); } },
+    { label: 'Processing Delayed', value: stats.processing, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('processing_delay'); } },
+    { label: 'Delivery Delayed', value: stats.delivery, color: 'var(--ck-warn)', onClick: () => { setTab('delayed'); setDelayCatFilter('delivery_delay'); } },
+    { label: 'Stuck (>3d)', value: stuckList.length, color: 'var(--ck-danger)', onClick: () => setTab('stuck') },
+    { label: 'Customer Delayed', value: stats.customer, color: 'var(--ck-violet)', onClick: () => { setTab('denied'); setHoldFilter('all'); } },
+    { label: 'Walk-In Orders', value: stats.walkIn || 0, color: 'var(--ck-accent-2)', onClick: () => { setTab('walkins'); setWalkInFilter('all'); } },
+    { label: 'Ops Delayed Total', value: stats.opsTotal, color: 'var(--ck-accent-2)', onClick: () => { setTab('delayed'); setDelayCatFilter('all'); } },
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
       {toast && (
         <div
           style={{
-            background: '#0b1329',
-            color: '#f8fafc',
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-accent-border)',
+            color: 'var(--ck-text)',
             padding: '10px 14px',
             borderRadius: 12,
             fontSize: 13,
-            fontWeight: 700,
+            fontWeight: 600,
           }}
         >
           {toast}
         </div>
       )}
 
-      {/* Delay Breakdown KPI Strip */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+      {/* Flat Hairline 5-Cell Delay Breakdown Scoreboard */}
+      <div
+        className="ck-bento"
+        style={{
+          padding: 0,
+          overflow: 'hidden',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+        }}
+      >
         {kpiCards.map((c) => (
           <button
             key={c.label}
@@ -462,68 +538,156 @@ export default function DelayedOnHoldTab({ staffUser }) {
             onClick={c.onClick}
             style={{
               textAlign: 'left',
-              background: c.bg,
-              border: `1px solid ${c.border}`,
-              borderRadius: 12,
-              padding: '11px 13px',
+              padding: '12px 15px',
+              border: 'none',
+              background: 'var(--ck-surface)',
               cursor: 'pointer',
+              transition: 'background 130ms var(--ck-ease)',
             }}
           >
-            <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', color: '#475569' }}>{c.label}</div>
-            <div style={{ fontSize: 22, fontWeight: 900, color: c.color, marginTop: 2 }}>{c.value}</div>
+            <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{c.label}</div>
+            <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: c.value > 0 ? c.color : 'var(--ck-text-dim)', marginTop: 4 }}><RollingNumber value={c.value} /></div>
           </button>
         ))}
       </div>
 
+      {/* Delay Category & Aging Breakdown Charts */}
+      {(stats.opsTotal > 0 || stats.customer > 0) && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: 10 }}>
+          <CockpitChart
+            title="Delay & Customer Delayed Split"
+            explainer={{
+              title: 'Order Delay Priority Tree',
+              formula: 'P0 Pickup (1) > P0/P1 Processing (2) > P1 Delivery (3) > Customer Delayed (4) > Walk-Ins (separate tab)',
+              algorithm: '24h SLA for Ultra-Fast, 48h for Standard. Customer Delayed orders and Walk-Ins stay isolated from ops delays.',
+              source: 'delayClassification.js · summarizeLiveDelays()',
+            }}
+            height={160}
+            option={delayCharts.splitOption}
+          />
+          <CockpitChart
+            title="Ops Delay Aging Buckets"
+            subtitle="Overdue operational orders by delay duration"
+            height={160}
+            empty={stats.opsTotal === 0}
+            emptyText="No operational delays"
+            option={delayCharts.agingOption}
+          />
+        </div>
+      )}
+
       <div
+        className="ck-surface"
         style={{
           display: 'flex',
           flexWrap: 'wrap',
           gap: 10,
           alignItems: 'center',
           justifyContent: 'space-between',
-          background: '#fff',
-          border: '1px solid #bfdbfe',
-          borderRadius: 14,
-          padding: 12,
+          padding: '10px 12px',
         }}
       >
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div
+          style={{
+            display: 'inline-flex',
+            gap: 3,
+            padding: 3,
+            borderRadius: 10,
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border)',
+            flexWrap: 'wrap',
+          }}
+        >
           <button
             type="button"
-            className={tab === 'delayed' ? 'btn-verify' : 'btn-ghost'}
             onClick={() => setTab('delayed')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'delayed' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'delayed' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'delayed' ? 700 : 500,
+              boxShadow: tab === 'delayed' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
           >
-            <AlertTriangle size={14} /> Operational Delays ({opsDelayedList.length})
+            <AlertTriangle size={13} style={{ color: 'var(--ck-warn)' }} /> Ops Delays ({opsDelayedList.length})
           </button>
           <button
             type="button"
-            className={tab === 'denied' ? 'btn-verify' : 'btn-ghost'}
-            onClick={() => setTab('denied')}
+            onClick={() => setTab('stuck')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'stuck' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'stuck' ? 'var(--ck-danger)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'stuck' ? 700 : 500,
+              boxShadow: tab === 'stuck' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
           >
-            <UserX size={14} /> Customer / External Holds ({deniedList.length})
+            <AlertTriangle size={13} style={{ color: 'var(--ck-danger)' }} /> Stuck &gt;3d ({stuckList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('denied')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'denied' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'denied' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'denied' ? 700 : 500,
+              boxShadow: tab === 'denied' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
+          >
+            <UserX size={13} style={{ color: 'var(--ck-violet)' }} /> Customer Delayed ({customerDelayedList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('walkins')}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 11px', borderRadius: 7, border: 'none', cursor: 'pointer', fontSize: 12.5,
+              background: tab === 'walkins' ? 'var(--ck-surface)' : 'transparent',
+              color: tab === 'walkins' ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+              fontWeight: tab === 'walkins' ? 700 : 500,
+              boxShadow: tab === 'walkins' ? 'var(--ck-shadow-sm)' : 'none',
+            }}
+          >
+            <Store size={13} style={{ color: 'var(--ck-accent-2)' }} /> Walk-Ins ({walkInList.length})
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative' }}>
-            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: '#64748b' }} />
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', flex: '1 1 240px', justifyContent: 'flex-end' }}>
+          <div style={{ position: 'relative', flex: '1 1 200px', minWidth: 0 }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ck-text-muted)' }} />
             <input
               type="text"
+              className="ck-input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Order #, name, phone, bag, rack..."
-              style={{
-                padding: '8px 12px 8px 30px',
-                borderRadius: 10,
-                border: '1px solid #cbd5e1',
-                fontSize: 13,
-                minWidth: 220,
-              }}
+              style={{ paddingLeft: 30, width: '100%', minWidth: 0, height: 34 }}
             />
           </div>
-          <button type="button" className="btn-ghost" onClick={() => setReloadTick((n) => n + 1)}>
-            <RefreshCw size={14} /> Refresh
+          <div
+            style={{
+              display: 'inline-flex', padding: 2, borderRadius: 9, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              title="Cards view"
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, border: 'none', cursor: 'pointer', background: viewMode === 'cards' ? 'var(--ck-surface)' : 'transparent', color: viewMode === 'cards' ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}
+            >
+              <LayoutGrid size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              title="Compact table view"
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 7, border: 'none', cursor: 'pointer', background: viewMode === 'table' ? 'var(--ck-surface)' : 'transparent', color: viewMode === 'table' ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}
+            >
+              <Table2 size={13} />
+            </button>
+          </div>
+          <button type="button" className="ck-btn-secondary" style={{ height: 34, padding: '0 11px', fontSize: 12 }} onClick={() => refresh()}>
+            <RefreshCw size={13} /> Refresh
           </button>
         </div>
       </div>
@@ -535,38 +699,40 @@ export default function DelayedOnHoldTab({ staffUser }) {
               key={f.id}
               type="button"
               onClick={() => setDelayCatFilter(f.id)}
-              style={{
-                padding: '6px 12px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 700,
-                border: `1px solid ${delayCatFilter === f.id ? '#1d4ed8' : '#cbd5e1'}`,
-                background: delayCatFilter === f.id ? '#1d4ed8' : '#fff',
-                color: delayCatFilter === f.id ? '#fff' : '#334155',
-                cursor: 'pointer',
-              }}
+              className={delayCatFilter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
             >
               {f.label}
             </button>
           ))}
         </div>
-      ) : (
+      ) : tab === 'denied' ? (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {HOLD_FILTERS.map((f) => (
             <button
               key={f.id}
               type="button"
               onClick={() => setHoldFilter(f.id)}
-              style={{
-                padding: '6px 12px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 700,
-                border: `1px solid ${holdFilter === f.id ? '#1e3a8a' : '#cbd5e1'}`,
-                background: holdFilter === f.id ? '#1e3a8a' : '#fff',
-                color: holdFilter === f.id ? '#fff' : '#334155',
-                cursor: 'pointer',
-              }}
+              className={holdFilter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      ) : tab === 'stuck' ? (
+        <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', padding: '2px 4px' }}>
+          Orders overdue for more than 3 days requiring immediate escalation or resolution.
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {WALKIN_FILTERS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setWalkInFilter(f.id)}
+              className={walkInFilter === f.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ borderRadius: 999, padding: '6px 12px', fontSize: 12 }}
             >
               {f.label}
             </button>
@@ -577,191 +743,399 @@ export default function DelayedOnHoldTab({ staffUser }) {
       {error && (
         <ErrorAlertCard
           error={error}
-          context="Delayed & On Hold"
-          onRetry={() => setReloadTick((n) => n + 1)}
-          onDismiss={() => setError(null)}
+          context="Delayed Orders & Customer Delayed"
+          onRetry={() => { setActionError(null); refresh(); }}
+          onDismiss={() => setActionError(null)}
         />
       )}
 
       {loading ? (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 32, justifyContent: 'center', color: '#475569' }}>
-          <Loader2 size={18} className="spin" /> Loading delayed &amp; on-hold orders...
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 32, justifyContent: 'center', color: 'var(--ck-text-dim)' }}>
+          <Loader2 size={18} className="spin" /> Loading delayed, customer-delayed &amp; walk-in orders...
         </div>
       ) : visibleList.length === 0 ? (
         <div
+          className="ck-card"
           style={{
-            background: '#fff',
-            border: '1px dashed #cbd5e1',
-            borderRadius: 14,
+            borderStyle: 'dashed',
             padding: 36,
             textAlign: 'center',
-            color: '#64748b',
+            color: 'var(--ck-text-dim)',
           }}
         >
-          <CheckCircle2 size={22} style={{ margin: '0 auto 8px', color: '#1d4ed8' }} />
+          <CheckCircle2 size={22} style={{ margin: '0 auto 8px', color: 'var(--ck-accent-2)' }} />
           <div style={{ fontWeight: 700 }}>
-            {tab === 'delayed' ? 'No operational delays match this filter.' : 'No orders match this hold filter.'}
+            {tab === 'delayed'
+              ? 'No operational delays match this filter.'
+              : tab === 'stuck'
+                ? 'No stuck orders older than 3 days.'
+                : tab === 'denied'
+                  ? 'No customer-delayed orders match this filter.'
+                  : 'No walk-in orders match this filter.'}
           </div>
+        </div>
+      ) : viewMode === 'table' ? (
+        <div className="ck-table-wrap">
+          <table className="ck-table" style={{ minWidth: 880 }}>
+            <thead>
+              <tr>
+                <th>Order #</th>
+                <th>Customer &amp; Area</th>
+                <th>Delay / Hold</th>
+                <th>Scheduled</th>
+                <th>Rider / Bags</th>
+                <th style={{ textAlign: 'right' }}>Attempts</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleList.map(({ order: o, bags, delayInfo }) => {
+                const label = orderLabel(o);
+                const rawPhone = o.userMobile || o.phone || o.mobile || '';
+                const phoneDigits = String(rawPhone).replace(/\D/g, '');
+                const isBadPhone = Boolean(phoneDigits && (/^(\d)\1{9}$/.test(phoneDigits.slice(-10)) || /^0{6,}/.test(phoneDigits)));
+                const phone = isBadPhone ? '' : rawPhone;
+                const displayPhone = isBadPhone ? 'No valid phone' : (phone ? maskPhone(phone, showRawPhone) : '');
+                const bagCodes = [...new Set(bags.map((b) => bagDisplayCode(b)).filter(Boolean))];
+                const attempts = attemptCountOf(o);
+                const isPinned = Boolean(o.priorityPinned || o.isPriority);
+                const tone = delayInfo.isWalkIn && !delayInfo.isCustomerHold
+                  ? 'blue'
+                  : delayInfo.isCustomerHold
+                    ? 'violet'
+                    : delayInfo.category === 'pickup_delay'
+                      ? 'danger'
+                      : 'warn';
+                const dispOpen = openDispMenuId === `tbl_${o.id}`;
+                return (
+                  <tr key={o.id} onClick={() => openOrderDetails(o.id)} style={{ cursor: 'pointer' }}>
+                    <td style={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                      <button type="button" className="ck-link-btn tabular" style={{ fontWeight: 700 }} onClick={() => openOrderEditor(o.id)}>
+                        {label}
+                      </button>
+                      <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>
+                        <StatusPill tone={delayInfo.isWalkIn ? 'blue' : 'blue'} size="xs" label={delayInfo.priorityTier} title={delayInfo.priorityLabel || delayInfo.delayText} />
+                        {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
+                      </div>
+                    </td>
+                    <td>
+                      <button type="button" className="ck-link-btn" style={{ fontWeight: 600 }} onClick={(e) => { e.stopPropagation(); openCustomer({ userId: o.userId || o.uid || '', name: o.userName || 'Customer', phone, address: o.address || '', orderId: o.id, order: o }); }}>
+                        {o.userName || 'Customer'}
+                      </button>
+                      <div style={{ fontSize: 11.5, color: isBadPhone ? 'var(--ck-danger)' : 'var(--ck-text-dim)' }}>{[o.area, displayPhone].filter(Boolean).join(' · ') || '—'}</div>
+                    </td>
+                    <td>
+                      <StatusPill tone={tone} size="xs" label={delayInfo.delayText} />
+                      <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+                        {delayInfo.isCustomerHold ? 'Customer Delayed' : formatStatusLabel(effectiveOrderStatus(o) || 'pending')}
+                      </div>
+                    </td>
+                    <td className="tabular" style={{ fontSize: 11.5, whiteSpace: 'nowrap', color: 'var(--ck-text-dim)' }}>
+                      <div>P: {formatShortIstDate(delayInfo.pickupDay)}</div>
+                      <div>{delayInfo.isCustomerHold ? 'D: On hold' : `D: ${formatShortIstDate(delayInfo.dropDay)}`}</div>
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      <div>{delayInfo.isWalkIn ? 'Store Counter' : (o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned')}</div>
+                      {bagCodes.length > 0 && <div style={{ fontSize: 10.5, fontFamily: 'ui-monospace, monospace', color: 'var(--ck-text-muted)' }}>{bagCodes.join(', ')}</div>}
+                    </td>
+                    <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{attempts}</td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                      <div style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
+                        {!isViewer && !isPinned && delayInfo.isOperationalDelay && (
+                          <button type="button" className="ck-btn-primary" disabled={busyId === o.id} title="Prioritize order" aria-label="Prioritize order" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => escalatePriority(o, bags, delayInfo)}>
+                            <Flag size={11} />
+                          </button>
+                        )}
+                        {phone && (
+                          <a href={`tel:${phone}`} className="ck-btn-secondary" title="Call customer" aria-label="Call customer" style={{ padding: '4px 8px', fontSize: 11, textDecoration: 'none' }}>
+                            <Phone size={11} />
+                          </a>
+                        )}
+                        {!isViewer && (
+                          <button type="button" className="ck-btn-secondary" disabled={isBadPhone || !phone} title={isBadPhone || !phone ? 'No valid phone number on order' : undefined} style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => !isBadPhone && phone && openContact(o, delayInfo.phase)}>
+                            <MessageCircle size={11} /> WA
+                          </button>
+                        )}
+                        {!isViewer && (
+                          <>
+                            <button
+                              ref={(el) => {
+                                if (el) dispAnchorRefs.current.set(`tbl_${o.id}`, el);
+                                else dispAnchorRefs.current.delete(`tbl_${o.id}`);
+                              }}
+                              type="button"
+                              className="ck-btn-ghost"
+                              style={{ padding: '4px 8px', fontSize: 11, border: '1px solid var(--ck-border)' }}
+                              onClick={() => setOpenDispMenuId(dispOpen ? null : `tbl_${o.id}`)}
+                            >
+                              Disposition <ChevronDown size={11} />
+                            </button>
+                            <ActionMenu
+                              open={dispOpen}
+                              onClose={() => setOpenDispMenuId(null)}
+                              anchorRef={{ get current() { return dispAnchorRefs.current.get(`tbl_${o.id}`) || null; } }}
+                              minWidth={190}
+                              ariaLabel={`Disposition actions for ${label}`}
+                            >
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: delayInfo.phase === 'pickup' ? 'Moves pickup date to tomorrow and marks order rescheduled.' : 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><CalendarClock size={12} /> Reschedule Tomorrow</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><UserX size={12} /> Not at Location</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><PhoneOff size={12} /> No Contact</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><AlertTriangle size={12} /> Rider Denied / Issue</span></button>
+                              <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><RotateCcw size={12} /> Rewash</span></button>
+                            </ActionMenu>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))',
             gap: 12,
           }}
         >
           {visibleList.map(({ order: o, bags, delayInfo }) => {
             const label = orderLabel(o);
-            const phone = o.userMobile || o.phone || o.mobile || '';
-            const bagCodes = bags.map((b) => bagDisplayCode(b)).filter(Boolean);
-            const racks = bags.map((b) => String(b.slot_id || '').trim()).filter(Boolean);
+            const rawPhone = o.userMobile || o.phone || o.mobile || '';
+            const phoneDigits = String(rawPhone).replace(/\D/g, '');
+            const isBadPhone = Boolean(phoneDigits && (/^(\d)\1{9}$/.test(phoneDigits.slice(-10)) || /^0{6,}/.test(phoneDigits)));
+            const phone = isBadPhone ? '' : rawPhone;
+            const displayPhone = isBadPhone ? 'No valid phone' : (phone ? maskPhone(phone, showRawPhone) : '');
+            const bagCodes = [...new Set(bags.map((b) => bagDisplayCode(b)).filter(Boolean))];
+            const racks = [...new Set(bags.map((b) => String(b.slot_id || '').trim()).filter(Boolean))];
             const attempts = attemptCountOf(o);
             const lastContact = toDate(o.lastContactAttemptAt);
             const nextCheck = toDate(o.nextWeeklyCheckAt);
             const readyWeekly = attempts >= 3 && (delayInfo.subReason === 'no_contact' || delayInfo.subReason === 'not_at_location');
             const isPinned = Boolean(o.priorityPinned || o.isPriority);
-
-            const accent = delayInfo.isCustomerHold
-              ? { border: '#c7d2fe', badgeBg: '#312e81', badgeFg: '#e0e7ff' }
-              : delayInfo.category === 'pickup_delay'
-                ? { border: '#fda4af', badgeBg: '#be123c', badgeFg: '#ffffff' }
-                : delayInfo.category === 'processing_delay'
-                  ? { border: '#fcd34d', badgeBg: '#b45309', badgeFg: '#ffffff' }
-                  : { border: '#fdba74', badgeBg: '#c2410c', badgeFg: '#ffffff' };
+            const overdueHrs = delayInfo.isOperationalDelay ? formatOverdueHours(o, delayInfo) : '';
+            const tone = delayInfo.isWalkIn && !delayInfo.isCustomerHold
+              ? 'blue'
+              : delayInfo.isCustomerHold
+                ? 'violet'
+                : delayInfo.category === 'pickup_delay'
+                  ? 'danger'
+                  : 'warn';
 
             return (
               <div
                 key={o.id}
+                className="ck-card"
+                onClick={() => openOrderDetails(o.id)}
                 style={{
-                  background: '#fff',
-                  border: `1.5px solid ${accent.border}`,
-                  borderRadius: 14,
                   padding: 14,
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 9,
+                  gap: 10,
+                  cursor: 'pointer',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontWeight: 900, fontSize: 15.5, color: '#0b1329' }}>Order {label}</span>
-                    <span style={{ fontSize: 10, fontWeight: 900, padding: '2px 6px', borderRadius: 5, background: '#0b1329', color: '#93c5fd' }}>
-                      {delayInfo.priorityTier}
-                    </span>
-                    {isPinned && (
-                      <span style={{ fontSize: 10, fontWeight: 900, padding: '2px 6px', borderRadius: 5, background: '#dbeafe', color: '#1e3a8a' }}>
-                        PINNED
-                      </span>
-                    )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="ck-link-btn tabular"
+                      style={{ fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}
+                      title="Open in Order Editor"
+                      onClick={() => openOrderEditor(o.id)}
+                    >
+                      Order {label}
+                    </button>
+                    <StatusPill tone="blue" size="xs" label={delayInfo.priorityTier} title={delayInfo.priorityLabel || delayInfo.delayText} />
+                    {overdueHrs && <StatusPill tone="danger" size="xs" label={overdueHrs} />}
+                    {isPinned && <StatusPill tone="sky" size="xs" label="Pinned" />}
                   </div>
-                  <span
-                    style={{
-                      padding: '3px 9px',
-                      borderRadius: 999,
-                      fontSize: 11,
-                      fontWeight: 800,
-                      background: accent.badgeBg,
-                      color: accent.badgeFg,
-                    }}
-                  >
-                    {delayInfo.delayText}
-                  </span>
+                  <StatusPill tone={tone} size="xs" label={delayInfo.delayText} />
                 </div>
 
                 {readyWeekly && (
-                  <div style={{ fontSize: 11.5, fontWeight: 800, color: '#92400e', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: 8, padding: '4px 8px' }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-warn)', background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', borderRadius: 8, padding: '5px 9px' }}>
                     3+ attempts · Ready for 7-day check
                   </div>
                 )}
 
-                <div style={{ fontSize: 13, color: '#334155', fontWeight: 600 }}>
-                  {[o.userName || 'Customer', phone, o.area].filter(Boolean).join(' · ')}
+                <div className="tabular" style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', fontWeight: 500, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                  <button
+                    type="button"
+                    className="ck-link-btn"
+                    style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                    title="Open customer dossier"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openCustomer({
+                        userId: o.userId || o.uid || '',
+                        name: o.userName || 'Customer',
+                        phone,
+                        address: o.address || '',
+                        orderId: o.id,
+                        order: o,
+                      });
+                    }}
+                  >
+                    {o.userName || 'Customer'}
+                  </button>
+                  {displayPhone && <><span>·</span><span>{displayPhone}</span></>}
+                  {o.area && <><span>·</span><span>{o.area}</span></>}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, background: '#eff6ff', border: '1px solid #dbeafe', borderRadius: 8, padding: '5px 8px', fontSize: 11, color: '#1e3a8a' }}>
-                  <span>Booked: <strong>{formatShortIstDateTime(delayInfo.bookedMs)}</strong></span>
-                  <span>|</span>
-                  <span>Pickup: <strong>{formatShortIstDate(delayInfo.pickupDay)}</strong></span>
-                  <span>|</span>
-                  <span>Drop: <strong>{formatShortIstDate(delayInfo.dropDay)}</strong></span>
+                <div className="tabular" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 8, padding: '6px 9px', fontSize: 11, color: 'var(--ck-text-dim)' }}>
+                  <span>Booked: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDateTime(delayInfo.bookedMs)}</strong></span>
+                  <span>·</span>
+                  <span>Pickup: <strong style={{ color: 'var(--ck-text)' }}>{formatShortIstDate(delayInfo.pickupDay)}</strong></span>
+                  <span>·</span>
+                  <span>Drop: <strong style={{ color: 'var(--ck-text)' }}>{delayInfo.isCustomerHold && delayInfo.delayDays >= 2 ? `On hold (${delayInfo.delayDays}d)` : formatShortIstDate(delayInfo.dropDay)}</strong></span>
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5 }}>
-                  <span className="pill-soft">Stage: {effectiveOrderStatus(o) || 'Pending'}</span>
-                  <span className="pill-soft">Rider: {o.deliveryRiderName || o.pickupRiderName || o.riderName || 'Unassigned'}</span>
-                  <span className="pill-soft">Bags: {bagCodes.length ? bagCodes.join(', ') : 'None'}</span>
-                  <span className="pill-soft">Rack: {racks.length ? racks.join(', ') : 'Not Assigned'}</span>
-                  <span className="pill-soft">Attempts: {attempts}</span>
-                  {lastContact && <span className="pill-soft">Last Contact: {fmtDateTime(lastContact)}</span>}
-                  {nextCheck && <span className="pill-soft">Next Check: {fmtDay(nextCheck)}</span>}
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
+                  <StatusPill
+                    tone={delayInfo.isCustomerHold ? 'violet' : 'neutral'}
+                    size="xs"
+                    label={delayInfo.isCustomerHold ? 'Customer Delayed' : formatStatusLabel(effectiveOrderStatus(o) || 'pending')}
+                  />
+                  <span>
+                    Rider:{' '}
+                    {delayInfo.isWalkIn ? (
+                      <strong style={{ color: 'var(--ck-text)' }}>Store Counter</strong>
+                    ) : (o.deliveryRiderName || o.pickupRiderName || o.riderName) ? (
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                        title="Open rider profile"
+                        onClick={(e) => { e.stopPropagation(); openRider(o.deliveryRiderId || o.pickupRiderId || o.riderId || o.deliveryRiderName || o.pickupRiderName || o.riderName); }}
+                      >
+                        {o.deliveryRiderName || o.pickupRiderName || o.riderName}
+                      </button>
+                    ) : (
+                      <strong style={{ color: 'var(--ck-text)' }}>Unassigned</strong>
+                    )}
+                  </span>
+                  <span className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                    Bags:{' '}
+                    {bagCodes.length ? bagCodes.map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); openBag(code); }}
+                        title={`Open bag ${code} on Dark Store floor`}
+                        style={{
+                          border: '1px solid var(--ck-border-strong)',
+                          background: 'var(--ck-surface-2)',
+                          color: 'var(--ck-text)',
+                          borderRadius: 5,
+                          padding: '1px 5px',
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {code}
+                      </button>
+                    )) : <strong style={{ color: 'var(--ck-text)' }}>None</strong>}
+                  </span>
+                  <span className="tabular">Rack: <strong style={{ color: 'var(--ck-text)' }}>{racks.length ? racks.join(', ') : '—'}</strong></span>
+                  <span className="tabular">Attempts: <strong style={{ color: 'var(--ck-text)' }}>{attempts}</strong></span>
+                  {lastContact && <span className="tabular">Last: {fmtDateTime(lastContact)}</span>}
+                  {nextCheck && <span className="tabular">Check: {fmtDay(nextCheck)}</span>}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-                  {!isPinned && delayInfo.isOperationalDelay && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2, paddingTop: 10, borderTop: '1px solid var(--ck-border)', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                  {!isViewer && !isPinned && delayInfo.isOperationalDelay && (
                     <button
                       type="button"
-                      className="btn-ghost"
+                      className="ck-btn-primary"
                       disabled={busyId === o.id}
                       onClick={() => escalatePriority(o, bags, delayInfo)}
-                      style={{ fontSize: 11.5, padding: '5px 9px', borderColor: '#2563eb', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800 }}
+                      style={{ fontSize: 11.5, padding: '6px 10px' }}
                     >
                       <Flag size={12} /> Prioritize
                     </button>
                   )}
                   {phone && (
-                    <a href={`tel:${phone}`} className="btn-ghost" style={{ fontSize: 11.5, padding: '5px 9px', textDecoration: 'none' }}>
+                    <a href={`tel:${phone}`} className="ck-btn-secondary" style={{ fontSize: 11.5, padding: '6px 10px', textDecoration: 'none' }}>
                       <Phone size={12} /> Call
                     </a>
                   )}
-                  <button type="button" className="btn-ghost" onClick={() => openContact(o)} style={{ fontSize: 11.5, padding: '5px 9px', color: '#1d4ed8', borderColor: '#93c5fd', background: '#eff6ff' }}>
-                    <MessageCircle size={12} /> WhatsApp / Log
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
-                  >
-                    <CalendarClock size={12} /> Reschedule
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px', borderColor: readyWeekly ? '#f59e0b' : undefined, background: readyWeekly ? '#fffbeb' : undefined }}
-                  >
-                    <UserX size={12} /> Not at Location
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
-                  >
-                    <PhoneOff size={12} /> No Contact
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer / External Holds for review.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
-                  >
-                    <AlertTriangle size={12} /> Rider Denied
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    disabled={busyId === o.id}
-                    onClick={() => setConfirmModal({ order: o, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' })}
-                    style={{ fontSize: 11.5, padding: '5px 9px' }}
-                  >
-                    <RotateCcw size={12} /> Rewash
-                  </button>
+                  {!isViewer && (
+                    <button
+                      type="button"
+                      className="ck-btn-secondary"
+                      disabled={isBadPhone || !phone}
+                      title={isBadPhone || !phone ? 'No valid phone number on order' : undefined}
+                      onClick={() => !isBadPhone && phone && openContact(o, delayInfo.phase)}
+                      style={{ fontSize: 11.5, padding: '6px 10px', color: 'var(--ck-accent-2)' }}
+                    >
+                      <MessageCircle size={12} /> WhatsApp
+                    </button>
+                  )}
+                  {!isViewer && (
+                    <div style={{ position: 'relative', marginLeft: 'auto' }}>
+                      <button
+                        ref={(el) => {
+                          if (el) dispAnchorRefs.current.set(o.id, el);
+                          else dispAnchorRefs.current.delete(o.id);
+                        }}
+                        type="button"
+                        className="ck-btn-ghost"
+                        disabled={busyId === o.id}
+                        onClick={() => setOpenDispMenuId(openDispMenuId === o.id ? null : o.id)}
+                        style={{ fontSize: 11.5, padding: '6px 10px', border: '1px solid var(--ck-border-strong)' }}
+                      >
+                        Disposition <ChevronDown size={12} />
+                      </button>
+                      <ActionMenu
+                        open={openDispMenuId === o.id}
+                        onClose={() => setOpenDispMenuId(null)}
+                        anchorRef={{ get current() { return dispAnchorRefs.current.get(o.id) || null; } }}
+                        minWidth={195}
+                        ariaLabel={`Disposition actions for ${label}`}
+                      >
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rescheduled', title: `Reschedule ${label} to Tomorrow?`, body: delayInfo.phase === 'pickup' ? 'Moves pickup date to tomorrow and marks order rescheduled.' : 'Sets delivery date to tomorrow, marks order rescheduled, and moves linked bags to rescheduled_return.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><CalendarClock size={12} /> Reschedule Tomorrow</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'not_at_location', title: `Mark ${label} Not at Location?`, body: 'Keeps bags on finishing rack and schedules a 7-day weekly check.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><UserX size={12} /> Not at Location</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'no_contact', title: `Mark ${label} No Contact?`, body: 'Marks order unreachable and increments the contact attempt counter.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><PhoneOff size={12} /> No Contact</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}><AlertTriangle size={12} /> Rider Denied / Issue</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ck-store-opt"
+                          onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><RotateCcw size={12} /> Rewash</span>
+                        </button>
+                      </ActionMenu>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -769,83 +1143,89 @@ export default function DelayedOnHoldTab({ staffUser }) {
         </div>
       )}
 
-      {confirmModal && (
-        <div className="modal-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(11,19,41,0.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <div style={{ background: '#fff', borderRadius: 16, maxWidth: 420, width: '100%', padding: 20 }}>
-            <div style={{ fontWeight: 800, fontSize: 16, color: '#0f172a' }}>{confirmModal.title}</div>
-            <p style={{ fontSize: 13.5, color: '#475569', marginTop: 8, lineHeight: 1.45 }}>{confirmModal.body}</p>
+      {confirmModal && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
+          <div className="ck-overlay" onClick={() => !busyId && setConfirmModal(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ padding: 20 }}>
+            <div style={{ fontWeight: 700, fontSize: 16, color: 'var(--ck-text)' }}>{confirmModal.title}</div>
+            <p style={{ fontSize: 13, color: 'var(--ck-text-dim)', marginTop: 8, lineHeight: 1.5 }}>{confirmModal.body}</p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button type="button" className="btn-ghost" onClick={() => setConfirmModal(null)}>Cancel</button>
-              <button type="button" className="btn-verify" onClick={() => applyDisposition(confirmModal.order, confirmModal.action)}>Confirm</button>
+              <button type="button" className="ck-btn-secondary" disabled={Boolean(busyId)} onClick={() => setConfirmModal(null)}>Cancel</button>
+              <button type="button" className="ck-btn-primary" disabled={Boolean(busyId)} onClick={() => applyDisposition(confirmModal.order, confirmModal.action, confirmModal.phase)}>Confirm</button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {contactModal && (
-        <div className="modal-backdrop" style={{ position: 'fixed', inset: 0, background: 'rgba(11,19,41,0.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-          <div style={{ background: '#fff', borderRadius: 16, maxWidth: 480, width: '100%', padding: 20 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontWeight: 800, fontSize: 16, color: '#0f172a' }}>
-                Contact {orderLabel(contactModal)} (Attempts: {attemptCountOf(contactModal)})
-              </div>
-              <button type="button" onClick={() => setContactModal(null)} style={{ background: 'transparent', border: 'none', cursor: 'pointer' }}>
-                <X size={18} />
-              </button>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-              {WA_TEMPLATES.map((t) => {
-                const first = String(contactModal.userName || 'there').trim().split(' ')[0] || 'there';
-                return (
-                  <button
-                    key={t.key}
-                    type="button"
-                    onClick={() => {
-                      setContactTemplate(t.key);
-                      setContactText(t.body(first, orderLabel(contactModal)));
-                    }}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: 999,
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      border: `1px solid ${contactTemplate === t.key ? '#1d4ed8' : '#cbd5e1'}`,
-                      background: contactTemplate === t.key ? '#1d4ed8' : '#fff',
-                      color: contactTemplate === t.key ? '#fff' : '#334155',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {t.title}
+      {contactModal && typeof document !== 'undefined' && createPortal(
+        (() => {
+          const modalOrder = contactModal.order || contactModal;
+          const modalPhase = contactModal.phase || 'delivery';
+          const templates = modalPhase === 'pickup' ? WA_PICKUP_TEMPLATES : WA_DELIVERY_TEMPLATES;
+          const modalPhoneRaw = modalOrder.userMobile || modalOrder.phone || modalOrder.mobile || '';
+          const modalDigits = String(modalPhoneRaw).replace(/\D/g, '');
+          const modalBadPhone = !modalDigits || /^(\d)\1{9}$/.test(modalDigits.slice(-10)) || /^0{6,}/.test(modalDigits);
+          return (
+            <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
+              <div className="ck-overlay" onClick={() => setContactModal(null)} />
+              <div role="dialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 480, padding: 20 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div className="tabular" style={{ fontWeight: 700, fontSize: 15.5, color: 'var(--ck-text)' }}>
+                    Contact {orderLabel(modalOrder)} (Attempts: {attemptCountOf(modalOrder)})
+                  </div>
+                  <button type="button" className="ck-icon-btn" onClick={() => setContactModal(null)} aria-label="Close">
+                    <X size={16} />
                   </button>
-                );
-              })}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 12 }}>
+                  {templates.map((t) => {
+                    const first = String(modalOrder.userName || 'there').trim().split(' ')[0] || 'there';
+                    return (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => {
+                          setContactTemplate(t.key);
+                          setContactText(t.body(first, orderLabel(modalOrder)));
+                        }}
+                        className={contactTemplate === t.key ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                        style={{ borderRadius: 999, padding: '5px 11px', fontSize: 11.5 }}
+                      >
+                        {t.title}
+                      </button>
+                    );
+                  })}
+                </div>
+                <textarea
+                  rows={4}
+                  className="ck-input"
+                  value={contactText}
+                  onChange={(e) => setContactText(e.target.value)}
+                  style={{ marginTop: 10 }}
+                />
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                  {!modalBadPhone && (
+                    <button
+                      type="button"
+                      className="ck-btn-primary"
+                      onClick={() => logContactAttempt(modalOrder, 'whatsapp', contactText, true)}
+                    >
+                      <MessageCircle size={14} /> Send WhatsApp &amp; Log
+                    </button>
+                  )}
+                  <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(modalOrder, 'call', contactText, false)}>
+                    <Phone size={14} /> Log Call Attempt
+                  </button>
+                  <button type="button" className="ck-btn-secondary" onClick={() => logContactAttempt(modalOrder, 'no_answer', contactText || 'No answer', false)}>
+                    <PhoneOff size={14} /> Log No Answer
+                  </button>
+                </div>
+              </div>
             </div>
-            <textarea
-              rows={4}
-              value={contactText}
-              onChange={(e) => setContactText(e.target.value)}
-              style={{ width: '100%', marginTop: 10, padding: 10, borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 13 }}
-            />
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
-              {(contactModal.userMobile || contactModal.phone || contactModal.mobile) && (
-                <button
-                  type="button"
-                  className="btn-verify"
-                  style={{ background: '#1d4ed8', borderColor: '#1d4ed8' }}
-                  onClick={() => logContactAttempt(contactModal, 'whatsapp', contactText, true)}
-                >
-                  <MessageCircle size={14} /> Send WhatsApp &amp; Log
-                </button>
-              )}
-              <button type="button" className="btn-ghost" onClick={() => logContactAttempt(contactModal, 'call', contactText, false)}>
-                <Phone size={14} /> Log Call Attempt
-              </button>
-              <button type="button" className="btn-ghost" onClick={() => logContactAttempt(contactModal, 'no_answer', contactText || 'No answer', false)}>
-                <PhoneOff size={14} /> Log No Answer
-              </button>
-            </div>
-          </div>
-        </div>
+          );
+        })(),
+        document.body,
       )}
     </div>
   );

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import {
   addDoc,
@@ -26,6 +27,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Camera,
   CheckCircle2,
   Clock,
   Coffee,
@@ -65,14 +67,53 @@ import {
   db,
   fetchCustomerWalletSummary,
   fetchUserProfile,
+  maskPhone,
   subscribeRiderShifts,
   subscribeStoreConfig,
 } from '../../firebase';
+import { ActionMenu, CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useScreenLock } from '../../context/ScreenLockContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
+
+function playScanChime(kind = 'ok') {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    if (kind === 'ok') {
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(1174, ctx.currentTime + 0.08);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.17);
+    } else if (kind === 'warn') {
+      osc.frequency.setValueAtTime(520, ctx.currentTime);
+      gain.gain.setValueAtTime(0.07, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.19);
+    } else {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(260, ctx.currentTime);
+      gain.gain.setValueAtTime(0.06, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.23);
+    }
+  } catch { /* ignore audio errors */ }
+}
 import { normalizeAreaKey } from '../../lib/puneAreas';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
-import { buildB2cRow } from '../../lib/orders';
+import { buildB2cRow, isTestOrderLike } from '../../lib/orders';
 import {
   formatBreakPolicySummary,
   formatHhmm12,
@@ -85,7 +126,7 @@ import {
 import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import BagHoverPopover from './BagHoverPopover';
-import { evaluateStaleRackBag } from '../../lib/delayClassification';
+import { evaluateStaleRackBag, resolveOrderPhase } from '../../lib/delayClassification';
 import LiveActivityBoard from './LiveActivityBoard';
 import LiveTeamMapTab from '../Ops/LiveTeamMapTab';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
@@ -164,10 +205,76 @@ function fmtDate(val) {
   return d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' });
 }
 
+const FREE_BAG_CLEAR_PATCH = Object.freeze({
+  status: 'unassigned',
+  current_order_id: null,
+  current_collection: null,
+  current_customer_name: null,
+  current_customer_phone: null,
+  current_service: null,
+  service_lane: null,
+  bag_stage: null,
+  slot_id: null,
+  slot_placed_at: null,
+  cloth_count: null,
+  cloth_count_verified: null,
+  verified_cloth_count: null,
+  weight_kg: null,
+  order_total_pieces: null,
+  order_total_kg: null,
+  service_breakdown: null,
+  order_global_number: null,
+  area_zone: null,
+  area_lat: null,
+  area_lng: null,
+  lane_overridden_by_manager: false,
+  order_items_summary: '',
+  split_note: '',
+  assigned_worker_id: null,
+  assigned_worker_name: null,
+  assigned_worker_role: null,
+  assigned_worker_at: null,
+  priority_pinned: false,
+  priority_pin_note: null,
+  delivery_rack_override: false,
+  delivery_rack_override_rack: null,
+  delivery_rack_override_reason: null,
+  bag_notes: [],
+  latest_bag_note: null,
+  latest_bag_note_at: null,
+  latest_bag_note_by: null,
+  is_store_pickup: false,
+  conflict_flag: false,
+  conflict_status: null,
+  conflict_reason: null,
+  conflict_slot_id: null,
+  conflict_order_id: null,
+  conflict_order_number: null,
+  conflict_customer_name: null,
+  conflict_previous_order_id: null,
+  conflict_detected_at: null,
+  awaiting_crate_return: true,
+});
+
+function bagMatchesCode(bag, rawCode) {
+  if (!bag) return false;
+  const clean = parseBagCode(rawCode).toUpperCase();
+  if (!clean) return false;
+  return [
+    bag.id,
+    bag.short_code,
+    bag.pending_short_code,
+    ...(Array.isArray(bag.legacy_ids) ? bag.legacy_ids : []),
+  ]
+    .filter(Boolean)
+    .some((x) => String(x).toUpperCase() === clean);
+}
+
 const tsToMs = (val) => {
   if (!val) return null;
   if (typeof val?.toMillis === 'function') return val.toMillis();
-  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val?.seconds === 'number' && Number.isFinite(val.seconds)) return val.seconds * 1000;
+  if (typeof val?._seconds === 'number' && Number.isFinite(val._seconds)) return val._seconds * 1000;
   if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
   const p = Date.parse(val);
   return Number.isNaN(p) ? null : p;
@@ -176,10 +283,16 @@ const tsToMs = (val) => {
 function computeElapsedWorkedMins(sh, nowMs) {
   if (!sh) return 0;
   const st = String(sh.status || '').toLowerCase();
+  const shDay = String(sh.date || '').slice(0, 10);
+  if (shDay && shDay < todayIst()) {
+    return Math.max(0, Math.round(Number(sh.worked_minutes || sh.prior_worked_minutes || 0)));
+  }
   const checkedOut = st === 'checked_out' || (Boolean(sh.check_out_at) && st !== 'between_blocks' && st !== 'reopened');
   if (checkedOut) return Math.max(0, Math.round(Number(sh.worked_minutes || 0)));
-  const prior = Math.max(0, Number(sh.prior_worked_minutes ?? sh.worked_minutes ?? 0));
-  if (st === 'between_blocks' || st === 'reopened') return Math.round(prior);
+  if (st === 'between_blocks' || st === 'reopened') {
+    return Math.max(0, Math.round(Number(sh.prior_worked_minutes ?? sh.worked_minutes ?? 0)));
+  }
+  const prior = Math.max(0, Number(sh.prior_worked_minutes || 0));
   const ciMs = tsToMs(sh.check_in_at);
   if (!ciMs) return Math.round(prior);
   const totalSinceCheckIn = Math.max(0, Math.floor((nowMs - ciMs) / 60000));
@@ -201,6 +314,7 @@ function fmtWorkedMins(mins) {
 
 export default function StoreViewHub({
   isAdmin,
+  isDeveloper = false,
   isViewer = false,
   user = null,
   permissions = {},
@@ -214,7 +328,9 @@ export default function StoreViewHub({
   onPendingOrderHandled = null,
   initialBagSearch = '',
   onBagSearchHandled = null,
+  onOpenCameraScanner = null,
 }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [localSection, setLocalSection] = useState('floor');
   const section = controlledSection || localSection;
   const setSection = (val) => {
@@ -222,17 +338,24 @@ export default function StoreViewHub({
     setLocalSection(next);
     if (onSectionChange) onSectionChange(next);
   };
-  const [toast, setToast] = useState('');
+  const { notify: consoleNotify } = useConsoleNotice();
+  const { isLocked: screenLocked } = useScreenLock();
+  const { openCustomer, openOrderEditor, openRider } = useOpsNavigation();
+  const [actionModal, setActionModal] = useState(null);
   const [overrideTarget, setOverrideTarget] = useState(null);
+  const [globalScanText, setGlobalScanText] = useState('');
+  const [scanFlash, setScanFlash] = useState(null); // { tone: 'ok'|'warn'|'error', text: string }
+  const globalScanRef = useRef(null);
 
-  const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
+  const canDeleteBags = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
   const canEditStoreConfig = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStore));
   const canEditFloorLayout = Boolean(!isViewer && (isAdmin || permissions?.canEditFloorLayout));
   const canEditOrdersBags = Boolean(!isViewer && (isAdmin || permissions?.canEditDarkStoreOrders));
   const canManageBagQrs = Boolean(!isViewer && (isAdmin || permissions?.canManageBagQrs || permissions?.canEditDarkStore));
-  const canEditEmployeeLogs = Boolean(!isViewer && isAdmin);
-  const canEditWorkerPolicies = Boolean(!isViewer && isAdmin);
+  const canEditEmployeeLogs = Boolean(!isViewer && (isAdmin || permissions?.canEditEmployeeLogs));
+  const canEditWorkerPolicies = Boolean(!isViewer && (isAdmin || permissions?.canEditWorkerPolicies));
   const canResetWorkerPins = Boolean(!isViewer && (isAdmin || permissions?.canResetWorkerPins));
+  const canViewWorkerPins = Boolean(isAdmin || isDeveloper || permissions?.canManageWorkers || permissions?.canResetWorkerPins);
   const canManageQueuePolicy = Boolean(!isViewer && (isAdmin || permissions?.canManageQueuePolicy));
 
   // Live Firestore state (mirrors everything from andes_now_store + dark_store_*)
@@ -244,6 +367,7 @@ export default function StoreViewHub({
   const [orders, setOrders] = useState([]);
   const [extraLinkedOrders, setExtraLinkedOrders] = useState({});
   const fetchedLinkedIdsRef = useRef(new Set());
+  const [missingLinkedOrderIds, setMissingLinkedOrderIds] = useState(() => new Set());
   const [coreLoaded, setCoreLoaded] = useState(() => ({
     bags: storeViewCache.bags.length > 0,
     orders: false,
@@ -348,11 +472,17 @@ export default function StoreViewHub({
   useEffect(() => {
     const seed = String(initialBagSearch || '').trim();
     if (!seed) return;
-    setSection('bags');
-    setBagFilter('all');
-    setBagSearch(seed);
+    if (section === 'scan') {
+      setScanInput(seed);
+      setLookedUpBagId(seed);
+      setShowCustomerHover(false);
+    } else {
+      setSection('bags');
+      setBagFilter('all');
+      setBagSearch(seed);
+    }
     onBagSearchHandled?.();
-  }, [initialBagSearch, onBagSearchHandled]);
+  }, [initialBagSearch, onBagSearchHandled, section]);
   const [bagSortBy, setBagSortBy] = useState('code'); // code | slot | age | customer
   const [bagSortDir, setBagSortDir] = useState('asc');
   const [selectedBagIds, setSelectedBagIds] = useState(() => new Set());
@@ -382,25 +512,67 @@ export default function StoreViewHub({
   const [revealedPins, setRevealedPins] = useState(() => new Set());
   const [confirmStoreAction, setConfirmStoreAction] = useState(null); // { kind: 'delete_bag' | 'free_bag' | 'bulk_free_stale' | 'reopen_shift' | 'undo_paste', target }
   const [openBagMenuId, setOpenBagMenuId] = useState('');
+  const openBagMenuAnchorRef = useRef(null);
   const [areaPickerState, setAreaPickerState] = useState(null);
+  const [pinResetSaving, setPinResetSaving] = useState(false);
+  const historyReqIdRef = useRef(0);
+  const scanFlashTimerRef = useRef(null);
 
   useEffect(() => {
-    if (!openBagMenuId) return undefined;
-    const onKey = (e) => {
-      if (e.key === 'Escape') setOpenBagMenuId('');
-    };
-    const onClick = () => setOpenBagMenuId('');
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('click', onClick);
     return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('click', onClick);
+      if (scanFlashTimerRef.current) window.clearTimeout(scanFlashTimerRef.current);
     };
-  }, [openBagMenuId]);
+  }, []);
+
+  useEffect(() => {
+    setSelectedBagIds(new Set());
+  }, [bagFilter, bagSearch, maxStaleHours, showStaleOnly, section]);
+
+  useEffect(() => {
+    if (
+      overrideTarget || actionModal || stickerModal || confirmStoreAction ||
+      pinResetModal || moveBagModal || pinBagModal || createBagsModal ||
+      reassignQrModal || areaPickerState || breakModalWorker || historyModalWorker
+    ) {
+      setBagHover(null);
+    }
+  }, [
+    overrideTarget, actionModal, stickerModal, confirmStoreAction,
+    pinResetModal, moveBagModal, pinBagModal, createBagsModal,
+    reassignQrModal, areaPickerState, breakModalWorker, historyModalWorker,
+  ]);
+
+  useEffect(() => {
+    if (!bagHover) return undefined;
+    const clearHover = () => setBagHover(null);
+    window.addEventListener('scroll', clearHover, true);
+    window.addEventListener('blur', clearHover);
+    return () => {
+      window.removeEventListener('scroll', clearHover, true);
+      window.removeEventListener('blur', clearHover);
+    };
+  }, [bagHover]);
+
+  useOverlayEscape(Boolean(stickerModal), () => setStickerModal(null));
+  useOverlayEscape(Boolean(historyModalWorker), () => setHistoryModalWorker(null));
+  useOverlayEscape(Boolean(pinResetModal && !pinResetSaving), () => setPinResetModal(null));
+  useOverlayEscape(Boolean(moveBagModal), () => setMoveBagModal(null));
+  useOverlayEscape(Boolean(pinBagModal), () => setPinBagModal(null));
+  useOverlayEscape(Boolean(createBagsModal), () => setCreateBagsModal(null));
+  useOverlayEscape(Boolean(reassignQrModal), () => setReassignQrModal(null));
+  useOverlayEscape(Boolean(actionModal), () => setActionModal(null));
 
   const notify = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
+    const text = String(msg || '').trim();
+    if (!text) return;
+    const lower = text.toLowerCase();
+    if (/(failed|error|unable|could not|denied|invalid|must be|full \(3\/3\))/.test(lower)) {
+      consoleNotify.warn(text);
+    } else if (/(moved|pinned|unpinned|updated|re-tagged|generated|activated|reverted|deleted|reset|marked|released|cleared|saved|created)/.test(lower)) {
+      consoleNotify.success(text);
+    } else {
+      consoleNotify.info(text);
+    }
   };
 
   useEffect(() => {
@@ -570,7 +742,7 @@ export default function StoreViewHub({
           collection(db, 'bag_assignment_history'),
           where('timestamp', '>=', startTs),
           where('timestamp', '<=', endTs),
-          limit(800),
+          limit(250),
         ),
         (snap) => {
           if (alive) {
@@ -589,7 +761,7 @@ export default function StoreViewHub({
             collection(db, 'bag_assignment_history'),
             where('timestamp', '>=', startTs),
             where('timestamp', '<=', endTs),
-            limit(800),
+            limit(250),
           ),
         ).catch(() => ({ docs: [] })),
       ])
@@ -691,7 +863,7 @@ export default function StoreViewHub({
     const m = new Map();
     for (const b of bags) {
       if (b?.retired_legacy_bag) continue;
-      const slot = String(b?.slot_id || '').trim();
+      const slot = String(b?.slot_id || b?.rack_slot || b?.conflict_slot_id || '').trim().toUpperCase();
       if (!slot) continue;
       const isCrate = slot === 'CR1' || slot === 'CR2';
       if (!isCrate && !bagIsInCirculation(b) && !b?.conflict_flag) continue;
@@ -715,6 +887,60 @@ export default function StoreViewHub({
     }
     return m;
   }, [slots]);
+
+  const floorRackChartData = useMemo(() => {
+    const rackBars = racks
+      .filter((r) => !r.excluded)
+      .map((r) => {
+        const rSlots = slotsByRack.get(r.code) || [];
+        const isCrate = r && (r.kind === 'crate' || r.purpose === 'unassigned_crate' || r.code === 'CR1' || r.code === 'CR2');
+        const crateSlot = isCrate ? slots.find((s) => s.slotId === r.code) : null;
+        const cap = isCrate
+          ? (crateSlot?.excluded ? 0 : Number(crateSlot?.capacity ?? r.defaultCapacity ?? 25))
+          : rSlots.reduce((sum, sl) => sum + (sl.excluded ? 0 : Number(sl.capacity ?? 1)), 0);
+        const used = isCrate
+          ? (bagsBySlot.get(r.code) || []).length
+          : rSlots.reduce((sum, sl) => sum + (bagsBySlot.get(sl.slotId)?.length || 0), 0);
+        return { code: r.code, used, free: Math.max(0, cap - used) };
+      });
+    const knownLaneIds = new Set(WORKFLOW_LANES.map((wl) => wl.id));
+    const laneCounts = {};
+    let otherLaneCount = 0;
+    for (const b of bags) {
+      if (b?.retired_legacy_bag || !bagIsInCirculation(b)) continue;
+      const l = String(b.service_lane || 'wash_fold');
+      if (knownLaneIds.has(l)) laneCounts[l] = (laneCounts[l] || 0) + 1;
+      else otherLaneCount += 1;
+    }
+    const laneColors = { wash_fold: '#2563eb', wash_iron: '#4f46e5', iron_only: '#0284c7', dry_clean: '#d97706', shoes: '#ea580c' };
+    const laneData = WORKFLOW_LANES.map((wl) => ({
+      id: wl.id,
+      name: wl.label,
+      value: laneCounts[wl.id] || 0,
+      color: laneColors[wl.id] || wl.color,
+    })).filter((x) => x.value > 0);
+    if (otherLaneCount > 0) {
+      laneData.push({ id: 'other', name: 'Other', value: otherLaneCount, color: '#64748b' });
+    }
+    const laneTotal = laneData.reduce((s, x) => s + x.value, 0);
+    return {
+      rackEmpty: !rackBars.length,
+      laneEmpty: !laneData.length,
+      laneData,
+      laneTotal,
+      rackOption: {
+        grid: { left: 10, right: 14, top: 12, bottom: 26, containLabel: true },
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        legend: { bottom: 0, itemWidth: 9, itemHeight: 8 },
+        xAxis: { type: 'category', data: rackBars.map((r) => r.code) },
+        yAxis: { type: 'value', minInterval: 1 },
+        series: [
+          { name: 'Used', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.used), itemStyle: { color: '#2589f5' } },
+          { name: 'Free', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.free), itemStyle: { color: 'rgba(148,163,184,0.28)', borderRadius: [3, 3, 0, 0] } },
+        ],
+      },
+    };
+  }, [racks, slots, slotsByRack, bagsBySlot, bags]);
 
   const archivedSlotSet = useMemo(
     () => new Set(slots.filter((s) => s?.archivedLegacy).map((s) => s.slotId)),
@@ -787,7 +1013,9 @@ export default function StoreViewHub({
       await batch.commit();
       notify(`Updated Rack ${rackCode} areas (${nextAreas.length})`);
     } catch (err) {
-      notify(formatActionableError(err, 'Save rack areas'));
+      const msg = formatActionableError(err, 'Save rack areas');
+      notify(msg);
+      throw new Error(msg);
     }
   };
 
@@ -809,7 +1037,9 @@ export default function StoreViewHub({
       await batch.commit();
       notify(`Updated Rack ${rackCode} Shelf ${shelf} areas`);
     } catch (err) {
-      notify(formatActionableError(err, 'Save shelf areas'));
+      const msg = formatActionableError(err, 'Save shelf areas');
+      notify(msg);
+      throw new Error(msg);
     }
   };
 
@@ -819,7 +1049,9 @@ export default function StoreViewHub({
       await setDoc(doc(db, 'dark_store_slots', slotId), { areas: nextAreas, updatedAt: serverTimestamp() }, { merge: true });
       notify(`Updated Rack ${slotId} areas (${nextAreas.length})`);
     } catch (err) {
-      notify(formatActionableError(err, 'Save rack areas'));
+      const msg = formatActionableError(err, 'Save rack areas');
+      notify(msg);
+      throw new Error(msg);
     }
   };
 
@@ -870,8 +1102,10 @@ export default function StoreViewHub({
       }
     }
     return orders.filter((o) => {
-      const st = String(o.status || '').toLowerCase().trim();
-      if (['delivered', 'completed', 'cancelled', 'archived'].includes(st)) return false;
+      if (!o || o.deleted === true || o.isDeleted === true || isTestOrderLike(o)) return false;
+      if (resolveOrderPhase(o) === 'terminal') return false;
+      const st = effectiveOrderStatus(o);
+      if (['delivered', 'delivered_at_next_door', 'delivered at next door', 'completed', 'cancelled', 'canceled', 'archived', 'refunded', 'abandoned'].includes(st)) return false;
       if (shoeBagOrderIds.has(o.id)) return true;
       if (o.hasShoes || o.shoeStage || (o.shoePairs && o.shoePairs > 0)) return true;
       const raw = JSON.stringify(o.services || o.bags || '').toLowerCase();
@@ -940,16 +1174,26 @@ export default function StoreViewHub({
         if (snap?.exists()) return [oid, { id: snap.id, _collection: 'cartdetails', ...(snap.data() || {}) }];
         const hSnap = await getDoc(doc(db, 'hostels_orders', oid)).catch(() => null);
         if (hSnap?.exists()) return [oid, { id: hSnap.id, _collection: 'hostels_orders', ...(hSnap.data() || {}) }];
-        return null;
+        return [oid, null];
       }),
     ).then((pairs) => {
       if (!alive) return;
       const additions = {};
+      const missingNow = [];
       for (const p of pairs) {
-        if (p) additions[p[0]] = p[1];
+        if (!p) continue;
+        if (p[1]) additions[p[0]] = p[1];
+        else missingNow.push(p[0]);
       }
       if (Object.keys(additions).length > 0) {
         setExtraLinkedOrders((prev) => ({ ...prev, ...additions }));
+      }
+      if (missingNow.length > 0) {
+        setMissingLinkedOrderIds((prev) => {
+          const next = new Set(prev);
+          for (const id of missingNow) next.add(id);
+          return next;
+        });
       }
     });
     return () => { alive = false; };
@@ -990,26 +1234,20 @@ export default function StoreViewHub({
       onMouseEnter: updateHover,
       onMouseMove: updateHover,
       onMouseLeave: () => setBagHover(null),
+      onMouseDown: () => setBagHover(null),
     };
   };
-  const orderNumById = useMemo(() => {
-    const m = new Map();
-    for (const o of orders) {
-      const num = o?.globalOrderNumber ?? o?.orderNumber ?? o?.order_number;
-      if (o?.id && num != null && String(num).trim() !== '' && String(num).trim() !== '0') {
-        m.set(String(o.id).trim(), String(num).trim());
-      }
-    }
-    return m;
-  }, [orders]);
   const bagOrderTag = (b) => {
     const direct = b?.order_number ?? b?.globalOrderNumber;
     if (direct != null && String(direct).trim() !== '' && String(direct).trim() !== '0') {
       return `#${String(direct).trim()}`;
     }
     const oid = String(b?.current_order_id || '').trim();
-    const mapped = oid ? orderNumById.get(oid) : '';
-    return mapped ? `#${mapped}` : '';
+    const mapped = oid ? ordersByIdMap.get(oid) : null;
+    const num = mapped?.globalOrderNumber ?? mapped?.orderNumber ?? mapped?.order_number;
+    return num != null && String(num).trim() !== '' && String(num).trim() !== '0'
+      ? `#${String(num).trim()}`
+      : '';
   };
 
   useEffect(() => {
@@ -1038,40 +1276,90 @@ export default function StoreViewHub({
     return () => { active = false; };
   }, [lookedUpBag?.current_order_id, lookedUpBag?.current_collection, orders]);
 
+  const triggerGlobalQrLookup = (raw) => {
+    const clean = String(raw || '').trim();
+    if (!clean) return;
+    const parsed = parseBagCode(clean).toUpperCase();
+    const activeMatched = bags.find((b) => !b.retired_legacy_bag && bagMatchesCode(b, parsed));
+    const matched = activeMatched || bags.find((b) => bagMatchesCode(b, parsed));
+    if (matched) {
+      const isConflict = Boolean(matched.conflict_flag);
+      const tone = isConflict ? 'warn' : 'ok';
+      playScanChime(tone);
+      setScanFlash({
+        tone,
+        text: isConflict
+          ? `Conflict bag ${bagDisplayCode(matched)} — review slot ${matched.slot_id || 'unassigned'}`
+          : `Found ${bagDisplayCode(matched)}${matched.slot_id ? ` · ${matched.slot_id}` : ''}${matched.current_customer_name ? ` · ${matched.current_customer_name}` : ''}`,
+      });
+      setLookedUpBagId(bagDisplayCode(matched));
+      setSection('scan');
+    } else {
+      playScanChime('error');
+      setScanFlash({ tone: 'error', text: `No bag found matching "${parsed || clean}"` });
+      setLookedUpBagId(parsed || clean);
+      setSection('scan');
+    }
+    setGlobalScanText('');
+    if (scanFlashTimerRef.current) window.clearTimeout(scanFlashTimerRef.current);
+    scanFlashTimerRef.current = window.setTimeout(() => setScanFlash(null), 3200);
+  };
+
+  // Global "/" focus + rapid <60ms/char USB/BT HID scanner burst detection across Floor/Bags/Priority/Footwear
   useEffect(() => {
-    if (section !== 'scan') return undefined;
-    const t = setTimeout(() => scanInputRef.current?.focus(), 60);
-    let wedgeBuf = '';
-    let lastKeyAt = 0;
-    const onKeyDown = (e) => {
+    if (screenLocked || section === 'live_board' || section === 'live_map' || section === 'ops') return undefined;
+    let burstBuf = '';
+    let lastTs = 0;
+    let burstFastCount = 0;
+    const onGlobalKeyDown = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (pinResetModal || moveBagModal || pinBagModal || createBagsModal || overrideTarget || drawerRow) return;
+      if (
+        pinResetModal || moveBagModal || pinBagModal || createBagsModal ||
+        overrideTarget || drawerRow || stickerModal || actionModal ||
+        confirmStoreAction || reassignQrModal || areaPickerState ||
+        breakModalWorker || historyModalWorker || showDimSettings
+      ) return;
       const tag = String(document.activeElement?.tagName || '').toLowerCase();
+      if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+        e.preventDefault();
+        globalScanRef.current?.focus();
+        return;
+      }
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       const now = Date.now();
-      if (now - lastKeyAt > 250) wedgeBuf = '';
-      lastKeyAt = now;
-      if (e.key === 'Enter' && wedgeBuf.trim().length >= 3) {
+      const delta = now - lastTs;
+      lastTs = now;
+      if (delta > 160) {
+        burstBuf = '';
+        burstFastCount = 0;
+      } else if (delta > 0 && delta < 60) {
+        burstFastCount += 1;
+      }
+      if (e.key === 'Enter' && burstBuf.trim().length >= 3 && (burstFastCount >= 2 || section === 'scan')) {
         e.preventDefault();
-        const code = wedgeBuf.trim();
-        wedgeBuf = '';
-        setLookedUpBagId(code);
-        setScanInput('');
-        scanInputRef.current?.focus();
+        const code = burstBuf.trim();
+        burstBuf = '';
+        burstFastCount = 0;
+        triggerGlobalQrLookup(code);
         return;
       }
       if (e.key.length === 1) {
-        wedgeBuf += e.key;
-        setScanInput(wedgeBuf);
-        scanInputRef.current?.focus();
+        burstBuf += e.key;
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [section, pinResetModal, moveBagModal, pinBagModal, createBagsModal, overrideTarget, drawerRow]);
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [
+    screenLocked, section, bags, pinResetModal, moveBagModal, pinBagModal, createBagsModal,
+    overrideTarget, drawerRow, stickerModal, actionModal, confirmStoreAction,
+    reassignQrModal, areaPickerState, breakModalWorker, historyModalWorker, showDimSettings,
+  ]);
+
+  useEffect(() => {
+    if (section !== 'scan') return undefined;
+    const t = setTimeout(() => scanInputRef.current?.focus(), 60);
+    return () => clearTimeout(t);
+  }, [section]);
 
   const submitScanLookup = (raw) => {
     const val = String(raw || '').trim();
@@ -1113,26 +1401,33 @@ export default function StoreViewHub({
       order: ord,
     };
     setShowCustomerHover(false);
-    setDrawerRow(cust);
+    openCustomer(cust);
   };
 
   // Actions
-  const moveBagToSlot = async (bag, targetSlotId) => {
+  const moveBagToSlot = async (bag, targetSlotId, { skipConfirm = false } = {}) => {
     const cleanTarget = String(targetSlotId || '').trim().toUpperCase();
     if (!cleanTarget) return;
     if (slots.length > 0 && !slots.some((s) => s.slotId === cleanTarget)) {
-      window.alert(`Rack "${cleanTarget}" does not exist on the floor map.`);
+      consoleNotify.warn(`Rack "${cleanTarget}" does not exist on the floor map.`);
       return;
     }
     const isCrate = cleanTarget === 'CR1' || cleanTarget === 'CR2';
     const occCount = (bagsBySlot.get(cleanTarget) || []).filter((x) => x.id !== bag.id).length;
     if (!isCrate && occCount >= 3) {
-      window.alert(`Rack ${cleanTarget} is full (3/3 max). Please pick another slot.`);
+      consoleNotify.warn(`Rack ${cleanTarget} is full (3/3 max). Please pick another slot.`);
       return;
     }
-    if (!isCrate && occCount >= 1) {
-      const ok = window.confirm(`Rack ${cleanTarget} already holds ${occCount} bag${occCount === 1 ? '' : 's'} (standard is 1 per slot, max 3 for small bags or tight racks). Keep ${bagDisplayCode(bag)} here too (${occCount + 1}/3)?`);
-      if (!ok) return;
+    if (!isCrate && occCount >= 1 && !skipConfirm) {
+      setActionModal({
+        kind: 'confirm',
+        title: `Share Rack ${cleanTarget}?`,
+        description: `Rack ${cleanTarget} already holds ${occCount} bag${occCount === 1 ? '' : 's'} (standard is 1 per slot, max 3 for small bags or tight racks). Keep ${bagDisplayCode(bag)} here too (${occCount + 1}/3)?`,
+        confirmLabel: `Keep Here (${occCount + 1}/3)`,
+        tone: 'warn',
+        onConfirm: () => moveBagToSlot(bag, cleanTarget, { skipConfirm: true }),
+      });
+      return;
     }
     try {
       await runTransaction(db, async (tx) => {
@@ -1182,12 +1477,28 @@ export default function StoreViewHub({
       });
       return;
     }
-    if (!window.confirm(`Unpin bag ${bagDisplayCode(bag)} from Priority Queue?`)) return;
-    await savePinnedBag(bag, false, '');
+    setActionModal({
+      kind: 'confirm',
+      title: `Unpin Bag ${bagDisplayCode(bag)}?`,
+      description: `Remove ${bagDisplayCode(bag)} from the pinned top of the Priority Queue?`,
+      confirmLabel: 'Unpin Bag',
+      tone: 'blue',
+      onConfirm: () => savePinnedBag(bag, false, ''),
+    });
   };
 
-  const overrideBagStage = async (bag, newStage) => {
-    if (!window.confirm(`Change bag ${bagDisplayCode(bag)} stage to "${stageMeta(newStage).label}"? This clears any active worker assignment on this bag.`)) return;
+  const overrideBagStage = async (bag, newStage, { skipConfirm = false } = {}) => {
+    if (!skipConfirm) {
+      setActionModal({
+        kind: 'confirm',
+        title: `Change Stage for ${bagDisplayCode(bag)}?`,
+        description: `Change bag ${bagDisplayCode(bag)} stage to "${stageMeta(newStage).label}"? This clears any active worker assignment on this bag.`,
+        confirmLabel: 'Change Stage',
+        tone: 'warn',
+        onConfirm: () => overrideBagStage(bag, newStage, { skipConfirm: true }),
+      });
+      return;
+    }
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         bag_stage: newStage,
@@ -1205,8 +1516,18 @@ export default function StoreViewHub({
     }
   };
 
-  const overrideBagLane = async (bag, newLane) => {
-    if (!window.confirm(`Re-tag bag ${bagDisplayCode(bag)} service lane to "${laneMeta(newLane).label}"?`)) return;
+  const overrideBagLane = async (bag, newLane, { skipConfirm = false } = {}) => {
+    if (!skipConfirm) {
+      setActionModal({
+        kind: 'confirm',
+        title: `Re-tag Lane for ${bagDisplayCode(bag)}?`,
+        description: `Re-tag bag ${bagDisplayCode(bag)} service lane to "${laneMeta(newLane).label}"?`,
+        confirmLabel: 'Re-tag Lane',
+        tone: 'blue',
+        onConfirm: () => overrideBagLane(bag, newLane, { skipConfirm: true }),
+      });
+      return;
+    }
     try {
       await setDoc(doc(db, 'jute_bags', bag.id), {
         service_lane: newLane,
@@ -1220,8 +1541,18 @@ export default function StoreViewHub({
     }
   };
 
-  const generateBagQr = async (bag) => {
-    if (!window.confirm(`Generate a new 4-char QR code for bag ${bagDisplayCode(bag)}?`)) return;
+  const generateBagQr = async (bag, { skipConfirm = false } = {}) => {
+    if (!skipConfirm) {
+      setActionModal({
+        kind: 'confirm',
+        title: `Generate 4-Char QR for ${bagDisplayCode(bag)}?`,
+        description: `Generate a new 4-char QR code for bag ${bagDisplayCode(bag)}? It will appear as Pending Paste until confirmed.`,
+        confirmLabel: 'Generate QR',
+        tone: 'blue',
+        onConfirm: () => generateBagQr(bag, { skipConfirm: true }),
+      });
+      return;
+    }
     try {
       const code = generateShortCode(existingCodes);
       await setDoc(doc(db, 'jute_bags', bag.id), {
@@ -1244,7 +1575,17 @@ export default function StoreViewHub({
   const confirmPasted = async (bag, { skipConfirm = false } = {}) => {
     const code = bag.pending_short_code || bag.short_code;
     if (!code) return;
-    if (!skipConfirm && !window.confirm(`Mark QR "${code}" as physically pasted on bag "${bag.id}"?`)) return;
+    if (!skipConfirm) {
+      setActionModal({
+        kind: 'confirm',
+        title: `Confirm QR "${code}" Pasted?`,
+        description: `Mark QR "${code}" as physically pasted on bag "${bag.id}"? This activates ${code} as the primary QR.`,
+        confirmLabel: 'Mark Pasted',
+        tone: 'blue',
+        onConfirm: () => confirmPasted(bag, { skipConfirm: true }),
+      });
+      return;
+    }
     const legacyIds = Array.from(new Set([...(bag.legacy_ids || []), bag.id]));
     const actorEmail = auth.currentUser?.email || 'manager';
     try {
@@ -1364,21 +1705,23 @@ export default function StoreViewHub({
       }
     }
 
-    // Sweep orphan order refs even when bag.current_order_id was already empty
+    // Sweep orphan order refs only when needed (trimmed query cost)
     const aliasArr = Array.from(allAliases);
-    const sweepAliases = Array.from(expandBagAliasSet(aliasArr)).slice(0, 8);
+    const sweepAliases = Array.from(new Set(
+      (freedBags || []).flatMap((b) => [b?.id, b?.short_code]).filter(Boolean).map((x) => String(x).trim()),
+    )).slice(0, 2);
     for (const colName of ['cartdetails', 'hostels_orders']) {
       for (const a of sweepAliases) {
-        for (const field of ['juteBagIds', 'deliveryJuteBagIds', 'readyBagIds']) {
-          const qs = await getDocs(query(collection(db, colName), where(field, 'array-contains', a), limit(25))).catch(() => null);
-          if (qs) {
-            qs.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
-          }
+        const qs = await getDocs(query(collection(db, colName), where('juteBagIds', 'array-contains', a), limit(10))).catch(() => null);
+        if (qs) {
+          qs.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
         }
       }
-      const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(150))).catch(() => null);
-      if (recentSnap) {
-        recentSnap.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
+      if (aliasSetsByOrder.size === 0) {
+        const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(40))).catch(() => null);
+        if (recentSnap) {
+          recentSnap.docs.forEach((d) => collectPatch(colName, d.id, d.data() || {}, aliasArr));
+        }
       }
     }
 
@@ -1391,17 +1734,24 @@ export default function StoreViewHub({
     }
   };
 
-  const handleMarkOrderDelivered = async (bag) => {
+  const handleMarkOrderDelivered = async (bag, { skipConfirm = false } = {}) => {
     if (!canEditOrdersBags || !bag?.id) return;
     const orderId = String(bag.current_order_id || bag.conflict_order_id || '').trim();
     const orderLabel = bag.order_global_number || bag.order_number || bag.conflict_order_number || orderId;
     const bagCode = bagDisplayCode(bag);
-    const ok = window.confirm(
-      orderId
-        ? `Mark Order #${orderLabel} as DELIVERED and release bag ${bagCode}?\n\nAll bags linked to this order will reset to Unassigned and prompt to be placed in Crate 1 (CR1) or Crate 2 (CR2).`
-        : `Release bag ${bagCode} as Unassigned (Marked Delivered) and prompt for Crate 1 (CR1) or Crate 2 (CR2)?`,
-    );
-    if (!ok) return;
+    if (!skipConfirm) {
+      setActionModal({
+        kind: 'confirm',
+        title: orderId ? `Mark Order #${orderLabel} Delivered?` : `Release Bag ${bagCode}?`,
+        description: orderId
+          ? `Mark Order #${orderLabel} as DELIVERED and release bag ${bagCode}? All bags linked to this order will reset to Unassigned and prompt to be placed in Crate 1 (CR1) or Crate 2 (CR2).`
+          : `Release bag ${bagCode} as Unassigned (Marked Delivered) and prompt for Crate 1 (CR1) or Crate 2 (CR2)?`,
+        confirmLabel: 'Mark Delivered & Release',
+        tone: 'blue',
+        onConfirm: () => handleMarkOrderDelivered(bag, { skipConfirm: true }),
+      });
+      return;
+    }
     const actor = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
     const actorUid = auth.currentUser?.uid || '';
     try {
@@ -1446,9 +1796,11 @@ export default function StoreViewHub({
                 deliveredReason: 'manual_rack_inspection',
                 juteBagsDelivered: true,
                 juteBagsDeliveredAt: serverTimestamp(),
-                deliveredJuteBagIds: allAliases.length > 0 ? arrayUnion(...allAliases) : arrayUnion(bag.id),
+                deliveredJuteBagIds: linkedOrderBags.length > 0 ? arrayUnion(...linkedOrderBags.map((b) => b.id)) : arrayUnion(bag.id),
                 juteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
                 deliveryJuteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
+                readyBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
+                receivedJuteBagIds: allAliases.length > 0 ? arrayRemove(...allAliases) : arrayRemove(bag.id),
                 bags: nextBags,
                 conflictFlag: false,
                 conflictStatus: 'resolved',
@@ -1461,29 +1813,8 @@ export default function StoreViewHub({
         }
       }
       const bagClearBase = {
-        status: 'unassigned',
-        current_order_id: null,
-        current_collection: null,
-        current_customer_name: null,
-        current_customer_phone: null,
-        current_service: null,
-        bag_stage: null,
-        slot_id: null,
-        slot_placed_at: null,
-        delivery_rack_override: null,
-        assigned_worker_id: null,
-        assigned_worker_name: null,
-        assigned_worker_role: null,
-        assigned_worker_at: null,
-        priority_pinned: false,
-        priority_pin_note: '',
-        conflict_flag: false,
+        ...FREE_BAG_CLEAR_PATCH,
         conflict_status: 'resolved',
-        conflict_reason: null,
-        conflict_slot_id: null,
-        conflict_order_id: null,
-        conflict_order_number: null,
-        conflict_customer_name: null,
         awaiting_crate_return: true,
         last_delivered_order_id: orderId || null,
         last_delivered_order_number: orderLabel ? String(orderLabel) : null,
@@ -1506,21 +1837,21 @@ export default function StoreViewHub({
         });
         if (b.slot_id) {
           if (!slotRemovals.has(b.slot_id)) slotRemovals.set(b.slot_id, new Set());
-          slotRemovals.get(b.slot_id).add(b.id);
-        }
-      }
-      for (const [sid, remSet] of slotRemovals.entries()) {
-        const sl = slots.find((s) => s.slotId === sid);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => !remSet.has(x));
-          batch.set(
-            doc(db, 'dark_store_slots', sid),
-            { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
-            { merge: true },
-          );
+          for (const al of expandBagAliasSet([b.id, b.short_code, b.pending_short_code])) {
+            slotRemovals.get(b.slot_id).add(al);
+          }
         }
       }
       await batch.commit();
+      for (const [sid, remSet] of slotRemovals.entries()) {
+        await runTransaction(db, async (tx) => {
+          const sRef = doc(db, 'dark_store_slots', sid);
+          const sSnap = await tx.get(sRef);
+          if (!sSnap.exists()) return;
+          const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !remSet.has(String(x || '').trim()));
+          tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }).catch(() => {});
+      }
       patchLocalBags(localPatches);
       setOverrideTarget((prev) => {
         if (!prev || prev.bag?.id === bag.id) {
@@ -1552,24 +1883,26 @@ export default function StoreViewHub({
     }
   };
 
-  const handleMarkBagConflict = async (bag, explicitReason) => {
+  const handleMarkBagConflict = async (bag, explicitReason, { skipConfirm = false } = {}) => {
     if (!canEditOrdersBags || !bag?.id) return;
     const bagCode = bagDisplayCode(bag);
-    const reasonInput =
-      typeof explicitReason === 'string'
-        ? explicitReason
-        : window.prompt(
-            `Conflict reason for Bag ${bagCode} (e.g. "Not physically on rack"):`,
-            'Not physically on rack',
-          );
-    if (reasonInput === null) return;
-    const reason = reasonInput.trim() || 'Not physically on rack';
     const orderId = String(bag.current_order_id || '').trim();
     const orderLabel = bag.order_global_number || bag.order_number || orderId;
-    const ok = window.confirm(
-      `Mark Bag ${bagCode}${orderId ? ` (Order #${orderLabel})` : ''} as CONFLICT?\n\nReason: ${reason}\n\nThis will highlight it in magenta across all 4 apps until resolved or reassigned.`,
-    );
-    if (!ok) return;
+    if (!skipConfirm) {
+      setActionModal({
+        kind: 'prompt',
+        title: `Mark Bag ${bagCode} as CONFLICT`,
+        description: `${orderId ? `Order #${orderLabel}. ` : ''}Enter the conflict reason. This will highlight the bag in magenta across all 4 apps until resolved or reassigned.`,
+        inputLabel: 'Conflict Reason',
+        inputValue: typeof explicitReason === 'string' && explicitReason.trim() ? explicitReason.trim() : 'Not physically on rack',
+        placeholder: 'e.g. Not physically on rack',
+        confirmLabel: 'Mark as Conflict',
+        tone: 'danger',
+        onConfirm: (val) => handleMarkBagConflict(bag, String(val || '').trim() || 'Not physically on rack', { skipConfirm: true }),
+      });
+      return;
+    }
+    const reason = String(explicitReason || '').trim() || 'Not physically on rack';
     const actor = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
     const actorUid = auth.currentUser?.uid || '';
     try {
@@ -1643,13 +1976,20 @@ export default function StoreViewHub({
     }
   };
 
-  const handleClearBagConflict = async (bag) => {
+  const handleClearBagConflict = async (bag, { skipConfirm = false } = {}) => {
     if (!canEditOrdersBags || !bag?.id) return;
     const bagCode = bagDisplayCode(bag);
-    const ok = window.confirm(
-      `Clear conflict flag on Bag ${bagCode}?\n\nThis marks the conflict resolved without changing the order's delivery status.`,
-    );
-    if (!ok) return;
+    if (!skipConfirm) {
+      setActionModal({
+        kind: 'confirm',
+        title: `Clear Conflict on Bag ${bagCode}?`,
+        description: `Mark the conflict on Bag ${bagCode} as resolved without changing the order's delivery status?`,
+        confirmLabel: 'Clear Conflict',
+        tone: 'blue',
+        onConfirm: () => handleClearBagConflict(bag, { skipConfirm: true }),
+      });
+      return;
+    }
     const actor = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
     const actorUid = auth.currentUser?.uid || '';
     const orderId = String(bag.current_order_id || bag.conflict_order_id || '').trim();
@@ -1673,12 +2013,13 @@ export default function StoreViewHub({
         for (const colName of cols) {
           const oSnap = await getDoc(doc(db, colName, orderId)).catch(() => null);
           if (oSnap && oSnap.exists()) {
+            const od = oSnap.data() || {};
+            const remainingConflicts = (Array.isArray(od.conflictBagIds) ? od.conflictBagIds : []).filter((x) => x !== bag.id);
+            const allResolved = remainingConflicts.length === 0;
             batch.set(
               doc(db, colName, orderId),
               {
-                conflictFlag: false,
-                conflictStatus: 'resolved',
-                conflictResolved: true,
+                ...(allResolved ? { conflictFlag: false, conflictStatus: 'resolved', conflictResolved: true } : {}),
                 conflictResolvedAt: serverTimestamp(),
                 conflictResolvedBy: actor,
                 conflictResolvedByUid: actorUid,
@@ -1717,48 +2058,18 @@ export default function StoreViewHub({
     if (!canEditOrdersBags || !bag?.id) return;
     const actorEmail = auth.currentUser?.email || 'manager';
     try {
-      const baseClearPatch = {
-        status: 'unassigned',
-        current_order_id: null,
-        current_collection: null,
-        current_customer_name: null,
-        current_service: null,
-        bag_stage: null,
-        slot_id: null,
-        slot_placed_at: null,
-        cloth_count: null,
-        cloth_count_verified: null,
-        verified_cloth_count: null,
-        weight_kg: null,
-        order_total_pieces: null,
-        order_total_kg: null,
-        service_breakdown: null,
-        order_global_number: null,
-        current_customer_phone: null,
-        area_zone: null,
-        area_lat: null,
-        area_lng: null,
-        lane_overridden_by_manager: false,
-        order_items_summary: '',
-        split_note: '',
-        assigned_worker_id: null,
-        assigned_worker_name: null,
-        assigned_worker_role: null,
-        assigned_worker_at: null,
-        priority_pinned: false,
-        priority_pin_note: '',
-      };
+      const baseClearPatch = { ...FREE_BAG_CLEAR_PATCH };
       await setDoc(doc(db, 'jute_bags', bag.id), { ...baseClearPatch, updated_at: serverTimestamp() }, { merge: true });
-      if (bag.slot_id) {
-        const sl = slots.find((s) => s.slotId === bag.slot_id);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => x !== bag.id);
-          await setDoc(
-            doc(db, 'dark_store_slots', bag.slot_id),
-            { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
-            { merge: true },
-          );
-        }
+      const slotCandidates = Array.from(new Set([bag.slot_id, bag.conflict_slot_id].filter(Boolean)));
+      const aliasSet = expandBagAliasSet([bag.id, bag.short_code, bag.pending_short_code]);
+      for (const sid of slotCandidates) {
+        await runTransaction(db, async (tx) => {
+          const sRef = doc(db, 'dark_store_slots', sid);
+          const sSnap = await tx.get(sRef);
+          if (!sSnap.exists()) return;
+          const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !aliasSet.has(String(x || '').trim()));
+          tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }).catch(() => {});
       }
       await detachBagsFromLinkedOrders([bag]);
       patchLocalBags([{ id: bag.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } }]);
@@ -1907,9 +2218,7 @@ export default function StoreViewHub({
       return null;
     }
     const targetBag = bags.find(
-      (b) =>
-        b.id !== oldBag.id &&
-        (String(b.id || '').toUpperCase() === newCode || String(b.short_code || '').toUpperCase() === newCode),
+      (b) => !b.retired_legacy_bag && b.id !== oldBag.id && bagMatchesCode(b, newCode),
     );
     if (
       targetBag &&
@@ -1939,7 +2248,21 @@ export default function StoreViewHub({
             current_order_id: oldBag.current_order_id || null,
             current_collection: oldBag.current_collection || null,
             current_customer_name: oldBag.current_customer_name || null,
+            current_customer_phone: oldBag.current_customer_phone || null,
             current_service: oldBag.current_service || null,
+            order_global_number: oldBag.order_global_number || null,
+            cloth_count: oldBag.cloth_count ?? null,
+            cloth_count_verified: oldBag.cloth_count_verified ?? null,
+            verified_cloth_count: oldBag.verified_cloth_count ?? null,
+            weight_kg: oldBag.weight_kg ?? null,
+            order_total_pieces: oldBag.order_total_pieces ?? null,
+            order_total_kg: oldBag.order_total_kg ?? null,
+            service_breakdown: oldBag.service_breakdown || null,
+            bag_notes: Array.isArray(oldBag.bag_notes) ? oldBag.bag_notes : [],
+            latest_bag_note: oldBag.latest_bag_note || null,
+            latest_bag_note_at: oldBag.latest_bag_note_at || null,
+            latest_bag_note_by: oldBag.latest_bag_note_by || null,
+            order_items_summary: oldBag.order_items_summary || '',
             area_zone: oldBag.area_zone || null,
             priority_pinned: Boolean(oldBag.priority_pinned),
             priority_pin_note: oldBag.priority_pin_note || '',
@@ -1982,14 +2305,39 @@ export default function StoreViewHub({
           },
           { merge: true },
         );
+        if (targetBag.slot_id && targetBag.slot_id !== oldBag.slot_id) {
+          const prevSlot = String(targetBag.slot_id).trim().toUpperCase();
+          const pSl = slots.find((s) => String(s.slotId || '').toUpperCase() === prevSlot);
+          const prevIds = (pSl?.bagIds || []).filter(
+            (id) => id !== targetId && id !== oldBag.id && !(targetBag.legacy_ids || []).includes(id),
+          );
+          batch.set(
+            doc(db, 'dark_store_slots', prevSlot),
+            {
+              slotId: prevSlot,
+              bagIds: prevIds,
+              usedUnits: prevIds.length,
+              ...(prevSlot === 'CR1' || prevSlot === 'CR2' ? { isCrate: true, capacity: 25 } : {}),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+        }
         if (oldBag.slot_id) {
-          const sl = slots.find((s) => s.slotId === oldBag.slot_id);
+          const oldSlot = String(oldBag.slot_id).trim().toUpperCase();
+          const sl = slots.find((s) => String(s.slotId || '').toUpperCase() === oldSlot);
           const nextIds = Array.from(
             new Set([...(sl?.bagIds || []).filter((id) => id !== oldBag.id), targetId]),
           );
           batch.set(
-            doc(db, 'dark_store_slots', oldBag.slot_id),
-            { slotId: oldBag.slot_id, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+            doc(db, 'dark_store_slots', oldSlot),
+            {
+              slotId: oldSlot,
+              bagIds: nextIds,
+              usedUnits: nextIds.length,
+              ...(oldSlot === 'CR1' || oldSlot === 'CR2' ? { isCrate: true, capacity: 25 } : {}),
+              updatedAt: serverTimestamp(),
+            },
             { merge: true },
           );
         }
@@ -2120,22 +2468,24 @@ export default function StoreViewHub({
 
   const executeDeleteBag = async (bag, reason) => {
     if (!canDeleteBags || !bag?.id) return;
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'jute_bags', bag.id));
-    if (bag.slot_id) {
-      const oldS = slots.find((s) => s.slotId === bag.slot_id);
-      if (oldS) {
-        const nextIds = (oldS.bagIds || []).filter((x) => x !== bag.id);
-        batch.set(doc(db, 'dark_store_slots', bag.slot_id), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-      }
+    await deleteDoc(doc(db, 'jute_bags', bag.id));
+    const aliasSet = expandBagAliasSet([bag.id, bag.short_code, bag.pending_short_code]);
+    const slotCandidates = Array.from(new Set([bag.slot_id, bag.conflict_slot_id].filter(Boolean)));
+    for (const sid of slotCandidates) {
+      await runTransaction(db, async (tx) => {
+        const sRef = doc(db, 'dark_store_slots', sid);
+        const sSnap = await tx.get(sRef);
+        if (!sSnap.exists()) return;
+        const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !aliasSet.has(String(x || '').trim()));
+        tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      }).catch(() => {});
     }
-    await batch.commit();
     await detachBagsFromLinkedOrders([bag]).catch(() => {});
     await recordManagerDeletionReport(db, auth, {
       category: 'jute_bag_delete',
       actionLabel: `Deleted jute bag ${bagDisplayCode(bag)} (${bag.id})`,
       reason,
-      records: [bag],
+      records: [{ ...bag, restorePayload: { ...bag } }],
     });
     logBagStaffActivity('dark_store_bag_deleted', `Deleted jute bag ${bag.id}${reason ? ` · ${reason}` : ''}`);
     if (scannedBagRowId === bag.id) setScannedBagRowId('');
@@ -2157,22 +2507,29 @@ export default function StoreViewHub({
   };
 
   const executeResetWorkerPin = async () => {
-    if (!pinResetModal?.worker) return;
+    if (!pinResetModal?.worker || pinResetSaving) return;
     const w = pinResetModal.worker;
     const clean = String(pinResetModal.pin || '').trim();
     if (!/^\d{4}$/.test(clean)) {
-      window.alert('Passcode must be 4 digits.');
+      consoleNotify.warn('Passcode must be 4 digits.');
       return;
     }
-    await updateDoc(doc(db, 'salary_workers', w.id), {
-      pin_code: clean,
-      pin_updated_at: new Date().toISOString(),
-      session_revoked_at: Date.now(),
-      session_revoke_reason: 'pin_reset',
-      updatedAt: serverTimestamp(),
-    });
-    setPinResetModal(null);
-    notify(`Reset 4-digit PIN for ${w.name} — active Store App session signed out cleanly`);
+    setPinResetSaving(true);
+    try {
+      await updateDoc(doc(db, 'salary_workers', w.id), {
+        pin_code: clean,
+        pin_updated_at: new Date().toISOString(),
+        session_revoked_at: Date.now(),
+        session_revoke_reason: 'pin_reset',
+        updatedAt: serverTimestamp(),
+      });
+      setPinResetModal(null);
+      notify(`Reset 4-digit PIN for ${w.name} — active Store App session signed out cleanly`);
+    } catch (err) {
+      notify(err?.message || `Failed to reset PIN for ${w.name}`);
+    } finally {
+      setPinResetSaving(false);
+    }
   };
 
   const reopenWorkerShift = (w) => {
@@ -2182,58 +2539,72 @@ export default function StoreViewHub({
   const executeReopenWorkerShift = async (w) => {
     const actor = auth.currentUser?.email || 'manager';
     const sid = `${w.id}_${todayIst()}`;
-    await setDoc(
-      doc(db, 'worker_shifts', sid),
-      {
+    try {
+      await setDoc(
+        doc(db, 'worker_shifts', sid),
+        {
+          workerId: w.id,
+          workerName: w.name,
+          storeRole: w.store_role || w.role || '',
+          internalEmail: w.internal_email || '',
+          date: todayIst(),
+          check_out_at: null,
+          status: 'reopened',
+          reopened_by: actor,
+          reopened_at: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      await addDoc(collection(db, 'worker_activity_logs'), {
         workerId: w.id,
         workerName: w.name,
         storeRole: w.store_role || w.role || '',
-        internalEmail: w.internal_email || '',
         date: todayIst(),
-        check_out_at: null,
-        status: 'reopened',
-        reopened_by: actor,
-        reopened_at: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    await addDoc(collection(db, 'worker_activity_logs'), {
-      workerId: w.id,
-      workerName: w.name,
-      storeRole: w.store_role || w.role || '',
-      date: todayIst(),
-      action: 'shift_reopened',
-      timestamp: serverTimestamp(),
-      timestampMs: Date.now(),
-      actor,
-      note: `Re-check-in enabled by ${actor}`,
-    });
-    notify(`Allowed re-check-in for ${w.name}`);
+        action: 'shift_reopened',
+        timestamp: serverTimestamp(),
+        timestampMs: Date.now(),
+        actor,
+        note: `Re-check-in enabled by ${actor}`,
+      });
+      notify(`Allowed re-check-in for ${w.name}`);
+    } catch (err) {
+      notify(err?.message || `Failed to reopen shift for ${w.name}`);
+    }
   };
 
   const dismissSignOutWarning = async (w) => {
     const sid = `${w.id}_${todayIst()}`;
-    await setDoc(
-      doc(db, 'worker_shifts', sid),
-      {
-        signed_out_warning: false,
-        signed_out_warning_dismissed_by: auth.currentUser?.email || 'manager',
-        signed_out_warning_dismissed_at: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-    notify(`Dismissed sign-out alert for ${w.name}`);
+    try {
+      await setDoc(
+        doc(db, 'worker_shifts', sid),
+        {
+          signed_out_warning: false,
+          signed_out_warning_dismissed_by: auth.currentUser?.email || 'manager',
+          signed_out_warning_dismissed_at: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      notify(`Dismissed sign-out alert for ${w.name}`);
+    } catch (err) {
+      notify(err?.message || `Failed to dismiss alert for ${w.name}`);
+    }
   };
 
   const saveWorkerBreakPolicy = async (w, cleanPolicy) => {
     const { _policyOnly, ...policyFields } = cleanPolicy || {};
-    await updateDoc(doc(db, 'salary_workers', w.id), {
-      ...policyFields,
-      updatedAt: serverTimestamp(),
-    });
-    notify(`Updated break policy for ${w.name}`);
+    try {
+      await updateDoc(doc(db, 'salary_workers', w.id), {
+        ...policyFields,
+        updatedAt: serverTimestamp(),
+      });
+      notify(`Updated break policy for ${w.name}`);
+    } catch (err) {
+      const msg = err?.message || `Failed to update break policy for ${w.name}`;
+      notify(msg);
+      throw new Error(msg);
+    }
   };
 
   const activeRackObj = racks.find((r) => r.code === selectedRack) || racks[0] || null;
@@ -2251,12 +2622,14 @@ export default function StoreViewHub({
       if (b.retired_legacy_bag) continue;
       all += 1;
       const inCirc = bagIsInCirculation(b);
+      const isConflict = Boolean(b.conflict_flag);
       if (inCirc) circulation += 1;
-      else free += 1;
+      else if (!isConflict) free += 1;
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
+      const isPendingPaste = !activeShort && pendingShort;
       if (activeShort) migrated += 1;
-      else if (pendingShort) pending += 1;
+      else if (isPendingPaste) pending += 1;
       else legacy += 1;
     }
     return { all, circulation, free, migrated, pending, legacy };
@@ -2269,14 +2642,16 @@ export default function StoreViewHub({
     let staleCount = 0;
     const out = bags.filter((b) => {
       const inCirc = bagIsInCirculation(b);
+      const isConflict = Boolean(b.conflict_flag);
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
+      const isPendingPaste = !activeShort && pendingShort;
       if (bagFilter === 'all' && b.retired_legacy_bag && !q) return false;
       if (bagFilter === 'circulation' && (b.retired_legacy_bag || !inCirc)) return false;
-      if (bagFilter === 'free' && (b.retired_legacy_bag || inCirc)) return false;
+      if (bagFilter === 'free' && (b.retired_legacy_bag || inCirc || isConflict)) return false;
       if (bagFilter === 'migrated' && (b.retired_legacy_bag || !activeShort)) return false;
-      if (bagFilter === 'legacy' && (b.retired_legacy_bag || activeShort || pendingShort)) return false;
-      if (bagFilter === 'pending' && (b.retired_legacy_bag || !pendingShort)) return false;
+      if (bagFilter === 'legacy' && (b.retired_legacy_bag || activeShort || isPendingPaste)) return false;
+      if (bagFilter === 'pending' && (b.retired_legacy_bag || !isPendingPaste)) return false;
       if (inCirc && maxStaleHours > 0) {
         const ms = tsToMs(b.assigned_at || b.updated_at);
         const ageH = ms ? (now - ms) / 3600e3 : 0;
@@ -2387,7 +2762,7 @@ export default function StoreViewHub({
     });
 
     return { visiblePriorityQueue: filtered, stalePriorityBags: stale };
-  }, [bags, orders, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
+  }, [bags, orders, ordersByIdMap, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
 
   const executeBulkFreeStale = async () => {
     if (!canEditOrdersBags || !stalePriorityBags.length) return;
@@ -2399,25 +2774,7 @@ export default function StoreViewHub({
         removedBySlot.get(b.slot_id).add(b.id);
       }
     }
-    const baseClearPatch = {
-      status: 'unassigned',
-      current_order_id: null,
-      current_collection: null,
-      current_customer_name: null,
-      current_service: null,
-      bag_stage: null,
-      slot_id: null,
-      slot_placed_at: null,
-      cloth_count: null,
-      cloth_count_verified: null,
-      verified_cloth_count: null,
-      assigned_worker_id: null,
-      assigned_worker_name: null,
-      assigned_worker_role: null,
-      assigned_worker_at: null,
-      priority_pinned: false,
-      priority_pin_note: '',
-    };
+    const baseClearPatch = { ...FREE_BAG_CLEAR_PATCH };
     for (let i = 0; i < stalePriorityBags.length; i += 200) {
       const batch = writeBatch(db);
       for (const b of stalePriorityBags.slice(i, i + 200)) {
@@ -2425,17 +2782,14 @@ export default function StoreViewHub({
       }
       await batch.commit();
     }
-    const slotEntries = Array.from(removedBySlot.entries());
-    for (let i = 0; i < slotEntries.length; i += 200) {
-      const batch = writeBatch(db);
-      for (const [sid, removedIds] of slotEntries.slice(i, i + 200)) {
-        const sl = slots.find((s) => s.slotId === sid);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => !removedIds.has(x));
-          batch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-        }
-      }
-      await batch.commit();
+    for (const [sid, removedIds] of removedBySlot.entries()) {
+      await runTransaction(db, async (tx) => {
+        const sRef = doc(db, 'dark_store_slots', sid);
+        const sSnap = await tx.get(sRef);
+        if (!sSnap.exists()) return;
+        const nextIds = (sSnap.data()?.bagIds || []).filter((x) => !removedIds.has(x));
+        tx.set(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      }).catch(() => {});
     }
     await detachBagsFromLinkedOrders(stalePriorityBags);
     patchLocalBags(stalePriorityBags.map((b) => ({ id: b.id, patch: { ...baseClearPatch, updated_at: new Date().toISOString() } })));
@@ -2491,19 +2845,19 @@ export default function StoreViewHub({
         <div
           role="alert"
           style={{
-            background: '#dc2626',
-            color: '#ffffff',
-            border: '2px solid #991b1b',
+            background: 'var(--ck-danger-solid)',
+            color: '#fafafa',
+            border: '1.5px solid var(--ck-danger-border)',
             borderRadius: 14,
             padding: '14px 16px',
             display: 'flex',
             flexDirection: 'column',
             gap: 10,
-            boxShadow: '0 10px 24px rgba(220, 38, 38, 0.25)',
+            boxShadow: 'var(--ck-shadow-md)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <AlertTriangle size={22} color="#ffffff" />
+            <AlertTriangle size={22} />
             <div style={{ fontSize: 15, fontWeight: 900, letterSpacing: '0.02em' }}>
               STOP · {cancelledBagsInStore.length} Cancelled Order Bag{cancelledBagsInStore.length === 1 ? '' : 's'} Still in Store
             </div>
@@ -2515,9 +2869,9 @@ export default function StoreViewHub({
                 type="button"
                 onClick={() => setOverrideTarget({ bag: cb })}
                 style={{
-                  background: '#ffffff',
-                  color: '#991b1b',
-                  border: '1px solid #fecaca',
+                  background: 'rgba(255, 255, 255, 0.92)',
+                  color: '#9f1239',
+                  border: '1px solid var(--ck-danger-border)',
                   borderRadius: 8,
                   padding: '6px 10px',
                   fontSize: 12,
@@ -2533,29 +2887,121 @@ export default function StoreViewHub({
         </div>
       )}
 
-      {/* KPI summary banner (mirrors andes_now_store Dashboard cards, blue/indigo/slate) */}
-      <div className="sv-kpi-grid">
+      {/* Persistent Top Hardware QR Scanner Bar (Floor / Priority / Bags / Scan / Footwear) */}
+      {(section === 'floor' || section === 'priority' || section === 'bags' || section === 'scan' || section === 'footwear') && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            triggerGlobalQrLookup(globalScanText);
+          }}
+          className="ck-surface"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '8px 12px',
+            borderColor: scanFlash?.tone === 'ok'
+              ? 'var(--ck-ok-border)'
+              : scanFlash?.tone === 'warn'
+                ? 'var(--ck-warn-border)'
+                : scanFlash?.tone === 'error'
+                  ? 'var(--ck-danger-border)'
+                  : 'var(--ck-border-strong)',
+            background: scanFlash?.tone === 'ok'
+              ? 'var(--ck-ok-soft)'
+              : scanFlash?.tone === 'warn'
+                ? 'var(--ck-warn-soft)'
+                : scanFlash?.tone === 'error'
+                  ? 'var(--ck-danger-soft)'
+                  : 'var(--ck-surface)',
+            transition: 'background 180ms var(--ck-ease), border-color 180ms var(--ck-ease)',
+          }}
+        >
+          <QrCode size={16} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
+          <input
+            ref={globalScanRef}
+            type="text"
+            className="ck-input"
+            value={globalScanText}
+            onChange={(e) => setGlobalScanText(e.target.value)}
+            placeholder="Scan QR / barcode gun (HID ready) or press / to jump to bag code…"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              padding: '6px 10px',
+              background: 'var(--ck-surface-2)',
+              fontFamily: 'ui-monospace, monospace',
+              fontSize: 12.5,
+            }}
+          />
+          {onOpenCameraScanner && (
+            <button
+              type="button"
+              className="ck-btn-secondary"
+              style={{ padding: '6px 12px', fontSize: 12, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
+              onClick={() => onOpenCameraScanner()}
+              title="Open phone/device camera QR scanner"
+            >
+              <Camera size={14} /> Camera
+            </button>
+          )}
+          <button type="submit" className="ck-btn-primary" style={{ padding: '6px 12px', fontSize: 12 }}>
+            Lookup
+          </button>
+          {scanFlash && (
+            <StatusPill
+              tone={scanFlash.tone === 'ok' ? 'ok' : scanFlash.tone === 'warn' ? 'warn' : 'danger'}
+              size="xs"
+              label={scanFlash.text}
+            />
+          )}
+        </form>
+      )}
+
+      {/* Flat Hairline 6-Cell Telemetry Strip */}
+      <div
+        className="ck-bento"
+        style={{
+          padding: 0,
+          overflow: 'hidden',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+        }}
+      >
         {[
-          { label: 'Unprocessed B2C', val: unprocessedOrders.length, loaded: coreLoaded.orders, color: '#2563eb', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
-          { label: 'Ready for Delivery', val: readyOrders.length, loaded: coreLoaded.orders, color: '#1d4ed8', onClick: () => { setSection('orders'); setOrderView('ready'); } },
-          { label: 'Bags In Circulation', val: bags.filter(bagIsInCirculation).length, loaded: coreLoaded.bags, color: '#d97706', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
-          { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, color: '#4f46e5', onClick: () => setSection('footwear') },
-          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, color: '#3b82f6', onClick: () => setSection('ops') },
-          { label: 'Normal Complaints', val: complaintsLoaded ? complaints.length : '—', loaded: section !== 'ops' || complaintsLoaded, color: '#dc2626', onClick: () => setSection('ops') },
+          { label: 'Unprocessed B2C', val: unprocessedOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
+          { label: 'Ready for Delivery', val: readyOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-ok', color: 'var(--ck-ok)', onClick: () => { setSection('orders'); setOrderView('ready'); } },
+          { label: 'Bags In Circulation', val: bagCounts.circulation, loaded: coreLoaded.bags, dot: 'ck-dot-amber', color: 'var(--ck-text)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
+          { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-violet', color: 'var(--ck-text)', onClick: () => setSection('footwear') },
+          { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => setSection('ops') },
+          { label: 'Complaints', val: complaintsLoaded ? complaints.length : 0, loaded: section !== 'ops' || complaintsLoaded, dot: complaints.length > 0 ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.length > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}
             type="button"
-            className="sv-kpi-tile"
             onClick={k.onClick}
-            style={{ borderLeft: `4px solid ${k.color}` }}
+            style={{
+              textAlign: 'left',
+              padding: '12px 14px',
+              border: 'none',
+              background: 'var(--ck-surface)',
+              cursor: 'pointer',
+              transition: 'background 130ms var(--ck-ease)',
+            }}
           >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+              <span className={`ck-dot ${k.dot}`} />
+              {k.label}
+            </div>
             {k.loaded ? (
-              <div style={{ fontSize: 22, fontWeight: 900, color: '#0f172a', lineHeight: 1.1 }}>{k.val}</div>
+              <div className="tabular" style={{ fontSize: 21, fontWeight: 700, color: k.color, lineHeight: 1.2, marginTop: 4 }}>
+                <RollingNumber value={k.val} />
+              </div>
             ) : (
-              <div className="sv-kpi-skeleton" aria-label="Loading" />
+              <div className="ck-skeleton" style={{ height: 22, width: 48, marginTop: 5 }} aria-label="Loading" />
             )}
-            <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', marginTop: 4 }}>{k.label}</div>
           </button>
         ))}
       </div>
@@ -2570,20 +3016,8 @@ export default function StoreViewHub({
               key={s.id}
               type="button"
               onClick={() => setSection(s.id)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                border: active ? '1px solid #2563eb' : '1px solid #e2e8f0',
-                background: active ? '#2563eb' : '#fff',
-                color: active ? '#fff' : '#334155',
-                borderRadius: 10,
-                padding: '7px 12px',
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: 'pointer',
-                boxShadow: active ? '0 3px 10px rgba(37,99,235,0.22)' : 'none',
-              }}
+              className={active ? 'ck-btn-primary' : 'ck-btn-secondary'}
+              style={{ padding: '7px 12px', fontSize: 12 }}
             >
               <Icon size={14} /> {s.label}
             </button>
@@ -2591,42 +3025,169 @@ export default function StoreViewHub({
         })}
       </div>
 
-      {toast && (
-        <div style={{ position: 'fixed', bottom: 20, right: 20, zIndex: 9600, background: '#0f172a', border: '1px solid #3b82f6', color: '#fff', padding: '10px 16px', borderRadius: 12, fontSize: 12, fontWeight: 700, boxShadow: '0 10px 30px rgba(15,23,42,0.28)' }}>
-          {toast}
-        </div>
-      )}
-
       {/* 1. FLOOR MAP & RACKS */}
       {section === 'floor' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* Rack Capacity & 5-Lane Bag Mix Visual Strip */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 10 }}>
+            <CockpitChart
+              title="Rack Capacity by Zone (A–J & Crates)"
+              subtitle="Used vs open capacity per rack"
+              explainer={{
+                title: '5-Lane Routing & Delivery Racks',
+                formula: 'Floor Racks A–F (intake/finish) · G–J (area delivery, max 3/slot) · CR1/CR2 (unassigned)',
+                algorithm: 'Maps every item to Wash & Fold, Wash & Iron, Iron Only, Dry Clean, or Shoes & Bags (48h SLA). Rack C handles intake overflow.',
+                source: 'darkStore.js · recommendBagPlacement()',
+              }}
+              height={165}
+              empty={floorRackChartData.rackEmpty}
+              option={floorRackChartData.rackOption}
+            />
+            <div
+              className="ck-bento"
+              style={{
+                padding: '14px 16px',
+                borderRadius: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                minWidth: 0,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+                    <span>5-Lane Active Bag Mix</span>
+                    <MetricFormulaEye
+                      title="Active Bag Distribution by Service Lane"
+                      formula="Count of active non-retired bags grouped by service_lane / total active bags"
+                      algorithm="Shows how active bags currently on floor racks are distributed across Wash & Fold, Wash & Iron, Iron Only, Dry Clean, Shoes & Bags, and any legacy lane (Other). Click a lane row to filter Priority Queue."
+                      source="StoreViewHub · floorRackChartData"
+                    />
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+                    Bags currently in circulation by lane
+                  </div>
+                </div>
+                <span className="tabular" style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text-dim)', flexShrink: 0 }}>
+                  {floorRackChartData.laneTotal} active
+                </span>
+              </div>
+
+              {floorRackChartData.laneEmpty ? (
+                <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', padding: '24px 0', textAlign: 'center' }}>
+                  No active bags in circulation.
+                </div>
+              ) : (
+                <>
+                  {/* Proportional segmented bar */}
+                  <div
+                    role="img"
+                    aria-label="Proportional bar of active bags across service lanes"
+                    style={{
+                      display: 'flex',
+                      gap: 2,
+                      height: 12,
+                      width: '100%',
+                      borderRadius: 999,
+                      overflow: 'hidden',
+                      background: 'var(--ck-surface-2)',
+                    }}
+                  >
+                    {floorRackChartData.laneData.map((lane) => {
+                      const pct = floorRackChartData.laneTotal > 0 ? (lane.value / floorRackChartData.laneTotal) * 100 : 0;
+                      return (
+                        <div
+                          key={lane.id}
+                          title={`${lane.name}: ${lane.value} bags (${Math.round(pct)}%)`}
+                          style={{
+                            width: `${pct}%`,
+                            minWidth: 4,
+                            height: '100%',
+                            background: lane.color,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  {/* Crisp tabular lane breakdown */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {floorRackChartData.laneData.map((lane, idx) => {
+                      const pct = floorRackChartData.laneTotal > 0 ? Math.round((lane.value / floorRackChartData.laneTotal) * 100) : 0;
+                      const isLast = idx === floorRackChartData.laneData.length - 1;
+                      return (
+                        <button
+                          key={lane.id}
+                          type="button"
+                          onClick={() => {
+                            if (lane.id !== 'other') {
+                              setPqLaneFilter(lane.id);
+                              setSection('priority');
+                            }
+                          }}
+                          style={{
+                            width: '100%',
+                            background: 'transparent',
+                            border: 'none',
+                            textAlign: 'left',
+                            cursor: lane.id !== 'other' ? 'pointer' : 'default',
+                            display: 'grid',
+                            gridTemplateColumns: 'auto minmax(0, 1fr) auto auto',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: '5px 4px',
+                            borderRadius: 6,
+                            borderBottom: isLast ? 'none' : '1px solid var(--ck-border)',
+                            fontSize: 12,
+                          }}
+                        >
+                          <span style={{ width: 8, height: 8, borderRadius: 999, background: lane.color }} />
+                          <span style={{ color: 'var(--ck-text)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {lane.name}
+                          </span>
+                          <span className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 700 }}>
+                            {lane.value} bag{lane.value === 1 ? '' : 's'}
+                          </span>
+                          <span className="tabular" style={{ color: 'var(--ck-text-muted)', minWidth: 34, textAlign: 'right' }}>
+                            {pct}%
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
           {conflictBags.length > 0 && (
-            <div style={{ border: '2px solid #e879f9', background: '#fdf4ff', borderRadius: 12, padding: 12 }}>
+            <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#a21caf' }}>
-                  <AlertTriangle size={14} color="#a21caf" />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--ck-violet)' }}>
+                  <AlertTriangle size={14} />
                   <span>{conflictBags.length} Conflicted Bag{conflictBags.length === 1 ? '' : 's'} Need Resolution</span>
                 </div>
-                <span style={{ fontSize: 11, color: '#86198f', fontWeight: 600 }}>Missing physically on rack or mismatched with an order</span>
+                <span style={{ fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 500 }}>Missing physically on rack or mismatched with an order</span>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                 {conflictBags.map((cb) => (
-                  <div key={cb.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: '#fff', border: '1px solid #e879f9', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
-                    <strong style={{ fontFamily: 'monospace', color: '#a21caf' }}>{bagDisplayCode(cb)}</strong>
+                  <div key={cb.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--ck-surface)', border: '1px solid var(--ck-violet-border)', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
+                    <strong style={{ fontFamily: 'monospace', color: 'var(--ck-violet)' }}>{bagDisplayCode(cb)}</strong>
                     {(cb.conflict_slot_id || cb.slot_id) && (
-                      <span style={{ background: '#fdf4ff', color: '#a21caf', padding: '1px 6px', borderRadius: 6, fontWeight: 800, fontSize: 10, fontFamily: 'monospace' }}>
+                      <span style={{ background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', padding: '1px 6px', borderRadius: 6, fontWeight: 700, fontSize: 10, fontFamily: 'monospace' }}>
                         {cb.conflict_slot_id || cb.slot_id}
                       </span>
                     )}
                     {(cb.conflict_order_number || cb.conflict_order_id || cb.current_order_id) && (
-                      <span style={{ color: '#334155', fontWeight: 700 }}>
+                      <span style={{ color: 'var(--ck-text-dim)', fontWeight: 600 }}>
                         #{cb.conflict_order_number || cb.conflict_order_id || cb.current_order_id}
                       </span>
                     )}
                     <button
                       type="button"
                       onClick={() => setOverrideTarget({ bag: cb })}
-                      style={{ border: 'none', background: '#a21caf', color: '#fff', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
+                      className="ck-btn-secondary"
+                      style={{ borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 700 }}
                     >
                       Inspect
                     </button>
@@ -2636,23 +3197,24 @@ export default function StoreViewHub({
             </div>
           )}
           {archivedBagsToRelocate.length > 0 ? (
-            <div style={{ border: '1px solid #f59e0b', background: '#fffbeb', borderRadius: 12, padding: 12 }}>
+            <div style={{ border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#92400e' }}>
-                  <AlertTriangle size={14} color="#d97706" />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: 'var(--ck-warn)' }}>
+                  <AlertTriangle size={14} />
                   <span>{archivedBagsToRelocate.length} bag{archivedBagsToRelocate.length === 1 ? '' : 's'} linked to archived old racks</span>
                 </div>
-                <span style={{ fontSize: 11, color: '#92400e', fontWeight: 600 }}>Move to active Racks A–J</span>
+                <span style={{ fontSize: 11, color: 'var(--ck-warn)', fontWeight: 600 }}>Move to active Racks A–J</span>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                 {archivedBagsToRelocate.map((item) => (
-                  <div key={`${item.slotId}-${item.bagId}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: '#fff', border: '1px solid #fde68a', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
-                    <strong style={{ fontFamily: 'monospace', color: '#0f172a' }}>{bagDisplayCode(item.bag)}</strong>
-                    <span style={{ background: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: 6, fontWeight: 700, fontSize: 10 }}>Old {item.slotId}</span>
+                  <div key={`${item.slotId}-${item.bagId}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: 'var(--ck-surface)', border: '1px solid var(--ck-warn-border)', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
+                    <strong style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>{bagDisplayCode(item.bag)}</strong>
+                    <span className="ck-pill ck-pill-xs ck-pill-warn">Old {item.slotId}</span>
                     <button
                       type="button"
                       onClick={() => setOverrideTarget({ bag: item.bag })}
-                      style={{ border: 'none', background: '#2563eb', color: '#fff', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
+                      className="ck-btn-primary"
+                      style={{ padding: '3px 8px', fontSize: 10, borderRadius: 6 }}
                     >
                       Move to New Rack
                     </button>
@@ -2661,22 +3223,22 @@ export default function StoreViewHub({
               </div>
             </div>
           ) : archivedCount > 0 ? (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #e2e8f0', background: '#f8fafc', borderRadius: 10, padding: '7px 12px', fontSize: 11, fontWeight: 700, color: '#64748b' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 10, padding: '7px 12px', fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
               <span>{archivedCount} legacy AB slots archived · empty (0 live orders)</span>
-              <span style={{ background: '#e2e8f0', color: '#475569', padding: '2px 8px', borderRadius: 6, fontSize: 10 }}>Archive intact</span>
+              <span className="ck-pill ck-pill-xs ck-pill-neutral">Archive intact</span>
             </div>
           ) : null}
 
           <div className="sv-floor-grid">
-          <div className="panel" style={{ padding: 14, minWidth: 0 }}>
+          <div className="ck-bento" style={{ padding: 14, minWidth: 0 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontSize: 14, fontWeight: 800, color: '#0f172a' }}>{layout?.floorLabel || 'Ground Floor · B2C Section'}</div>
-                <div style={{ fontSize: 11, color: '#64748b' }}>Click any rack to view shelves (1–4 + Top U) and bags</div>
+                <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--ck-text)' }}>{layout?.floorLabel || 'Ground Floor · B2C Section'}</div>
+                <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>Click any rack to view shelves (1–4 + Top U) and bags</div>
               </div>
-              {!canEditFloorLayout && <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b', background: '#f1f5f9', padding: '3px 8px', borderRadius: 8 }}>Layout managed by Admin</span>}
+              {!canEditFloorLayout && <span className="ck-pill ck-pill-xs ck-pill-neutral">Layout managed by Admin</span>}
             </div>
-            <div style={{ position: 'relative', width: '100%', maxWidth: 390, margin: '0 auto', aspectRatio: '4 / 4.6', maxHeight: 470, border: '2px solid #0f172a', borderRadius: 14, background: '#f8fafc', overflow: 'hidden' }}>
+            <div style={{ position: 'relative', width: '100%', maxWidth: 410, margin: '0 auto', aspectRatio: '4 / 4.6', maxHeight: 470, border: '1px solid var(--ck-border-strong)', borderRadius: 12, background: 'var(--ck-canvas)', backgroundImage: 'radial-gradient(var(--ck-border) 1px, transparent 1px)', backgroundSize: '18px 18px', overflow: 'hidden' }}>
               {landmarks.map((lm) => {
                 const isDoor = lm.kind === 'door';
                 const isL = lm.shape === 'l_top_right';
@@ -2688,9 +3250,9 @@ export default function StoreViewHub({
                       display: 'flex', alignItems: isL ? 'flex-start' : 'center', justifyContent: isL ? 'flex-end' : 'center',
                       textAlign: isL ? 'right' : 'center', padding: isL ? '6px 8px' : 4,
                       borderRadius: 10, fontSize: 10, fontWeight: 800,
-                      background: lm.kind === 'entrance' ? '#1d4ed8' : isDoor ? '#fffbeb' : lm.kind === 'machine' ? '#e0f2fe' : lm.kind === 'desk' ? '#e2e8f0' : '#eef2ff',
-                      color: lm.kind === 'entrance' ? '#fff' : isDoor ? '#92400e' : '#0f172a',
-                      border: isDoor ? '2px dashed #d97706' : '1px solid #cbd5e1',
+                      background: lm.kind === 'entrance' ? 'var(--ck-accent)' : isDoor ? 'var(--ck-warn-soft)' : lm.kind === 'machine' ? 'var(--ck-accent-soft)' : lm.kind === 'desk' ? 'var(--ck-surface-2)' : 'var(--ck-violet-soft)',
+                      color: lm.kind === 'entrance' ? '#fafafa' : isDoor ? 'var(--ck-warn)' : 'var(--ck-text-dim)',
+                      border: isDoor ? '1.5px dashed var(--ck-warn)' : '1px solid var(--ck-border-strong)',
                       clipPath: isL ? 'polygon(0 0, 100% 0, 100% 100%, 56% 100%, 56% 42%, 0 42%)' : undefined,
                     }}
                   >
@@ -2714,6 +3276,34 @@ export default function StoreViewHub({
                   : rSlots.reduce((sum, s) => sum + (s.excluded ? 0 : Number(s.capacity ?? 1)), 0);
                 const pct = cap > 0 ? Math.min(100, Math.round((used / cap) * 100)) : 0;
                 const active = activeRackObj?.code === r.code;
+                const hasOverdue = (isCrate
+                  ? (bagsBySlot.get(r.code) || [])
+                  : rSlots.flatMap((s) => bagsBySlot.get(s.slotId) || [])
+                ).some((b) => {
+                  const oid = String(b?.current_order_id || '').trim();
+                  const linked = oid ? ordersByIdMap.get(oid) || null : null;
+                  return Boolean(b?.priority_pinned || evaluateStaleRackBag(b, linked)?.isStale);
+                });
+                const tileBorder = active
+                  ? 'var(--ck-accent-2)'
+                  : r.excluded
+                    ? 'var(--ck-danger-border)'
+                    : conflictCount > 0
+                      ? 'rgba(217, 70, 239, 0.5)'
+                      : hasOverdue
+                        ? 'var(--ck-warn-border)'
+                        : used > 0
+                          ? 'var(--ck-accent-border)'
+                          : 'var(--ck-border-strong)';
+                const tileBg = r.excluded
+                  ? 'var(--ck-danger-soft)'
+                  : conflictCount > 0
+                    ? 'rgba(192, 38, 211, 0.11)'
+                    : hasOverdue
+                      ? 'var(--ck-warn-soft)'
+                      : used > 0
+                        ? 'var(--ck-accent-soft)'
+                        : 'var(--ck-surface-2)';
                 return (
                   <button
                     key={r.code}
@@ -2722,40 +3312,40 @@ export default function StoreViewHub({
                     onClick={() => { setSelectedRack(r.code); setSelectedSlotId(isCrate ? r.code : null); }}
                     style={{
                       position: 'absolute', left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`,
-                      borderRadius: 10, border: `2px ${isCrate ? 'dashed' : 'solid'} ${active ? '#2563eb' : r.excluded ? '#ef4444' : conflictCount > 0 ? '#c026d3' : pm.border}`,
-                      background: r.excluded ? '#fef2f2' : conflictCount > 0 ? '#fdf4ff' : pm.bg,
-                      boxShadow: active ? '0 0 0 3px rgba(37, 99, 235, 0.35)' : 'none',
+                      borderRadius: 10, border: `1.5px ${isCrate ? 'dashed' : 'solid'} ${tileBorder}`,
+                      background: tileBg,
+                      boxShadow: active ? '0 0 0 2px var(--ck-accent-soft)' : 'none',
                       cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 3,
                     }}
                   >
-                    <strong style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? '#b91c1c' : conflictCount > 0 ? '#a21caf' : pm.color, lineHeight: 1.1, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <strong className="tabular" style={{ fontSize: isCrate ? 10 : 13, color: r.excluded ? 'var(--ck-danger)' : conflictCount > 0 ? 'var(--ck-violet)' : hasOverdue ? 'var(--ck-warn)' : used > 0 ? 'var(--ck-accent-2)' : 'var(--ck-text)', lineHeight: 1.1, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                       {isCrate ? (r.code === 'CR2' ? 'Crate 2' : r.code === 'CR1' ? 'Crate 1' : r.code) : r.code}
                       {r.excluded ? ' · OFF' : ''}
                       {!r.excluded && conflictCount > 0 && (
-                        <span style={{ background: '#a21caf', color: '#fff', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
-                          {conflictCount} CF
+                        <span style={{ background: 'var(--ck-violet)', color: '#101115', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
+                          {conflictCount}
                         </span>
                       )}
                     </strong>
-                    <span style={{ fontSize: 9, fontWeight: 700, color: '#334155' }}>
+                    <span className="tabular" style={{ fontSize: 9.5, fontWeight: 600, color: 'var(--ck-text-dim)' }}>
                       {isCrate ? `${r.code} · ${used}/${cap}` : `${used}/${cap} bags`}
                     </span>
                     {!r.excluded && cap > 0 && (
-                      <div className="sv-cap-bar" style={{ maxWidth: '88%' }}>
-                        <div className="sv-cap-fill" style={{ width: `${pct}%` }} />
+                      <div className="sv-cap-bar" style={{ maxWidth: '88%', background: 'var(--ck-border-strong)' }}>
+                        <div className="sv-cap-fill" style={{ width: `${pct}%`, background: conflictCount > 0 ? 'var(--ck-violet)' : hasOverdue ? 'var(--ck-warn)' : 'var(--ck-accent)' }} />
                       </div>
                     )}
                   </button>
                 );
               })}
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 10, fontSize: 11, color: '#475569', fontWeight: 700 }}>
-              <span className="sv-badge-blue">Racks A–J · Blueprint Load</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 10, fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 700 }}>
+              <span className="ck-pill ck-pill-xs ck-pill-blue">Racks A–J · Blueprint Load</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: 99, background: '#1d4ed8' }} /> Entrance / Flow
+                <span style={{ width: 8, height: 8, borderRadius: 99, background: 'var(--ck-accent)' }} /> Entrance / Flow
               </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: 99, background: '#e11d48' }} /> Priority / Offline
+                <span style={{ width: 8, height: 8, borderRadius: 99, background: 'var(--ck-danger-solid)' }} /> Priority / Offline
               </span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
@@ -2771,12 +3361,12 @@ export default function StoreViewHub({
                     style={{
                       display: 'inline-flex', alignItems: 'center', gap: 5,
                       borderRadius: 8, padding: '4px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer',
-                      border: `1px solid ${active ? '#1d4ed8' : '#e2e8f0'}`,
-                      background: active ? '#1d4ed8' : '#fff',
-                      color: active ? '#fff' : '#334155',
+                      border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                      background: active ? 'var(--ck-accent)' : 'var(--ck-surface-2)',
+                      color: active ? '#fafafa' : 'var(--ck-text-dim)',
                     }}
                   >
-                    <span style={{ width: 8, height: 8, borderRadius: 99, background: r.excluded ? '#ef4444' : pm.color }} />
+                    <span style={{ width: 8, height: 8, borderRadius: 99, background: r.excluded ? 'var(--ck-danger-solid)' : pm.color }} />
                     {r.code}: {pm.label.split(' (')[0]}
                   </button>
                 );
@@ -2784,19 +3374,19 @@ export default function StoreViewHub({
             </div>
           </div>
 
-          <div className="panel" style={{ padding: 16 }}>
+          <div className="ck-bento" style={{ padding: 16 }}>
             {activeRackObj ? (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
                   <div>
-                    <div style={{ fontSize: 15, fontWeight: 900, color: '#0f172a' }}>{activeRackObj.name}</div>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>
+                    <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--ck-text)' }}>{activeRackObj.name}</div>
+                    <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
                       {purposeMeta(activeRackObj.purpose).label} · Top (U): {purposeMeta(activeRackObj.upperPurpose || activeRackObj.purpose).label}
                     </div>
                     {Array.isArray(activeRackObj.areas) && activeRackObj.areas.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
                         {activeRackObj.areas.map((a) => (
-                          <span key={a} style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', borderRadius: 6, padding: '1px 6px' }}>
+                          <span key={a} className="ck-pill ck-pill-xs ck-pill-blue">
                             {a}
                           </span>
                         ))}
@@ -2806,8 +3396,8 @@ export default function StoreViewHub({
                   {canEditFloorLayout && !isCrateRack(activeRackObj) && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
                       onClick={() =>
                         setAreaPickerState({
                           mode: 'rack',
@@ -2831,18 +3421,18 @@ export default function StoreViewHub({
                     const crateBags = bagsBySlot.get(activeRackObj.code) || [];
                     return (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 700, color: '#1e3a8a' }}>
+                        <div style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                           Free / Unassigned bags go in <strong>Crate 1 (CR1)</strong> or <strong>Crate 2 (CR2)</strong> — not Racks A–J.
                         </div>
-                        <div style={{ border: '1.5px dashed #93c5fd', background: '#f8fafc', borderRadius: 12, padding: 12 }}>
+                        <div style={{ border: '1.5px dashed var(--ck-accent-border)', background: 'var(--ck-surface-2)', borderRadius: 12, padding: 12 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                            <strong style={{ fontFamily: 'monospace', fontSize: 13, color: '#0f172a' }}>{activeRackObj.name}</strong>
-                            <span style={{ fontSize: 11, fontWeight: 800, color: '#1d4ed8', background: '#eff6ff', padding: '2px 8px', borderRadius: 6 }}>
+                            <strong style={{ fontFamily: 'monospace', fontSize: 13, color: 'var(--ck-text)' }}>{activeRackObj.name}</strong>
+                            <span className="ck-pill ck-pill-xs ck-pill-blue">
                               {crateBags.length}/{crateSlot.capacity ?? 25} empty bags
                             </span>
                           </div>
                           {crateBags.length === 0 ? (
-                            <div style={{ fontSize: 12, color: '#64748b', padding: '10px 0' }}>
+                            <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', padding: '10px 0' }}>
                               No unassigned bags in {activeRackObj.code} yet.
                             </div>
                           ) : (
@@ -2853,8 +3443,8 @@ export default function StoreViewHub({
                                   type="button"
                                   onClick={() => setOverrideTarget({ bag: b })}
                                   {...bindBagHover(b)}
-                                  className="jb-btn"
-                                  style={{ fontFamily: 'monospace', fontWeight: 800 }}
+                                  className="ck-btn-secondary"
+                                  style={{ fontFamily: 'monospace', fontWeight: 800, padding: '5px 9px', fontSize: 11.5 }}
                                 >
                                   {bagDisplayCode(b)}
                                 </button>
@@ -2874,20 +3464,20 @@ export default function StoreViewHub({
                     });
                     const shelfAreas = row[0]?.areas || [];
                     return (
-                      <div key={shelf} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 8 }}>
+                      <div key={shelf} style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: 8 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-                          <span style={{ fontSize: 10, fontWeight: 900, background: '#0f172a', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
+                          <span className="ck-pill ck-pill-xs ck-pill-neutral" style={{ color: 'var(--ck-text)', fontWeight: 800 }}>
                             {shelf === 'U' ? 'TOP (U)' : `Shelf ${shelf}`}
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             {shelfAreas.length > 0 && (
-                              <span style={{ fontSize: 10, fontWeight: 700, color: '#1d4ed8' }}>{shelfAreas.join(', ')}</span>
+                              <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-accent-2)' }}>{shelfAreas.join(', ')}</span>
                             )}
                             {canEditFloorLayout && (
                               <button
                                 type="button"
-                                className="jb-btn"
-                                style={{ padding: '2px 7px', fontSize: 10, borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                                className="ck-btn-secondary"
+                                style={{ padding: '2px 7px', fontSize: 10, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
                                 onClick={() =>
                                   setAreaPickerState({
                                     mode: 'shelf',
@@ -2921,44 +3511,44 @@ export default function StoreViewHub({
                                 onClick={() => setSelectedSlotId(sl.slotId)}
                                 style={{
                                   border: sel
-                                    ? '2px solid #2563eb'
+                                    ? '2px solid var(--ck-accent)'
                                     : hasConflict
-                                      ? '2px solid #c026d3'
+                                      ? '1px solid rgba(217, 70, 239, 0.45)'
                                       : blocked
-                                        ? '1px solid #fca5a5'
+                                        ? '1px solid var(--ck-danger-border)'
                                         : isMaxed
-                                          ? '1px solid #fb7185'
+                                          ? '1px solid var(--ck-danger-border)'
                                           : isShared
-                                            ? '1.5px solid #f59e0b'
+                                            ? '1.5px solid var(--ck-warn-border)'
                                             : isOccupied
-                                              ? '1px solid #93c5fd'
-                                              : '1px solid #cbd5e1',
+                                              ? '1px solid var(--ck-accent-border)'
+                                              : '1px solid var(--ck-border-strong)',
                                   background: sel
-                                    ? '#2563eb'
+                                    ? 'var(--ck-accent)'
                                     : hasConflict
-                                      ? '#fdf4ff'
+                                      ? 'var(--ck-violet-soft)'
                                       : blocked
-                                        ? '#fef2f2'
+                                        ? 'var(--ck-danger-soft)'
                                         : isMaxed
-                                          ? '#fff1f2'
+                                          ? 'var(--ck-danger-soft)'
                                           : isShared
-                                            ? '#fffbeb'
+                                            ? 'var(--ck-warn-soft)'
                                             : isOccupied
-                                              ? '#eff6ff'
-                                              : '#fff',
-                                  color: sel ? '#fff' : hasConflict ? '#86198f' : blocked ? '#991b1b' : '#0f172a',
+                                              ? 'var(--ck-accent-soft)'
+                                              : 'var(--ck-surface)',
+                                  color: sel ? '#f5f7fa' : hasConflict ? 'var(--ck-violet)' : blocked ? 'var(--ck-danger)' : 'var(--ck-text)',
                                   borderRadius: 10, padding: 8, textAlign: 'left', cursor: 'pointer',
                                 }}
                               >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 900, fontFamily: 'monospace' }}>
+                                <div className="tabular" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, fontFamily: 'monospace' }}>
                                   <span>{sl.slotId}</span>
-                                  <span style={{ color: sel ? '#fff' : hasConflict ? '#a21caf' : blocked ? '#991b1b' : isMaxed ? '#be123c' : isShared ? '#b45309' : isOccupied ? '#1d4ed8' : '#64748b' }}>
+                                  <span style={{ color: sel ? '#f5f7fa' : hasConflict ? 'var(--ck-violet)' : blocked || isMaxed ? 'var(--ck-danger)' : isShared ? 'var(--ck-warn)' : isOccupied ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>
                                     {hasConflict ? `CF · ${sBags.length}/${cap}` : blocked ? 'OFF' : isMaxed ? `${sBags.length}/3 · Full` : isShared ? `${sBags.length}/${cap} · Shared` : `${sBags.length}/${cap}`}
                                   </span>
                                 </div>
                                 <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
                                   {sBags.length === 0 ? (
-                                    <span style={{ fontSize: 10, opacity: 0.5 }}>{blocked ? 'Excluded' : 'Empty'}</span>
+                                    <span style={{ fontSize: 10, opacity: 0.55 }}>{blocked ? 'Excluded' : 'Empty'}</span>
                                   ) : sBags.map((b) => {
                                     const oid = String(b?.current_order_id || '').trim();
                                     const linkedOrd = oid ? ordersByIdMap.get(oid) || null : null;
@@ -2974,9 +3564,10 @@ export default function StoreViewHub({
                                         style={{
                                           fontSize: 10,
                                           fontFamily: 'monospace',
-                                          fontWeight: 900,
-                                          background: isCancelledBag ? '#dc2626' : b.conflict_flag ? '#a21caf' : staleInfo.isStale ? '#d97706' : b.priority_pinned ? '#e11d48' : sel ? 'rgba(255,255,255,0.2)' : '#0f172a',
-                                          color: '#fff',
+                                          fontWeight: 700,
+                                          background: isCancelledBag ? 'var(--ck-danger-solid)' : b.conflict_flag ? 'var(--ck-violet-soft)' : staleInfo.isStale ? 'var(--ck-warn-soft)' : b.priority_pinned ? 'var(--ck-danger-soft)' : sel ? 'rgba(255,255,255,0.2)' : 'var(--ck-surface-hover)',
+                                          color: isCancelledBag || sel ? '#f5f7fa' : b.conflict_flag ? 'var(--ck-violet)' : staleInfo.isStale ? 'var(--ck-warn)' : b.priority_pinned ? 'var(--ck-danger)' : 'var(--ck-text)',
+                                          border: b.conflict_flag ? '1px solid var(--ck-violet-border)' : staleInfo.isStale ? '1px solid var(--ck-warn-border)' : b.priority_pinned ? '1px solid var(--ck-danger-border)' : (!sel && !isCancelledBag ? '1px solid var(--ck-border-strong)' : 'none'),
                                           padding: '1px 5px',
                                           borderRadius: 4,
                                           display: 'inline-flex',
@@ -2985,8 +3576,8 @@ export default function StoreViewHub({
                                         }}
                                       >
                                         {isCancelledBag ? 'STOP · ' : b.conflict_flag ? '! ' : ''}{bagDisplayCode(b)}
-                                        {isCancelledBag && <span style={{ fontSize: 8.5, background: '#7f1d1d', color: '#fee2e2', padding: '0 3px', borderRadius: 3 }}>CANCELLED</span>}
-                                        {!isCancelledBag && staleInfo.isStale && <span style={{ fontSize: 8.5, background: '#78350f', color: '#fef3c7', padding: '0 3px', borderRadius: 3 }}>24h+</span>}
+                                        {isCancelledBag && <span style={{ fontSize: 8.5, background: 'rgba(0,0,0,0.3)', color: '#f5f7fa', padding: '0 3px', borderRadius: 3 }}>CANCELLED</span>}
+                                        {!isCancelledBag && staleInfo.isStale && <span style={{ fontSize: 8.5, opacity: 0.85, padding: '0 2px' }}>24h+</span>}
                                       </span>
                                     );
                                   })}
@@ -3002,12 +3593,12 @@ export default function StoreViewHub({
                 )}
 
                 {selectedSlotObj && (
-                  <div style={{ marginTop: 14, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
+                  <div style={{ marginTop: 14, borderTop: '1px solid var(--ck-border)', paddingTop: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
                       <div>
-                        <div style={{ fontSize: 13, fontWeight: 800 }}>Rack {selectedSlotObj.slotId} ({selectedSlotBags.length} bags)</div>
+                        <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--ck-text)' }}>Rack {selectedSlotObj.slotId} ({selectedSlotBags.length} bags)</div>
                         {selectedSlotObj.areas?.length > 0 && (
-                          <div style={{ fontSize: 11, color: '#1d4ed8', fontWeight: 700 }}>
+                          <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', fontWeight: 700 }}>
                             Areas: {selectedSlotObj.areas.join(', ')}
                           </div>
                         )}
@@ -3015,8 +3606,8 @@ export default function StoreViewHub({
                       {canEditFloorLayout && (
                         <button
                           type="button"
-                          className="jb-btn"
-                          style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                          className="ck-btn-secondary"
+                          style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
                           onClick={() =>
                             setAreaPickerState({
                               mode: 'slot',
@@ -3034,7 +3625,7 @@ export default function StoreViewHub({
                       )}
                     </div>
                     {selectedSlotBags.length === 0 ? (
-                      <div style={{ fontSize: 12, color: '#94a3b8' }}>No bags on this shelf section.</div>
+                      <div style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>No bags on this shelf section.</div>
                     ) : selectedSlotBags.map((b) => {
                       const oid = String(b?.current_order_id || '').trim();
                       const linkedOrd = oid ? ordersByIdMap.get(oid) || null : null;
@@ -3044,38 +3635,60 @@ export default function StoreViewHub({
                         key={b.id}
                         onClick={() => setOverrideTarget({ bag: b })}
                         {...bindBagHover(b)}
-                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '2px solid #e879f9' : staleInfo.isStale ? '1.5px solid #f59e0b' : '1px solid #e2e8f0', background: b.conflict_flag ? '#fdf4ff' : staleInfo.isStale ? '#fffbeb' : '#f8fafc', marginBottom: 6, cursor: 'pointer' }}
+                        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 10, border: b.conflict_flag ? '1px solid var(--ck-violet-border)' : staleInfo.isStale ? '1px solid var(--ck-warn-border)' : '1px solid var(--ck-border)', background: b.conflict_flag ? 'var(--ck-violet-soft)' : staleInfo.isStale ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)', marginBottom: 6, cursor: 'pointer' }}
                       >
                         <div style={{ minWidth: 0 }}>
-                          <strong style={{ fontFamily: 'monospace', fontSize: 13 }}>{bagDisplayCode(b)}</strong>{' '}
+                          <strong style={{ fontFamily: 'monospace', fontSize: 13, color: 'var(--ck-text)' }}>{bagDisplayCode(b)}</strong>{' '}
                           {staleInfo.isStale && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#d97706', color: '#fff', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <span className="ck-pill ck-pill-xs ck-pill-warn" style={{ marginRight: 4 }}>
                               <Clock size={10} /> 24h+ ({staleInfo.dwellLabel})
                             </span>
                           )}
                           {b.conflict_flag && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#a21caf', color: '#fff', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                              <AlertTriangle size={10} /> CONFLICT
+                            <span style={{ fontSize: 10, fontWeight: 700, background: 'var(--ck-violet-soft)', border: '1px solid var(--ck-violet-border)', color: 'var(--ck-violet)', padding: '2px 6px', borderRadius: 5, marginRight: 4, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <AlertTriangle size={10} /> Conflict
                             </span>
                           )}
-                          <span style={{ fontSize: 10, fontWeight: 700, background: laneMeta(b.service_lane).color, color: '#fff', padding: '2px 6px', borderRadius: 5 }}>{laneMeta(b.service_lane).label}</span>{' '}
-                          <span style={{ fontSize: 11, color: '#475569' }}>{stageMeta(b.bag_stage).label}</span>
+                          <span style={{ fontSize: 10, fontWeight: 600, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', color: 'var(--ck-text-dim)', padding: '2px 6px', borderRadius: 5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <span style={{ width: 6, height: 6, borderRadius: 99, background: laneMeta(b.service_lane).color }} />
+                            {laneMeta(b.service_lane).label}
+                          </span>{' '}
+                          <span style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>{stageMeta(b.bag_stage).label}</span>
                           {(b.assigned_worker_name || b.assigned_worker_id) && (
-                            <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '1px 6px', borderRadius: 5, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                            <span className="ck-pill ck-pill-xs ck-pill-blue" style={{ marginLeft: 6 }}>
                               <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
                             </span>
                           )}
-                          <div style={{ fontSize: 11, color: '#334155', marginTop: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                            <span>{b.current_customer_name || 'Customer'}</span>
+                          <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openCustomer({
+                                  userId: linkedOrd?.userId || linkedOrd?.uid || b.user_id || '',
+                                  name: b.current_customer_name || linkedOrd?.userName || linkedOrd?.customerName || 'Customer',
+                                  phone: linkedOrd?.userMobile || linkedOrd?.phoneNumber || b.current_customer_phone || '',
+                                  address: linkedOrd?.address || b.area_zone || '',
+                                  orderId: oid,
+                                  order: linkedOrd,
+                                });
+                              }}
+                            >
+                              {b.current_customer_name || 'Customer'}
+                            </button>
                             {b.current_order_id && (
                               <button
                                 type="button"
-                                onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '1px 6px', fontFamily: 'monospace', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
+                                onClick={(e) => { e.stopPropagation(); openOrderEditor(b.current_order_id); }}
+                                className="ck-pill ck-pill-xs ck-pill-blue"
+                                title="Open Order Workbench"
+                                style={{ fontFamily: 'monospace', cursor: 'pointer' }}
                               >
                                 {bagOrderTag(b) || 'Order'}
                                 {(orderBagCounts.get(String(b.current_order_id).trim()) || 0) > 1 && (
-                                  <span style={{ background: '#4f46e5', color: '#fff', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
+                                  <span style={{ background: 'var(--ck-violet)', color: '#fafafa', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
                                     {orderBagCounts.get(String(b.current_order_id).trim())} bags
                                   </span>
                                 )}
@@ -3083,33 +3696,33 @@ export default function StoreViewHub({
                             )}
                           </div>
                           {b.conflict_flag && b.conflict_reason && (
-                            <div style={{ fontSize: 11, fontWeight: 700, color: '#a21caf', marginTop: 2 }}>
+                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ck-violet)', marginTop: 2 }}>
                               Conflict: {b.conflict_reason}
                             </div>
                           )}
                         </div>
                         <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
-                          <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
+                          <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11 }} onClick={() => setOverrideTarget({ bag: b })}>
                             <Edit3 size={12} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
                           </button>
                           {canEditOrdersBags && (
                             <>
                               {(b.current_order_id || b.conflict_order_id) && (
-                                <button type="button" className="jb-btn" style={{ borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff' }} onClick={() => handleMarkOrderDelivered(b)}>
+                                <button type="button" className="ck-btn-primary" style={{ padding: '4px 9px', fontSize: 11 }} onClick={() => handleMarkOrderDelivered(b)}>
                                   <CheckCircle2 size={12} /> Mark Delivered
                                 </button>
                               )}
                               {b.conflict_flag ? (
-                                <button type="button" className="jb-btn" style={{ borderColor: '#e879f9', background: '#fdf4ff', color: '#a21caf' }} onClick={() => handleClearBagConflict(b)}>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)' }} onClick={() => handleClearBagConflict(b)}>
                                   Clear Conflict
                                 </button>
                               ) : (
-                                <button type="button" className="jb-btn" style={{ borderColor: '#e879f9', background: '#fdf4ff', color: '#a21caf' }} onClick={() => handleMarkBagConflict(b)}>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)' }} onClick={() => handleMarkBagConflict(b)}>
                                   <AlertTriangle size={12} /> Conflict
                                 </button>
                               )}
-                              <button type="button" className="jb-btn" onClick={() => setMoveBagModal({ bag: b, slot: selectedSlotObj.slotId })}><MoveRight size={12} /> Move</button>
-                              <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
+                              <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11 }} onClick={() => setMoveBagModal({ bag: b, slot: selectedSlotObj.slotId })}><MoveRight size={12} /> Move</button>
+                              <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11 }} onClick={() => togglePinBag(b, !b.priority_pinned)}>
                                 <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin'}
                               </button>
                             </>
@@ -3122,7 +3735,7 @@ export default function StoreViewHub({
                 )}
               </>
             ) : (
-              <div style={{ color: '#64748b', fontSize: 13 }}>Loading store layout…</div>
+              <div style={{ color: 'var(--ck-text-muted)', fontSize: 13 }}>Loading store layout…</div>
             )}
           </div>
         </div>
@@ -3131,7 +3744,7 @@ export default function StoreViewHub({
 
       {/* 1B. LIVE PRIORITY QUEUE (Sort Asc/Desc + Filters + Pinning) */}
       {section === 'priority' && (
-        <div className="panel" style={{ padding: 16 }}>
+        <div className="ck-bento" style={{ padding: 16 }}>
           {/* Queue Cutoff & Transition Quiet Mode status / controls */}
           <div
             style={{
@@ -3143,18 +3756,24 @@ export default function StoreViewHub({
               padding: '10px 12px',
               marginBottom: 12,
               borderRadius: 12,
-              border: `1px solid ${queuePolicy.transitionQuietMode ? '#fde68a' : '#bfdbfe'}`,
-              background: queuePolicy.transitionQuietMode ? '#fffbeb' : '#eff6ff',
+              border: `1px solid ${queuePolicy.transitionQuietMode ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}`,
+              background: queuePolicy.transitionQuietMode ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)',
             }}
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div style={{ fontSize: 12, fontWeight: 900, color: '#1e3a8a' }}>
-                Worker Queue Cutoff &amp; Customer Transition Mode
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: queuePolicy.transitionQuietMode ? 'var(--ck-warn)' : 'var(--ck-accent-2)' }}>
+                <span>Worker Queue Cutoff &amp; Customer Transition Mode</span>
+                <MetricFormulaEye
+                  title="Clarity Q Priority Scoring"
+                  formula="Pinned(+10000) + AutoSLA(+10000) + OverdueStart(+6000) + Delayed(+5000) + Express(+3000) + StartToday(+2500) + ageHours"
+                  algorithm="Strictly checks ALL active sibling bags on the same order for full delivery readiness (1/2 vs 2/2). Shoes & Bags are included in Start Today so 48h SLA items start on Day 1."
+                  source="darkStore.js · computeBagPriorityMeta()"
+                />
               </div>
-              <div style={{ fontSize: 11, color: '#334155' }}>
-                Worker App: <strong>{queuePolicy.workerNewOrdersOnly ? `New / <= ${queuePolicy.workerMaxOrderAgeHours}h only` : 'All active bags'}</strong>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
+                Worker App: <strong style={{ color: 'var(--ck-text)' }}>{queuePolicy.workerNewOrdersOnly ? `New / <= ${queuePolicy.workerMaxOrderAgeHours}h only` : 'All active bags'}</strong>
                 {' · '}
-                Customer Ready/WhatsApp Alerts: <strong>{queuePolicy.transitionQuietMode ? 'All Suppressed (Quiet Mode ON)' : queuePolicy.suppressLegacyCustomerAlerts ? `Suppressed for > ${queuePolicy.legacyAlertMaxAgeHours}h orders` : 'Normal'}</strong>
+                Customer Ready/WhatsApp Alerts: <strong style={{ color: 'var(--ck-text)' }}>{queuePolicy.transitionQuietMode ? 'All Suppressed (Quiet Mode ON)' : queuePolicy.suppressLegacyCustomerAlerts ? `Suppressed for > ${queuePolicy.legacyAlertMaxAgeHours}h orders` : 'Normal'}</strong>
               </div>
             </div>
             {canManageQueuePolicy && (
@@ -3163,10 +3782,8 @@ export default function StoreViewHub({
                   type="button"
                   disabled={savingQueuePolicy}
                   onClick={() => saveQueuePolicy({ workerNewOrdersOnly: !queuePolicy.workerNewOrdersOnly })}
-                  className="jb-btn"
-                  style={queuePolicy.workerNewOrdersOnly
-                    ? { borderColor: '#1d4ed8', background: '#1e3a8a', color: '#fff' }
-                    : { borderColor: '#cbd5e1', background: '#fff', color: '#334155' }}
+                  className={queuePolicy.workerNewOrdersOnly ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                  style={{ padding: '5px 10px', fontSize: 11 }}
                 >
                   {queuePolicy.workerNewOrdersOnly ? 'Cutoff ON (72h)' : 'Cutoff OFF'}
                 </button>
@@ -3174,10 +3791,14 @@ export default function StoreViewHub({
                   type="button"
                   disabled={savingQueuePolicy}
                   onClick={() => saveQueuePolicy({ transitionQuietMode: !queuePolicy.transitionQuietMode })}
-                  className="jb-btn"
-                  style={queuePolicy.transitionQuietMode
-                    ? { borderColor: '#d97706', background: '#b45309', color: '#fff' }
-                    : { borderColor: '#cbd5e1', background: '#fff', color: '#334155' }}
+                  className="ck-btn-secondary"
+                  style={{
+                    padding: '5px 10px',
+                    fontSize: 11,
+                    ...(queuePolicy.transitionQuietMode
+                      ? { borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn)', color: '#09090b' }
+                      : {}),
+                  }}
                 >
                   {queuePolicy.transitionQuietMode ? 'Quiet Mode ON' : 'Quiet Mode OFF'}
                 </button>
@@ -3185,8 +3806,8 @@ export default function StoreViewHub({
                   type="button"
                   disabled={savingQueuePolicy}
                   onClick={() => saveQueuePolicy({ workerNewOrdersOnly: true, workerQueueCutoffAt: Date.now() })}
-                  className="jb-btn"
-                  style={{ borderColor: '#4f46e5', background: '#eef2ff', color: '#3730a3' }}
+                  className="ck-btn-secondary"
+                  style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)' }}
                 >
                   Reset Cutoff to Now
                 </button>
@@ -3196,10 +3817,10 @@ export default function StoreViewHub({
 
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12 }}>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 900, color: '#0f172a' }}>
+              <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--ck-text)' }}>
                 {showStaleOnly ? `Stale Bags (> ${maxStaleHours}h) · ${visiblePriorityQueue.length}` : `Live Priority Queue (${visiblePriorityQueue.length})`}
               </div>
-              <div style={{ fontSize: 12, color: '#64748b' }}>
+              <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
                 Sort Ascending/Descending by priority, age, bag code, rack slot, customer, lane, or stage.
               </div>
             </div>
@@ -3218,8 +3839,8 @@ export default function StoreViewHub({
                   type="button"
                   onClick={() => setPqStatusFilter(id)}
                   style={{
-                    padding: '6px 11px', borderRadius: 9, border: '1px solid #cbd5e1', cursor: 'pointer', fontSize: 11, fontWeight: 800,
-                    background: pqStatusFilter === id ? '#2563eb' : '#fff', color: pqStatusFilter === id ? '#fff' : '#334155',
+                    padding: '5px 10px', borderRadius: 8, border: `1px solid ${pqStatusFilter === id ? 'var(--ck-border-strong)' : 'transparent'}`, cursor: 'pointer', fontSize: 11.5, fontWeight: pqStatusFilter === id ? 700 : 500,
+                    background: pqStatusFilter === id ? 'var(--ck-surface-2)' : 'transparent', color: pqStatusFilter === id ? 'var(--ck-text)' : 'var(--ck-text-dim)',
                   }}
                 >
                   {label}
@@ -3230,15 +3851,15 @@ export default function StoreViewHub({
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 14 }}>
             <input
-              className="form-input"
-              style={{ margin: 0, width: 220, flex: '1 1 180px' }}
+              className="ck-input"
+              style={{ width: 220, flex: '1 1 180px' }}
               placeholder="Search bag code, rack, order, customer..."
               value={pqSearch}
               onChange={(e) => setPqSearch(e.target.value)}
             />
             <select
-              className="form-input"
-              style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+              className="ck-input"
+              style={{ width: 'auto', fontSize: 12, fontWeight: 700 }}
               value={pqSortBy}
               onChange={(e) => setPqSortBy(e.target.value)}
             >
@@ -3253,18 +3874,15 @@ export default function StoreViewHub({
             <button
               type="button"
               onClick={() => setPqSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: 5, padding: '8px 12px',
-                borderRadius: 10, border: '1px solid #cbd5e1', background: '#eff6ff',
-                color: '#1d4ed8', fontSize: 12, fontWeight: 800, cursor: 'pointer',
-              }}
+              className="ck-btn-secondary"
+              style={{ borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
             >
               {pqSortDir === 'desc' ? <ArrowDown size={13} /> : <ArrowUp size={13} />}
               {pqSortDir === 'desc' ? 'Desc' : 'Asc'}
             </button>
             <select
-              className="form-input"
-              style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+              className="ck-input"
+              style={{ width: 'auto', fontSize: 12, fontWeight: 700 }}
               value={pqLaneFilter}
               onChange={(e) => setPqLaneFilter(e.target.value)}
             >
@@ -3272,8 +3890,8 @@ export default function StoreViewHub({
               {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
             </select>
             <select
-              className="form-input"
-              style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+              className="ck-input"
+              style={{ width: 'auto', fontSize: 12, fontWeight: 700 }}
               value={maxStaleHours}
               onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
             >
@@ -3288,7 +3906,8 @@ export default function StoreViewHub({
                 <button
                   type="button"
                   onClick={() => setShowStaleOnly((v) => !v)}
-                  style={{ padding: '8px 11px', borderRadius: 10, border: '1px solid #fde68a', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+                  className={showStaleOnly ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                  style={{ fontSize: 11, ...(!showStaleOnly ? { borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)' } : {}) }}
                 >
                   {showStaleOnly ? 'Back to Active' : `${stalePriorityBags.length} Stale Hidden`}
                 </button>
@@ -3296,7 +3915,8 @@ export default function StoreViewHub({
                   <button
                     type="button"
                     onClick={() => setConfirmStoreAction({ kind: 'bulk_free_stale', target: { count: stalePriorityBags.length } })}
-                    style={{ padding: '8px 12px', borderRadius: 10, border: '1px solid #e11d48', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: '#e11d48', color: '#ffffff' }}
+                    className="ck-btn-danger"
+                    style={{ fontSize: 11 }}
                   >
                     Free All {stalePriorityBags.length} Stale Bags
                   </button>
@@ -3306,7 +3926,7 @@ export default function StoreViewHub({
           </div>
 
           {visiblePriorityQueue.length === 0 ? (
-            <div style={{ color: '#94a3b8', fontSize: 12, padding: 20, textAlign: 'center' }}>No bags match these filters.</div>
+            <div style={{ color: 'var(--ck-text-muted)', fontSize: 12, padding: 20, textAlign: 'center' }}>No bags match these filters.</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {visiblePriorityQueue.map((b, idx) => {
@@ -3317,98 +3937,91 @@ export default function StoreViewHub({
                     key={b.id}
                     onClick={() => setOverrideTarget({ bag: b })}
                     style={{
-                      border: b.isCancelledBag ? '2px solid #dc2626' : b.priority_pinned ? '1.5px solid #fda4af' : b.isDelayed ? '1.5px solid #fcd34d' : '1px solid #e2e8f0',
-                      background: b.isCancelledBag ? '#fef2f2' : b.priority_pinned ? '#fff1f2' : b.isDelayed ? '#fffbeb' : '#fff',
+                      border: b.isCancelledBag ? '1.5px solid var(--ck-danger-solid)' : b.priority_pinned ? '1.5px solid var(--ck-danger-border)' : b.isDelayed ? '1.5px solid var(--ck-warn-border)' : '1px solid var(--ck-border)',
+                      background: b.isCancelledBag ? 'var(--ck-danger-soft)' : b.priority_pinned ? 'var(--ck-danger-soft)' : b.isDelayed ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)',
                       borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, cursor: 'pointer',
                     }}
                   >
                     {b.isCancelledBag && (
-                      <div style={{ width: '100%', background: '#dc2626', color: '#ffffff', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 900, letterSpacing: '0.02em', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <div style={{ width: '100%', background: 'var(--ck-danger-solid)', color: '#fafafa', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 900, letterSpacing: '0.02em', display: 'flex', alignItems: 'center', gap: 6 }}>
                         <AlertTriangle size={14} /> CANCELLED · DO NOT PROCESS
                       </div>
                     )}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 260px' }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: 8, background: '#0f172a', color: '#fff', fontSize: 12, fontWeight: 900, flexShrink: 0 }}>
+                      <span className="tabular" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, borderRadius: 8, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', color: 'var(--ck-accent-2)', fontSize: 12, fontWeight: 800, flexShrink: 0 }}>
                         #{idx + 1}
                       </span>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                          <strong style={{ fontFamily: 'monospace', fontSize: 14, color: '#0f172a' }}>{bagDisplayCode(b)}</strong>
-                          {b.slot_id && (
-                            <span style={{ fontSize: 10, fontFamily: 'monospace', fontWeight: 900, background: '#1e3a8a', color: '#dbeafe', padding: '2px 7px', borderRadius: 6 }}>
-                              {b.slot_id}
-                            </span>
-                          )}
-                          <span style={{ fontSize: 10, fontWeight: 800, background: lm.color, color: '#fff', padding: '2px 7px', borderRadius: 6 }}>{lm.label}</span>
-                          <span style={{ fontSize: 10, fontWeight: 700, background: '#fff', border: '1px solid #e2e8f0', color: '#475569', padding: '2px 7px', borderRadius: 6 }}>{sm.label}</span>
-                          {(b.assigned_worker_name || b.assigned_worker_id) && (
-                            <span style={{ fontSize: 10, fontWeight: 700, background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '2px 7px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
-                            </span>
-                          )}
-                          {b.isAutoSla && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#9f1239', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              AUTO-SLA{b.priorityReason === 'sla_overdue' ? ' · OVERDUE' : b.priorityReason === 'sla_warning' ? ' · WARN' : ''}
-                            </span>
-                          )}
-                          {b.waSent && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#4338ca', color: '#eef2ff', padding: '2px 7px', borderRadius: 6 }}>
-                              WA SENT
-                            </span>
-                          )}
-                          {b.isOverdueStart && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#be123c', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              OVERDUE START
-                            </span>
-                          )}
-                          {b.isStartToday && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#0284c7', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              START TODAY{b.isShoes ? ' · SHOES' : ''}
-                            </span>
-                          )}
-                          {b.totalCount > 0 && (
-                            <span
-                              style={{
-                                fontSize: 10,
-                                fontWeight: 900,
-                                background: b.allReady ? '#1d4ed8' : '#eff6ff',
-                                color: b.allReady ? '#ffffff' : '#1e3a8a',
-                                border: `1px solid ${b.allReady ? '#1d4ed8' : '#93c5fd'}`,
-                                padding: '2px 7px',
-                                borderRadius: 6,
-                              }}
-                            >
-                              FULL DELIVERY ({b.readyCount}/{b.totalCount} READY)
-                            </span>
-                          )}
-                          {b.isDelayed && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#dc2626', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              DELAYED ({Math.round(b.ageHours)}h)
-                            </span>
-                          )}
-                          {b.priority_pinned && (
-                            <span style={{ fontSize: 10, fontWeight: 900, background: '#e11d48', color: '#fff', padding: '2px 7px', borderRadius: 6 }}>
-                              PINNED{b.priority_pin_note ? ` · ${b.priority_pin_note}` : ''}
-                            </span>
+                          <strong className="tabular" style={{ fontFamily: 'monospace', fontSize: 14, color: 'var(--ck-text)' }}>{bagDisplayCode(b)}</strong>
+                          <StatusPill
+                            tone="blue"
+                            size="xs"
+                            label={b.slot_id ? `${b.slot_id} · ${lm.label}` : lm.label}
+                          />
+                          {b.priority_pinned ? (
+                            <StatusPill tone="danger" size="xs" label="Pinned" />
+                          ) : b.isDelayed ? (
+                            <StatusPill tone="danger" size="xs" label={`Delayed +${Math.round(b.ageHours)}h`} />
+                          ) : b.isAutoSla ? (
+                            <StatusPill tone="danger" size="xs" label="SLA Alert" />
+                          ) : b.isOverdueStart ? (
+                            <StatusPill tone="warn" size="xs" label="Overdue Start" />
+                          ) : b.allReady && b.totalCount > 0 ? (
+                            <StatusPill tone="ok" size="xs" label={`${b.readyCount}/${b.totalCount} Ready`} />
+                          ) : (
+                            <StatusPill tone="neutral" size="xs" label={sm.label} />
                           )}
                         </div>
-                        <div style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
-                          <strong>{b.current_customer_name || 'Customer'}</strong>
-                          {bagOrderTag(b) ? <> · Order <span style={{ fontFamily: 'monospace' }}>{bagOrderTag(b)}</span></> : null}
-                          {' '}· Age {Math.round(b.ageHours)}h
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 3, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCustomer({
+                                userId: b._order?.userId || b._order?.uid || b.user_id || '',
+                                name: b.current_customer_name || b._order?.userName || 'Customer',
+                                phone: b._order?.userMobile || b._order?.phoneNumber || b.current_customer_phone || '',
+                                address: b._order?.address || b.area_zone || '',
+                                orderId: b.current_order_id || '',
+                                order: b._order || null,
+                              });
+                            }}
+                          >
+                            {b.current_customer_name || 'Customer'}
+                          </button>
+                          {b.current_order_id ? (
+                            <>
+                              <span>·</span>
+                              <button
+                                type="button"
+                                className="ck-link-btn tabular"
+                                style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openOrderEditor(b.current_order_id);
+                                }}
+                              >
+                                Order {bagOrderTag(b) || `#${String(b.current_order_id).slice(-6).toUpperCase()}`}
+                              </button>
+                            </>
+                          ) : null}
+                          <span>· Age {Math.round(b.ageHours)}h</span>
                         </div>
                       </div>
                     </div>
                     <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
+                      <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }} onClick={() => setOverrideTarget({ bag: b })}>
                         <Edit3 size={12} /> {canEditOrdersBags ? 'Edit Order / Bag' : 'Inspect'}
                       </button>
                       {canEditOrdersBags && (
                         <>
-                          <button type="button" className="jb-btn" onClick={() => setMoveBagModal({ bag: b, slot: b.slot_id || '' })}>
+                          <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 11 }} onClick={() => setMoveBagModal({ bag: b, slot: b.slot_id || '' })}>
                             <MoveRight size={12} /> Move
                           </button>
-                          <button type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
+                          <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 11 }} onClick={() => togglePinBag(b, !b.priority_pinned)}>
                             <Star size={12} /> {b.priority_pinned ? 'Unpin' : 'Pin Top'}
                           </button>
                         </>
@@ -3424,20 +4037,20 @@ export default function StoreViewHub({
 
       {/* 2. STORE ORDERS (Unprocessed & Ready for Delivery from andes_now_store) */}
       {section === 'orders' && (
-        <div className="panel" style={{ padding: 16 }}>
+        <div className="ck-bento" style={{ padding: 16 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" onClick={() => setOrderView('unprocessed')} style={{ padding: '7px 14px', borderRadius: 10, border: 'none', cursor: 'pointer', fontWeight: 800, fontSize: 12, background: orderView === 'unprocessed' ? '#2563eb' : '#f1f5f9', color: orderView === 'unprocessed' ? '#fff' : '#334155' }}>
+              <button type="button" onClick={() => setOrderView('unprocessed')} className={orderView === 'unprocessed' ? 'ck-btn-primary' : 'ck-btn-secondary'} style={{ fontSize: 12 }}>
                 Unprocessed ({unprocessedOrders.length})
               </button>
-              <button type="button" onClick={() => setOrderView('ready')} style={{ padding: '7px 14px', borderRadius: 10, border: 'none', cursor: 'pointer', fontWeight: 800, fontSize: 12, background: orderView === 'ready' ? '#1d4ed8' : '#f1f5f9', color: orderView === 'ready' ? '#fff' : '#334155' }}>
+              <button type="button" onClick={() => setOrderView('ready')} className={orderView === 'ready' ? 'ck-btn-primary' : 'ck-btn-secondary'} style={{ fontSize: 12 }}>
                 Ready for Delivery ({readyOrders.length})
               </button>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <select
-                className="form-input"
-                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                className="ck-input"
+                style={{ width: 'auto', fontSize: 12, fontWeight: 700 }}
                 value={orderSortBy}
                 onChange={(e) => setOrderSortBy(e.target.value)}
               >
@@ -3449,18 +4062,15 @@ export default function StoreViewHub({
               <button
                 type="button"
                 onClick={() => setOrderSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 4, padding: '7px 10px',
-                  borderRadius: 10, border: '1px solid #cbd5e1', background: '#eff6ff',
-                  color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer',
-                }}
+                className="ck-btn-secondary"
+                style={{ padding: '7px 10px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
               >
                 {orderSortDir === 'desc' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
                 {orderSortDir === 'desc' ? 'Desc' : 'Asc'}
               </button>
               <select
-                className="form-input"
-                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                className="ck-input"
+                style={{ width: 'auto', fontSize: 12, fontWeight: 700 }}
                 value={maxStaleHours}
                 onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
               >
@@ -3474,14 +4084,15 @@ export default function StoreViewHub({
                 <button
                   type="button"
                   onClick={() => setShowStaleOnly((v) => !v)}
-                  style={{ padding: '7px 11px', borderRadius: 10, border: '1px solid #fde68a', cursor: 'pointer', fontWeight: 800, fontSize: 11, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+                  className={showStaleOnly ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                  style={{ fontSize: 11, ...(!showStaleOnly ? { borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)' } : {}) }}
                 >
                   {showStaleOnly ? 'Back to Active' : `${staleOrdersCount} Stale Hidden · Inspect`}
                 </button>
               )}
               <input
-                className="form-input"
-                style={{ maxWidth: 240, margin: 0 }}
+                className="ck-input"
+                style={{ maxWidth: 240 }}
                 placeholder="Search order #, customer, phone..."
                 value={orderSearch}
                 onChange={(e) => setOrderSearch(e.target.value)}
@@ -3490,28 +4101,56 @@ export default function StoreViewHub({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {displayedOrders.length === 0 && <div style={{ color: '#94a3b8', fontSize: 12, padding: 12 }}>No orders in this list.</div>}
+            {displayedOrders.length === 0 && <div style={{ color: 'var(--ck-text-muted)', fontSize: 12, padding: 12 }}>No orders in this list.</div>}
             {displayedOrders.map((o) => {
               const orderBags = bags.filter((b) => b.current_order_id === o.id);
               return (
                 <div
                   key={o.id}
                   onClick={() => setOverrideTarget({ order: o, bag: orderBags[0] || null })}
-                  style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, alignItems: 'center', cursor: 'pointer', background: '#fff' }}
+                  className="ck-bento-interactive"
+                  style={{ border: '1px solid var(--ck-border)', borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, alignItems: 'center', cursor: 'pointer', background: 'var(--ck-surface-2)' }}
                 >
                   <div style={{ minWidth: 0, flex: '1 1 240px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 14 }}>#{o.globalOrderNumber || o.id.slice(0, 8)}</strong>
-                      <span style={{ fontWeight: 700, fontSize: 13 }}>{o.userName || 'Customer'}</span>
-                      <span style={{ fontSize: 11, background: '#f1f5f9', color: '#334155', padding: '2px 7px', borderRadius: 6, fontWeight: 700 }}>{o.status}</span>
+                      <button
+                        type="button"
+                        className="ck-link-btn tabular"
+                        style={{ fontSize: 14, fontWeight: 800, color: 'var(--ck-accent-2)' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openOrderEditor(o.id);
+                        }}
+                      >
+                        #{o.globalOrderNumber || o.id.slice(0, 8)}
+                      </button>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 700, fontSize: 13, color: 'var(--ck-text)' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCustomer({
+                            userId: o.userId || o.uid || '',
+                            name: o.userName || o.customerName || 'Customer',
+                            phone: o.userMobile || o.phone || o.phoneNumber || '',
+                            address: o.address || '',
+                            orderId: o.id,
+                            order: o,
+                          });
+                        }}
+                      >
+                        {o.userName || 'Customer'}
+                      </button>
+                      <StatusPill status={o.status} size="xs" />
                     </div>
-                    <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
-                      {o.phone || '—'} · {o.address || 'Pune'} · Created {fmtDate(o.createdAt)}
+                    <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 3 }}>
+                      {maskPhone(o.phone, showRawPhone) || '—'} · {o.address || 'Pune'} · Created {fmtDate(o.createdAt)}
                     </div>
                     {orderBags.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                         {orderBags.map((b) => (
-                          <span key={b.id} style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 800, background: '#1e3a8a', color: '#dbeafe', padding: '2px 7px', borderRadius: 6 }}>
+                          <span key={b.id} className="ck-pill ck-pill-xs ck-pill-blue" style={{ fontFamily: 'monospace' }}>
                             {bagDisplayCode(b)}{b.slot_id ? ` @ ${b.slot_id}` : ''} · {laneMeta(b.service_lane).label}
                           </span>
                         ))}
@@ -3519,11 +4158,11 @@ export default function StoreViewHub({
                     )}
                   </div>
                   <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
-                    <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ order: o, bag: orderBags[0] || null })}>
+                    <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }} onClick={() => setOverrideTarget({ order: o, bag: orderBags[0] || null })}>
                       <Edit3 size={12} /> {canEditOrdersBags ? 'Edit Order / Bag' : 'Inspect'}
                     </button>
                     {canEditOrdersBags && orderBags.map((b) => (
-                      <button key={b.id} type="button" className="jb-btn" onClick={() => togglePinBag(b, !b.priority_pinned)}>
+                      <button key={b.id} type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 11 }} onClick={() => togglePinBag(b, !b.priority_pinned)}>
                         <Star size={12} /> {b.priority_pinned ? 'Unpin' : `Pin ${bagDisplayCode(b)}`}
                       </button>
                     ))}
@@ -3537,40 +4176,54 @@ export default function StoreViewHub({
 
       {/* 3. SCAN / LOOKUP BAG & MANAGER OVERRIDE */}
       {section === 'scan' && (
-        <div className="panel" style={{ padding: 16 }}>
-          <div className="sv-scanner-hero">
+        <div className="ck-bento" style={{ padding: 16 }}>
+          <div
+            style={{
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border-strong)',
+              color: 'var(--ck-text)',
+              borderRadius: 14,
+              padding: 20,
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontSize: 16, fontWeight: 900 }}>Universal Bag Lookup &amp; Dossier</div>
-                <div style={{ fontSize: 12, color: '#dbeafe', marginTop: 3 }}>
-                  Scan with a USB/Bluetooth barcode gun anywhere on this tab, or type a 4-char code (e.g. 3DXY) / legacy ID (ANDES-12, JB-0000001).
+                <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--ck-text)' }}>Universal Bag Lookup &amp; Dossier</div>
+                <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginTop: 3 }}>
+                  Use your phone camera, scan with a USB/Bluetooth barcode gun, or enter a 4-char code (e.g. 3DXY) / legacy ID.
                 </div>
               </div>
-              <span className="sv-scanner-pulse">
-                <span className="sv-scanner-dot" /> Hardware Scanner Ready
-              </span>
+              <StatusPill tone="blue" size="xs" label="HID + Camera Ready" />
             </div>
             <form
               onSubmit={(e) => { e.preventDefault(); submitScanLookup(scanInput); }}
-              style={{ display: 'flex', gap: 8, maxWidth: 520, marginTop: 14, flexWrap: 'wrap' }}
+              style={{ display: 'flex', gap: 8, maxWidth: 640, marginTop: 14, flexWrap: 'wrap' }}
             >
               <input
                 ref={scanInputRef}
-                className="form-input"
-                style={{ margin: 0, flex: '1 1 240px', fontFamily: 'monospace', fontWeight: 800, background: '#fff', color: '#0f172a', border: '2px solid #93c5fd' }}
-                placeholder="Focus locked — scan QR/barcode or enter Bag ID..."
+                className="ck-input"
+                style={{ flex: '1 1 240px', fontFamily: 'ui-monospace, monospace', fontWeight: 700, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)' }}
+                placeholder="Scan QR/barcode or enter Bag ID..."
                 value={scanInput}
                 onChange={(e) => setScanInput(e.target.value)}
                 autoFocus
               />
-              <button type="submit" className="btn-action-primary" style={{ background: '#3b82f6', border: '1px solid #93c5fd' }}>
+              {onOpenCameraScanner && (
+                <button
+                  type="button"
+                  className="ck-btn-primary"
+                  onClick={() => onOpenCameraScanner()}
+                >
+                  <Camera size={15} /> Open Camera Scanner
+                </button>
+              )}
+              <button type="submit" className="ck-btn-secondary">
                 <Search size={14} /> Lookup Bag
               </button>
               {lookedUpBagId && (
                 <button
                   type="button"
-                  className="jb-btn"
-                  style={{ background: 'rgba(255,255,255,0.12)', color: '#fff', borderColor: 'rgba(255,255,255,0.3)' }}
+                  className="ck-btn-ghost"
                   onClick={() => { setLookedUpBagId(''); setScanInput(''); setShowCustomerHover(false); scanInputRef.current?.focus(); }}
                 >
                   Clear
@@ -3580,28 +4233,28 @@ export default function StoreViewHub({
           </div>
 
           {lookedUpBagId && !lookedUpBag && (
-            <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: '#fef2f2', color: '#b91c1c', fontSize: 12, fontWeight: 700 }}>
+            <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', color: 'var(--ck-danger)', fontSize: 12, fontWeight: 700 }}>
               No bag found matching &ldquo;{lookedUpBagId}&rdquo;. Scanner input is cleared and ready for your next scan.
             </div>
           )}
 
           {lookedUpBag && (
-            <div style={{ marginTop: 16, border: '1px solid #bfdbfe', borderRadius: 16, padding: 16, background: '#ffffff' }}>
+            <div style={{ marginTop: 16, border: '1px solid var(--ck-accent-border)', borderRadius: 16, padding: 16, background: 'var(--ck-surface-2)' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start' }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 22, fontFamily: 'monospace', fontWeight: 900, color: '#0f172a' }}>{bagDisplayCode(lookedUpBag)}</span>
-                    <span style={{ fontSize: 11, fontWeight: 800, background: laneMeta(lookedUpBag.service_lane).color, color: '#fff', padding: '3px 8px', borderRadius: 6 }}>
+                    <span style={{ fontSize: 22, fontFamily: 'monospace', fontWeight: 900, color: 'var(--ck-text)' }}>{bagDisplayCode(lookedUpBag)}</span>
+                    <span style={{ fontSize: 11, fontWeight: 800, background: laneMeta(lookedUpBag.service_lane).color, color: '#fafafa', padding: '3px 8px', borderRadius: 6 }}>
                       {laneMeta(lookedUpBag.service_lane).label}
                     </span>
-                    <span className="sv-badge-blue">{stageMeta(lookedUpBag.bag_stage).label}</span>
+                    <span className="ck-pill ck-pill-xs ck-pill-blue">{stageMeta(lookedUpBag.bag_stage).label}</span>
                     {lookedUpBag.slot_id && (
-                      <span style={{ fontSize: 11, fontFamily: 'monospace', fontWeight: 900, background: '#1e3a8a', color: '#dbeafe', padding: '3px 8px', borderRadius: 6 }}>
+                      <span className="ck-pill ck-pill-xs ck-pill-sky" style={{ fontFamily: 'monospace' }}>
                         Rack {lookedUpBag.slot_id}
                       </span>
                     )}
                     {lookedUpBag.priority_pinned && (
-                      <span style={{ fontSize: 11, fontWeight: 900, background: '#e11d48', color: '#fff', padding: '3px 8px', borderRadius: 6 }}>
+                      <span className="ck-pill ck-pill-xs ck-pill-danger">
                         PINNED PRIORITY
                       </span>
                     )}
@@ -3616,28 +4269,42 @@ export default function StoreViewHub({
                       <button
                         type="button"
                         onClick={openBagCustomerDrawer}
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: 6,
-                          border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8',
-                          borderRadius: 9, padding: '5px 10px', fontSize: 13, fontWeight: 800, cursor: 'pointer',
-                        }}
+                        className="ck-btn-secondary"
+                        style={{ borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', padding: '5px 10px', fontSize: 13 }}
                       >
                         <User size={14} />
                         {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || 'Unassigned / Free Bag (Keep in Crate 1 or 2)'}
                         <ExternalLink size={12} />
                       </button>
                       {showCustomerHover && (lookedUpOrder || lookedUpBag.current_customer_name) && (
-                        <div className="sv-popover-card">
-                          <div style={{ fontWeight: 800, fontSize: 13, color: '#93c5fd', marginBottom: 4 }}>
+                        <div
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            top: 'calc(100% + 6px)',
+                            zIndex: 9680,
+                            width: 280,
+                            background: 'var(--ck-surface)',
+                            color: 'var(--ck-text)',
+                            border: '1px solid var(--ck-border-strong)',
+                            borderRadius: 12,
+                            padding: 12,
+                            boxShadow: 'var(--ck-shadow-lg)',
+                            fontSize: 12,
+                            lineHeight: 1.45,
+                            pointerEvents: 'none',
+                          }}
+                        >
+                          <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--ck-accent-2)', marginBottom: 4 }}>
                             {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name}
                           </div>
                           {hoverPreview?.loading ? (
-                            <div style={{ color: '#cbd5e1', fontSize: 11 }}>Loading customer snapshot…</div>
+                            <div style={{ color: 'var(--ck-text-dim)', fontSize: 11 }}>Loading customer snapshot…</div>
                           ) : (
                             <>
                               {(hoverPreview?.profile?.phone || lookedUpOrder?.phone) && (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
-                                  <Phone size={11} color="#93c5fd" /> {hoverPreview?.profile?.phone || lookedUpOrder?.phone}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2, color: 'var(--ck-text-dim)' }}>
+                                  <Phone size={11} style={{ color: 'var(--ck-accent-2)' }} /> {maskPhone(hoverPreview?.profile?.phone || lookedUpOrder?.phone, showRawPhone)}
                                 </div>
                               )}
                               {hoverPreview?.wallet && (
@@ -3646,40 +4313,44 @@ export default function StoreViewHub({
                                 </div>
                               )}
                               {hoverPreview?.profile?.subscriptionStatus && (
-                                <div style={{ marginTop: 4, color: '#93c5fd' }}>
+                                <div style={{ marginTop: 4, color: 'var(--ck-accent-2)' }}>
                                   Plan: <strong>{hoverPreview.profile.subscriptionPlanName || hoverPreview.profile.subscriptionStatus}</strong>
                                 </div>
                               )}
                               {(lookedUpOrder?.address || hoverPreview?.profile?.defaultAddress) && (
-                                <div style={{ marginTop: 4, color: '#cbd5e1', fontSize: 11 }}>
+                                <div style={{ marginTop: 4, color: 'var(--ck-text-dim)', fontSize: 11 }}>
                                   {lookedUpOrder?.address || hoverPreview?.profile?.defaultAddress}
                                 </div>
                               )}
-                              <div style={{ marginTop: 6, fontSize: 10, color: '#93c5fd' }}>Click name to open full Customer Drawer</div>
+                              <div style={{ marginTop: 6, fontSize: 10, color: 'var(--ck-accent-2)' }}>Click name to open full Customer Drawer</div>
                             </>
                           )}
                         </div>
                       )}
                     </div>
                     {lookedUpBag.current_order_id && (
-                      <button
-                        type="button"
-                        onClick={() => setScanOrderExpanded((v) => !v)}
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: 6,
-                          border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8',
-                          borderRadius: 9, padding: '5px 10px', fontSize: 12, fontFamily: 'monospace', fontWeight: 800, cursor: 'pointer',
-                        }}
-                        title="Click to toggle Order Contents & All Linked Bags"
-                      >
-                        <Layers size={12} />
-                        Order {lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number ? `#${lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number}` : 'Details'}
-                        {lookedUpLinkedBags.length > 0 && (
-                          <span style={{ fontFamily: 'sans-serif', fontSize: 10, background: '#1d4ed8', color: '#fff', borderRadius: 99, padding: '1px 6px' }}>
-                            {lookedUpLinkedBags.length} bag{lookedUpLinkedBags.length === 1 ? '' : 's'}
-                          </span>
-                        )}
-                      </button>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <button
+                          type="button"
+                          onClick={() => openOrderEditor(lookedUpOrder?.id || lookedUpBag.current_order_id)}
+                          className="ck-btn-secondary"
+                          style={{ borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', padding: '5px 10px', fontSize: 12, fontFamily: 'monospace' }}
+                          title="Open Order Workbench"
+                        >
+                          <ExternalLink size={12} />
+                          Order {lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number ? `#${lookedUpOrder?.globalOrderNumber || lookedUpBag.order_number}` : 'Details'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setScanOrderExpanded((v) => !v)}
+                          className="ck-btn-secondary"
+                          style={{ padding: '5px 9px', fontSize: 11.5 }}
+                          title="Click to toggle Order Contents & All Linked Bags"
+                        >
+                          <Layers size={12} />
+                          {lookedUpLinkedBags.length > 0 ? `${lookedUpLinkedBags.length} bag${lookedUpLinkedBags.length === 1 ? '' : 's'}` : 'Contents'}
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -3687,8 +4358,8 @@ export default function StoreViewHub({
                 <div className="jb-actions">
                   <button
                     type="button"
-                    className="jb-btn"
-                    style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                    className="ck-btn-secondary"
+                    style={{ padding: '5px 10px', fontSize: 11.5, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
                     onClick={() => setOverrideTarget({ bag: lookedUpBag, order: lookedUpOrder })}
                   >
                     <Edit3 size={13} /> {canEditOrdersBags ? 'Full Override' : 'Inspect'}
@@ -3697,8 +4368,8 @@ export default function StoreViewHub({
                     <>
                       <button
                         type="button"
-                        className="jb-btn"
-                        style={{ borderColor: '#1d4ed8', background: '#1e3a8a', color: '#ffffff' }}
+                        className="ck-btn-secondary"
+                        style={{ padding: '5px 10px', fontSize: 11.5, borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)' }}
                         onClick={() => setOverrideTarget({ bag: lookedUpBag, initialBagOpMode: 'move_order' })}
                       >
                         <Layers size={13} /> Assign Order
@@ -3706,8 +4377,8 @@ export default function StoreViewHub({
                       {onOpenCreateOrder && (
                         <button
                           type="button"
-                          className="jb-btn"
-                          style={{ borderColor: '#2563eb', background: '#2563eb', color: '#ffffff' }}
+                          className="ck-btn-primary"
+                          style={{ padding: '5px 10px', fontSize: 11.5 }}
                           onClick={() => onOpenCreateOrder({ initialBag: lookedUpBag, bags, slots })}
                         >
                           <Plus size={13} /> Create Order
@@ -3718,7 +4389,8 @@ export default function StoreViewHub({
                   {(lookedUpBag.pending_short_code || lookedUpBag.short_code || isShortCode(lookedUpBag.id)) && (
                     <button
                       type="button"
-                      className="jb-btn"
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11.5 }}
                       onClick={() => setStickerModal([lookedUpBag])}
                     >
                       <Printer size={13} /> Print QR
@@ -3727,8 +4399,8 @@ export default function StoreViewHub({
                   {canEditOrdersBags && bagIsInCirculation(lookedUpBag) && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11.5, borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)' }}
                       onClick={() => setConfirmStoreAction({ kind: 'free_bag', target: lookedUpBag })}
                     >
                       <Unlink size={13} /> Force Free
@@ -3737,7 +4409,8 @@ export default function StoreViewHub({
                   {canDeleteBags && (
                     <button
                       type="button"
-                      className="jb-btn danger"
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11.5, borderColor: 'var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)' }}
                       disabled={bagIsInCirculation(lookedUpBag)}
                       title={bagIsInCirculation(lookedUpBag) ? 'Force Free this bag before deleting' : 'Delete Bag'}
                       onClick={() => deleteBag(lookedUpBag)}
@@ -3750,27 +4423,28 @@ export default function StoreViewHub({
                       <select
                         value={lookedUpBag.bag_stage || 'at_store_intake'}
                         onChange={(e) => overrideBagStage(lookedUpBag, e.target.value)}
-                        className="form-input"
-                        style={{ margin: 0, width: 'auto', fontWeight: 700 }}
+                        className="ck-input"
+                        style={{ width: 'auto', fontWeight: 700, padding: '5px 10px', fontSize: 11.5 }}
                       >
                         {BAG_STAGES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
                       </select>
                       <select
                         value={lookedUpBag.service_lane || 'wash_fold'}
                         onChange={(e) => overrideBagLane(lookedUpBag, e.target.value)}
-                        className="form-input"
-                        style={{ margin: 0, width: 'auto', fontWeight: 700 }}
+                        className="ck-input"
+                        style={{ width: 'auto', fontWeight: 700, padding: '5px 10px', fontSize: 11.5 }}
                       >
                         {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
                       </select>
                       <button
                         type="button"
-                        className="jb-btn"
+                        className="ck-btn-secondary"
+                        style={{ padding: '5px 10px', fontSize: 11.5 }}
                         onClick={() => setMoveBagModal({ bag: lookedUpBag, slot: lookedUpBag.slot_id || '' })}
                       >
                         <MoveRight size={13} /> Move Rack
                       </button>
-                      <button type="button" className="jb-btn" onClick={() => togglePinBag(lookedUpBag, !lookedUpBag.priority_pinned)}>
+                      <button type="button" className="ck-btn-secondary" style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={() => togglePinBag(lookedUpBag, !lookedUpBag.priority_pinned)}>
                         <Star size={13} /> {lookedUpBag.priority_pinned ? 'Unpin' : 'Pin Priority'}
                       </button>
                     </>
@@ -3779,34 +4453,57 @@ export default function StoreViewHub({
               </div>
 
               <div className="sv-dossier-grid">
-                <div className="sv-dossier-card">
-                  <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Order &amp; Schedule</div>
+                <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '12px 14px' }}>
+                  <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Order &amp; Schedule</div>
                   {lookedUpOrder ? (
-                    <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
+                    <div style={{ fontSize: 12, color: 'var(--ck-text)', marginTop: 6, lineHeight: 1.55 }}>
                       <div>Status: <strong>{lookedUpOrder.status || '—'}</strong></div>
                       {lookedUpOrder.zoneStatus && <div>Zone: <strong>{lookedUpOrder.zoneStatus}</strong></div>}
                       <div>Pickup / Date: <strong>{fmtDate(lookedUpOrder.pickupDate || lookedUpOrder.createdAt)}</strong></div>
                       <div>Amount: <strong>₹{Number(lookedUpOrder.totalCost || lookedUpOrder.totalAmount || 0).toLocaleString('en-IN')}</strong> · {lookedUpOrder.paymentStatus || lookedUpOrder.paymentMethod || '—'}</div>
                     </div>
                   ) : (
-                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>No active order linked — keep empty bag in Crate 1 (CR1) or Crate 2 (CR2).</div>
+                    <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', marginTop: 6 }}>No active order linked — keep empty bag in Crate 1 (CR1) or Crate 2 (CR2).</div>
                   )}
                 </div>
 
-                <div className="sv-dossier-card">
-                  <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Customer &amp; Address</div>
-                  <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
-                    <div><strong>{lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || '—'}</strong></div>
-                    {(lookedUpOrder?.phone || lookedUpOrder?.customerPhone) && <div>Phone: {lookedUpOrder.phone || lookedUpOrder.customerPhone}</div>}
-                    <div style={{ color: '#475569' }}>{lookedUpOrder?.address || lookedUpOrder?.customerAddress || lookedUpBag.area_zone || 'No address on file'}</div>
+                <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '12px 14px' }}>
+                  <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Customer &amp; Address</div>
+                  <div style={{ fontSize: 12, color: 'var(--ck-text)', marginTop: 6, lineHeight: 1.55 }}>
+                    <div>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                        onClick={openBagCustomerDrawer}
+                      >
+                        {lookedUpOrder?.userName || lookedUpOrder?.customerName || lookedUpBag.current_customer_name || '—'}
+                      </button>
+                    </div>
+                    {(lookedUpOrder?.phone || lookedUpOrder?.customerPhone) && <div>Phone: {maskPhone(lookedUpOrder.phone || lookedUpOrder.customerPhone, showRawPhone)}</div>}
+                    <div style={{ color: 'var(--ck-text-dim)' }}>{lookedUpOrder?.address || lookedUpOrder?.customerAddress || lookedUpBag.area_zone || 'No address on file'}</div>
                   </div>
                 </div>
 
-                <div className="sv-dossier-card">
-                  <div style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', textTransform: 'uppercase' }}>Riders &amp; Bag State</div>
-                  <div style={{ fontSize: 12, color: '#0f172a', marginTop: 6, lineHeight: 1.55 }}>
-                    <div>Pickup Rider: <strong>{lookedUpOrder?.riderName || lookedUpOrder?.riderId || '—'}</strong></div>
-                    <div>Delivery Rider: <strong>{lookedUpOrder?.deliveryRiderName || lookedUpOrder?.deliveryRiderId || '—'}</strong></div>
+                <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '12px 14px' }}>
+                  <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Riders &amp; Bag State</div>
+                  <div style={{ fontSize: 12, color: 'var(--ck-text)', marginTop: 6, lineHeight: 1.55 }}>
+                    <div>
+                      Pickup Rider:{' '}
+                      {lookedUpOrder?.riderId ? (
+                        <button type="button" className="ck-link-btn" style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }} onClick={() => openRider(lookedUpOrder.riderId)}>
+                          {lookedUpOrder.riderName || lookedUpOrder.riderId}
+                        </button>
+                      ) : <strong>—</strong>}
+                    </div>
+                    <div>
+                      Delivery Rider:{' '}
+                      {lookedUpOrder?.deliveryRiderId ? (
+                        <button type="button" className="ck-link-btn" style={{ fontWeight: 700, color: 'var(--ck-accent-2)' }} onClick={() => openRider(lookedUpOrder.deliveryRiderId)}>
+                          {lookedUpOrder.deliveryRiderName || lookedUpOrder.deliveryRiderId}
+                        </button>
+                      ) : <strong>—</strong>}
+                    </div>
                     <div>Assigned Worker: <strong>{lookedUpBag.assigned_worker_name || lookedUpBag.assigned_worker_id || 'Unassigned'}</strong></div>
                     <div>
                       Bag Pieces / Status:{' '}
@@ -3815,7 +4512,7 @@ export default function StoreViewHub({
                       </strong>
                     </div>
                     {lookedUpBag.latest_bag_note && (
-                      <div style={{ marginTop: 4, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 6, padding: '3px 7px', fontSize: 11, color: '#1e3a8a', fontWeight: 600 }}>
+                      <div style={{ marginTop: 4, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 6, padding: '3px 7px', fontSize: 11, color: 'var(--ck-accent-2)', fontWeight: 600 }}>
                         Note ({lookedUpBag.latest_bag_note_role || 'staff'}): {lookedUpBag.latest_bag_note}
                       </div>
                     )}
@@ -3824,33 +4521,33 @@ export default function StoreViewHub({
               </div>
 
               {lookedUpOrder && (
-                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--ck-border)', display: 'flex', flexDirection: 'column', gap: 12 }}>
                   {scanOrderExpanded && (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, padding: 12, borderRadius: 12, border: '1px solid #bfdbfe', background: '#f8fafc' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, padding: 12, borderRadius: 12, border: '1px solid var(--ck-border)', background: 'var(--ck-surface)' }}>
                       <div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                          <span style={{ fontSize: 10.5, fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase' }}>
+                          <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>
                             Order Contents ({lookedUpOrderContents.totalPieces || 0} pcs{lookedUpOrderContents.weightKg > 0 ? ` · ${lookedUpOrderContents.weightKg} kg` : ''})
                           </span>
                           <button
                             type="button"
-                            className="jb-btn"
-                            style={{ padding: '2px 8px', fontSize: 10.5, borderColor: '#bfdbfe', background: '#fff', color: '#1d4ed8' }}
+                            className="ck-btn-secondary"
+                            style={{ padding: '2px 8px', fontSize: 10.5, borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)' }}
                             onClick={() => setOverrideTarget({ bag: lookedUpBag, order: lookedUpOrder })}
                           >
                             Full Order Sheet
                           </button>
                         </div>
                         {lookedUpOrderContents.lines.length === 0 ? (
-                          <div style={{ fontSize: 11.5, color: '#64748b' }}>No itemized lines stored on this order.</div>
+                          <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>No itemized lines stored on this order.</div>
                         ) : (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 150, overflowY: 'auto' }}>
                             {lookedUpOrderContents.lines.map((line, i) => (
-                              <div key={`${line.label}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '4px 8px', fontSize: 11.5 }}>
-                                <span style={{ fontWeight: 700, color: '#0f172a' }}>
+                              <div key={`${line.label}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 8, padding: '4px 8px', fontSize: 11.5 }}>
+                                <span style={{ fontWeight: 700, color: 'var(--ck-text)' }}>
                                   {line.label}{line.note ? ` (${line.note})` : ''}
                                 </span>
-                                <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1d4ed8' }}>
+                                <span className="tabular" style={{ fontFamily: 'monospace', fontWeight: 800, color: 'var(--ck-accent-2)' }}>
                                   {line.kg > 0 ? `${line.kg} kg` : ''}{line.kg > 0 && line.qty > 0 ? ' · ' : ''}{line.qty > 0 ? `×${line.qty}` : ''}
                                 </span>
                               </div>
@@ -3858,18 +4555,18 @@ export default function StoreViewHub({
                           </div>
                         )}
                         {lookedUpOrderContents.notes && (
-                          <div style={{ marginTop: 6, background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 7, padding: '4px 8px', fontSize: 11, color: '#92400e', fontWeight: 600 }}>
+                          <div style={{ marginTop: 6, background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', borderRadius: 7, padding: '4px 8px', fontSize: 11, color: 'var(--ck-warn)', fontWeight: 600 }}>
                             Note: {lookedUpOrderContents.notes}
                           </div>
                         )}
                       </div>
 
                       <div>
-                        <div style={{ fontSize: 10.5, fontWeight: 900, color: '#3730a3', textTransform: 'uppercase', marginBottom: 6 }}>
+                        <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-violet)', textTransform: 'uppercase', marginBottom: 6 }}>
                           All Bags Linked to This Order ({lookedUpLinkedBags.length})
                         </div>
                         {lookedUpLinkedBags.length === 0 ? (
-                          <div style={{ fontSize: 11.5, color: '#64748b' }}>Only this bag is currently linked.</div>
+                          <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>Only this bag is currently linked.</div>
                         ) : (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                             {lookedUpLinkedBags.map((lb) => {
@@ -3882,26 +4579,26 @@ export default function StoreViewHub({
                                   onClick={() => { setLookedUpBagId(lb.displayCode); setScanInput(lb.displayCode); }}
                                   style={{
                                     display: 'inline-flex', alignItems: 'center', gap: 5, padding: '5px 9px', borderRadius: 8,
-                                    border: `1px solid ${isCur ? '#1e3a8a' : '#cbd5e1'}`,
-                                    background: isCur ? '#0b1329' : '#fff',
-                                    color: isCur ? '#fff' : '#0f172a',
+                                    border: `1px solid ${isCur ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                                    background: isCur ? 'var(--ck-accent)' : 'var(--ck-surface-2)',
+                                    color: isCur ? '#fafafa' : 'var(--ck-text)',
                                     fontSize: 11, fontWeight: 700, cursor: isCur ? 'default' : 'pointer',
                                   }}
                                 >
-                                  <span style={{ fontFamily: 'monospace', fontWeight: 900 }}>{lb.displayCode}</span>
+                                  <span style={{ fontFamily: 'monospace', fontWeight: 800 }}>{lb.displayCode}</span>
                                   {lb.service && <span style={{ opacity: 0.85 }}>· {lb.service}</span>}
                                   {lb.clothCount != null && (
-                                    <span style={{ fontSize: 10, fontWeight: 800, background: isCur ? 'rgba(96,165,250,0.22)' : '#eff6ff', color: isCur ? '#bfdbfe' : '#1d4ed8', padding: '1px 5px', borderRadius: 4 }}>
+                                    <span style={{ fontSize: 10, fontWeight: 700, background: isCur ? 'rgba(255,255,255,0.2)' : 'var(--ck-accent-soft)', color: isCur ? '#fafafa' : 'var(--ck-accent-2)', padding: '1px 5px', borderRadius: 4 }}>
                                       {lb.clothCount} pcs
                                     </span>
                                   )}
                                   {lb.slot_id && (
-                                    <span style={{ fontFamily: 'monospace', fontSize: 10, background: isCur ? 'rgba(96,165,250,0.2)' : '#1e3a8a', color: isCur ? '#93c5fd' : '#dbeafe', padding: '1px 5px', borderRadius: 4 }}>
+                                    <span style={{ fontFamily: 'monospace', fontSize: 10, background: isCur ? 'rgba(255,255,255,0.18)' : 'var(--ck-accent-soft)', color: isCur ? '#fafafa' : 'var(--ck-accent-2)', padding: '1px 5px', borderRadius: 4 }}>
                                       {lb.slot_id}
                                     </span>
                                   )}
                                   {lb.stageLabel && <span style={{ fontSize: 10, opacity: 0.85 }}>{lb.stageLabel}</span>}
-                                  {isCur && <span style={{ fontSize: 9.5, fontWeight: 900, background: '#2563eb', color: '#fff', padding: '1px 5px', borderRadius: 4 }}>THIS</span>}
+                                  {isCur && <span style={{ fontSize: 9.5, fontWeight: 900, background: 'rgba(0,0,0,0.28)', color: '#fafafa', padding: '1px 5px', borderRadius: 4 }}>THIS</span>}
                                 </button>
                               );
                             })}
@@ -3919,17 +4616,25 @@ export default function StoreViewHub({
 
       {/* 4. JUTE BAGS & EDITABLE QR STICKERS */}
       {section === 'bags' && (
-        <div className="panel" style={{ padding: 16 }}>
-          {/* KPI Filter Cards (Strictly Bluish Palette) */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8, marginBottom: 14 }}>
+        <div className="ck-bento" style={{ padding: 0, overflow: 'hidden' }}>
+          {/* Single Clickable 6-Cell Hairline KPI Filter Strip */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(132px, 1fr))',
+              gap: 1,
+              background: 'var(--ck-border)',
+              borderBottom: '1px solid var(--ck-border)',
+            }}
+          >
             {[
-              ['all', 'All Active Bags', bagCounts.all],
-              ['circulation', 'In Circulation', bagCounts.circulation],
-              ['free', 'Free / Empty', bagCounts.free],
-              ['migrated', '4-Char Active', bagCounts.migrated],
-              ['pending', 'Pending Paste', bagCounts.pending],
-              ['legacy', 'Old Legacy Bags', bagCounts.legacy],
-            ].map(([id, label, count]) => {
+              ['all', 'All Active Bags', bagCounts.all, 'ck-dot-blue'],
+              ['circulation', 'In Circulation', bagCounts.circulation, 'ck-dot-amber'],
+              ['free', 'Free / Empty', bagCounts.free, 'ck-dot-ok'],
+              ['migrated', '4-Char Active', bagCounts.migrated, 'ck-dot-blue'],
+              ['pending', 'Pending Paste', bagCounts.pending, 'ck-dot-violet'],
+              ['legacy', 'Legacy Bags', bagCounts.legacy, 'ck-dot-neutral'],
+            ].map(([id, label, count, dot]) => {
               const active = bagFilter === id;
               return (
                 <button
@@ -3938,52 +4643,51 @@ export default function StoreViewHub({
                   onClick={() => setBagFilter(id)}
                   style={{
                     textAlign: 'left',
-                    borderRadius: 12,
-                    padding: '10px 12px',
+                    padding: '11px 14px',
                     cursor: 'pointer',
-                    border: active ? '1px solid #1e3a8a' : '1px solid #e2e8f0',
-                    background: active ? '#0b1329' : '#ffffff',
-                    color: active ? '#ffffff' : '#0f172a',
-                    boxShadow: active ? '0 4px 12px rgba(30, 58, 138, 0.2)' : 'none',
+                    border: 'none',
+                    borderBottom: `2px solid ${active ? 'var(--ck-accent)' : 'transparent'}`,
+                    background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+                    color: 'var(--ck-text)',
                   }}
                 >
-                  <div style={{ fontSize: 19, fontWeight: 900, lineHeight: 1.1 }}>{count}</div>
-                  <div style={{ fontSize: 11, fontWeight: 700, marginTop: 3, color: active ? '#93c5fd' : '#64748b' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 600, color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>
+                    <span className={`ck-dot ${dot}`} />
                     {label}
                   </div>
+                  <div className="tabular" style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.2, marginTop: 3, color: active ? 'var(--ck-accent-2)' : 'var(--ck-text)' }}>{count}</div>
                 </button>
               );
             })}
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {[
-                ['all', `All (${bagCounts.all})`],
-                ['circulation', `In Circulation (${bagCounts.circulation})`],
-                ['free', `Free (${bagCounts.free})`],
-                ['migrated', `4-Char Active (${bagCounts.migrated})`],
-                ['pending', `Pending Paste (${bagCounts.pending})`],
-                ['legacy', `Legacy Only (${bagCounts.legacy})`],
-              ].map(([id, label]) => (
+          <div style={{ padding: 14 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, marginBottom: 12, alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <form onSubmit={handleScanBagSubmit} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  ref={bagSearchInputRef}
+                  className="ck-input"
+                  style={{ width: 220, height: 34, fontFamily: 'ui-monospace, monospace', fontWeight: 600, padding: '0 10px' }}
+                  placeholder="Scan or search bag code..."
+                  value={bagSearch}
+                  onFocus={(e) => e.target.select()}
+                  onChange={(e) => setBagSearch(e.target.value)}
+                />
+              </form>
+              {onOpenCameraScanner && (
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => setBagFilter(id)}
-                  style={{
-                    padding: '6px 11px', borderRadius: 9, border: '1px solid #cbd5e1', cursor: 'pointer', fontSize: 11, fontWeight: 800,
-                    background: bagFilter === id ? '#2563eb' : '#fff', color: bagFilter === id ? '#fff' : '#334155',
-                  }}
+                  className="ck-btn-secondary"
+                  style={{ height: 34, padding: '0 10px', fontSize: 11.5, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
+                  onClick={() => onOpenCameraScanner()}
                 >
-                  {label}
+                  <Camera size={13} /> Camera
                 </button>
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              )}
               <select
-                className="form-input"
-                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                className="ck-input"
+                style={{ width: 'auto', height: 34, fontSize: 12, fontWeight: 600, padding: '0 9px' }}
                 value={bagSortBy}
                 onChange={(e) => setBagSortBy(e.target.value)}
               >
@@ -3995,18 +4699,15 @@ export default function StoreViewHub({
               <button
                 type="button"
                 onClick={() => setBagSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 4, padding: '6px 10px',
-                  borderRadius: 9, border: '1px solid #cbd5e1', background: '#eff6ff',
-                  color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer',
-                }}
+                className="ck-btn-secondary"
+                style={{ height: 34, padding: '0 9px', fontSize: 11.5 }}
               >
-                {bagSortDir === 'desc' ? <ArrowDown size={11} /> : <ArrowUp size={11} />}
+                {bagSortDir === 'desc' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
                 {bagSortDir === 'desc' ? 'Desc' : 'Asc'}
               </button>
               <select
-                className="form-input"
-                style={{ margin: 0, width: 'auto', fontSize: 12, fontWeight: 700 }}
+                className="ck-input"
+                style={{ width: 'auto', height: 34, fontSize: 12, fontWeight: 600, padding: '0 9px' }}
                 value={maxStaleHours}
                 onChange={(e) => { setMaxStaleHours(Number(e.target.value)); setShowStaleOnly(false); }}
               >
@@ -4021,7 +4722,8 @@ export default function StoreViewHub({
                   <button
                     type="button"
                     onClick={() => setShowStaleOnly((v) => !v)}
-                    style={{ padding: '6px 10px', borderRadius: 9, border: '1px solid #fde68a', cursor: 'pointer', fontSize: 11, fontWeight: 800, background: showStaleOnly ? '#0f172a' : '#fffbeb', color: showStaleOnly ? '#fff' : '#92400e' }}
+                    className={showStaleOnly ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                    style={{ height: 34, padding: '0 10px', fontSize: 11, ...(!showStaleOnly ? { borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)' } : {}) }}
                   >
                     {showStaleOnly ? 'Back to Active' : `${staleBagsCount} Stale Hidden`}
                   </button>
@@ -4029,46 +4731,35 @@ export default function StoreViewHub({
                     <button
                       type="button"
                       onClick={() => setConfirmStoreAction({ kind: 'bulk_free_stale', target: { count: stalePriorityBags.length } })}
-                      style={{ padding: '6px 11px', borderRadius: 9, border: '1px solid #e11d48', cursor: 'pointer', fontSize: 11, fontWeight: 800, background: '#e11d48', color: '#ffffff' }}
+                      className="ck-btn-danger"
+                      style={{ height: 34, padding: '0 11px', fontSize: 11 }}
                     >
                       Free All {stalePriorityBags.length} Stale
                     </button>
                   )}
                 </>
               )}
-              <form onSubmit={handleScanBagSubmit} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <input
-                  ref={bagSearchInputRef}
-                  className="form-input"
-                  style={{ margin: 0, width: 225, fontFamily: 'monospace', fontWeight: 700 }}
-                  placeholder="Scan or search bag (replaces)..."
-                  value={bagSearch}
-                  onFocus={(e) => e.target.select()}
-                  onChange={(e) => setBagSearch(e.target.value)}
-                />
-              </form>
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               {canManageBagQrs && (
                 <>
                   <button
                     type="button"
                     onClick={() => setScanAutoPaste((v) => !v)}
-                    style={{
-                      padding: '6px 10px', borderRadius: 9, cursor: 'pointer', fontSize: 11, fontWeight: 800,
-                      border: `1px solid ${scanAutoPaste ? '#1d4ed8' : '#cbd5e1'}`,
-                      background: scanAutoPaste ? '#1e3a8a' : '#fff',
-                      color: scanAutoPaste ? '#fff' : '#334155',
-                    }}
+                    className={scanAutoPaste ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                    style={{ height: 34, padding: '0 10px', fontSize: 11 }}
                     title="When ON, scanning a Pending Paste QR immediately activates it with a 3.5s Undo toast"
                   >
-                    Scan = Auto-Paste: {scanAutoPaste ? 'ON' : 'OFF'}
+                    Auto-Paste: {scanAutoPaste ? 'ON' : 'OFF'}
                   </button>
                   <button
                     type="button"
-                    className="btn-action-primary"
-                    style={{ background: '#1d4ed8' }}
+                    className="ck-btn-primary"
+                    style={{ height: 34, padding: '0 11px', fontSize: 11.5 }}
                     onClick={quickCreateAndPrintOne}
                   >
-                    <Printer size={14} /> + Create &amp; Print 1 QR
+                    <Printer size={13} /> + Create &amp; Print 1 QR
                   </button>
                 </>
               )}
@@ -4079,39 +4770,28 @@ export default function StoreViewHub({
                   setDimsErr('');
                   setShowDimSettings((v) => !v);
                 }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  padding: '6px 11px',
-                  borderRadius: 9,
-                  border: showDimSettings ? '1px solid #1d4ed8' : '1px solid #cbd5e1',
-                  background: showDimSettings ? '#1d4ed8' : '#eff6ff',
-                  color: showDimSettings ? '#ffffff' : '#1d4ed8',
-                  fontSize: 11,
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                }}
+                className={showDimSettings ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                style={{ height: 34, padding: '0 11px', fontSize: 11 }}
               >
-                <SlidersHorizontal size={12} /> Print Size: {printDims.widthMm}×{printDims.heightMm} mm
+                <SlidersHorizontal size={12} /> {printDims.widthMm}×{printDims.heightMm} mm
               </button>
               {selectedBagIds.size > 0 && (
                 <button
                   type="button"
-                  className="btn-action-primary"
-                  style={{ background: '#4f46e5' }}
+                  className="ck-btn-primary"
+                  style={{ height: 34, padding: '0 11px', fontSize: 11.5 }}
                   onClick={() => {
                     const list = bags.filter((b) => selectedBagIds.has(b.id) && (b.pending_short_code || b.short_code || isShortCode(b.id)));
-                    if (!list.length) { window.alert('Generate a 4-char QR on at least one selected bag first.'); return; }
+                    if (!list.length) { consoleNotify.warn('Generate a 4-char QR on at least one selected bag first.'); return; }
                     setStickerModal(list);
                   }}
                 >
-                  <Printer size={14} /> Print Selected ({selectedBagIds.size})
+                  <Printer size={13} /> Print ({selectedBagIds.size})
                 </button>
               )}
               {canManageBagQrs && (
-                <button type="button" className="btn-action-primary" onClick={addNewBag}>
-                  <Plus size={14} /> Add Batch
+                <button type="button" className="ck-btn-secondary" style={{ height: 34, padding: '0 10px', fontSize: 11.5 }} onClick={addNewBag}>
+                  <Plus size={13} /> Batch
                 </button>
               )}
             </div>
@@ -4120,12 +4800,13 @@ export default function StoreViewHub({
           {(undoToast || scanNotice) && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
               {undoToast && (
-                <div style={{ flex: 1, minWidth: 260, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, border: '1px solid #93c5fd', background: '#1e3a8a', color: '#fff', fontSize: 12, fontWeight: 800 }}>
-                  <span>Activated QR {undoToast.prevCode} as Pasted!</span>
+                <div style={{ flex: 1, minWidth: 260, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, border: '1px solid var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-text)', fontSize: 12, fontWeight: 700 }}>
+                  <span>Activated QR <strong style={{ color: 'var(--ck-accent-2)' }}>{undoToast.prevCode}</strong> as Pasted!</span>
                   <button
                     type="button"
                     onClick={() => undoConfirmPasted(undoToast.bag, undoToast.prevCode)}
-                    style={{ border: '1px solid #fde68a', background: '#fffbeb', color: '#92400e', borderRadius: 7, padding: '3px 10px', fontSize: 11, fontWeight: 900, cursor: 'pointer' }}
+                    className="ck-btn-secondary"
+                    style={{ borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', borderRadius: 7, padding: '3px 10px', fontSize: 11 }}
                   >
                     Undo (3.5s)
                   </button>
@@ -4144,13 +4825,13 @@ export default function StoreViewHub({
                     borderRadius: 10,
                     fontSize: 12,
                     fontWeight: 700,
-                    border: `1px solid ${scanNotice.type === 'rose' ? '#fecdd3' : scanNotice.type === 'amber' ? '#fde68a' : '#bfdbfe'}`,
-                    background: scanNotice.type === 'rose' ? '#fff1f2' : scanNotice.type === 'amber' ? '#fffbeb' : '#eff6ff',
-                    color: scanNotice.type === 'rose' ? '#9f1239' : scanNotice.type === 'amber' ? '#92400e' : '#1e3a8a',
+                    border: `1px solid ${scanNotice.type === 'rose' ? 'var(--ck-danger-border)' : scanNotice.type === 'amber' ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}`,
+                    background: scanNotice.type === 'rose' ? 'var(--ck-danger-soft)' : scanNotice.type === 'amber' ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)',
+                    color: scanNotice.type === 'rose' ? 'var(--ck-danger)' : scanNotice.type === 'amber' ? 'var(--ck-warn)' : 'var(--ck-accent-2)',
                   }}
                 >
                   <span>{scanNotice.text}</span>
-                  <button type="button" onClick={() => setScanNotice(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', fontWeight: 900 }}>×</button>
+                  <button type="button" onClick={() => setScanNotice(null)} style={{ border: 'none', background: 'none', cursor: 'pointer', fontWeight: 900, color: 'inherit' }}>×</button>
                 </div>
               )}
             </div>
@@ -4170,26 +4851,26 @@ export default function StoreViewHub({
               style={{
                 display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8,
                 padding: '10px 12px', marginBottom: 12, borderRadius: 12,
-                border: '1px solid #fde68a', background: '#fffbeb', fontSize: 12,
+                border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', fontSize: 12,
               }}
             >
-              <strong style={{ color: '#92400e' }}>
+              <strong style={{ color: 'var(--ck-warn)' }}>
                 Replacing Old <span style={{ fontFamily: 'monospace', textDecoration: 'underline' }}>{replacingOldBag.id}</span> &rarr; New 4-Char QR:
               </strong>
               <input
                 autoFocus
-                className="form-input"
-                style={{ margin: 0, flex: '1 1 180px', fontFamily: 'monospace', fontWeight: 900, textTransform: 'uppercase' }}
+                className="ck-input"
+                style={{ flex: '1 1 180px', fontFamily: 'monospace', fontWeight: 800, textTransform: 'uppercase' }}
                 placeholder="Scan or type new code (e.g. K7M2)..."
                 value={replaceNewCode}
                 onChange={(e) => setReplaceNewCode(e.target.value.toUpperCase())}
               />
-              <button type="submit" className="btn-action-primary" disabled={!replaceNewCode.trim()}>
+              <button type="submit" className="ck-btn-primary" disabled={!replaceNewCode.trim()}>
                 Link &amp; Replace
               </button>
               <button
                 type="button"
-                className="jb-btn"
+                className="ck-btn-secondary"
                 onClick={() => { setReplacingOldBag(null); setReplaceNewCode(''); }}
               >
                 Cancel
@@ -4212,24 +4893,55 @@ export default function StoreViewHub({
                   justifyContent: 'space-between',
                   gap: 12,
                   borderRadius: 14,
-                  border: '2px solid #2563eb',
-                  background: '#0b1329',
+                  border: '1.5px solid var(--ck-accent)',
+                  background: 'var(--ck-surface-2)',
                   padding: '12px 14px',
                   marginBottom: 12,
-                  color: '#ffffff',
+                  color: 'var(--ck-text)',
                 }}
               >
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-                  <span style={{ borderRadius: 8, background: '#2563eb', color: '#ffffff', padding: '5px 10px', fontFamily: 'monospace', fontSize: 14, fontWeight: 900 }}>
+                  <span style={{ borderRadius: 8, background: 'var(--ck-accent)', color: '#fafafa', padding: '5px 10px', fontFamily: 'monospace', fontSize: 14, fontWeight: 800 }}>
                     {bagDisplayCode(scannedBag)}
                   </span>
                   <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 800 }}>
-                      {scInCirc
-                        ? `${scannedBag.current_customer_name || 'Customer'} · Order ${bagOrderTag(scannedBag) || `#${scannedBag.current_order_id}`}`
-                        : 'Free / Unassigned Bag — Keep in Crate 1 (CR1) or Crate 2 (CR2)'}
+                    <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--ck-text)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                      {scInCirc ? (() => {
+                        const scOrdId = String(scannedBag.current_order_id || '').trim();
+                        const scOrd = scOrdId ? ordersByIdMap.get(scOrdId) || null : null;
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              style={{ fontWeight: 800, color: 'var(--ck-text)' }}
+                              onClick={() => openCustomer({
+                                userId: scOrd?.userId || scOrd?.uid || scannedBag.user_id || '',
+                                name: scannedBag.current_customer_name || scOrd?.userName || 'Customer',
+                                phone: scOrd?.userMobile || scannedBag.current_customer_phone || '',
+                                address: scOrd?.address || scannedBag.area_zone || '',
+                                orderId: scOrdId,
+                                order: scOrd,
+                              })}
+                            >
+                              {scannedBag.current_customer_name || 'Customer'}
+                            </button>
+                            <span>·</span>
+                            {scOrdId ? (
+                              <button
+                                type="button"
+                                className="ck-link-btn tabular"
+                                style={{ fontWeight: 800, color: 'var(--ck-accent-2)', fontFamily: 'monospace' }}
+                                onClick={() => openOrderEditor(scOrdId)}
+                              >
+                                Order {bagOrderTag(scannedBag) || `#${scOrdId.slice(-6).toUpperCase()}`}
+                              </button>
+                            ) : <span>Unlinked Order</span>}
+                          </>
+                        );
+                      })() : 'Free / Unassigned Bag — Keep in Crate 1 (CR1) or Crate 2 (CR2)'}
                     </div>
-                    <div style={{ fontSize: 11, color: '#93c5fd', marginTop: 2 }}>
+                    <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', marginTop: 2 }}>
                       {scannedBag.slot_id
                         ? `Rack ${scannedBag.slot_id}`
                         : scInCirc
@@ -4248,8 +4960,8 @@ export default function StoreViewHub({
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                   <button
                     type="button"
-                    className="jb-btn"
-                    style={{ background: '#3b82f6', borderColor: '#60a5fa', color: '#ffffff', fontWeight: 800 }}
+                    className="ck-btn-primary"
+                    style={{ padding: '5px 10px', fontSize: 11 }}
                     onClick={() => setOverrideTarget({ bag: scannedBag })}
                   >
                     <Edit3 size={12} /> {canEditOrdersBags ? 'Inspect / Edit' : 'Inspect'}
@@ -4258,8 +4970,8 @@ export default function StoreViewHub({
                     <>
                       <button
                         type="button"
-                        className="jb-btn"
-                        style={{ background: '#1e3a8a', borderColor: '#60a5fa', color: '#dbeafe', fontWeight: 800 }}
+                        className="ck-btn-secondary"
+                        style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-accent-border)', color: 'var(--ck-accent-2)' }}
                         onClick={() => setOverrideTarget({ bag: scannedBag, initialBagOpMode: 'move_order' })}
                       >
                         <Layers size={12} /> Assign Order
@@ -4267,8 +4979,8 @@ export default function StoreViewHub({
                       {onOpenCreateOrder && (
                         <button
                           type="button"
-                          className="jb-btn"
-                          style={{ background: '#2563eb', borderColor: '#93c5fd', color: '#ffffff', fontWeight: 800 }}
+                          className="ck-btn-secondary"
+                          style={{ padding: '5px 10px', fontSize: 11 }}
                           onClick={() => onOpenCreateOrder({ initialBag: scannedBag, bags, slots })}
                         >
                           <Plus size={12} /> Create Order
@@ -4279,8 +4991,8 @@ export default function StoreViewHub({
                   {scPrintable && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ background: 'rgba(255,255,255,0.12)', borderColor: 'rgba(147,197,253,0.4)', color: '#ffffff' }}
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11 }}
                       onClick={() => setStickerModal([scannedBag])}
                     >
                       <Printer size={12} /> Print QR
@@ -4289,8 +5001,8 @@ export default function StoreViewHub({
                   {canManageBagQrs && scPending && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ background: '#1d4ed8', borderColor: '#93c5fd', color: '#ffffff', fontWeight: 800 }}
+                      className="ck-btn-primary"
+                      style={{ padding: '5px 10px', fontSize: 11 }}
                       onClick={() => confirmPasted(scannedBag)}
                     >
                       <CheckCircle2 size={12} /> Mark Pasted
@@ -4299,8 +5011,8 @@ export default function StoreViewHub({
                   {canEditOrdersBags && scInCirc && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#92400e', fontWeight: 800 }}
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)' }}
                       onClick={() => setConfirmStoreAction({ kind: 'free_bag', target: scannedBag })}
                     >
                       <Unlink size={12} /> Force Free
@@ -4309,8 +5021,8 @@ export default function StoreViewHub({
                   {canDeleteBags && !scInCirc && (
                     <button
                       type="button"
-                      className="jb-btn"
-                      style={{ background: '#fef2f2', borderColor: '#fecaca', color: '#dc2626', fontWeight: 800 }}
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11, borderColor: 'var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)' }}
                       onClick={() => deleteBag(scannedBag)}
                     >
                       <Trash2 size={12} /> Delete
@@ -4320,7 +5032,8 @@ export default function StoreViewHub({
                     type="button"
                     onClick={() => setScannedBagRowId('')}
                     aria-label="Close scanned bag strip"
-                    style={{ border: 'none', background: 'rgba(255,255,255,0.1)', color: '#cbd5e1', borderRadius: 7, padding: '4px 7px', cursor: 'pointer', display: 'inline-flex' }}
+                    className="ck-btn-ghost"
+                    style={{ borderRadius: 7, padding: '4px 7px' }}
                   >
                     <X size={14} />
                   </button>
@@ -4330,13 +5043,13 @@ export default function StoreViewHub({
           })()}
 
           {showDimSettings && (
-            <div style={{ marginBottom: 14, padding: 14, borderRadius: 12, border: '1px solid #cbd5e1', background: '#f8fafc' }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, paddingBottom: 10, borderBottom: '1px solid #e2e8f0' }}>
+            <div style={{ marginBottom: 14, padding: 14, borderRadius: 12, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface-2)' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, paddingBottom: 10, borderBottom: '1px solid var(--ck-border)' }}>
                 <div>
-                  <div style={{ fontSize: 12, fontWeight: 800, color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--ck-text)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                     Default Print Dimensions (Saved to Your Profile)
                   </div>
-                  <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                  <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
                     Starts at 60 × 60 mm (1 mm margin). Saved changes stay active for {auth.currentUser?.email || 'your account'} whenever you log back in.
                   </div>
                 </div>
@@ -4351,16 +5064,8 @@ export default function StoreViewHub({
                         setDraftM(p.marginMm);
                         setDimsSavedMsg('');
                       }}
-                      style={{
-                        padding: '4px 9px',
-                        borderRadius: 7,
-                        border: '1px solid #cbd5e1',
-                        background: '#ffffff',
-                        color: '#334155',
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                      }}
+                      className="ck-btn-secondary"
+                      style={{ padding: '4px 9px', borderRadius: 7, fontSize: 11 }}
                     >
                       {p.label}
                     </button>
@@ -4368,86 +5073,74 @@ export default function StoreViewHub({
                 </div>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10, marginTop: 10 }}>
-                <label style={{ fontSize: 10, fontWeight: 800, color: '#475569', textTransform: 'uppercase', width: 96 }}>
+                <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)', textTransform: 'uppercase', width: 96 }}>
                   Width (mm)
                   <input
-                    className="form-input"
+                    className="ck-input tabular"
                     type="number"
                     step="0.5"
                     min={15}
                     max={210}
                     value={draftW}
                     onChange={(e) => { setDraftW(e.target.value); setDimsSavedMsg(''); }}
-                    style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                    style={{ marginTop: 4, fontWeight: 700 }}
                   />
                 </label>
-                <label style={{ fontSize: 10, fontWeight: 800, color: '#475569', textTransform: 'uppercase', width: 96 }}>
+                <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)', textTransform: 'uppercase', width: 96 }}>
                   Height (mm)
                   <input
-                    className="form-input"
+                    className="ck-input tabular"
                     type="number"
                     step="0.5"
                     min={15}
                     max={297}
                     value={draftH}
                     onChange={(e) => { setDraftH(e.target.value); setDimsSavedMsg(''); }}
-                    style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                    style={{ marginTop: 4, fontWeight: 700 }}
                   />
                 </label>
-                <label style={{ fontSize: 10, fontWeight: 800, color: '#475569', textTransform: 'uppercase', width: 96 }}>
+                <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-dim)', textTransform: 'uppercase', width: 96 }}>
                   Margin (mm)
                   <input
-                    className="form-input"
+                    className="ck-input tabular"
                     type="number"
                     step="0.5"
                     min={0}
                     max={10}
                     value={draftM}
                     onChange={(e) => { setDraftM(e.target.value); setDimsSavedMsg(''); }}
-                    style={{ marginTop: 4, marginBottom: 0, fontWeight: 700 }}
+                    style={{ marginTop: 4, fontWeight: 700 }}
                   />
                 </label>
                 <button
                   type="button"
                   disabled={savingDims}
                   onClick={() => handleSaveDefaultDims(DEFAULT_QR_PRINT_DIMS)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    padding: '8px 12px',
-                    borderRadius: 9,
-                    border: '1px solid #cbd5e1',
-                    background: '#ffffff',
-                    color: '#334155',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    cursor: savingDims ? 'not-allowed' : 'pointer',
-                  }}
+                  className="ck-btn-secondary"
                 >
                   <RotateCcw size={12} /> Reset 60×60 mm
                 </button>
                 <button
                   type="button"
                   disabled={savingDims}
-                  className="btn-action-primary"
+                  className="ck-btn-primary"
                   onClick={() => handleSaveDefaultDims()}
                 >
                   {savingDims ? 'Saving...' : 'Save as My Default'}
                 </button>
               </div>
               {dimsSavedMsg && (
-                <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: '#1d4ed8' }}>
+                <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                   <CheckCircle2 size={14} /> {dimsSavedMsg}
                 </div>
               )}
               {dimsErr && (
-                <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: '#b91c1c' }}>{dimsErr}</div>
+                <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: 'var(--ck-danger)' }}>{dimsErr}</div>
               )}
             </div>
           )}
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '6px 10px', marginBottom: 8, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc', fontSize: 11.5, fontWeight: 700, color: '#475569' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '6px 10px', marginBottom: 8, borderRadius: 10, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
               <input
                 type="checkbox"
@@ -4471,11 +5164,11 @@ export default function StoreViewHub({
             </label>
             {selectedBagIds.size > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ color: '#1d4ed8', fontWeight: 800 }}>{selectedBagIds.size} selected</span>
+                <span style={{ color: 'var(--ck-accent-2)', fontWeight: 800 }}>{selectedBagIds.size} selected</span>
                 <button
                   type="button"
                   onClick={() => setSelectedBagIds(new Set())}
-                  style={{ border: 'none', background: 'none', color: '#64748b', fontWeight: 700, fontSize: 11, cursor: 'pointer', textDecoration: 'underline' }}
+                  style={{ border: 'none', background: 'none', color: 'var(--ck-text-muted)', fontWeight: 700, fontSize: 11, cursor: 'pointer', textDecoration: 'underline' }}
                 >
                   Clear
                 </button>
@@ -4483,257 +5176,322 @@ export default function StoreViewHub({
             )}
           </div>
 
-          <div className="jb-list" style={{ maxHeight: 520, paddingBottom: 110 }}>
-            {filteredBags.map((b) => {
-              const inCirc = bagIsInCirculation(b);
-              const activeShort = isShortCode(b.id) ? b.id : (b.pasted_confirmed_at ? b.short_code : null);
-              const pendingShort = !b.pasted_confirmed_at ? b.pending_short_code : null;
-              const printable = pendingShort || activeShort;
-              const isScannedRow = scannedBagRowId === b.id;
-              return (
-                <div
-                  key={b.id}
-                  className="jb-row"
-                  style={{
-                    alignItems: 'center',
-                    cursor: 'pointer',
-                    ...(isScannedRow
-                      ? { background: '#eff6ff', borderColor: '#2563eb', boxShadow: 'inset 3px 0 0 #2563eb' }
-                      : {}),
-                  }}
-                  onClick={() => setOverrideTarget({ bag: b })}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-                    <input
-                      type="checkbox"
-                      checked={selectedBagIds.has(b.id)}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={() => setSelectedBagIds((prev) => {
-                        const n = new Set(prev);
-                        if (n.has(b.id)) n.delete(b.id); else n.add(b.id);
-                        return n;
-                      })}
-                    />
-                    <strong style={{ fontFamily: 'monospace' }}>{activeShort || b.id}</strong>
-                    {activeShort && activeShort !== b.id && (
-                      <span className="badge" style={{ background: '#eff6ff', color: '#1d4ed8', fontFamily: 'monospace' }}>Old: {b.id}</span>
-                    )}
-                    {b.replaced_bag_id && (
-                      <span className="badge" style={{ background: '#eef2ff', color: '#3730a3', fontFamily: 'monospace' }}>Old: {b.replaced_bag_id}</span>
-                    )}
-                    {b.retired_legacy_bag && b.replaced_by_bag_id && (
-                      <span className="badge" style={{ background: '#f1f5f9', color: '#475569', fontFamily: 'monospace' }}>Replaced &rarr; {b.replaced_by_bag_id}</span>
-                    )}
-                    {inCirc ? <span className="badge badge-amber">In Circulation</span> : <span className="sv-badge-blue">Free</span>}
-                    {inCirc && (b.assigned_worker_name || b.assigned_worker_id) && (
-                      <span className="badge" style={{ background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
-                      </span>
-                    )}
-                    {pendingShort && <span className="badge" style={{ background: '#fef3c7', color: '#92400e', fontFamily: 'monospace' }}>New QR: {pendingShort}</span>}
-                    {b.slot_id && <span className="badge" style={{ background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace' }}>{b.slot_id}</span>}
-                  </div>
-                  <em style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {inCirc ? (
-                      <>
-                        <span>{b.current_customer_name || 'Customer'}</span>
-                        {b.current_order_id && (
-                          <button
-                            type="button"
-                            onClick={(e) => { e.stopPropagation(); setOverrideTarget({ bag: b }); }}
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: '1px 6px', fontFamily: 'monospace', fontSize: 11, fontWeight: 800, fontStyle: 'normal', cursor: 'pointer' }}
-                          >
-                            {bagOrderTag(b) || 'Order'}
-                            {(orderBagCounts.get(String(b.current_order_id).trim()) || 0) > 1 && (
-                              <span style={{ background: '#4f46e5', color: '#fff', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
-                                {orderBagCounts.get(String(b.current_order_id).trim())} bags
-                              </span>
-                            )}
-                          </button>
+          <div className="ck-table-wrap" style={{ maxHeight: 540, overflowY: 'auto', paddingBottom: 110 }}>
+            <table className="ck-table" style={{ minWidth: 820 }}>
+              <thead>
+                <tr>
+                  <th style={{ width: 32 }}></th>
+                  <th>Bag Code &amp; Status</th>
+                  <th>Rack</th>
+                  <th>Customer / Order</th>
+                  <th>QR Label</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredBags.map((b) => {
+                  const inCirc = bagIsInCirculation(b);
+                  const activeShort = isShortCode(b.id) ? b.id : (b.pasted_confirmed_at ? b.short_code : null);
+                  const pendingShort = !b.pasted_confirmed_at ? b.pending_short_code : null;
+                  const printable = pendingShort || activeShort;
+                  const isScannedRow = scannedBagRowId === b.id;
+                  const bOrdId = String(b.current_order_id || '').trim();
+                  const bOrd = bOrdId ? ordersByIdMap.get(bOrdId) || null : null;
+                  const isConflictBag = Boolean(b.conflict_flag);
+                  const isCancelledRowBag = Boolean(
+                    inCirc && bOrdId && (
+                      b.order_cancelled === true ||
+                      bOrd?.deleted === true ||
+                      (bOrd && /cancel/i.test(effectiveOrderStatus(bOrd)))
+                    ),
+                  );
+                  const isOrphanRowBag = Boolean(inCirc && bOrdId && !bOrd && !isCancelledRowBag && missingLinkedOrderIds.has(bOrdId));
+                  return (
+                    <tr
+                      key={b.id}
+                      onClick={() => setOverrideTarget({ bag: b })}
+                      style={{
+                        cursor: 'pointer',
+                        background: isScannedRow ? 'var(--ck-accent-soft)' : undefined,
+                      }}
+                    >
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selectedBagIds.has(b.id)}
+                          onChange={() => setSelectedBagIds((prev) => {
+                            const n = new Set(prev);
+                            if (n.has(b.id)) n.delete(b.id); else n.add(b.id);
+                            return n;
+                          })}
+                        />
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <strong style={{ fontFamily: 'ui-monospace, monospace', fontSize: 13, color: 'var(--ck-text)' }}>{activeShort || b.id}</strong>
+                          {isConflictBag ? (
+                            <StatusPill tone="danger" size="xs" label="Conflict" />
+                          ) : (
+                            <StatusPill tone={inCirc ? 'warn' : 'ok'} size="xs" label={inCirc ? 'In Circulation' : 'Free'} />
+                          )}
+                          {isCancelledRowBag && (
+                            <StatusPill tone="danger" size="xs" label="Cancelled · Release" />
+                          )}
+                          {isOrphanRowBag && (
+                            <StatusPill tone="warn" size="xs" label="Order missing · Check" />
+                          )}
+                          {activeShort && activeShort !== b.id && (
+                            <span style={{ fontSize: 10.5, fontFamily: 'ui-monospace, monospace', color: 'var(--ck-text-muted)' }}>Old: {b.id}</span>
+                          )}
+                          {b.replaced_bag_id && (
+                            <StatusPill tone="violet" size="xs" label={`Old: ${b.replaced_bag_id}`} />
+                          )}
+                          {b.retired_legacy_bag && b.replaced_by_bag_id && (
+                            <StatusPill tone="neutral" size="xs" label={`→ ${b.replaced_by_bag_id}`} />
+                          )}
+                        </div>
+                        {inCirc && (b.assigned_worker_name || b.assigned_worker_id) && (
+                          <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <User size={10} /> {b.assigned_worker_name || b.assigned_worker_id}
+                          </div>
                         )}
-                      </>
-                    ) : 'Ready for pickup'}
-                  </em>
-                  <span className="jb-actions" style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
-                    <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ bag: b })}>
-                      <Edit3 size={11} /> {canEditOrdersBags ? 'Inspect' : 'View'}
-                    </button>
-                    {canEditOrdersBags && !inCirc && !b.retired_legacy_bag && (
-                      <button
-                        type="button"
-                        className="jb-btn"
-                        style={{ borderColor: '#1d4ed8', background: '#1e3a8a', color: '#ffffff' }}
-                        onClick={() => setOverrideTarget({ bag: b, initialBagOpMode: 'move_order' })}
-                      >
-                        <Layers size={11} /> Assign
-                      </button>
-                    )}
-                    {canManageBagQrs && !activeShort && !pendingShort && (
-                      <button type="button" className="jb-btn" onClick={() => generateBagQr(b)}>
-                        <RefreshCw size={11} /> 4-Char QR
-                      </button>
-                    )}
-                    {printable && (
-                      <button type="button" className="jb-btn" onClick={() => setStickerModal([b])}>
-                        <Printer size={11} /> Print
-                      </button>
-                    )}
-                    {canManageBagQrs && pendingShort && (
-                      <button type="button" className="jb-btn" style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb' }} onClick={() => confirmPasted(b)}>
-                        <CheckCircle2 size={11} /> Pasted?
-                      </button>
-                    )}
-                    {(canManageBagQrs || canEditOrdersBags || canDeleteBags) && (
-                      <>
-                        <button
-                          type="button"
-                          className="jb-btn"
-                          style={{ padding: '4px 6px' }}
-                          title="More bag actions"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setOpenBagMenuId((cur) => (cur === b.id ? '' : b.id));
-                          }}
-                        >
-                          <MoreVertical size={12} />
-                        </button>
-                        {openBagMenuId === b.id && (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              right: 0,
-                              top: '100%',
-                              marginTop: 4,
-                              zIndex: 50,
-                              width: 192,
-                              background: '#fff',
-                              border: '1px solid #cbd5e1',
-                              borderRadius: 10,
-                              boxShadow: '0 12px 28px rgba(15,23,42,0.18)',
-                              padding: 4,
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 2,
-                            }}
-                          >
-                            {canEditOrdersBags && !inCirc && !b.retired_legacy_bag && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenBagMenuId('');
-                                    setOverrideTarget({ bag: b, initialBagOpMode: 'move_order' });
-                                  }}
-                                  style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1d4ed8', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
-                                >
-                                  <Layers size={11} /> Assign to Order
-                                </button>
-                                {onOpenCreateOrder && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenBagMenuId('');
-                                      onOpenCreateOrder({ initialBag: b, bags, slots });
-                                    }}
-                                    style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1e3a8a', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
-                                  >
-                                    <Plus size={11} /> Create &amp; Link Order
-                                  </button>
+                      </td>
+                      <td className="tabular" style={{ whiteSpace: 'nowrap', fontFamily: 'ui-monospace, monospace', fontSize: 12 }}>
+                        {b.slot_id ? <StatusPill tone="blue" size="xs" label={b.slot_id} /> : <span style={{ color: 'var(--ck-text-muted)' }}>—</span>}
+                      </td>
+                      <td>
+                        {inCirc ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openCustomer({
+                                  userId: bOrd?.userId || bOrd?.uid || b.user_id || '',
+                                  name: b.current_customer_name || bOrd?.userName || 'Customer',
+                                  phone: bOrd?.userMobile || b.current_customer_phone || '',
+                                  address: bOrd?.address || b.area_zone || '',
+                                  orderId: bOrdId,
+                                  order: bOrd,
+                                });
+                              }}
+                            >
+                              {b.current_customer_name || 'Customer'}
+                            </button>
+                            {b.current_order_id && (
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); openOrderEditor(b.current_order_id); }}
+                                className="ck-pill ck-pill-xs ck-pill-blue"
+                                title="Open Order Workbench"
+                                style={{ fontFamily: 'ui-monospace, monospace', cursor: 'pointer' }}
+                              >
+                                {bagOrderTag(b) || 'Order'}
+                                {(orderBagCounts.get(bOrdId) || 0) > 1 && (
+                                  <span style={{ background: 'var(--ck-violet)', color: '#fafafa', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
+                                    {orderBagCounts.get(bOrdId)} bags
+                                  </span>
                                 )}
-                              </>
-                            )}
-                            {canManageBagQrs && b.pasted_confirmed_at && !pendingShort && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenBagMenuId('');
-                                  setConfirmStoreAction({ kind: 'undo_paste', target: b });
-                                }}
-                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#b45309', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
-                              >
-                                <RotateCcw size={11} /> Undo Paste
-                              </button>
-                            )}
-                            {canManageBagQrs && !b.retired_legacy_bag && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenBagMenuId('');
-                                    setReplacingOldBag(b);
-                                    setReplaceNewCode('');
-                                  }}
-                                  style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#1d4ed8', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
-                                >
-                                  <RefreshCw size={11} /> Replace Old Bag
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenBagMenuId('');
-                                    setReassignQrModal({
-                                      bag: b,
-                                      code: pendingShort || activeShort || generateShortCode(existingCodes),
-                                    });
-                                  }}
-                                  style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#334155', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
-                                >
-                                  <Edit3 size={11} /> Reassign 4-Char ID
-                                </button>
-                              </>
-                            )}
-                            {canEditOrdersBags && inCirc && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenBagMenuId('');
-                                  setConfirmStoreAction({ kind: 'free_bag', target: b });
-                                }}
-                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: '#b45309', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', textAlign: 'left' }}
-                              >
-                                <Unlink size={11} /> Force Free Bag
-                              </button>
-                            )}
-                            {canDeleteBags && (
-                              <button
-                                type="button"
-                                disabled={inCirc}
-                                title={inCirc ? 'Force Free this bag before deleting' : 'Delete Bag'}
-                                onClick={() => {
-                                  setOpenBagMenuId('');
-                                  deleteBag(b);
-                                }}
-                                style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', border: 'none', background: 'transparent', color: inCirc ? '#94a3b8' : '#dc2626', fontWeight: 700, fontSize: 11, padding: '6px 8px', borderRadius: 6, cursor: inCirc ? 'not-allowed' : 'pointer', textAlign: 'left' }}
-                              >
-                                <Trash2 size={11} /> Delete Bag
                               </button>
                             )}
                           </div>
+                        ) : (
+                          <span style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>Ready for pickup</span>
                         )}
-                      </>
-                    )}
-                  </span>
-                </div>
-              );
-            })}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {pendingShort ? (
+                          <StatusPill tone="warn" size="xs" label={`Pending: ${pendingShort}`} />
+                        ) : activeShort ? (
+                          <StatusPill tone="blue" size="xs" label="4-Char Active" />
+                        ) : (
+                          <StatusPill tone="neutral" size="xs" label="Legacy" />
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                        <span className="jb-actions" style={{ justifyContent: 'flex-end', position: 'relative' }}>
+                          <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setOverrideTarget({ bag: b })}>
+                            <Edit3 size={11} /> {canEditOrdersBags ? 'Inspect' : 'View'}
+                          </button>
+                          {canEditOrdersBags && !inCirc && !b.retired_legacy_bag && (
+                            <button
+                              type="button"
+                              className="ck-btn-primary"
+                              style={{ padding: '4px 8px', fontSize: 11 }}
+                              onClick={() => setOverrideTarget({ bag: b, initialBagOpMode: 'move_order' })}
+                            >
+                              <Layers size={11} /> Assign
+                            </button>
+                          )}
+                          {canManageBagQrs && !activeShort && !pendingShort && (
+                            <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => generateBagQr(b)}>
+                              <RefreshCw size={11} /> 4-Char QR
+                            </button>
+                          )}
+                          {printable && (
+                            <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setStickerModal([b])}>
+                              <Printer size={11} /> Print
+                            </button>
+                          )}
+                          {canManageBagQrs && pendingShort && (
+                            <button type="button" className="ck-btn-primary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => confirmPasted(b)}>
+                              <CheckCircle2 size={11} /> Pasted?
+                            </button>
+                          )}
+                          {(canManageBagQrs || canEditOrdersBags || canDeleteBags) && (
+                            <>
+                              <button
+                                type="button"
+                                className="ck-btn-secondary"
+                                style={{ padding: '4px 6px' }}
+                                title="More bag actions"
+                                aria-label={`More actions for bag ${bagDisplayCode(b)}`}
+                                aria-haspopup="menu"
+                                aria-expanded={openBagMenuId === b.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openBagMenuAnchorRef.current = e.currentTarget;
+                                  setOpenBagMenuId((cur) => (cur === b.id ? '' : b.id));
+                                }}
+                              >
+                                <MoreVertical size={12} />
+                              </button>
+                              <ActionMenu
+                                open={openBagMenuId === b.id}
+                                onClose={() => setOpenBagMenuId('')}
+                                anchorRef={openBagMenuAnchorRef}
+                                minWidth={192}
+                                ariaLabel={`Actions for bag ${bagDisplayCode(b)}`}
+                              >
+                                  {canEditOrdersBags && !inCirc && !b.retired_legacy_bag && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenBagMenuId('');
+                                          setOverrideTarget({ bag: b, initialBagOpMode: 'move_order' });
+                                        }}
+                                        className="ck-store-opt"
+                                        style={{ color: 'var(--ck-accent-2)' }}
+                                      >
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Layers size={11} /> Assign to Order</span>
+                                      </button>
+                                      {onOpenCreateOrder && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setOpenBagMenuId('');
+                                            onOpenCreateOrder({ initialBag: b, bags, slots });
+                                          }}
+                                          className="ck-store-opt"
+                                          style={{ color: 'var(--ck-accent-2)' }}
+                                        >
+                                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Plus size={11} /> Create &amp; Link Order</span>
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                  {canManageBagQrs && b.pasted_confirmed_at && !pendingShort && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenBagMenuId('');
+                                        setConfirmStoreAction({ kind: 'undo_paste', target: b });
+                                      }}
+                                      className="ck-store-opt"
+                                      style={{ color: 'var(--ck-warn)' }}
+                                    >
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><RotateCcw size={11} /> Undo Paste</span>
+                                    </button>
+                                  )}
+                                  {canManageBagQrs && !b.retired_legacy_bag && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenBagMenuId('');
+                                          setReplacingOldBag(b);
+                                          setReplaceNewCode('');
+                                        }}
+                                        className="ck-store-opt"
+                                        style={{ color: 'var(--ck-accent-2)' }}
+                                      >
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><RefreshCw size={11} /> Replace Old Bag</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenBagMenuId('');
+                                          setReassignQrModal({
+                                            bag: b,
+                                            code: pendingShort || activeShort || generateShortCode(existingCodes),
+                                          });
+                                        }}
+                                        className="ck-store-opt"
+                                      >
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Edit3 size={11} /> Reassign 4-Char ID</span>
+                                      </button>
+                                    </>
+                                  )}
+                                  {canEditOrdersBags && inCirc && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenBagMenuId('');
+                                        setConfirmStoreAction({ kind: 'free_bag', target: b });
+                                      }}
+                                      className="ck-store-opt"
+                                      style={{ color: 'var(--ck-warn)' }}
+                                    >
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Unlink size={11} /> Force Free Bag</span>
+                                    </button>
+                                  )}
+                                  {canDeleteBags && (
+                                    <button
+                                      type="button"
+                                      disabled={inCirc}
+                                      title={inCirc ? 'Force Free this bag before deleting' : 'Delete Bag'}
+                                      onClick={() => {
+                                        setOpenBagMenuId('');
+                                        deleteBag(b);
+                                      }}
+                                      className="ck-store-opt"
+                                      style={{ color: inCirc ? 'var(--ck-text-muted)' : 'var(--ck-danger)', cursor: inCirc ? 'not-allowed' : 'pointer' }}
+                                    >
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Trash2 size={11} /> Delete Bag</span>
+                                    </button>
+                                  )}
+                              </ActionMenu>
+                            </>
+                          )}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
           </div>
         </div>
       )}
 
       {/* 5. FOOTWEAR & BAGS (2-DAY SUN-DRY SLA) */}
       {section === 'footwear' && (
-        <div className="panel" style={{ padding: 16 }}>
-          <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 4 }}>Footwear &amp; Bags Tracking (2-Day Sun-Dry SLA)</div>
-          <div style={{ fontSize: 12, color: '#64748b', marginBottom: 12 }}>
+        <div className="ck-bento" style={{ padding: 16 }}>
+          <div style={{ fontSize: 15, fontWeight: 800, color: 'var(--ck-text)', marginBottom: 4 }}>Footwear &amp; Bags Tracking (2-Day Sun-Dry SLA)</div>
+          <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginBottom: 12 }}>
             Shoes, sneakers, backpacks, handbags and trolleys dry in the sun for 2 days. Full delivery only — mixed orders are dispatched together once footwear and all garments are ready.
           </div>
           {footwearOrders.length === 0 ? (
-            <div style={{ color: '#94a3b8', fontSize: 12, padding: 14 }}>No active footwear/bag orders right now.</div>
+            <div style={{ color: 'var(--ck-text-muted)', fontSize: 12, padding: 14 }}>No active footwear/bag orders right now.</div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {footwearOrders.map((o) => {
-                const createdMs = typeof o.createdAt?.toMillis === 'function' ? o.createdAt.toMillis() : Date.now();
-                const ageHrs = Math.round((Date.now() - createdMs) / 3600e3);
+                const createdMs = tsToMs(o.createdAt);
+                const ageHrs = createdMs ? Math.max(0, Math.round((nowMs - createdMs) / 3600e3)) : 0;
                 const overdue = ageHrs > 48;
                 const linkedBag =
                   bags.find((b) => {
@@ -4748,19 +5506,51 @@ export default function StoreViewHub({
                   <div
                     key={o.id}
                     onClick={() => setOverrideTarget({ order: o, bag: linkedBag })}
-                    style={{ border: overdue ? '1px solid #fca5a5' : '1px solid #e2e8f0', background: overdue ? '#fef2f2' : '#fff', borderRadius: 12, padding: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, cursor: 'pointer', alignItems: 'center' }}
+                    className="ck-bento-interactive"
+                    style={{ border: `1px solid ${overdue ? 'var(--ck-danger-border)' : 'var(--ck-border)'}`, background: overdue ? 'var(--ck-danger-soft)' : 'var(--ck-surface-2)', borderRadius: 12, padding: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, cursor: 'pointer', alignItems: 'center' }}
                   >
                     <div>
-                      <strong>#{o.globalOrderNumber || o.id.slice(0, 8)} · {o.userName || 'Customer'}</strong>
-                      <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                        Stage: <strong>{o.shoeStage || o.status}</strong> · Age: {ageHrs}h {overdue ? '(OVERDUE > 48h)' : '(2-day SLA)'}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="ck-link-btn tabular"
+                          style={{ fontWeight: 800, color: 'var(--ck-accent-2)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openOrderEditor(o.id);
+                          }}
+                        >
+                          #{o.globalOrderNumber || o.id.slice(0, 8)}
+                        </button>
+                        <span>·</span>
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCustomer({
+                              userId: o.userId || o.uid || '',
+                              name: o.userName || o.customerName || 'Customer',
+                              phone: o.userMobile || o.phone || o.phoneNumber || '',
+                              address: o.address || '',
+                              orderId: o.id,
+                              order: o,
+                            });
+                          }}
+                        >
+                          {o.userName || 'Customer'}
+                        </button>
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
+                        Stage: <strong style={{ color: 'var(--ck-text)' }}>{o.shoeStage || o.status}</strong> · Age: {ageHrs}h {overdue ? '(OVERDUE > 48h)' : '(2-day SLA)'}
                       </div>
                     </div>
                     <div className="jb-actions" onClick={(e) => e.stopPropagation()}>
-                      <span style={{ fontSize: 11, fontWeight: 800, color: overdue ? '#dc2626' : '#ea580c' }}>
+                      <span className={`ck-pill ck-pill-xs ${overdue ? 'ck-pill-danger' : 'ck-pill-warn'}`}>
                         {o.shoePairs ? `${o.shoePairs} pair(s)` : 'Shoes / Bag'}
                       </span>
-                      <button type="button" className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }} onClick={() => setOverrideTarget({ order: o, bag: linkedBag })}>
+                      <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11, borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }} onClick={() => setOverrideTarget({ order: o, bag: linkedBag })}>
                         <Edit3 size={11} /> {canEditOrdersBags ? 'Edit' : 'Inspect'}
                       </button>
                     </div>
@@ -4789,6 +5579,8 @@ export default function StoreViewHub({
           isToday={boardDate === todayIst()}
           loadingHistory={boardLoading}
           canEdit={canEditEmployeeLogs}
+          isAdmin={isAdmin}
+          isDeveloper={isDeveloper}
           onEditWorkerBreak={(w) => setBreakModalWorker(w)}
           onReopenShift={reopenWorkerShift}
           onDismissSignOutWarning={dismissSignOutWarning}
@@ -4802,246 +5594,310 @@ export default function StoreViewHub({
       )}
 
       {/* 6. COMPLAINTS, MACHINES & WORKER SHIFTS */}
-      {section === 'ops' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
-          {/* Worker Shifts & PIN Reset */}
-          <div className="panel" style={{ padding: 16 }}>
-            <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <UserCheck size={16} /> Store Workers &amp; Today&apos;s Shifts
-              {!canEditEmployeeLogs && (
-                <span style={{ fontSize: 10, fontWeight: 800, background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '2px 8px', borderRadius: 99 }}>
-                  VIEW-ONLY
-                </span>
-              )}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {workers.map((w) => {
-                const sh = shiftByWorker.get(w.id);
-                const checkedOut = sh?.status === 'checked_out' || Boolean(sh?.check_out_at && sh?.status !== 'between_blocks' && sh?.status !== 'reopened');
-                const betweenBlocks = sh?.status === 'between_blocks';
-                const reopened = sh?.status === 'reopened' && !checkedOut;
-                const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at && !checkedOut && !reopened);
-                const working = Boolean(sh?.check_in_at && !checkedOut && !reopened && !betweenBlocks);
-                const signOutWarn = Boolean(sh?.signed_out_warning);
-                const schedule = resolveWorkerSchedule(w);
-                const breakText = formatBreakPolicySummary(w);
-                const isNoBreak = breakText === 'No breaks' || sh?.break_policy_mode === 'no_break';
-                const roleId = inferWorkerRoleId(w.store_role || w.role);
-                const roleNice = WORKER_ROLE_LABELS[roleId] || w.role || roleId;
-                const shown = revealedPins.has(w.id);
-                const inLoc = sh?.check_in_location;
-                const outLoc = sh?.check_out_location || sh?.last_location;
-                const mapsLink = (loc) =>
-                  loc && loc.lat != null && loc.lng != null
-                    ? (loc.mapsUrl || `https://www.google.com/maps?q=${loc.lat},${loc.lng}`)
-                    : null;
-                const inMapUrl = mapsLink(inLoc);
-                const outMapUrl = mapsLink(outLoc);
-                const badgeBg = reopened ? '#dbeafe' : betweenBlocks ? '#e0e7ff' : checkedOut ? '#fee2e2' : onBreak ? '#fef3c7' : working ? '#dbeafe' : '#f1f5f9';
-                const badgeColor = reopened ? '#1d4ed8' : betweenBlocks ? '#3730a3' : checkedOut ? '#b91c1c' : onBreak ? '#92400e' : working ? '#1e40af' : '#64748b';
-                const badgeText = reopened ? 'Re-Check-In Allowed' : betweenBlocks ? 'Between Shifts' : checkedOut ? 'Checked Out' : onBreak ? 'On Break' : working ? 'Working' : 'Off Floor';
-                return (
-                  <div key={w.id} style={{ border: '1px solid #e2e8f0', borderRadius: 12, padding: 10 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <div>
-                        <strong style={{ fontSize: 13 }}>{w.name}</strong>{' '}
-                        <span style={{ fontSize: 10, fontWeight: 700, color: '#64748b' }}>({roleNice})</span>
-                        {String(w.status || 'active').toLowerCase() === 'inactive' && (
-                          <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, color: '#b91c1c', background: '#fee2e2', borderRadius: 4, padding: '1px 5px' }}>Inactive</span>
-                        )}
-                        <div style={{ fontSize: 11, color: '#475569', marginTop: 2, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                          <span>In: {fmtTime(sh?.check_in_at)}</span>
-                          {inMapUrl && (
-                            <a href={inMapUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 2, textDecoration: 'none' }}>
-                              <MapPin size={10} /> Map
-                            </a>
-                          )}
-                          <span>· Out: {fmtTime(sh?.check_out_at)}</span>
-                          {outMapUrl && (
-                            <a href={outMapUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 2, textDecoration: 'none' }}>
-                              <MapPin size={10} /> Map
-                            </a>
-                          )}
-                          <span>· Bags: {sh?.bags_processed || 0}</span>
-                          {(sh?.check_in_at || sh?.worked_minutes > 0) && (
-                            <span className="sv-live-pill">
-                              <Clock size={10} /> {working ? 'Live: ' : 'Worked: '}
-                              {fmtWorkedMins(computeElapsedWorkedMins(sh, nowMs))}
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, alignItems: 'center' }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 800, background: '#eff6ff', color: '#1e3a8a', border: '1px solid #bfdbfe', borderRadius: 6, padding: '1px 7px' }}>
-                            <Clock size={10} /> {schedule.overviewRangeLabel}
-                            {schedule.isMultiShift ? ` · ${schedule.shiftCount} Shifts` : ''}
-                          </span>
-                          {(w.linked_staff_email || w.linked_staff_uid) && (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10, fontWeight: 800, background: '#e0f2fe', color: '#0369a1', border: '1px solid #7dd3fc', borderRadius: 6, padding: '1px 7px' }}>
-                              Staff Linked
-                            </span>
-                          )}
-                          {!schedule.isMultiShift && (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, background: isNoBreak ? '#f1f5f9' : '#fffbeb', color: isNoBreak ? '#475569' : '#92400e', border: `1px solid ${isNoBreak ? '#cbd5e1' : '#fde68a'}`, borderRadius: 6, padding: '1px 7px' }}>
-                              <Coffee size={10} /> {breakText}
-                            </span>
-                          )}
-                        </div>
-                        {schedule.isMultiShift && (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 5 }}>
-                            {schedule.shifts.map((s) => (
-                              <span key={s.id} style={{ fontSize: 10, fontWeight: 700, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 6, padding: '2px 7px', display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                                <span>Shift {s.number} · {s.label} ({formatHhmm12(s.start)}–{formatHhmm12(s.end)})</span>
-                                <span style={{ color: s.noBreak ? '#475569' : '#92400e' }}>{s.breakText}</span>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <span style={{ fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 99, background: badgeBg, color: badgeColor, flexShrink: 0 }}>
-                        {badgeText}
-                      </span>
-                    </div>
-                    {signOutWarn && (
-                      <div style={{ marginTop: 6, padding: '6px 8px', borderRadius: 8, background: '#fff1f2', border: '1px solid #fecdd3', color: '#9f1239', fontSize: 11, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <span><strong>Alert:</strong> Signed out while still checked in ({fmtTime(sh?.signed_out_warning_at)}). Worker stays active.</span>
-                        {canEditWorkerPolicies && (
-                          <button type="button" onClick={() => dismissSignOutWarning(w)} style={{ border: '1px solid #fda4af', background: '#fff', color: '#9f1239', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}>
-                            Dismiss
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, paddingTop: 6, borderTop: '1px solid #f1f5f9', fontSize: 11, gap: 8, flexWrap: 'wrap' }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <KeyRound size={12} /> PIN: <strong style={{ fontFamily: 'monospace' }}>{w.pin_code ? (shown ? w.pin_code : '••••') : 'Not set'}</strong>
-                        {w.pin_code && (
-                          <button type="button" style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b' }} onClick={() => setRevealedPins((p) => { const n = new Set(p); n.has(w.id) ? n.delete(w.id) : n.add(w.id); return n; })}>
-                            {shown ? <EyeOff size={12} /> : <Eye size={12} />}
-                          </button>
-                        )}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="jb-btn"
-                          style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1e40af', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                          onClick={async () => {
-                            setHistoryModalWorker(w);
-                            setHistoryModalLoading(true);
-                            try {
-                              const snap = await getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', w.id)));
-                              const rows = snap.docs
-                                .map((d) => ({ id: d.id, ...(d.data() || {}) }))
-                                .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
-                                .slice(0, 30);
-                              setHistoryModalRows(rows);
-                            } catch {
-                              setHistoryModalRows([]);
-                            } finally {
-                              setHistoryModalLoading(false);
-                            }
-                          }}
-                        >
-                          <Clock size={11} /> History
-                        </button>
-                      {(canEditWorkerPolicies || canResetWorkerPins) && (
-                        <>
-                          {canEditWorkerPolicies && (
-                            <>
-                              <button
-                                type="button"
-                                className="jb-btn"
-                                style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                                onClick={() => setBreakModalWorker(w)}
-                              >
-                                <Coffee size={11} /> Edit Break
-                              </button>
-                              {checkedOut && (
-                                <button
-                                  type="button"
-                                  className="jb-btn"
-                                  style={{ background: '#2563eb', color: '#fff', borderColor: '#2563eb', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                                  onClick={() => reopenWorkerShift(w)}
-                                >
-                                  <RotateCcw size={11} /> Allow Re-Check-In
-                                </button>
-                              )}
-                            </>
-                          )}
-                          {canResetWorkerPins && (
-                            <button type="button" className="jb-btn" onClick={() => resetWorkerPin(w)}>Reset PIN</button>
-                          )}
-                        </>
-                      )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Complaints + Machines */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div className="panel" style={{ padding: 16 }}>
-              <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <MessageSquareWarning size={16} /> Normal Complaints ({complaints.length})
-              </div>
-              <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {complaints.length === 0 && <div style={{ fontSize: 12, color: '#94a3b8' }}>No recent complaints.</div>}
-                {complaints.slice(0, 15).map((c) => (
-                  <div key={c.id} style={{ border: '1px solid #e2e8f0', borderRadius: 10, padding: 8, fontSize: 12 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <strong>{c.userName || c.customerName || 'Customer'}</strong>
-                      <span style={{ fontSize: 10, fontWeight: 700, color: '#dc2626' }}>{c.status || 'open'}</span>
-                    </div>
-                    <div style={{ color: '#475569', marginTop: 2 }}>{c.complaint || c.description || c.issue || '—'}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="panel" style={{ padding: 16 }}>
-              <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <WashingMachine size={16} /> Recent Machine Logs ({machineLogs.length})
-              </div>
-              <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {machineLogs.length === 0 && <div style={{ fontSize: 12, color: '#94a3b8' }}>No machine logs yet.</div>}
-                {machineLogs.slice(0, 15).map((m) => (
-                  <div key={m.id} style={{ border: '1px solid #e2e8f0', borderRadius: 10, padding: 8, fontSize: 12, display: 'flex', justifyContent: 'space-between' }}>
-                    <span><strong>{m.machineName || m.stage || 'Machine'}</strong> · {m.notes || m.hostelName || m.bagId || 'Load'}</span>
-                    <span style={{ fontSize: 11, color: '#64748b' }}>{fmtTime(m.startedAt)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Live Worker Activity moved to dedicated Trello-style tab */}
-          <div className="panel" style={{ padding: 16, gridColumn: '1 / -1', borderColor: '#bfdbfe', background: '#eff6ff' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span style={{ width: 36, height: 36, borderRadius: 10, background: '#0b1329', color: '#60a5fa', display: 'grid', placeItems: 'center' }}>
-                  <Activity size={17} />
-                </span>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 900, color: '#0f172a' }}>
-                    Live Worker &amp; Rider Activity Board ({workerActivityLogs.length} events today)
-                  </div>
-                  <div style={{ fontSize: 12, color: '#334155' }}>
-                    Moved to its own dedicated Trello-style tab with Working / Idle / On Break / Signed Out columns, completed vs missed tasks, and End-of-Day exports.
-                  </div>
+      {section === 'ops' && (() => {
+        const shiftStats = workers.reduce((acc, w) => {
+          const sh = shiftByWorker.get(w.id);
+          const checkedOut = sh?.status === 'checked_out' || Boolean(sh?.check_out_at && sh?.status !== 'between_blocks' && sh?.status !== 'reopened');
+          const betweenBlocks = sh?.status === 'between_blocks';
+          const reopened = sh?.status === 'reopened' && !checkedOut;
+          const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at && !checkedOut && !reopened);
+          const working = Boolean(sh?.check_in_at && !checkedOut && !reopened && !betweenBlocks);
+          if (checkedOut) acc.checkedOut += 1;
+          else if (onBreak) acc.onBreak += 1;
+          else if (working) acc.working += 1;
+          else acc.off += 1;
+          return acc;
+        }, { working: 0, onBreak: 0, checkedOut: 0, off: 0 });
+        return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* 4-Cell Hairline Shift KPI Strip */}
+          <div
+            className="ck-bento"
+            style={{
+              padding: 0,
+              overflow: 'hidden',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+              gap: 1,
+              background: 'var(--ck-border)',
+            }}
+          >
+            {[
+              { label: 'On Floor', val: shiftStats.working, dot: 'ck-dot-ok', color: 'var(--ck-ok)' },
+              { label: 'On Break', val: shiftStats.onBreak, dot: 'ck-dot-amber', color: shiftStats.onBreak > 0 ? 'var(--ck-warn)' : 'var(--ck-text-dim)' },
+              { label: 'Checked Out', val: shiftStats.checkedOut, dot: 'ck-dot-rose', color: 'var(--ck-text)' },
+              { label: 'Off Floor / Idle', val: shiftStats.off, dot: 'ck-dot-neutral', color: 'var(--ck-text-dim)' },
+            ].map((k) => (
+              <div key={k.label} style={{ background: 'var(--ck-surface)', padding: '12px 15px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>
+                  <span className={`ck-dot ${k.dot}`} /> {k.label}
+                </div>
+                <div className="tabular" style={{ fontSize: 21, fontWeight: 700, color: k.color, marginTop: 3 }}>
+                  <RollingNumber value={k.val} />
                 </div>
               </div>
-              <button type="button" className="btn-action-primary" onClick={() => setSection('live_board')}>
-                <Columns3 size={14} /> Open Live Activity Board
-              </button>
+            ))}
+          </div>
+
+          {/* Slim Live Activity Board Link Bar */}
+          <div
+            className="ck-surface"
+            style={{
+              padding: '10px 14px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+              borderColor: 'var(--ck-accent-border)',
+              background: 'var(--ck-accent-soft)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <Activity size={15} style={{ color: 'var(--ck-accent-2)' }} />
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+                Live Activity Board: <strong className="tabular">{workerActivityLogs.length}</strong> events today
+              </span>
+            </div>
+            <button type="button" className="ck-btn-primary" style={{ padding: '5px 11px', fontSize: 12 }} onClick={() => setSection('live_board')}>
+              <Columns3 size={13} /> Open Live Board
+            </button>
+          </div>
+
+          {/* Worker Shifts Table */}
+          <div className="ck-bento" style={{ padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--ck-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 7 }}>
+                <UserCheck size={15} style={{ color: 'var(--ck-accent-2)' }} /> Store Workers &amp; Today&apos;s Shifts ({workers.length})
+              </div>
+              {!canEditEmployeeLogs && <StatusPill tone="neutral" size="xs" label="View-Only" />}
+            </div>
+            <div className="ck-table-wrap" style={{ border: 'none', borderRadius: 0 }}>
+              <table className="ck-table" style={{ minWidth: 820 }}>
+                <thead>
+                  <tr>
+                    <th>Worker &amp; Role</th>
+                    <th>Status</th>
+                    <th>In / Out &amp; Worked</th>
+                    <th>Schedule &amp; Break</th>
+                    <th>PIN</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {workers.map((w) => {
+                    const sh = shiftByWorker.get(w.id);
+                    const checkedOut = sh?.status === 'checked_out' || Boolean(sh?.check_out_at && sh?.status !== 'between_blocks' && sh?.status !== 'reopened');
+                    const betweenBlocks = sh?.status === 'between_blocks';
+                    const reopened = sh?.status === 'reopened' && !checkedOut;
+                    const onBreak = Boolean(sh?.break_start_at && !sh?.break_end_at && !checkedOut && !reopened);
+                    const working = Boolean(sh?.check_in_at && !checkedOut && !reopened && !betweenBlocks);
+                    const signOutWarn = Boolean(sh?.signed_out_warning);
+                    const schedule = resolveWorkerSchedule(w);
+                    const breakText = formatBreakPolicySummary(w);
+                    const isNoBreak = breakText === 'No breaks' || sh?.break_policy_mode === 'no_break';
+                    const roleId = inferWorkerRoleId(w.store_role || w.role);
+                    const roleNice = WORKER_ROLE_LABELS[roleId] || w.role || roleId;
+                    const shown = revealedPins.has(w.id);
+                    const inLoc = sh?.check_in_location;
+                    const outLoc = sh?.check_out_location || sh?.last_location;
+                    const mapsLink = (loc) =>
+                      loc && loc.lat != null && loc.lng != null
+                        ? (loc.mapsUrl || `https://www.google.com/maps?q=${loc.lat},${loc.lng}`)
+                        : null;
+                    const inMapUrl = mapsLink(inLoc);
+                    const outMapUrl = mapsLink(outLoc);
+                    const badgeTone = reopened ? 'blue' : betweenBlocks ? 'violet' : checkedOut ? 'danger' : onBreak ? 'warn' : working ? 'ok' : 'neutral';
+                    const badgeText = reopened ? 'Re-Check-In' : betweenBlocks ? 'Between Shifts' : checkedOut ? 'Checked Out' : onBreak ? 'On Break' : working ? 'Working' : 'Off Floor';
+                    return (
+                      <React.Fragment key={w.id}>
+                        <tr>
+                          <td>
+                            <div style={{ fontWeight: 600, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span>{w.name}</span>
+                              {String(w.status || 'active').toLowerCase() === 'inactive' && <StatusPill tone="danger" size="xs" label="Inactive" />}
+                              {(w.linked_staff_email || w.linked_staff_uid) && <StatusPill tone="blue" size="xs" label="Linked" />}
+                            </div>
+                            <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>{roleNice} · {sh?.bags_processed || 0} bags today</div>
+                          </td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <StatusPill tone={badgeTone} size="xs" label={badgeText} />
+                          </td>
+                          <td className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              <span>In: <strong style={{ color: 'var(--ck-text)' }}>{fmtTime(sh?.check_in_at)}</strong></span>
+                              {inMapUrl && <a href={inMapUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--ck-accent-2)', textDecoration: 'none' }} title="Check-in map"><MapPin size={10} /></a>}
+                              <span>· Out: <strong style={{ color: 'var(--ck-text)' }}>{fmtTime(sh?.check_out_at)}</strong></span>
+                              {outMapUrl && <a href={outMapUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--ck-accent-2)', textDecoration: 'none' }} title="Check-out map"><MapPin size={10} /></a>}
+                            </div>
+                            {(sh?.check_in_at || sh?.worked_minutes > 0) && (
+                              <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', marginTop: 2 }}>
+                                {working ? 'Live: ' : 'Worked: '}{fmtWorkedMins(computeElapsedWorkedMins(sh, nowMs))}
+                                {working && Number(sh?.prior_worked_minutes || 0) > 0 && (
+                                  <span style={{ color: 'var(--ck-text-muted)', marginLeft: 4 }}>
+                                    (incl. {fmtWorkedMins(sh.prior_worked_minutes)} prior)
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ fontSize: 11.5 }}>
+                            <div style={{ color: 'var(--ck-text)' }}>{schedule.overviewRangeLabel}{schedule.isMultiShift ? ` · ${schedule.shiftCount} shifts` : ''}</div>
+                            {!schedule.isMultiShift ? (
+                              <div style={{ color: isNoBreak ? 'var(--ck-text-muted)' : 'var(--ck-warn)', fontSize: 11 }}>{breakText}</div>
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 2 }}>
+                                {schedule.shifts.map((s) => (
+                                  <span key={s.id} style={{ fontSize: 10, color: 'var(--ck-violet)' }}>
+                                    S{s.number}: {formatHhmm12(s.start)}–{formatHhmm12(s.end)} ({s.breakText})
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="tabular" style={{ whiteSpace: 'nowrap' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontFamily: 'ui-monospace, monospace', fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
+                              {w.pin_code ? (canViewWorkerPins && shown ? w.pin_code : '••••') : '—'}
+                              {w.pin_code && canViewWorkerPins && (
+                                <button
+                                  type="button"
+                                  aria-label={shown ? `Hide PIN for ${w.name}` : `Reveal PIN for ${w.name}`}
+                                  title={shown ? 'Hide PIN' : 'Reveal PIN'}
+                                  style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--ck-text-muted)', padding: 0, display: 'inline-flex' }}
+                                  onClick={() => setRevealedPins((p) => { const n = new Set(p); n.has(w.id) ? n.delete(w.id) : n.add(w.id); return n; })}
+                                >
+                                  {shown ? <EyeOff size={12} /> : <Eye size={12} />}
+                                </button>
+                              )}
+                            </span>
+                          </td>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              <button
+                                type="button"
+                                className="ck-btn-secondary"
+                                style={{ padding: '4px 8px', fontSize: 11 }}
+                                onClick={async () => {
+                                  const reqId = ++historyReqIdRef.current;
+                                  setHistoryModalWorker(w);
+                                  setHistoryModalLoading(true);
+                                  try {
+                                    const snap = await getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', w.id)));
+                                    if (reqId !== historyReqIdRef.current) return;
+                                    const rows = snap.docs
+                                      .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+                                      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+                                      .slice(0, 30);
+                                    setHistoryModalRows(rows);
+                                  } catch (err) {
+                                    if (reqId !== historyReqIdRef.current) return;
+                                    setHistoryModalRows([]);
+                                    notify(formatActionableError(err, 'Load shift history'));
+                                  } finally {
+                                    if (reqId === historyReqIdRef.current) setHistoryModalLoading(false);
+                                  }
+                                }}
+                              >
+                                History
+                              </button>
+                              {canEditWorkerPolicies && (
+                                <>
+                                  <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setBreakModalWorker(w)}>
+                                    Break
+                                  </button>
+                                  {checkedOut && (
+                                    <button type="button" className="ck-btn-primary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => reopenWorkerShift(w)}>
+                                      Re-Open
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                              {canResetWorkerPins && (
+                                <button type="button" className="ck-btn-ghost" style={{ padding: '4px 8px', fontSize: 11, border: '1px solid var(--ck-border)' }} onClick={() => resetWorkerPin(w)}>
+                                  Reset PIN
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {signOutWarn && (
+                          <tr>
+                            <td colSpan={6} style={{ padding: '6px 14px', background: 'var(--ck-danger-soft)', borderBottom: '1px solid var(--ck-danger-border)' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--ck-danger)' }}>
+                                <span><strong>Alert:</strong> {w.name} signed out while still checked in ({fmtTime(sh?.signed_out_warning_at)}). Worker stays active.</span>
+                                {canEditWorkerPolicies && (
+                                  <button type="button" onClick={() => dismissSignOutWarning(w)} className="ck-btn-secondary" style={{ borderColor: 'var(--ck-danger-border)', color: 'var(--ck-danger)', padding: '2px 8px', fontSize: 10.5 }}>
+                                    Dismiss
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 2-Column Complaints & Machine Logs Deck */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 14 }}>
+            <div className="ck-bento" style={{ padding: 14 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <MessageSquareWarning size={15} style={{ color: 'var(--ck-danger)' }} /> Normal Complaints ({complaints.length})
+              </div>
+              <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {complaints.length === 0 && <div style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>No recent complaints.</div>}
+                {complaints.slice(0, 15).map((c) => (
+                  <div key={c.id} style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 9, padding: '8px 10px', fontSize: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontWeight: 600, color: 'var(--ck-text)' }}
+                        onClick={() => openCustomer({
+                          userId: c.userId || c.uid || '',
+                          name: c.userName || c.customerName || 'Customer',
+                          phone: c.userMobile || c.phone || c.phoneNumber || '',
+                          orderId: c.orderId || '',
+                        })}
+                      >
+                        {c.userName || c.customerName || 'Customer'}
+                      </button>
+                      <StatusPill
+                        tone={/resolved|closed/i.test(String(c.status || '')) ? 'ok' : /check/i.test(String(c.status || '')) ? 'warn' : 'danger'}
+                        size="xs"
+                        label={c.status || 'open'}
+                      />
+                    </div>
+                    <div style={{ color: 'var(--ck-text-dim)', marginTop: 3 }}>{c.complaint || c.description || c.issue || '—'}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="ck-bento" style={{ padding: 14 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <WashingMachine size={15} style={{ color: 'var(--ck-accent-2)' }} /> Recent Machine Logs ({machineLogs.length})
+              </div>
+              <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {machineLogs.length === 0 && <div style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>No machine logs yet.</div>}
+                {machineLogs.slice(0, 15).map((m) => (
+                  <div key={m.id} style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 9, padding: '8px 10px', fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 8, color: 'var(--ck-text-dim)' }}>
+                    <span><strong style={{ color: 'var(--ck-text)' }}>{m.machineName || m.stage || 'Machine'}</strong> · {m.notes || m.hostelName || m.bagId || 'Load'}</span>
+                    <span className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', whiteSpace: 'nowrap' }}>{fmtDate(m.startedAt)} · {fmtTime(m.startedAt)}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
-      {/* Thermal QR Print Modal */}
+      {/* Thermal QR Print Modal — preserves white #ffffff / #000000 60x60mm thermal label */}
       {stickerModal && (() => {
         const previewCode = stickerModal[0].pending_short_code || stickerModal[0].short_code || stickerModal[0].id;
         const metrics = computeQrLabelMetrics(printDims, previewCode);
@@ -5051,31 +5907,40 @@ export default function StoreViewHub({
         const padPx = Math.max(1, Math.round(metrics.marginMm * scale));
         const qrPx = Math.max(24, Math.round(metrics.qrMm * scale));
         const codePx = Math.max(10, Math.round(metrics.fontPt * 0.3528 * scale));
-        return (
-          <div style={{ position: 'fixed', inset: 0, zIndex: 9700, background: 'rgba(15,23,42,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-            <div style={{ width: '100%', maxWidth: 440, background: '#ffffff', borderRadius: 18, padding: 20, boxShadow: '0 20px 50px rgba(15,23,42,0.25)' }}>
+        return createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Thermal QR Print Preview"
+            onClick={() => setStickerModal(null)}
+            style={{ position: 'fixed', inset: 0, zIndex: 9700, background: 'var(--ck-backdrop)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          >
+            <div className="ck-bento" onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 440, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 18, padding: 20, boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
                 <div>
-                  <strong style={{ fontSize: 15, color: '#0f172a', display: 'block' }}>
+                  <strong style={{ fontSize: 15, color: 'var(--ck-text)', display: 'block' }}>
                     {printDims.widthMm} × {printDims.heightMm} mm Thermal QR Print ({stickerModal.length})
                   </strong>
-                  <span style={{ fontSize: 12, color: '#64748b' }}>
+                  <span style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
                     Borderless {printDims.widthMm} × {printDims.heightMm} mm label ({printDims.marginMm} mm margin) · QR code and bag code only.
                   </span>
                 </div>
-                <button type="button" style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748b' }} onClick={() => setStickerModal(null)}>
+                <button type="button" className="ck-btn-ghost" style={{ padding: 6, borderRadius: 8 }} onClick={() => setStickerModal(null)} aria-label="Close">
                   <X size={18} />
                 </button>
               </div>
-              <div style={{ background: '#f1f5f9', borderRadius: 12, padding: 18, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                <div style={{ width: boxW, height: boxH, background: '#ffffff', padding: padPx, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: Math.max(1, Math.round(metrics.gapMm * scale)), boxShadow: '0 2px 8px rgba(15,23,42,0.1)', overflow: 'hidden' }}>
+              <div style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: 18, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                <div
+                  data-preserve-theme="true"
+                  style={{ width: boxW, height: boxH, background: '#ffffff', color: '#000000', padding: padPx, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: Math.max(1, Math.round(metrics.gapMm * scale)), boxShadow: '0 2px 12px rgba(0,0,0,0.28)', overflow: 'hidden' }}
+                >
                   {previewQr && <img src={previewQr} alt="QR" style={{ width: qrPx, height: qrPx, objectFit: 'contain', display: 'block', imageRendering: 'pixelated' }} />}
                   <div style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: codePx, fontWeight: 900, lineHeight: 1, letterSpacing: '0.12em', color: '#000000', textTransform: 'uppercase', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {previewCode}
                   </div>
                 </div>
                 {stickerModal.length > 1 && (
-                  <div style={{ marginTop: 10, fontSize: 11, color: '#475569', textAlign: 'center', maxWidth: '100%', wordBreak: 'break-word' }}>
+                  <div style={{ marginTop: 10, fontSize: 11, color: 'var(--ck-text-dim)', textAlign: 'center', maxWidth: '100%', wordBreak: 'break-word' }}>
                     Labels: {stickerModal.map((b) => b.pending_short_code || b.short_code || b.id).join(', ')}
                   </div>
                 )}
@@ -5083,7 +5948,7 @@ export default function StoreViewHub({
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 14 }}>
                 <button
                   type="button"
-                  className="jb-btn"
+                  className="ck-btn-secondary"
                   onClick={() => {
                     setStickerModal(null);
                     setShowDimSettings(true);
@@ -5092,10 +5957,10 @@ export default function StoreViewHub({
                   <SlidersHorizontal size={13} /> Edit Default Size
                 </button>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="jb-btn" onClick={() => setStickerModal(null)}>Close</button>
+                  <button type="button" className="ck-btn-secondary" onClick={() => setStickerModal(null)}>Close</button>
                   <button
                     type="button"
-                    className="btn-action-primary"
+                    className="ck-btn-primary"
                     onClick={async () => {
                       try {
                         await printBagStickers(
@@ -5114,7 +5979,8 @@ export default function StoreViewHub({
                 </div>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body,
         );
       })()}
 
@@ -5131,6 +5997,7 @@ export default function StoreViewHub({
           user={user}
           canEdit={canEditOrdersBags}
           canDeleteBag={canDeleteBags}
+          showRawPhone={showRawPhone}
           initialBagOpMode={overrideTarget.initialBagOpMode || ''}
           onBagsPatched={patchLocalBags}
           onClose={() => setOverrideTarget(null)}
@@ -5162,13 +6029,14 @@ export default function StoreViewHub({
         />
       )}
 
-      {historyModalWorker && (
-        <div className="modal-overlay" style={{ zIndex: 9800 }} onClick={() => setHistoryModalWorker(null)}>
-          <div className="modal-card" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
+      {historyModalWorker && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setHistoryModalWorker(null)}>
+          <div className="ck-overlay" />
+          <div role="dialog" aria-modal="true" aria-label={`${historyModalWorker.name} Shift History`} className="ck-modal-card" style={{ maxWidth: 640, overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head" style={{ background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)' }}>
               <div>
-                <h3 style={{ margin: 0 }}>{historyModalWorker.name} · Shift History (30d)</h3>
-                <div style={{ fontSize: 11, color: '#64748b' }}>
+                <h3 style={{ margin: 0, color: 'var(--ck-text)' }}>{historyModalWorker.name} · Shift History (30d)</h3>
+                <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
                   View-only attendance, hours, bags, and GPS ping trail
                 </div>
               </div>
@@ -5176,29 +6044,29 @@ export default function StoreViewHub({
             </div>
             <div className="modal-body" style={{ maxHeight: '70vh', overflowY: 'auto' }}>
               {historyModalLoading ? (
-                <div style={{ padding: 24, textAlign: 'center', color: '#64748b', fontSize: 12 }}>Loading shift history…</div>
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--ck-text-muted)', fontSize: 12 }}>Loading shift history…</div>
               ) : historyModalRows.length === 0 ? (
-                <div style={{ padding: 24, textAlign: 'center', color: '#94a3b8', fontSize: 12 }}>No shift history found.</div>
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--ck-text-muted)', fontSize: 12 }}>No shift history found.</div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {historyModalRows.map((r) => {
                     const pings = Array.isArray(r.location_pings) ? r.location_pings.filter((p) => p?.lat != null && p?.lng != null) : [];
                     return (
-                      <div key={r.id} style={{ border: '1px solid #cbd5e1', borderRadius: 10, padding: 10, background: '#f8fafc', fontSize: 12 }}>
+                      <div key={r.id} style={{ border: '1px solid var(--ck-border)', borderRadius: 10, padding: 10, background: 'var(--ck-surface-2)', fontSize: 12 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                           <div>
-                            <strong style={{ fontFamily: 'monospace' }}>{r.date}</strong>{' '}
-                            <span style={{ fontSize: 11, color: '#475569' }}>· {WORKER_ROLE_LABELS[inferWorkerRoleId(r.storeRole)] || r.storeRole || 'floor'}</span>
+                            <strong style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>{r.date}</strong>{' '}
+                            <span style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>· {WORKER_ROLE_LABELS[inferWorkerRoleId(r.storeRole)] || r.storeRole || 'floor'}</span>
                           </div>
-                          <strong style={{ color: '#1d4ed8' }}>{fmtWorkedMins(r.worked_minutes || 0)}</strong>
+                          <strong className="tabular" style={{ color: 'var(--ck-accent-2)' }}>{fmtWorkedMins(r.worked_minutes || 0)}</strong>
                         </div>
-                        <div style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 3 }}>
                           In: {fmtTime(r.first_check_in_at || r.check_in_at)} · Out: {r.check_out_at ? fmtTime(r.check_out_at) : (r.status === 'checked_out_stale' ? 'Auto-closed' : 'Active')} · Bags: {r.bags_processed || 0} · GPS pings: {pings.length}
                         </div>
                         {pings.length > 0 && (
                           <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                             {pings.slice(-6).map((p, idx) => (
-                              <a key={idx} href={`https://www.google.com/maps?q=${p.lat},${p.lng}`} target="_blank" rel="noreferrer" style={{ fontSize: 10, fontWeight: 700, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 6, padding: '2px 6px', textDecoration: 'none' }}>
+                              <a key={idx} href={`https://www.google.com/maps?q=${p.lat},${p.lng}`} target="_blank" rel="noreferrer" className="ck-pill ck-pill-xs ck-pill-blue" style={{ textDecoration: 'none' }}>
                                 {fmtTime(p.tsMs || p.capturedAtMs)}
                               </a>
                             ))}
@@ -5211,23 +6079,28 @@ export default function StoreViewHub({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {pinResetModal && canResetWorkerPins && (
-        <div className="modal-overlay" onClick={() => setPinResetModal(null)}>
+      {pinResetModal && canResetWorkerPins && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => { if (!pinResetSaving) setPinResetModal(null); }}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 420 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reset Worker PIN"
+            className="ck-modal-card"
+            style={{ maxWidth: 420, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => { e.preventDefault(); executeResetWorkerPin(); }}
           >
-            <div className="modal-head">
-              <h3>Reset Worker PIN</h3>
+            <div className="modal-head" style={{ background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)' }}>
+              <h3 style={{ color: 'var(--ck-text)' }}>Reset Worker PIN</h3>
               <button type="button" className="modal-close" onClick={() => setPinResetModal(null)}><X size={16} /></button>
             </div>
             <div className="modal-body">
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: 12, borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: 12, lineHeight: 1.45, marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: 12, borderRadius: 10, background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', fontSize: 12, lineHeight: 1.45, marginBottom: 12 }}>
                 <ShieldAlert size={18} style={{ flexShrink: 0, marginTop: 1 }} />
                 <span>
                   Resetting <strong>{pinResetModal.worker.name}&apos;s</strong> PIN signs their Store App session out immediately so they log back in with the new PIN. Their active shift stays intact.
@@ -5235,7 +6108,7 @@ export default function StoreViewHub({
               </div>
               <label className="form-label">New 4-Digit Passcode</label>
               <input
-                className="form-input"
+                className="ck-input tabular"
                 maxLength={4}
                 autoFocus
                 style={{ fontFamily: 'monospace', fontWeight: 900, fontSize: 18, letterSpacing: '0.2em', textAlign: 'center' }}
@@ -5243,19 +6116,24 @@ export default function StoreViewHub({
                 onChange={(e) => setPinResetModal((p) => ({ ...p, pin: e.target.value.replace(/\D/g, '').slice(0, 4) }))}
               />
             </div>
-            <div className="modal-foot">
-              <button type="button" className="btn-ghost" onClick={() => setPinResetModal(null)}>Cancel</button>
-              <button type="submit" className="btn-action-primary">Save New PIN</button>
+            <div className="modal-foot" style={{ background: 'var(--ck-surface-2)', borderTop: '1px solid var(--ck-border)' }}>
+              <button type="button" className="ck-btn-secondary" disabled={pinResetSaving} onClick={() => setPinResetModal(null)}>Cancel</button>
+              <button type="submit" className="ck-btn-primary" disabled={pinResetSaving}>{pinResetSaving ? 'Saving…' : 'Save New PIN'}</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {moveBagModal && (
-        <div className="modal-overlay" onClick={() => setMoveBagModal(null)}>
+      {moveBagModal && canEditOrdersBags && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setMoveBagModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 380 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Move Bag"
+            className="ck-modal-card"
+            style={{ maxWidth: 380, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
@@ -5265,33 +6143,38 @@ export default function StoreViewHub({
               if (target.trim()) moveBagToSlot(b, target);
             }}
           >
-            <div className="modal-head">
-              <h3>Move Bag {bagDisplayCode(moveBagModal.bag)}</h3>
+            <div className="modal-head" style={{ background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)' }}>
+              <h3 style={{ color: 'var(--ck-text)' }}>Move Bag {bagDisplayCode(moveBagModal.bag)}</h3>
               <button type="button" className="modal-close" onClick={() => setMoveBagModal(null)}><X size={16} /></button>
             </div>
             <div className="modal-body">
               <label className="form-label">Target Rack (e.g. A12, D22, G11)</label>
               <input
-                className="form-input"
+                className="ck-input"
                 autoFocus
                 style={{ fontFamily: 'monospace', fontWeight: 800, textTransform: 'uppercase' }}
                 value={moveBagModal.slot}
                 onChange={(e) => setMoveBagModal((m) => ({ ...m, slot: e.target.value.toUpperCase() }))}
               />
             </div>
-            <div className="modal-foot">
-              <button type="button" className="btn-ghost" onClick={() => setMoveBagModal(null)}>Cancel</button>
-              <button type="submit" className="btn-action-primary">Move Rack</button>
+            <div className="modal-foot" style={{ background: 'var(--ck-surface-2)', borderTop: '1px solid var(--ck-border)' }}>
+              <button type="button" className="ck-btn-secondary" onClick={() => setMoveBagModal(null)}>Cancel</button>
+              <button type="submit" className="ck-btn-primary">Move Rack</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {pinBagModal && (
-        <div className="modal-overlay" onClick={() => setPinBagModal(null)}>
+      {pinBagModal && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setPinBagModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 400 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pin Priority"
+            className="ck-modal-card"
+            style={{ maxWidth: 400, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
@@ -5300,40 +6183,45 @@ export default function StoreViewHub({
               savePinnedBag(bag, true, note);
             }}
           >
-            <div className="modal-head">
-              <h3>Pin Priority · {bagDisplayCode(pinBagModal.bag)}</h3>
+            <div className="modal-head" style={{ background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)' }}>
+              <h3 style={{ color: 'var(--ck-text)' }}>Pin Priority · {bagDisplayCode(pinBagModal.bag)}</h3>
               <button type="button" className="modal-close" onClick={() => setPinBagModal(null)}><X size={16} /></button>
             </div>
             <div className="modal-body">
               <label className="form-label">Note for Floor Workers</label>
               <input
-                className="form-input"
+                className="ck-input"
                 autoFocus
                 value={pinBagModal.note}
                 onChange={(e) => setPinBagModal((p) => ({ ...p, note: e.target.value }))}
               />
             </div>
-            <div className="modal-foot">
-              <button type="button" className="btn-ghost" onClick={() => setPinBagModal(null)}>Cancel</button>
-              <button type="submit" className="btn-action-primary">Pin to Top</button>
+            <div className="modal-foot" style={{ background: 'var(--ck-surface-2)', borderTop: '1px solid var(--ck-border)' }}>
+              <button type="button" className="ck-btn-secondary" onClick={() => setPinBagModal(null)}>Cancel</button>
+              <button type="submit" className="ck-btn-primary">Pin to Top</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {createBagsModal && (
-        <div className="modal-overlay" onClick={() => setCreateBagsModal(null)}>
+      {createBagsModal && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setCreateBagsModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 400 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add New Jute Bags"
+            className="ck-modal-card"
+            style={{ maxWidth: 400, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
               executeCreateBags(createBagsModal.count, true, createBagsModal.customCode);
             }}
           >
-            <div className="modal-head">
-              <h3>Add New Jute Bag(s)</h3>
+            <div className="modal-head" style={{ background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)' }}>
+              <h3 style={{ color: 'var(--ck-text)' }}>Add New Jute Bag(s)</h3>
               <button type="button" className="modal-close" onClick={() => setCreateBagsModal(null)}><X size={16} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -5344,7 +6232,7 @@ export default function StoreViewHub({
                   min={1}
                   max={50}
                   disabled={Boolean(String(createBagsModal.customCode || '').trim())}
-                  className="form-input"
+                  className="ck-input tabular"
                   autoFocus
                   style={{ marginTop: 4 }}
                   value={createBagsModal.count}
@@ -5354,7 +6242,7 @@ export default function StoreViewHub({
               <label className="form-label" style={{ margin: 0 }}>
                 Or enter 1 specific Bag ID (optional)
                 <input
-                  className="form-input"
+                  className="ck-input"
                   style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 800, textTransform: 'uppercase' }}
                   placeholder="e.g. 3DXY or ANDES-125"
                   value={createBagsModal.customCode || ''}
@@ -5362,28 +6250,33 @@ export default function StoreViewHub({
                 />
               </label>
             </div>
-            <div className="modal-foot" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <button type="button" className="btn-ghost" onClick={() => setCreateBagsModal(null)}>Cancel</button>
+            <div className="modal-foot" style={{ flexWrap: 'wrap', gap: 8, background: 'var(--ck-surface-2)', borderTop: '1px solid var(--ck-border)' }}>
+              <button type="button" className="ck-btn-ghost" onClick={() => setCreateBagsModal(null)}>Cancel</button>
               <button
                 type="button"
-                className="jb-btn"
+                className="ck-btn-secondary"
                 onClick={() => executeCreateBags(createBagsModal.count, false, createBagsModal.customCode)}
               >
                 Preview First
               </button>
-              <button type="submit" className="btn-action-primary">
+              <button type="submit" className="ck-btn-primary">
                 <Printer size={14} /> Create &amp; Print Now
               </button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
       )}
 
-      {reassignQrModal && (
-        <div className="modal-overlay" onClick={() => setReassignQrModal(null)}>
+      {reassignQrModal && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9800 }} onClick={() => setReassignQrModal(null)}>
+          <div className="ck-overlay" />
           <form
-            className="modal-card"
-            style={{ maxWidth: 380 }}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reassign 4-Char QR ID"
+            className="ck-modal-card"
+            style={{ maxWidth: 380, overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
               e.preventDefault();
@@ -5391,38 +6284,123 @@ export default function StoreViewHub({
               if (ok) setReassignQrModal(null);
             }}
           >
-            <div className="modal-head">
-              <h3>Reassign 4-Char ID · {reassignQrModal.bag.id}</h3>
+            <div className="modal-head" style={{ background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)' }}>
+              <h3 style={{ color: 'var(--ck-text)' }}>Reassign 4-Char ID · {reassignQrModal.bag.id}</h3>
               <button type="button" className="modal-close" onClick={() => setReassignQrModal(null)}><X size={16} /></button>
             </div>
             <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12, color: '#475569' }}>
-                Assign a new 4-character QR code to bag <strong style={{ fontFamily: 'monospace' }}>{reassignQrModal.bag.id}</strong> (resets paste confirmation until scanned/confirmed).
+              <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
+                Assign a new 4-character QR code to bag <strong style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>{reassignQrModal.bag.id}</strong> (resets paste confirmation until scanned/confirmed).
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
-                  className="form-input"
+                  className="ck-input"
                   autoFocus
                   maxLength={4}
-                  style={{ margin: 0, flex: 1, fontFamily: 'monospace', fontWeight: 900, fontSize: 16, letterSpacing: '0.15em', textTransform: 'uppercase' }}
+                  style={{ flex: 1, fontFamily: 'monospace', fontWeight: 900, fontSize: 16, letterSpacing: '0.15em', textTransform: 'uppercase' }}
                   value={reassignQrModal.code}
                   onChange={(e) => setReassignQrModal((prev) => ({ ...(prev || {}), code: e.target.value.toUpperCase().replace(/[^2-9A-HJ-NP-Z]/g, '').slice(0, 4) }))}
                 />
                 <button
                   type="button"
-                  className="jb-btn"
+                  className="ck-btn-secondary"
                   onClick={() => setReassignQrModal((prev) => ({ ...(prev || {}), code: generateShortCode(existingCodes) }))}
                 >
                   <RefreshCw size={12} /> Random
                 </button>
               </div>
             </div>
-            <div className="modal-foot">
-              <button type="button" className="btn-ghost" onClick={() => setReassignQrModal(null)}>Cancel</button>
-              <button type="submit" className="btn-action-primary">Save 4-Char ID</button>
+            <div className="modal-foot" style={{ background: 'var(--ck-surface-2)', borderTop: '1px solid var(--ck-border)' }}>
+              <button type="button" className="ck-btn-secondary" onClick={() => setReassignQrModal(null)}>Cancel</button>
+              <button type="submit" className="ck-btn-primary">Save 4-Char ID</button>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body,
+      )}
+
+      {actionModal && createPortal(
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="modal-overlay"
+          style={{ zIndex: 9930, background: 'var(--ck-backdrop)' }}
+          onClick={() => setActionModal(null)}
+        >
+          <form
+            className="ck-bento"
+            style={{ width: '100%', maxWidth: 440, background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)', overflow: 'hidden' }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const modal = actionModal;
+              setActionModal(null);
+              try {
+                if (modal.kind === 'prompt') {
+                  await modal.onConfirm?.(modal.inputValue || '');
+                } else {
+                  await modal.onConfirm?.();
+                }
+              } catch (err) {
+                notify(formatActionableError(err, modal.title || 'Action'));
+              }
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '16px 20px', borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 9,
+                    background: actionModal.tone === 'danger' ? 'var(--ck-danger-soft)' : actionModal.tone === 'warn' ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)',
+                    border: `1px solid ${actionModal.tone === 'danger' ? 'var(--ck-danger-border)' : actionModal.tone === 'warn' ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}`,
+                    color: actionModal.tone === 'danger' ? 'var(--ck-danger)' : actionModal.tone === 'warn' ? 'var(--ck-warn)' : 'var(--ck-accent-2)',
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <AlertTriangle size={16} />
+                </span>
+                <strong style={{ fontSize: 14.5, color: 'var(--ck-text)' }}>{actionModal.title}</strong>
+              </div>
+              <button type="button" className="ck-btn-ghost" style={{ padding: 6, borderRadius: 8 }} onClick={() => setActionModal(null)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+                {actionModal.description}
+              </p>
+              {actionModal.kind === 'prompt' && (
+                <label className="form-label" style={{ margin: 0 }}>
+                  {actionModal.inputLabel || 'Reason'}
+                  <input
+                    className="ck-input"
+                    autoFocus
+                    placeholder={actionModal.placeholder || ''}
+                    value={actionModal.inputValue || ''}
+                    onChange={(e) => setActionModal((cur) => (cur ? { ...cur, inputValue: e.target.value } : null))}
+                    style={{ marginTop: 6 }}
+                  />
+                </label>
+              )}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 20px', borderTop: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
+              <button type="button" className="ck-btn-secondary" onClick={() => setActionModal(null)}>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className={actionModal.tone === 'danger' ? 'ck-btn-danger' : 'ck-btn-primary'}
+              >
+                {actionModal.confirmLabel || 'Confirm'}
+              </button>
+            </div>
+          </form>
+        </div>,
+        document.body,
       )}
 
       {drawerRow && (
@@ -5432,7 +6410,20 @@ export default function StoreViewHub({
         />
       )}
 
-      {confirmStoreAction && (
+      <ConfirmDeleteModal
+        open={Boolean(confirmStoreAction?.kind === 'delete_bag' && canDeleteBags)}
+        title="Delete Jute Bag"
+        itemLabel={confirmStoreAction?.target ? `${bagDisplayCode(confirmStoreAction.target)} (${confirmStoreAction.target.id})` : ''}
+        description="Permanently removes this jute bag from Firestore, clears its rack slot, and archives a full restorePayload snapshot in Deletion Reports."
+        onClose={() => setConfirmStoreAction(null)}
+        onConfirm={async ({ reason }) => {
+          if (!canDeleteBags || !confirmStoreAction?.target) return;
+          await executeDeleteBag(confirmStoreAction.target, reason);
+          setConfirmStoreAction(null);
+        }}
+      />
+
+      {confirmStoreAction && confirmStoreAction.kind !== 'delete_bag' && (
         <ConfirmDeleteSheet
           title={
             confirmStoreAction.kind === 'delete_bag'
@@ -5526,7 +6517,7 @@ export default function StoreViewHub({
         onClose={() => setAreaPickerState(null)}
       />
 
-      <BagHoverPopover data={bagHover} />
+      <BagHoverPopover data={bagHover} showRawPhone={showRawPhone} />
     </div>
   );
 }

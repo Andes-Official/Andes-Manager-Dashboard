@@ -1,12 +1,18 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
   AlertCircle, Plus, Camera, Image as ImageIcon, Trash2, CheckCircle2,
-  Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2
+  Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2, Search
 } from 'lucide-react';
 import {
-  subscribeManagerIssues, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto
+  subscribeManagerIssues, subscribeCustomerComplaints, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, db,
 } from '../../firebase';
-import { Sheet, Tile, EmptyState, ConfirmDeleteSheet } from '../Ops/shared';
+import { useOverlayEscape } from '../../lib/overlayStack';
+import { Sheet, EmptyState } from '../Ops/shared';
+import { ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 
 const B2B_ISSUE_TYPES = [
   'Missing Clothes',
@@ -32,12 +38,66 @@ const B2C_ISSUE_TYPES = [
   'Other',
 ];
 
-export default function IssuesTab({ clients = [], canDelete = true }) {
-  const [issues, setIssues] = useState([]);
+function normalizeComplaintDate(raw) {
+  if (!raw) return '';
+  let ms = 0;
+  if (typeof raw?.toMillis === 'function') ms = raw.toMillis();
+  else if (typeof raw?.toDate === 'function') ms = raw.toDate().getTime();
+  else if (typeof raw?.seconds === 'number') ms = raw.seconds * 1000;
+  else if (typeof raw === 'number') ms = raw < 1e12 ? raw * 1000 : raw;
+  else ms = Date.parse(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return new Date(ms).toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function normalizeCustomerComplaint(docItem) {
+  const rawStatus = String(docItem.status || docItem.resolveStatus || '').toLowerCase().trim();
+  const isResolved = docItem.resolved === true || rawStatus === 'resolved' || rawStatus === 'closed';
+  const rawSev = String(docItem.severity || docItem.priority || 'normal').toLowerCase().trim();
+  const severity = rawSev === 'critical' || rawSev === 'urgent' ? 'critical' : rawSev === 'high' ? 'high' : 'normal';
+  const custName = String(docItem.userName || docItem.customerName || docItem.name || '').trim();
+  const orderNo = String(docItem.globalOrderNumber || docItem.orderNumber || docItem.orderNo || '').trim().replace(/^#/, '');
+  const linkedEntity = custName
+    ? `${custName}${orderNo ? ` (Order #${orderNo})` : ''}`
+    : (orderNo ? `Order #${orderNo}` : 'Customer');
+  const photoUrl = docItem.photoUrl || docItem.imageUrl || (Array.isArray(docItem.photoUrls) ? docItem.photoUrls[0] : '') || (Array.isArray(docItem.images) ? docItem.images[0] : '') || '';
+  return {
+    ...docItem,
+    sourceType: 'customer_complaint',
+    scope: 'b2c',
+    status: isResolved ? 'resolved' : (rawStatus === 'checking' || rawStatus === 'in_progress' ? 'checking' : 'pending'),
+    severity,
+    linkedEntity,
+    issueType: String(docItem.category || docItem.issueType || docItem.subject || docItem.type || 'Customer Complaint').trim(),
+    description: String(docItem.description || docItem.complaint || docItem.message || docItem.reason || '').trim(),
+    date: docItem.date || normalizeComplaintDate(docItem.createdAt || docItem.updatedAt || docItem.timestamp) || 'Recent',
+    reportedBy: docItem.reportedBy || docItem.userEmail || 'Customer App',
+    photoUrl,
+    orderId: docItem.orderId || docItem.order_id || '',
+    userId: docItem.userId || docItem.uid || '',
+    phone: docItem.phone || docItem.userMobile || docItem.mobile || '',
+  };
+}
+
+export default function IssuesTab({ clients = [], canDelete = false, permissions = {}, isAdmin = false, isViewer = false }) {
+  const { notify } = useConsoleNotice();
+  const { openCustomer, openOrderEditor, openOrderInAllOrders } = useOpsNavigation();
+  const allowDelete = Boolean(!isViewer && (isAdmin || permissions?.canDelete || canDelete));
+  const [opsIssues, setOpsIssues] = useState([]);
+  const [customerComplaints, setCustomerComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'resolved'
+  const [sourceFilter, setSourceFilter] = useState('all'); // 'all' | 'ops' | 'customer'
+  const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'critical' | 'resolved'
+  const [searchQuery, setSearchQuery] = useState('');
   const [reporting, setReporting] = useState(false);
   const [viewingPhoto, setViewingPhoto] = useState(null);
+  const [busyIssueIds, setBusyIssueIds] = useState(() => new Set());
+  useOverlayEscape(Boolean(viewingPhoto), () => setViewingPhoto(null));
 
   // Form State (New Issue)
   const [scope, setScope] = useState('b2b');
@@ -51,6 +111,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
   const [description, setDescription] = useState('');
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState('');
+  const photoPreviewRef = useRef('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -67,26 +128,68 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
   const [editDescription, setEditDescription] = useState('');
   const [editPhotoFile, setEditPhotoFile] = useState(null);
   const [editPhotoPreview, setEditPhotoPreview] = useState('');
+  const editPhotoPreviewRef = useRef('');
   const [editExistingPhotoUrl, setEditExistingPhotoUrl] = useState('');
+
+  useEffect(() => { photoPreviewRef.current = photoPreview; }, [photoPreview]);
+  useEffect(() => { editPhotoPreviewRef.current = editPhotoPreview; }, [editPhotoPreview]);
+  useEffect(() => () => {
+    if (photoPreviewRef.current?.startsWith('blob:')) URL.revokeObjectURL(photoPreviewRef.current);
+    if (editPhotoPreviewRef.current?.startsWith('blob:')) URL.revokeObjectURL(editPhotoPreviewRef.current);
+  }, []);
 
   // Delete Confirm State
   const [deleteConfirmIssue, setDeleteConfirmIssue] = useState(null);
 
-  // Subscribe to live issues
+  // Subscribe to live manager issues + customer complaints
   useEffect(() => {
     setLoading(true);
-    const unsub = subscribeManagerIssues(
+    let opsDone = false;
+    let complaintsDone = false;
+    const markDone = () => {
+      if (opsDone && complaintsDone) setLoading(false);
+    };
+    const unsubOps = subscribeManagerIssues(
       (list) => {
-        setIssues(list);
-        setLoading(false);
+        setOpsIssues((list || []).map((item) => ({ ...item, sourceType: 'manager_issue' })));
+        opsDone = true;
+        markDone();
       },
       (err) => {
         console.error('Error fetching manager issues:', err);
-        setLoading(false);
-      }
+        opsDone = true;
+        markDone();
+      },
     );
-    return () => unsub();
+    const unsubComplaints = subscribeCustomerComplaints(
+      (list) => {
+        setCustomerComplaints((list || []).map(normalizeCustomerComplaint));
+        complaintsDone = true;
+        markDone();
+      },
+      (err) => {
+        console.error('Error fetching customer complaints:', err);
+        complaintsDone = true;
+        markDone();
+      },
+      200,
+    );
+    return () => {
+      unsubOps();
+      unsubComplaints();
+    };
   }, []);
+
+  const allCombinedIssues = useMemo(
+    () => [...opsIssues, ...customerComplaints],
+    [opsIssues, customerComplaints],
+  );
+
+  const issues = useMemo(() => {
+    if (sourceFilter === 'ops') return opsIssues;
+    if (sourceFilter === 'customer') return customerComplaints;
+    return allCombinedIssues;
+  }, [sourceFilter, opsIssues, customerComplaints, allCombinedIssues]);
 
   // Update default issueType when scope changes
   useEffect(() => {
@@ -186,15 +289,31 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
 
   // Quick Resolve Toggle
   const handleToggleResolve = async (issue) => {
+    if (isViewer || busyIssueIds.has(issue.id)) return;
+    setBusyIssueIds((prev) => new Set(prev).add(issue.id));
     const nextStatus = issue.status === 'resolved' ? 'pending' : 'resolved';
     try {
-      await updateManagerIssue(issue.id, {
-        status: nextStatus,
-        resolveStatus: nextStatus === 'resolved' ? 'Resolved' : 'Unresolved',
-      });
+      if (issue.sourceType === 'customer_complaint') {
+        await updateDoc(doc(db, 'normal_complaint', issue.id), {
+          status: nextStatus === 'resolved' ? 'Resolved' : 'Pending',
+          resolved: nextStatus === 'resolved',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateManagerIssue(issue.id, {
+          status: nextStatus,
+          resolveStatus: nextStatus === 'resolved' ? 'Resolved' : 'Unresolved',
+        });
+      }
     } catch (err) {
       console.error('Failed to update issue status:', err);
-      alert('Could not update status: ' + err.message);
+      notify.error(err, { title: 'Could not update issue status', action: 'IssuesTab.handleToggleResolve' });
+    } finally {
+      setBusyIssueIds((prev) => {
+        const next = new Set(prev);
+        next.delete(issue.id);
+        return next;
+      });
     }
   };
 
@@ -327,59 +446,187 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
 
   // Filtered List
   const filteredIssues = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return issues.filter((item) => {
-      if (filter === 'b2b') return item.scope === 'b2b';
-      if (filter === 'b2c') return item.scope === 'b2c';
-      if (filter === 'pending') return item.status !== 'resolved';
-      if (filter === 'resolved') return item.status === 'resolved';
-      return true;
+      if (filter === 'b2b' && item.scope !== 'b2b') return false;
+      if (filter === 'b2c' && item.scope !== 'b2c') return false;
+      if (filter === 'pending' && item.status === 'resolved') return false;
+      if (filter === 'critical' && !((item.severity === 'critical' || item.severity === 'high') && item.status !== 'resolved')) return false;
+      if (filter === 'resolved' && item.status !== 'resolved') return false;
+      if (!q) return true;
+      const hay = `${item.linkedEntity || ''} ${item.issueType || ''} ${item.title || ''} ${item.description || ''} ${item.reportedBy || ''}`.toLowerCase();
+      return hay.includes(q);
     });
-  }, [issues, filter]);
+  }, [issues, filter, searchQuery]);
 
   return (
-    <div className="issues-container" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* 1. TOP KPI METRICS */}
-      <div className="ops-tiles" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
-        <Tile tone="blue" label="Total Issues Logged" value={metrics.total} icon={<AlertCircle size={20} />} sub="B2B & B2C operations" />
-        <Tile tone="amber" label="Pending Action" value={metrics.pending} icon={<Clock size={20} />} sub="Awaiting resolution" />
-        <Tile tone="red" label="Critical / High" value={metrics.critical} icon={<AlertTriangle size={20} />} sub="Requires immediate review" />
-        <Tile tone="sky" label="Resolved" value={metrics.resolved} icon={<CheckCircle2 size={20} />} sub="Closed & settled" />
+    <div className="issues-container" style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
+      {/* 1. Flat Hairline 4-Cell Scoreboard */}
+      <div
+        className="ck-bento"
+        style={{
+          padding: 0,
+          overflow: 'hidden',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+        }}
+      >
+        {[
+          { id: 'all', label: 'Total Issues', value: metrics.total, sub: 'B2B & B2C ops', color: 'var(--ck-text)' },
+          { id: 'pending', label: 'Pending Action', value: metrics.pending, sub: 'Awaiting resolution', color: metrics.pending > 0 ? 'var(--ck-warn)' : 'var(--ck-text-dim)' },
+          { id: 'critical', label: 'Critical / High', value: metrics.critical, sub: 'Immediate review', color: metrics.critical > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)' },
+          { id: 'resolved', label: 'Resolved', value: metrics.resolved, sub: 'Closed & settled', color: 'var(--ck-ok)' },
+        ].map((k) => (
+          <div
+            key={k.label}
+            role="button"
+            tabIndex={0}
+            aria-pressed={filter === k.id}
+            onClick={() => setFilter(k.id)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setFilter(k.id);
+              }
+            }}
+            style={{
+              textAlign: 'left',
+              padding: '13px 16px',
+              border: 'none',
+              borderBottom: `2px solid ${filter === k.id ? 'var(--ck-accent)' : 'transparent'}`,
+              background: filter === k.id ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+              cursor: 'pointer',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{k.label}</div>
+              {k.id === 'all' && (
+                <MetricFormulaEye
+                  title="Operational Issues & Customer Complaints"
+                  formula="manager_issues + normal_complaint (sorted newest-first)"
+                  algorithm="Tracks B2B & B2C ops issues alongside live customer complaints from the Customer App with photo proof and order links."
+                />
+              )}
+            </div>
+            <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: k.color, marginTop: 4 }}><RollingNumber value={k.value} /></div>
+            <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>{k.sub}</div>
+          </div>
+        ))}
       </div>
 
-      {/* 2. CONTROLS BAR: FILTERS & REPORT BUTTON */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12, background: '#fff', padding: '12px 16px', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-        <div className="chip-row scroll" style={{ display: 'flex', gap: 6 }}>
-          {[
-            { id: 'all', label: `All (${metrics.total})` },
-            { id: 'b2b', label: `B2B Issues (${issues.filter((i) => i.scope === 'b2b').length})` },
-            { id: 'b2c', label: `B2C Issues (${issues.filter((i) => i.scope === 'b2c').length})` },
-            { id: 'pending', label: `Pending (${metrics.pending})` },
-            { id: 'resolved', label: `Resolved (${metrics.resolved})` },
-          ].map((f) => (
-            <button
-              key={f.id}
-              className={`chip ${filter === f.id ? 'chip-active' : ''}`}
-              onClick={() => setFilter(f.id)}
-            >
-              {f.label}
-            </button>
-          ))}
+      {/* 2. Clean Filter Bar + Search + Report Button */}
+      <div className="ck-surface" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <div
+            style={{
+              display: 'inline-flex',
+              flexWrap: 'wrap',
+              gap: 3,
+              padding: 3,
+              borderRadius: 10,
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border)',
+            }}
+          >
+            {[
+              { id: 'all', label: `All Issues (${allCombinedIssues.length})` },
+              { id: 'ops', label: `Ops Issues (${opsIssues.length})` },
+              { id: 'customer', label: `Customer Complaints (${customerComplaints.length})` },
+            ].map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => setSourceFilter(s.id)}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 7,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  background: sourceFilter === s.id ? 'var(--ck-accent-soft)' : 'transparent',
+                  color: sourceFilter === s.id ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
+                  fontWeight: sourceFilter === s.id ? 700 : 500,
+                }}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            style={{
+              display: 'inline-flex',
+              flexWrap: 'wrap',
+              gap: 3,
+              padding: 3,
+              borderRadius: 10,
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border)',
+            }}
+          >
+            {[
+              { id: 'all', label: `All (${metrics.total})` },
+              { id: 'pending', label: `Pending (${metrics.pending})` },
+              { id: 'critical', label: `Critical (${metrics.critical})` },
+              { id: 'b2b', label: `B2B (${issues.filter((i) => i.scope === 'b2b').length})` },
+              { id: 'b2c', label: `B2C (${issues.filter((i) => i.scope === 'b2c').length})` },
+              { id: 'resolved', label: `Resolved (${metrics.resolved})` },
+            ].map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setFilter(f.id)}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 7,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  background: filter === f.id ? 'var(--ck-surface)' : 'transparent',
+                  color: filter === f.id ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                  fontWeight: filter === f.id ? 700 : 500,
+                  boxShadow: filter === f.id ? 'var(--ck-shadow-sm)' : 'none',
+                }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <button
-          className="btn-action-primary"
-          onClick={() => { setReporting(true); setError(''); }}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-        >
-          <Plus size={16} /> <span>Report New Issue</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ position: 'relative' }}>
+            <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ck-text-muted)' }} />
+            <input
+              type="text"
+              className="ck-input"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search client, order #, details…"
+              style={{ paddingLeft: 30, minWidth: 200, height: 34 }}
+            />
+          </div>
+          {!isViewer && (
+            <button
+              type="button"
+              className="ck-btn-primary"
+              style={{ height: 34, padding: '0 13px', fontSize: 12 }}
+              onClick={() => { setReporting(true); setError(''); }}
+            >
+              <Plus size={14} /> <span>Report Issue</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 3. ISSUES LIST */}
       {loading ? (
-        <div className="loading-state" style={{ padding: 40, textAlign: 'center' }}>
-          <Loader2 size={24} className="spin" />
-          <span style={{ marginLeft: 8 }}>Loading logged issues…</span>
+        <div style={{ padding: 40, textAlign: 'center', color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+          <Loader2 size={20} className="spin" />
+          <span>Loading logged issues…</span>
         </div>
       ) : filteredIssues.length === 0 ? (
         <EmptyState
@@ -387,7 +634,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
           sub={filter === 'all' ? 'No issues have been reported by the managers yet.' : `No issues match the "${filter}" filter.`}
         />
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: 12 }}>
           {filteredIssues.map((item) => {
             const isResolved = item.status === 'resolved';
             const isCritical = item.severity === 'critical';
@@ -396,86 +643,88 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
             return (
               <div
                 key={item.id}
+                className="ck-card"
                 style={{
-                  background: '#fff',
-                  borderRadius: 14,
-                  border: isCritical ? '1px solid #fca5a5' : isResolved ? '1px solid #bae6fd' : '1px solid #e2e8f0',
-                  boxShadow: '0 2px 8px rgba(15,23,42,0.04)',
                   padding: 16,
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 12,
+                  gap: 11,
                   position: 'relative',
                 }}
               >
                 {/* Header: Scope, Severity, Status */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.04em',
-                        background: item.scope === 'b2b' ? '#eff6ff' : '#faf5ff',
-                        color: item.scope === 'b2b' ? '#1d4ed8' : '#7e22ce',
-                        border: item.scope === 'b2b' ? '1px solid #bfdbfe' : '1px solid #e9d5ff',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                      }}
-                    >
-                      {item.scope === 'b2b' ? <Building2 size={12} /> : <Users size={12} />}
-                      {item.scope === 'b2b' ? 'B2B' : 'B2C'}
-                    </span>
-
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        background: isCritical ? '#fee2e2' : isHigh ? '#fef3c7' : '#f1f5f9',
-                        color: isCritical ? '#dc2626' : isHigh ? '#b45309' : '#475569',
-                      }}
-                    >
-                      {item.severity ? item.severity.toUpperCase() : 'NORMAL'}
-                    </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {item.sourceType === 'customer_complaint' && (
+                      <StatusPill tone="sky" size="xs" label="Customer Complaint" />
+                    )}
+                    <StatusPill tone={item.scope === 'b2b' ? 'blue' : 'violet'} size="xs" label={item.scope === 'b2b' ? 'B2B' : 'B2C'} />
+                    <StatusPill tone={isCritical ? 'danger' : isHigh ? 'warn' : 'neutral'} size="xs" label={(item.severity || 'normal').toUpperCase()} />
                   </div>
-
-                  <span
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 700,
-                      padding: '3px 9px',
-                      borderRadius: 12,
-                      background: isResolved ? '#e0f2fe' : item.status === 'checking' ? '#eff6ff' : '#fffbeb',
-                      color: isResolved ? '#0369a1' : item.status === 'checking' ? '#2563eb' : '#d97706',
-                      border: isResolved ? '1px solid #bae6fd' : item.status === 'checking' ? '1px solid #bfdbfe' : '1px solid #fde68a',
-                    }}
-                  >
-                    {isResolved ? 'Resolved' : item.status === 'checking' ? 'Checking' : 'Pending'}
-                  </span>
+                  <StatusPill
+                    tone={isResolved ? 'ok' : item.status === 'checking' ? 'blue' : 'warn'}
+                    size="xs"
+                    label={isResolved ? 'Resolved' : item.status === 'checking' ? 'Checking' : 'Pending'}
+                  />
                 </div>
 
                 {/* Linked Entity & Date */}
                 <div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', marginBottom: 2 }}>
-                    {item.linkedEntity || 'Unassigned'}
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    {item.scope === 'b2c' && item.linkedEntity ? (() => {
+                      const raw = String(item.linkedEntity);
+                      const ordMatch = raw.match(/^(.*?)\s*\(Order #([^)]+)\)$/);
+                      const custPart = (ordMatch ? ordMatch[1] : raw).trim();
+                      const orderNo = ordMatch ? ordMatch[2].trim() : '';
+                      const phoneMatch = custPart.match(/(\+?\d{10,13})/);
+                      const cleanName = phoneMatch ? custPart.replace(/\(?\+?\d{10,13}\)?/, '').trim() : custPart;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                            title="Open customer dossier"
+                            onClick={() => openCustomer({
+                              userId: item.userId || '',
+                              name: cleanName || custPart,
+                              phone: item.phone || phoneMatch?.[1] || '',
+                              orderId: item.orderId || '',
+                            })}
+                          >
+                            {custPart || 'Customer'}
+                          </button>
+                          {(item.orderId || orderNo) && (
+                            <button
+                              type="button"
+                              className="ck-link-btn tabular"
+                              style={{ fontSize: 12, fontWeight: 600, color: 'var(--ck-accent-2)' }}
+                              title={item.orderId ? 'Open in Order Editor' : 'Find order in All Orders'}
+                              onClick={() => {
+                                if (item.orderId) openOrderEditor(item.orderId);
+                                else openOrderInAllOrders(String(orderNo).replace(/^#/, ''));
+                              }}
+                            >
+                              Order #{String(orderNo || '').replace(/^#/, '') || String(item.orderId).slice(-6).toUpperCase()}
+                            </button>
+                          )}
+                        </>
+                      );
+                    })() : (
+                      <span>{item.linkedEntity || 'Unassigned'}</span>
+                    )}
                   </div>
-                  <div style={{ fontSize: 11, color: '#64748b' }}>
+                  <div className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
                     Reported on {item.date || 'Today'} {item.reportedBy ? `by ${item.reportedBy}` : ''}
                   </div>
                 </div>
 
                 {/* Issue Type & Description */}
-                <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: 8, border: '1px solid #f1f5f9' }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', marginBottom: 4 }}>
+                <div style={{ background: 'var(--ck-surface)', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--ck-border)' }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 4 }}>
                     {item.issueType || 'General Issue'}
                   </div>
-                  <p style={{ fontSize: 12.5, color: '#475569', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
+                  <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ck-text-dim)', whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
                     {item.description}
                   </p>
                 </div>
@@ -486,13 +735,13 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                     <img
                       src={item.photoUrl || item.photoUrls[0]}
                       alt="Proof"
-                      style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1', cursor: 'pointer' }}
+                      style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--ck-border-strong)', cursor: 'pointer' }}
                       onClick={() => setViewingPhoto(item.photoUrl || item.photoUrls[0])}
                     />
                     <button
                       type="button"
-                      className="btn-ghost"
-                      style={{ fontSize: 11, padding: '4px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      className="ck-btn-ghost"
+                      style={{ fontSize: 11.5, padding: '4px 8px' }}
                       onClick={() => setViewingPhoto(item.photoUrl || item.photoUrls[0])}
                     >
                       <ExternalLink size={12} /> View proof photo
@@ -502,78 +751,59 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
 
                 {/* Admin Solution Notes (if any) */}
                 {item.solution && (
-                  <div style={{ background: '#e0f2fe', padding: '10px 12px', borderRadius: 8, border: '1px solid #bae6fd' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#0369a1', marginBottom: 3 }}>
+                  <div style={{ background: 'var(--ck-accent-soft)', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--ck-accent-border)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: 'var(--ck-accent-2)', marginBottom: 3 }}>
                       <CheckCircle2 size={13} /> Admin Resolution Notes:
                     </div>
-                    <div style={{ fontSize: 12, color: '#1e3a8a', lineHeight: 1.4 }}>
+                    <div style={{ fontSize: 12, color: 'var(--ck-text)', lineHeight: 1.4 }}>
                       {item.solution}
                     </div>
                   </div>
                 )}
 
                 {/* Footer Action */}
-                <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid #f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ marginTop: 'auto', paddingTop: 10, borderTop: '1px solid var(--ck-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 600,
-                        color: '#2563eb',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        padding: '4px 8px',
-                        borderRadius: 6,
-                        background: '#eff6ff',
-                        border: '1px solid #bfdbfe',
-                        cursor: 'pointer',
-                      }}
-                      onClick={() => openEditModal(item)}
-                    >
-                      <Edit2 size={13} /> Edit
-                    </button>
-                    {canDelete && (
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        style={{
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: '#dc2626',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
-                          padding: '4px 8px',
-                          borderRadius: 6,
-                          cursor: 'pointer',
-                        }}
-                        onClick={() => setDeleteConfirmIssue(item)}
-                      >
-                        <Trash2 size={13} /> Delete
-                      </button>
-                    )}
+                    {item.sourceType !== 'customer_complaint' && !isViewer ? (
+                      <>
+                        <button
+                          type="button"
+                          className="ck-btn-secondary"
+                          disabled={busyIssueIds.has(item.id)}
+                          style={{ fontSize: 11.5, padding: '5px 10px' }}
+                          onClick={() => openEditModal(item)}
+                        >
+                          <Edit2 size={12} /> Edit
+                        </button>
+                        {allowDelete && (
+                          <button
+                            type="button"
+                            className="ck-btn-ghost"
+                            disabled={busyIssueIds.has(item.id)}
+                            style={{ fontSize: 11.5, padding: '5px 10px', color: 'var(--ck-danger)' }}
+                            onClick={() => setDeleteConfirmIssue(item)}
+                          >
+                            <Trash2 size={12} /> Delete
+                          </button>
+                        )}
+                      </>
+                    ) : item.sourceType === 'customer_complaint' ? (
+                      <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>From Customer App</span>
+                    ) : null}
                   </div>
 
-                  <button
-                    type="button"
-                    className="btn-ghost"
-                    style={{
-                      fontSize: 12,
-                      fontWeight: 600,
-                      color: isResolved ? '#64748b' : '#0284c7',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      cursor: 'pointer',
-                    }}
-                    onClick={() => handleToggleResolve(item)}
-                  >
-                    <CheckCircle2 size={14} />
-                    {isResolved ? 'Re-open issue' : 'Mark as Resolved'}
-                  </button>
+                  {!isViewer && (
+                    <button
+                      type="button"
+                      className="ck-btn-ghost"
+                      disabled={busyIssueIds.has(item.id)}
+                      style={{ fontSize: 12, color: isResolved ? 'var(--ck-text-dim)' : 'var(--ck-accent-2)' }}
+                      onClick={() => handleToggleResolve(item)}
+                    >
+                      <CheckCircle2 size={14} />
+                      {isResolved ? 'Re-open issue' : 'Mark Resolved'}
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -582,7 +812,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
       )}
 
       {/* 4. REPORT ISSUE MODAL / SHEET */}
-      {reporting && (
+      {reporting && !isViewer && (
         <Sheet title="Report Operations Issue" onClose={() => setReporting(false)}>
           <form onSubmit={handleCreateIssue} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {/* Scope Selection */}
@@ -594,9 +824,9 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: scope === 'b2b' ? '2px solid #2563eb' : '1px solid #cbd5e1',
-                    background: scope === 'b2b' ? '#eff6ff' : '#fff',
-                    color: scope === 'b2b' ? '#1d4ed8' : '#475569',
+                    border: scope === 'b2b' ? '1.5px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+                    background: scope === 'b2b' ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                    color: scope === 'b2b' ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -614,9 +844,9 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: scope === 'b2c' ? '2px solid #7e22ce' : '1px solid #cbd5e1',
-                    background: scope === 'b2c' ? '#faf5ff' : '#fff',
-                    color: scope === 'b2c' ? '#7e22ce' : '#475569',
+                    border: scope === 'b2c' ? '1.5px solid var(--ck-violet-border)' : '1px solid var(--ck-border-strong)',
+                    background: scope === 'b2c' ? 'var(--ck-violet-soft)' : 'var(--ck-surface-2)',
+                    color: scope === 'b2c' ? 'var(--ck-violet)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -641,6 +871,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                   value={clientName}
                   onChange={(e) => setClientName(e.target.value)}
                 >
+                  <option value="">Select client…</option>
                   {clients.map((c) => (
                     <option key={c} value={c}>{c}</option>
                   ))}
@@ -734,7 +965,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                     </label>
-                    <button type="button" className="btn-ghost" style={{ color: 'var(--red)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
+                    <button type="button" className="btn-ghost" style={{ color: 'var(--ck-danger)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
                       <Trash2 size={14} /> Remove
                     </button>
                   </div>
@@ -743,16 +974,16 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                 <div className="b2b-photo-dropzone" style={{ padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                   <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                     <Camera size={20} className="ops-muted" />
-                    <span style={{ color: '#cbd5e1' }}>|</span>
+                    <span style={{ color: 'var(--ck-border-strong)' }}>|</span>
                     <ImageIcon size={20} className="ops-muted" />
                   </div>
                   <span className="ops-muted" style={{ fontSize: 12 }}>Snap photo or choose from gallery</span>
                   <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <Camera size={14} /> Take Photo
                       <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                     </label>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                     </label>
@@ -776,7 +1007,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
       )}
 
       {/* 5. EDIT ISSUE MODAL / SHEET */}
-      {editingIssue && (
+      {editingIssue && !isViewer && (
         <Sheet title="Edit Operations Issue" onClose={() => setEditingIssue(null)}>
           <form onSubmit={handleUpdateIssue} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {/* Scope Selection */}
@@ -788,9 +1019,9 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: editScope === 'b2b' ? '2px solid #2563eb' : '1px solid #cbd5e1',
-                    background: editScope === 'b2b' ? '#eff6ff' : '#fff',
-                    color: editScope === 'b2b' ? '#1d4ed8' : '#475569',
+                    border: editScope === 'b2b' ? '1.5px solid var(--ck-accent)' : '1px solid var(--ck-border-strong)',
+                    background: editScope === 'b2b' ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                    color: editScope === 'b2b' ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -811,9 +1042,9 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                   style={{
                     padding: '10px 14px',
                     borderRadius: 10,
-                    border: editScope === 'b2c' ? '2px solid #7e22ce' : '1px solid #cbd5e1',
-                    background: editScope === 'b2c' ? '#faf5ff' : '#fff',
-                    color: editScope === 'b2c' ? '#7e22ce' : '#475569',
+                    border: editScope === 'b2c' ? '1.5px solid var(--ck-violet-border)' : '1px solid var(--ck-border-strong)',
+                    background: editScope === 'b2c' ? 'var(--ck-violet-soft)' : 'var(--ck-surface-2)',
+                    color: editScope === 'b2c' ? 'var(--ck-violet)' : 'var(--ck-text-dim)',
                     fontWeight: 700,
                     fontSize: 13,
                     display: 'flex',
@@ -948,7 +1179,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handleEditPhotoSelect} />
                     </label>
-                    <button type="button" className="btn-ghost" style={{ color: 'var(--red)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removeEditPhoto}>
+                    <button type="button" className="btn-ghost" style={{ color: 'var(--ck-danger)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removeEditPhoto}>
                       <Trash2 size={14} /> Remove Photo
                     </button>
                   </div>
@@ -957,16 +1188,16 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                 <div className="b2b-photo-dropzone" style={{ padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                   <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                     <Camera size={20} className="ops-muted" />
-                    <span style={{ color: '#cbd5e1' }}>|</span>
+                    <span style={{ color: 'var(--ck-border-strong)' }}>|</span>
                     <ImageIcon size={20} className="ops-muted" />
                   </div>
                   <span className="ops-muted" style={{ fontSize: 12 }}>Snap photo or choose from gallery</span>
                   <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <Camera size={14} /> Take Photo
                       <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handleEditPhotoSelect} />
                     </label>
-                    <label className="btn-secondary" style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, padding: '6px 12px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                    <label className="ck-btn-secondary" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 12px', borderRadius: 8 }}>
                       <ImageIcon size={14} /> Gallery
                       <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handleEditPhotoSelect} />
                     </label>
@@ -989,48 +1220,56 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
         </Sheet>
       )}
 
-      {/* 6. DELETE CONFIRMATION SHEET */}
-      {deleteConfirmIssue && (
-        <ConfirmDeleteSheet
-          title="Delete Issue"
-          consequences={[
-            `Permanently removes issue for "${deleteConfirmIssue.linkedEntity || 'this entry'}" from manager_issues.`,
-            'Managers and ops staff will no longer see this issue ticket.',
-            'Archived in Deletion Reports.',
-          ]}
-          requireKeyword="DELETE"
-          onConfirm={async () => {
-            try {
-              await deleteManagerIssue(deleteConfirmIssue.id);
-              setDeleteConfirmIssue(null);
-            } catch (err) {
-              alert('Could not delete issue: ' + err.message);
-            }
-          }}
-          onClose={() => setDeleteConfirmIssue(null)}
-        />
-      )}
+      {/* 6. DELETE CONFIRMATION MODAL (Admin / canDelete only) */}
+      <ConfirmDeleteModal
+        open={Boolean(deleteConfirmIssue && allowDelete)}
+        title="Delete Operations Issue"
+        itemLabel={deleteConfirmIssue?.linkedEntity || deleteConfirmIssue?.id || ''}
+        description="Permanently removes this issue from manager_issues and saves a full restore snapshot in Deletion Reports."
+        onClose={() => setDeleteConfirmIssue(null)}
+        onConfirm={async ({ reason }) => {
+          if (!allowDelete || !deleteConfirmIssue) return;
+          await deleteManagerIssue(deleteConfirmIssue.id, { skipReport: false, reason });
+          setDeleteConfirmIssue(null);
+        }}
+      />
 
       {/* 7. FULL PHOTO VIEWER LIGHTBOX */}
-      {viewingPhoto && (
+      {viewingPhoto && typeof document !== 'undefined' && createPortal(
         <div
           className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Issue proof photo"
           onClick={() => setViewingPhoto(null)}
-          style={{ zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9700,
+            background: 'var(--ck-backdrop)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
         >
           <div
             style={{ position: 'relative', maxWidth: '90vw', maxHeight: '90vh' }}
             onClick={(e) => e.stopPropagation()}
           >
             <button
+              type="button"
               onClick={() => setViewingPhoto(null)}
+              aria-label="Close photo"
               style={{
                 position: 'absolute',
                 top: -12,
                 right: -12,
-                background: '#0f172a',
-                color: '#fff',
-                border: 'none',
+                background: 'var(--ck-surface-2)',
+                color: 'var(--ck-text)',
+                border: '1px solid var(--ck-border-strong)',
                 borderRadius: '50%',
                 width: 32,
                 height: 32,
@@ -1038,7 +1277,7 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.3)',
+                boxShadow: 'var(--ck-shadow-md)',
               }}
             >
               <X size={18} />
@@ -1049,7 +1288,8 @@ export default function IssuesTab({ clients = [], canDelete = true }) {
               style={{ maxWidth: '100%', maxHeight: '85vh', borderRadius: 12, objectFit: 'contain', boxShadow: '0 10px 40px rgba(0,0,0,0.5)' }}
             />
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

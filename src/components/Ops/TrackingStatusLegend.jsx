@@ -6,32 +6,27 @@ const STORAGE_KEY = 'andes_mgr_tracking_legend_dismissed_v1';
 const LEGEND_ITEMS = [
   {
     badge: 'IN TRANSIT · 2m',
-    bg: '#1d4ed8',
-    fg: '#ffffff',
+    pillClass: 'ck-pill-violet',
     desc: 'Auto-ON when a rider starts a pickup or delivery leg (Pickup Partner On The Way, Delivery Partner On The Way, Out For Delivery). Pings GPS every 2 min. Auto-OFF back to On Duty once no stop is en route.',
   },
   {
     badge: 'ON DUTY · LIVE',
-    bg: '#dbeafe',
-    fg: '#1e3a8a',
+    pillClass: 'ck-pill-blue',
     desc: 'Rider is On Duty and sent a GPS ping inside the last 12 min (standard 5 min cadence).',
   },
   {
     badge: 'STANDBY',
-    bg: '#e2e8f0',
-    fg: '#334155',
+    pillClass: 'ck-pill-warn',
     desc: 'Rider is On Duty, but the last GPS ping is over 12 min old (app closed, background GPS off, or network dropped).',
   },
   {
     badge: 'OFFLINE',
-    bg: '#f1f5f9',
-    fg: '#64748b',
+    pillClass: 'ck-pill-neutral',
     desc: 'Rider is Off Duty or signed out and not broadcasting live location.',
   },
   {
     badge: 'STORE WORKER',
-    bg: '#e0f2fe',
-    fg: '#075985',
+    pillClass: 'ck-pill-sky',
     desc: 'On Shift · Live uses 15 min shift GPS pings (25 min live window). Shows On Break or Checked Out as shift state changes.',
   },
 ];
@@ -61,18 +56,15 @@ export default function TrackingStatusLegend({ compact = false }) {
         <button
           type="button"
           onClick={() => toggle(false)}
+          className="ck-btn-secondary"
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
             borderRadius: 999,
-            border: '1px solid #bfdbfe',
-            background: '#eff6ff',
-            color: '#1e3a8a',
-            padding: '4px 10px',
+            borderColor: 'var(--ck-accent-border)',
+            background: 'var(--ck-accent-soft)',
+            color: 'var(--ck-accent-2)',
+            padding: '4px 11px',
             fontSize: 11,
-            fontWeight: 800,
-            cursor: 'pointer',
+            fontWeight: 700,
           }}
         >
           <HelpCircle size={12} /> Status &amp; In Transit Guide
@@ -83,35 +75,28 @@ export default function TrackingStatusLegend({ compact = false }) {
 
   return (
     <div
+      className="ck-bento"
       style={{
-        background: '#eff6ff',
-        border: '1px solid #bfdbfe',
-        borderRadius: 12,
         padding: compact ? '10px 12px' : '12px 14px',
         marginBottom: 12,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 800, color: '#0b1329' }}>
-          <Info size={14} style={{ color: '#2563eb' }} />
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
+          <Info size={14} style={{ color: 'var(--ck-accent-2)' }} />
           <span>Tracking Status &amp; In Transit Guide</span>
         </div>
         <button
           type="button"
           onClick={() => toggle(true)}
           aria-label="Dismiss status guide"
+          className="ck-btn-ghost"
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            background: '#dbeafe',
-            color: '#1e3a8a',
-            border: 'none',
-            borderRadius: 7,
+            borderRadius: 8,
+            border: '1px solid var(--ck-border)',
             padding: '3px 8px',
             fontSize: 10.5,
-            fontWeight: 800,
-            cursor: 'pointer',
+            fontWeight: 700,
           }}
         >
           <X size={11} /> Dismiss
@@ -122,30 +107,22 @@ export default function TrackingStatusLegend({ compact = false }) {
           <div
             key={item.badge}
             style={{
-              background: '#ffffff',
-              border: '1px solid #dbeafe',
-              borderRadius: 9,
-              padding: '7px 9px',
+              background: 'var(--ck-surface-2)',
+              border: '1px solid var(--ck-border)',
+              borderRadius: 10,
+              padding: '8px 10px',
               display: 'flex',
               flexDirection: 'column',
-              gap: 4,
+              gap: 5,
             }}
           >
             <span
-              style={{
-                alignSelf: 'flex-start',
-                background: item.bg,
-                color: item.fg,
-                borderRadius: 6,
-                padding: '1px 7px',
-                fontSize: 10,
-                fontWeight: 900,
-                letterSpacing: '0.02em',
-              }}
+              className={`ck-pill ck-pill-xs ${item.pillClass}`}
+              style={{ alignSelf: 'flex-start', letterSpacing: '0.03em' }}
             >
               {item.badge}
             </span>
-            <span style={{ fontSize: 11, color: '#334155', lineHeight: 1.4 }}>{item.desc}</span>
+            <span style={{ fontSize: 11, color: 'var(--ck-text-dim)', lineHeight: 1.42 }}>{item.desc}</span>
           </div>
         ))}
       </div>

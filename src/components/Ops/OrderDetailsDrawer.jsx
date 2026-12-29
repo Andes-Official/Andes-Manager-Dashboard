@@ -1,0 +1,1073 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Bike,
+  Calendar,
+  Check,
+  Clock,
+  Copy,
+  CreditCard,
+  ExternalLink,
+  Layers,
+  MessageCircle,
+  MoreHorizontal,
+  Package,
+  Pencil,
+  Phone,
+  Sparkles,
+  Store,
+  User,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  buildOrderActivityTimeline,
+  classifyPipelineStage,
+  cleanServiceName,
+  computeCanonicalOrderBill,
+  formatInrSigned,
+  formatPieces,
+  isPlaceholderPhone,
+  isSubscriptionRow,
+  isWalkInOrder,
+  resolveCancellationAttribution,
+  resolveOrderNumberDisplay,
+  resolveOrderRiderDisplay,
+  SERVICE_GROUPS,
+} from '../../lib/orders';
+import { classifyOrderDelay } from '../../lib/delayClassification';
+import { formatDispatchSchedule } from '../../lib/dispatchTracker';
+import { formatSlot24h } from '../../lib/timeFormat';
+import { extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
+import { bagDisplayCode } from '../../lib/darkStore';
+import { fmtDay, fmtKg } from './shared';
+import { StatusPill, formatStatusLabel, ActionMenu } from '../ui';
+import { useOverlayEscape } from '../../lib/overlayStack';
+
+const GROUP_LABELS = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
+
+const JOURNEY_STEPS = [
+  { id: 'placed', label: 'Placed' },
+  { id: 'picked_up', label: 'Picked up' },
+  { id: 'at_store', label: 'At store' },
+  { id: 'processing', label: 'Washing' },
+  { id: 'ready', label: 'Ready' },
+  { id: 'out_for_delivery', label: 'Out for delivery' },
+  { id: 'delivered', label: 'Delivered' },
+];
+
+function stepIndexOf(row) {
+  const stage = classifyPipelineStage(row);
+  if (stage === 'delivered') return 6;
+  if (stage === 'out_for_delivery') return 5;
+  if (stage === 'ready') return 4;
+  if (stage === 'at_store') {
+    const raw = String(row?.orderStatus || row?.order?.status || '').toLowerCase();
+    if (/wash|dry|iron|fold|process|pack/.test(raw)) return 3;
+    return 2;
+  }
+  if (stage === 'picked_up') return 1;
+  return 0;
+}
+
+function isClosedOrder(st) {
+  const s = String(st || '').toLowerCase();
+  return /cancel|delivered|completed|archived/.test(s);
+}
+
+function formatSourceLabel(leadSource, isWalkIn) {
+  if (isWalkIn) return 'Walk-In';
+  switch (String(leadSource || '').toLowerCase()) {
+    case 'user_app': return 'User App';
+    case 'website': return 'Website';
+    case 'whatsapp': return 'WhatsApp';
+    case 'call': return 'Phone Call';
+    case 'walk_in': return 'Walk-In';
+    default: return 'App Order';
+  }
+}
+
+function fmtTs(raw) {
+  if (!raw) return '';
+  let ms = 0;
+  if (typeof raw?.toMillis === 'function') {
+    try { ms = raw.toMillis(); } catch { return ''; }
+  } else if (typeof raw?.toDate === 'function') {
+    try { ms = raw.toDate().getTime(); } catch { return ''; }
+  } else if (typeof raw?.seconds === 'number') ms = raw.seconds * 1000;
+  else if (typeof raw === 'number') ms = raw < 1e12 ? raw * 1000 : raw;
+  else ms = Date.parse(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return new Date(ms).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function fmtShortTs(raw) {
+  if (!raw) return '';
+  let ms = 0;
+  if (typeof raw?.toMillis === 'function') {
+    try { ms = raw.toMillis(); } catch { return ''; }
+  } else if (typeof raw?.toDate === 'function') {
+    try { ms = raw.toDate().getTime(); } catch { return ''; }
+  } else if (typeof raw?.seconds === 'number') ms = raw.seconds * 1000;
+  else if (typeof raw === 'number') ms = raw < 1e12 ? raw * 1000 : raw;
+  else ms = Date.parse(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return new Date(ms).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function actorRoleTone(role) {
+  const r = String(role || '').toLowerCase();
+  if (r === 'customer') return 'neutral';
+  if (r === 'rider') return 'blue';
+  if (r === 'admin') return 'violet';
+  if (r === 'manager') return 'warn';
+  if (r === 'system') return 'neutral';
+  return 'neutral';
+}
+
+function SectionCard({ title, icon: Icon, children, action = null, subtitle = null }) {
+  return (
+    <section
+      style={{
+        background: 'var(--ck-surface-2)',
+        border: '1px solid var(--ck-border)',
+        borderRadius: 12,
+        padding: '13px 15px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 9,
+        minWidth: 0,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+          {Icon && <Icon size={13.5} style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }} />}
+          <h3 style={{ margin: 0, fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)', letterSpacing: '-0.01em' }}>
+            {title}
+          </h3>
+        </div>
+        {action}
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>{children}</div>
+      {subtitle && (
+        <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', paddingTop: 2 }}>{subtitle}</div>
+      )}
+    </section>
+  );
+}
+
+function KvRow({ k, v, mono = false, last = false }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        gap: 12,
+        padding: '5px 0',
+        borderBottom: last ? 'none' : '1px solid var(--ck-border)',
+        fontSize: 12.5,
+      }}
+    >
+      <span style={{ color: 'var(--ck-text-muted)', flexShrink: 0 }}>{k}</span>
+      <span
+        className={mono ? 'tabular' : undefined}
+        style={{
+          color: 'var(--ck-text)',
+          textAlign: 'right',
+          fontWeight: 500,
+          wordBreak: 'break-word',
+          fontFamily: mono ? 'ui-monospace, SFMono-Regular, Menlo, monospace' : undefined,
+        }}
+      >
+        {v}
+      </span>
+    </div>
+  );
+}
+
+export default function OrderDetailsDrawer({
+  row,
+  bagEvents = [],
+  staffEvents = [],
+  loadingAudit = false,
+  onClose,
+  onVerify,
+  verifying = false,
+  onMarkWalkInCollected,
+  collectingWalkIn = false,
+  onEdit,
+  onEditPayment,
+  onEditDetails,
+  onAssign,
+  onManageBags,
+  onReschedule,
+  onChangeStatus,
+  onDelay,
+  onUpgrade,
+  onCancel,
+  onOpenCustomer,
+  onOpenRider,
+  onOpenBag,
+  onOpenOrderEditor,
+  showRawPhone = true,
+  isViewer = false,
+}) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const [copiedPayId, setCopiedPayId] = useState(false);
+  const moreBtnRef = useRef(null);
+  const copyTimerRef = useRef(null);
+  const copyPayTimerRef = useRef(null);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [row?.id]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    if (copyPayTimerRef.current) window.clearTimeout(copyPayTimerRef.current);
+  }, []);
+
+  useOverlayEscape(Boolean(row), () => onClose?.());
+
+  const timeline = useMemo(
+    () => (row ? buildOrderActivityTimeline(row, { bagEvents, staffEvents }) : []),
+    [row, bagEvents, staffEvents],
+  );
+
+  if (typeof document === 'undefined' || !row) return null;
+
+  const order = row.order || {};
+  const orderNumber = resolveOrderNumberDisplay(order);
+  const isWalkIn = isWalkInOrder(order);
+  const isSub = isSubscriptionRow(row);
+  const hasPass = Boolean(order.passApplied || order.andesPassApplied || order.passPlanId);
+  const cancelAttr = resolveCancellationAttribution(order, row.verification);
+  const closed = row.isDelivered || isClosedOrder(row.orderStatus) || row.status === 'cancelled' || cancelAttr.isCancelled;
+  const delayInfo = classifyOrderDelay(order);
+  const bill = computeCanonicalOrderBill(row);
+  const riderDisplay = resolveOrderRiderDisplay(order);
+  const stage = classifyPipelineStage(row);
+  const curStep = stepIndexOf(row);
+
+  const rawAddr = String(
+    row.address
+    || order.address
+    || order.location?.userEnteredAddress
+    || order.location?.address
+    || '',
+  ).trim();
+  const coords = extractOrderCoordinates(order, null);
+  const area = resolveActivatedArea({
+    areaKey: order.areaKey || order.areaZone || order.area || '',
+    text: rawAddr,
+    lat: coords?.lat ?? null,
+    lng: coords?.lng ?? null,
+    allowStoreHqFallback: false,
+  }) || String(order.areaZone || order.area || order.society || '').trim();
+
+  const rawPhone = String(row.phone || '').trim();
+  const phoneInvalid = !rawPhone || isPlaceholderPhone(rawPhone);
+  const waDigits = rawPhone.replace(/\D/g, '').slice(-10);
+  const shownPhone = phoneInvalid
+    ? (rawPhone ? `${rawPhone} (Invalid)` : 'No phone recorded')
+    : (showRawPhone ? rawPhone : `••••${waDigits.slice(-4)}`);
+
+  const bagCodes = [...new Set([
+    ...(Array.isArray(order.bags) ? order.bags.map((b) => bagDisplayCode(b) || b?.bagCode || b?.bagId || b?.id) : []),
+    ...(Array.isArray(order.juteBagIds) ? order.juteBagIds : []),
+  ].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))];
+
+  const rackSlots = [...new Set([
+    order.rackSlot,
+    order.slotId,
+    ...(Array.isArray(order.bags) ? order.bags.map((b) => b?.slotId || b?.slot_id) : []),
+  ].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))];
+
+  const footwearLine = (row.lines || []).find((l) => l.group === 'shoes' || /shoe|sneaker|boot|sandal|bag/i.test(String(l.name || '')));
+  const isCash = String(row.payment?.method || '').toLowerCase() === 'cash';
+
+  const statusTone = cancelAttr.isCancelled
+    ? 'danger'
+    : row.isDelivered
+      ? 'ok'
+      : delayInfo.isOperationalDelay
+        ? 'danger'
+        : delayInfo.isCustomerHold
+          ? 'warn'
+          : row.status === 'pending'
+            ? 'blue'
+            : 'ok';
+
+  const statusPillLabel = cancelAttr.isCancelled
+    ? `Cancelled · ${cancelAttr.badgeLabel}`
+    : row.isDelivered
+      ? 'Delivered'
+      : delayInfo.isCustomerHold
+        ? delayInfo.delayText
+        : `${formatStatusLabel(row.orderStatus || stage || 'placed')}${row.status === 'pending' ? ' · To verify' : ''}`;
+
+  const primaryAction = (() => {
+    if (isViewer || cancelAttr.isCancelled) return null;
+    if (isWalkIn && !row.isDelivered && onMarkWalkInCollected) {
+      return {
+        label: collectingWalkIn ? 'Marking…' : 'Mark collected',
+        onClick: () => onMarkWalkInCollected(row),
+        disabled: collectingWalkIn,
+      };
+    }
+    if (!row.isDelivered && (row.status === 'pending' || row.status === 'changed') && onVerify) {
+      return { label: verifying ? 'Verifying…' : 'Verify order', onClick: () => onVerify(row), disabled: verifying };
+    }
+    if (!closed && stage === 'ready' && !isWalkIn && !riderDisplay.riderId && onAssign) {
+      return { label: 'Assign rider', onClick: () => onAssign(row) };
+    }
+    if (!bill.isPaid && !bill.weightPending && bill.total > 0 && onEditPayment) {
+      return { label: 'Edit payment', onClick: () => onEditPayment(row) };
+    }
+    if (onEdit) {
+      return { label: 'Edit order', onClick: () => onEdit(row) };
+    }
+    return null;
+  })();
+
+  const paymentBadgeLabel = bill.isPlanCovered
+    ? 'Plan covered'
+    : bill.weightPending
+      ? 'Weight pending'
+      : bill.isPaid
+        ? (isCash ? 'Cash paid' : 'UPI paid')
+        : `${isCash ? 'Cash' : 'UPI'} due · ₹${bill.due.toLocaleString('en-IN')}`;
+
+  const stepSubtext = (idx) => {
+    if (idx === 0) return fmtShortTs(order.createdAt || order.orderTimestamp) || fmtDay(row.pickupDay) || '—';
+    if (idx === 1) return fmtShortTs(order.pickedUpAt || order.actualPickedUpAt) || (row.pickupSlot ? `Slot ${formatSlot24h(row.pickupSlot)}` : '—');
+    if (idx === 2) return fmtShortTs(order.reachedStoreAt || order.reachedLaundryAt || row.verification?.storeReceipt?.at) || '—';
+    if (idx === 3) return curStep === 3 ? 'In progress' : (curStep > 3 ? 'Done' : '—');
+    if (idx === 4) return fmtShortTs(order.readyAt) || (rackSlots.length ? `Rack ${rackSlots[0]}` : '—');
+    if (idx === 5) return fmtShortTs(order.outForDeliveryAt) || (row.dropSlot ? `Slot ${formatSlot24h(row.dropSlot)}` : '—');
+    if (idx === 6) return fmtShortTs(order.deliveredAt || order.completedAt) || (row.dropDay ? `Due ${fmtDay(row.dropDay)}` : '—');
+    return '—';
+  };
+
+  return createPortal(
+    <AnimatePresence>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Order details for ${orderNumber}`}
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 9400,
+          display: 'flex',
+          justifyContent: 'flex-end',
+        }}
+      >
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          onClick={onClose}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'var(--ck-backdrop)',
+            backdropFilter: 'blur(4px)',
+          }}
+        />
+        <motion.div
+          initial={{ x: '100%' }}
+          animate={{ x: 0 }}
+          exit={{ x: '100%' }}
+          transition={{ duration: 0.22, ease: [0.22, 0.8, 0.2, 1] }}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'relative',
+            width: 'min(100vw, 860px)',
+            height: '100dvh',
+            minHeight: 0,
+            background: 'var(--ck-surface)',
+            borderLeft: '1px solid var(--ck-border-strong)',
+            boxShadow: 'var(--ck-shadow-lg)',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+            color: 'var(--ck-text)',
+          }}
+        >
+          {/* Sticky Top Bar */}
+          <header
+            style={{
+              padding: '13px 18px',
+              borderBottom: '1px solid var(--ck-border)',
+              background: 'var(--ck-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <button
+                type="button"
+                className="ck-link-btn"
+                onClick={onClose}
+                style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }}
+              >
+                <ArrowLeft size={14} /> Back to list
+              </button>
+              <button
+                type="button"
+                className="ck-icon-btn"
+                onClick={onClose}
+                aria-label="Close order details"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      Promise.resolve(navigator.clipboard?.writeText(row.id)).catch(() => {});
+                      setCopiedId(true);
+                      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+                      copyTimerRef.current = window.setTimeout(() => setCopiedId(false), 1600);
+                    }}
+                    className="tabular"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      border: 'none',
+                      background: 'none',
+                      padding: 0,
+                      color: 'var(--ck-text)',
+                      fontSize: 18,
+                      fontWeight: 700,
+                      letterSpacing: '-0.02em',
+                      cursor: 'pointer',
+                    }}
+                    title="Copy full order ID"
+                  >
+                    {orderNumber} · {row.customer}
+                    {copiedId ? <Check size={13} color="var(--ck-ok)" /> : <Copy size={12} style={{ opacity: 0.45 }} />}
+                  </button>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginTop: 4, fontSize: 12, color: 'var(--ck-text-dim)' }}>
+                  <span>{area || 'Pune'} · {formatSourceLabel(row.leadSource, isWalkIn)} · {fmtDay(row.pickupDay)}</span>
+                  <StatusPill tone={statusTone} size="xs" label={statusPillLabel} />
+                  {isWalkIn && <StatusPill tone="neutral" size="xs" label="Walk-in" />}
+                  {isSub && <StatusPill tone="violet" size="xs" label="Subscription" />}
+                  {hasPass && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, position: 'relative' }}>
+                {primaryAction && (
+                  <button
+                    type="button"
+                    className="ck-btn-primary"
+                    disabled={primaryAction.disabled}
+                    onClick={primaryAction.onClick}
+                    style={{ padding: '7px 14px', fontSize: 12.5, borderRadius: 9 }}
+                  >
+                    {primaryAction.label}
+                  </button>
+                )}
+                <div style={{ position: 'relative' }}>
+                  <button
+                    ref={moreBtnRef}
+                    type="button"
+                    className="ck-btn-secondary"
+                    onClick={() => setMoreOpen((v) => !v)}
+                    aria-expanded={moreOpen}
+                    aria-haspopup="menu"
+                    style={{ padding: '7px 11px', fontSize: 12.5, borderRadius: 9 }}
+                  >
+                    More <MoreHorizontal size={14} />
+                  </button>
+                  <ActionMenu
+                    open={moreOpen}
+                    onClose={() => setMoreOpen(false)}
+                    anchorRef={moreBtnRef}
+                    align="right"
+                    minWidth={220}
+                    zIndex={9860}
+                    ariaLabel="More order actions"
+                  >
+                    {!isViewer && onEdit && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEdit(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Pencil size={13} /> Edit items &amp; weight</span>
+                      </button>
+                    )}
+                    {onOpenOrderEditor && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onOpenOrderEditor(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><ExternalLink size={13} /> Full editor / override</span>
+                      </button>
+                    )}
+                    {!isViewer && onEditPayment && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEditPayment(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><CreditCard size={13} /> Edit payment</span>
+                      </button>
+                    )}
+                    {!isViewer && onAssign && !closed && !isWalkIn && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onAssign(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Bike size={13} /> {riderDisplay.riderId ? 'Reassign rider' : 'Assign rider'}</span>
+                      </button>
+                    )}
+                    {onManageBags && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onManageBags(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Package size={13} /> {isViewer ? 'View bags' : 'Manage bags'}</span>
+                      </button>
+                    )}
+                    {!isViewer && onReschedule && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onReschedule(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Calendar size={13} /> Reschedule slot</span>
+                      </button>
+                    )}
+                    {!isViewer && onEditDetails && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEditDetails(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Clock size={13} /> Edit pickup/drop dates</span>
+                      </button>
+                    )}
+                    {!isViewer && onChangeStatus && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onChangeStatus(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Layers size={13} /> Change status</span>
+                      </button>
+                    )}
+                    {!isViewer && onUpgrade && !closed && /picked|store|wash|process|sort|tag|iron|dry/i.test(String(row.orderStatus || '')) && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onUpgrade(row, null); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Sparkles size={13} /> Service upgrade</span>
+                      </button>
+                    )}
+                    {!isViewer && onDelay && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onDelay(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-warn)' }}><AlertTriangle size={13} /> Put on customer delay</span>
+                      </button>
+                    )}
+                    {!isViewer && onCancel && !closed && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onCancel(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-danger)' }}><XCircle size={13} /> Cancel order</span>
+                      </button>
+                    )}
+                  </ActionMenu>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          {/* Scrollable Body */}
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 18px 28px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* Top Strip: Cancellation Attribution Banner OR Fixed 7-Step Journey Stepper */}
+            {cancelAttr.isCancelled ? (
+              <div
+                style={{
+                  flexShrink: 0,
+                  background: 'var(--ck-danger-soft)',
+                  border: '1px solid var(--ck-danger-border)',
+                  borderRadius: 12,
+                  padding: '13px 15px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700, color: 'var(--ck-danger)' }}>
+                    <XCircle size={15} />
+                    <span>Order Cancelled</span>
+                    <StatusPill tone="danger" size="xs" label={cancelAttr.badgeLabel} />
+                  </div>
+                  {cancelAttr.atMs > 0 && (
+                    <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
+                      {fmtTs(cancelAttr.atMs)}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--ck-text)' }}>
+                  <span style={{ color: 'var(--ck-text-muted)' }}>Actor: </span>
+                  <strong>{cancelAttr.actorDisplay}</strong>
+                  {cancelAttr.reason && (
+                    <>
+                      <span style={{ color: 'var(--ck-text-muted)' }}> · Reason: </span>
+                      <span>{cancelAttr.reason}</span>
+                    </>
+                  )}
+                </div>
+                {cancelAttr.note && cancelAttr.note !== cancelAttr.reason && (
+                  <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>Note: {cancelAttr.note}</div>
+                )}
+              </div>
+            ) : (
+              <div
+                style={{
+                  flexShrink: 0,
+                  background: 'var(--ck-surface-2)',
+                  border: '1px solid var(--ck-border)',
+                  borderRadius: 12,
+                  padding: '14px 12px',
+                  overflowX: 'auto',
+                  overflowY: 'hidden',
+                  WebkitOverflowScrolling: 'touch',
+                }}
+              >
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(86px, 1fr))', gap: 2 }}>
+                  {JOURNEY_STEPS.map((st, idx) => {
+                    const done = idx < curStep || (idx === 6 && row.isDelivered);
+                    const current = idx === curStep && !row.isDelivered;
+                    return (
+                      <div key={st.id} style={{ textAlign: 'center', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center' }}>
+                          <div style={{ flex: 1, height: 2, background: idx === 0 ? 'transparent' : (done || current ? 'var(--ck-accent)' : 'var(--ck-border-strong)') }} />
+                          <div
+                            style={{
+                              width: 20,
+                              height: 20,
+                              borderRadius: 999,
+                              background: done ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                              border: `2px solid ${done || current ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                              color: '#fff',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                              boxShadow: current ? '0 0 0 3px var(--ck-accent-soft)' : 'none',
+                            }}
+                          >
+                            {done ? <Check size={11} strokeWidth={2.6} /> : current ? <span style={{ width: 6, height: 6, borderRadius: 999, background: 'var(--ck-accent)' }} /> : null}
+                          </div>
+                          <div style={{ flex: 1, height: 2, background: idx === JOURNEY_STEPS.length - 1 ? 'transparent' : (done ? 'var(--ck-accent)' : 'var(--ck-border-strong)') }} />
+                        </div>
+                        <div style={{ fontSize: 11.5, fontWeight: current ? 700 : done ? 600 : 500, color: current ? 'var(--ck-accent-2)' : done ? 'var(--ck-text)' : 'var(--ck-text-muted)', marginTop: 6, whiteSpace: 'nowrap' }}>
+                          {st.label}
+                        </div>
+                        <div className="tabular" style={{ fontSize: 10, color: 'var(--ck-text-muted)', marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {stepSubtext(idx)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Middle Asymmetric 2-Column Layout (Mobile: Right Context Rail renders FIRST) */}
+            <div className="ck-order-detail-grid">
+              {/* Primary Operational Column (Left on desktop, 2nd on mobile) */}
+              <div className="ck-order-detail-main">
+                {/* Items & Weight */}
+                <SectionCard
+                  title="Items & Weight"
+                  icon={Layers}
+                  action={!isViewer && onEdit && (
+                    <button type="button" className="ck-link-btn" style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }} onClick={() => onEdit(row)}>
+                      Edit items
+                    </button>
+                  )}
+                >
+                  {(row.lines || []).length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: 'var(--ck-text-muted)', padding: '6px 0' }}>No service lines recorded yet.</div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                      {(row.lines || []).map((l, idx) => {
+                        const isKg = l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron';
+                        const name = cleanServiceName(l.name);
+                        const grpLbl = GROUP_LABELS[l.group] || '';
+                        const showGrp = grpLbl && grpLbl.toLowerCase() !== name.toLowerCase();
+                        const amt = Number(l.amount || 0);
+                        return (
+                          <div
+                            key={`${name}-${idx}`}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'minmax(0, 1fr) auto',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '7px 0',
+                              borderBottom: '1px solid var(--ck-border)',
+                              fontSize: 12.5,
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600, color: 'var(--ck-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {name}
+                              </div>
+                              {showGrp && (
+                                <div style={{ color: 'var(--ck-text-muted)', fontSize: 11 }}>{grpLbl}</div>
+                              )}
+                            </div>
+                            <div className="tabular" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              {isKg && Number(l.kg) <= 0 ? (
+                                <StatusPill tone="warn" size="xs" label="Weight pending" />
+                              ) : (
+                                <>
+                                  {isKg && <span style={{ color: 'var(--ck-text-dim)' }}>{fmtKg(l.kg)} · </span>}
+                                  <span style={{ color: 'var(--ck-text-dim)' }}>{formatPieces(l.qty)}</span>
+                                  {amt > 0 && <strong style={{ marginLeft: 10, color: 'var(--ck-text)' }}>₹{Math.round(amt).toLocaleString('en-IN')}</strong>}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6, fontSize: 12.5 }}>
+                    <span style={{ color: 'var(--ck-text-muted)' }}>Total pieces &amp; weight</span>
+                    <span className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)' }}>
+                      {formatPieces(row.clothes || 0)} · {row.kg > 0 ? fmtKg(row.kg) : (bill.weightPending ? 'Not weighed yet' : '—')}
+                    </span>
+                  </div>
+                </SectionCard>
+
+                {/* Bill & Payment */}
+                <SectionCard
+                  title="Bill & Payment"
+                  icon={CreditCard}
+                  action={!isViewer && onEditPayment && (
+                    <button type="button" className="ck-link-btn" style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }} onClick={() => onEditPayment(row)}>
+                      Edit payment
+                    </button>
+                  )}
+                  subtitle={bill.weightPending
+                    ? 'Wash price updates automatically once weighed at store. UPI default · Cash fallback.'
+                    : 'UPI default · Cash available as fallback inside Edit payment.'}
+                >
+                  <KvRow k="Items" v={bill.weightPending && bill.itemsSubtotal <= 0 ? 'Weight pending' : `₹${bill.itemsSubtotal.toLocaleString('en-IN')}`} />
+                  <KvRow k="Delivery" v={bill.deliveryFee <= 0 ? 'Free' : `₹${bill.deliveryFee.toLocaleString('en-IN')}`} />
+                  {bill.convenienceFee > 0 && <KvRow k="Convenience fee" v={`₹${bill.convenienceFee.toLocaleString('en-IN')}`} />}
+                  {bill.discount > 0 && <KvRow k="Discount" v={formatInrSigned(-bill.discount)} />}
+                  {bill.walletUsed > 0 && <KvRow k="Wallet used" v={formatInrSigned(-bill.walletUsed)} />}
+                  <KvRow k="Total" v={<strong style={{ fontSize: 13.5 }}>{bill.isPlanCovered ? 'Plan covered' : (bill.weightPending && bill.total <= 0 ? 'Pending' : `₹${bill.total.toLocaleString('en-IN')}`)}</strong>} />
+                  <KvRow k="Paid" v={`₹${bill.paid.toLocaleString('en-IN')}`} />
+                  <KvRow
+                    k="Status"
+                    last={!row.payment?.paymentId && !bill.hasSubtotalMismatch}
+                    v={<StatusPill tone={bill.isPaid || bill.isPlanCovered ? 'ok' : 'warn'} size="xs" label={paymentBadgeLabel} />}
+                  />
+                  {bill.hasSubtotalMismatch && (
+                    <div style={{ fontSize: 11.5, color: 'var(--ck-warn)', paddingTop: 4 }}>
+                      Itemized subtotal differs from stored total. Verify weights and rates before closing.
+                    </div>
+                  )}
+                  {row.payment?.paymentId && (
+                    <KvRow
+                      k="Payment ID"
+                      mono
+                      last
+                      v={
+                        <button
+                          type="button"
+                          onClick={() => {
+                            Promise.resolve(navigator.clipboard?.writeText(row.payment.paymentId)).catch(() => {});
+                            setCopiedPayId(true);
+                            if (copyPayTimerRef.current) window.clearTimeout(copyPayTimerRef.current);
+                            copyPayTimerRef.current = window.setTimeout(() => setCopiedPayId(false), 1600);
+                          }}
+                          style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--ck-accent-2)', display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11.5 }}
+                        >
+                          {row.payment.paymentId}
+                          {copiedPayId ? <Check size={11} /> : <Copy size={11} />}
+                        </button>
+                      }
+                    />
+                  )}
+                </SectionCard>
+
+                {/* Notes & Issues */}
+                <SectionCard title="Notes & Issues" icon={AlertTriangle}>
+                  <KvRow k="Customer note" v={order.specialInstructions || order.notes || 'None'} />
+                  <KvRow k="Store note" v={order.managerNote || row.payment?.notes || 'None'} />
+                  <KvRow
+                    k="Delay / Hold"
+                    last={!order.conflictFlag}
+                    v={
+                      cancelAttr.isCancelled
+                        ? 'Cancelled'
+                        : row.isDelivered
+                          ? 'None (delivered)'
+                          : delayInfo.isCustomerHold
+                            ? delayInfo.delayText
+                            : delayInfo.isOperationalDelay
+                              ? `${delayInfo.priorityTier} · ${delayInfo.delayText}`
+                              : 'On time'
+                    }
+                  />
+                  {order.conflictFlag && (
+                    <KvRow k="Flag" last v={<StatusPill tone="danger" size="xs" label="Bag / order conflict" />} />
+                  )}
+                </SectionCard>
+              </div>
+
+              {/* Context Rail (Right on desktop, 1st on mobile) */}
+              <div className="ck-order-detail-rail">
+                {/* Customer */}
+                <SectionCard title="Customer" icon={User}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}>{row.customer || '—'}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 1 }}>
+                        {isSub ? 'Monthly Subscription' : hasPass ? 'Andes Pass' : isWalkIn ? 'Walk-In Customer' : 'Regular Customer'}
+                      </div>
+                    </div>
+
+                    {phoneInvalid ? (
+                      <div style={{ fontSize: 12, color: 'var(--ck-danger)', fontWeight: 600 }}>{shownPhone}</div>
+                    ) : (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <a
+                          href={`tel:${rawPhone}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '4px 9px',
+                            borderRadius: 7,
+                            border: '1px solid var(--ck-accent-border)',
+                            background: 'var(--ck-accent-soft)',
+                            color: 'var(--ck-accent-2)',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            textDecoration: 'none',
+                          }}
+                        >
+                          <Phone size={11} /> {shownPhone}
+                        </a>
+                        <a
+                          href={`https://wa.me/91${waDigits}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '4px 9px',
+                            borderRadius: 7,
+                            border: '1px solid var(--ck-ok-border)',
+                            background: 'var(--ck-ok-soft)',
+                            color: 'var(--ck-ok)',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            textDecoration: 'none',
+                          }}
+                        >
+                          <MessageCircle size={11} /> WhatsApp
+                        </a>
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        fontSize: 12,
+                        lineHeight: 1.45,
+                        color: 'var(--ck-text-dim)',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--ck-surface)',
+                        border: '1px solid var(--ck-border)',
+                      }}
+                    >
+                      {rawAddr || 'No street address recorded'}
+                    </div>
+
+                    {onOpenCustomer && (
+                      <button
+                        type="button"
+                        className="ck-link-btn"
+                        style={{ fontSize: 12, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none', alignSelf: 'flex-start' }}
+                        onClick={() => onOpenCustomer({ userId: order.userId || order.uid || '', name: row.customer, phone: rawPhone, address: rawAddr, orderId: row.id, order })}
+                      >
+                        History &amp; wallet →
+                      </button>
+                    )}
+                  </div>
+                </SectionCard>
+
+                {/* Schedule & Riders */}
+                <SectionCard title={isWalkIn ? 'Store Counter Schedule' : 'Schedule & Riders'} icon={isWalkIn ? Store : Calendar}>
+                  <KvRow k={isWalkIn ? 'Drop-off' : 'Pickup'} v={formatDispatchSchedule(fmtDay(row.pickupDay), formatSlot24h(row.pickupSlot || ''))} />
+                  <KvRow k={isWalkIn ? 'Collection' : 'Drop'} v={row.dropDay ? formatDispatchSchedule(fmtDay(row.dropDay), formatSlot24h(row.dropSlot || '')) : 'Standard (48h)'} />
+                  {!isWalkIn && (
+                    <>
+                      <KvRow
+                        k="Pickup rider"
+                        v={riderDisplay.pickupName ? (
+                          onOpenRider ? (
+                            <button type="button" className="ck-link-btn" style={{ textDecoration: 'none', color: 'var(--ck-accent-2)', fontWeight: 600 }} onClick={() => onOpenRider(order.pickupRiderId || riderDisplay.pickupName)}>
+                              {riderDisplay.pickupName}
+                            </button>
+                          ) : riderDisplay.pickupName
+                        ) : 'Unassigned'}
+                      />
+                      <KvRow
+                        k="Delivery rider"
+                        v={riderDisplay.deliveryName ? (
+                          onOpenRider ? (
+                            <button type="button" className="ck-link-btn" style={{ textDecoration: 'none', color: 'var(--ck-accent-2)', fontWeight: 600 }} onClick={() => onOpenRider(order.deliveryRiderId || riderDisplay.deliveryName)}>
+                              {riderDisplay.deliveryName}
+                            </button>
+                          ) : riderDisplay.deliveryName
+                        ) : 'Unassigned'}
+                      />
+                    </>
+                  )}
+                  <KvRow k="Source" last v={formatSourceLabel(row.leadSource, isWalkIn)} />
+                </SectionCard>
+
+                {/* Bags & Rack */}
+                <SectionCard
+                  title="Bags & Rack"
+                  icon={Package}
+                  action={onManageBags && (
+                    <button type="button" className="ck-link-btn" style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }} onClick={() => onManageBags(row)}>
+                      {isViewer ? 'View' : 'Manage'}
+                    </button>
+                  )}
+                >
+                  <KvRow
+                    k="Bags"
+                    last={!rackSlots.length && !footwearLine}
+                    v={bagCodes.length ? (
+                      <span style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {bagCodes.map((b) => (
+                          <button
+                            key={b}
+                            type="button"
+                            onClick={() => onOpenBag?.(b)}
+                            style={{
+                              border: '1px solid var(--ck-border-strong)',
+                              background: 'var(--ck-surface)',
+                              color: 'var(--ck-text)',
+                              borderRadius: 5,
+                              padding: '1px 6px',
+                              fontFamily: 'ui-monospace, monospace',
+                              fontSize: 11.5,
+                              cursor: onOpenBag ? 'pointer' : 'default',
+                            }}
+                          >
+                            {b}
+                          </button>
+                        ))}
+                      </span>
+                    ) : 'None yet'}
+                  />
+                  {rackSlots.length > 0 && <KvRow k="Rack" last={!footwearLine} v={rackSlots.join(', ')} />}
+                  {footwearLine && <KvRow k="Footwear" last v={`${cleanServiceName(footwearLine.name)} · ${formatPieces(footwearLine.qty)}`} />}
+                </SectionCard>
+              </div>
+            </div>
+
+            {/* Full-Width Bottom Activity Log & Audit Trail */}
+            <SectionCard
+              title={`Activity Log & Audit Trail (${timeline.length})`}
+              icon={Clock}
+              action={loadingAudit ? <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>Syncing history…</span> : null}
+            >
+              {timeline.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: 'var(--ck-text-muted)', padding: '6px 0' }}>
+                  No activity logged yet.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 0, position: 'relative', paddingLeft: 16 }}>
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: 5,
+                      top: 8,
+                      bottom: 8,
+                      width: 1,
+                      background: 'var(--ck-border-strong)',
+                    }}
+                  />
+                  {timeline.map((ev) => {
+                    const dotColor = ev.tone === 'danger'
+                      ? 'var(--ck-danger)'
+                      : ev.tone === 'ok'
+                        ? 'var(--ck-ok)'
+                        : ev.tone === 'warn'
+                          ? 'var(--ck-warn)'
+                          : ev.tone === 'blue'
+                            ? 'var(--ck-accent-2)'
+                            : 'var(--ck-text-muted)';
+                    return (
+                      <div
+                        key={ev.id}
+                        style={{
+                          position: 'relative',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          padding: '7px 0',
+                          borderBottom: '1px solid var(--ck-border)',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span
+                          style={{
+                            position: 'absolute',
+                            left: -14,
+                            top: 12,
+                            width: 7,
+                            height: 7,
+                            borderRadius: 999,
+                            background: dotColor,
+                            border: '2px solid var(--ck-surface-2)',
+                          }}
+                        />
+                        <div style={{ minWidth: 0, flex: '1 1 260px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 12.5, fontWeight: 600, color: ev.tone === 'danger' ? 'var(--ck-danger)' : 'var(--ck-text)' }}>
+                              {ev.title}
+                            </span>
+                            <StatusPill tone={actorRoleTone(ev.actorRole)} size="xs" label={ev.actorRole} />
+                            {ev.actorLabel && ev.actorLabel.toLowerCase() !== ev.actorRole.toLowerCase() && (
+                              <span style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{ev.actorLabel}</span>
+                            )}
+                          </div>
+                          {ev.detail && (
+                            <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', lineHeight: 1.4 }}>
+                              {ev.detail}
+                            </div>
+                          )}
+                        </div>
+                        <span className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                          {ev.atMs > 0 ? fmtTs(ev.atMs) : 'Timestamp n/a'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </SectionCard>
+          </div>
+        </motion.div>
+      </div>
+    </AnimatePresence>,
+    document.body,
+  );
+}

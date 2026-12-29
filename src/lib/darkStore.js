@@ -34,9 +34,9 @@ export function parseBagCode(raw) {
       if (qId) s = qId.trim();
     } catch { /* ignore */ }
   }
-  if (/^andes:\/\/b\//i.test(s)) s = s.replace(/^andes:\/\/b\//i, '');
-  else if (/^andes:\/\/jutebag\//i.test(s)) s = s.replace(/^andes:\/\/jutebag\//i, '');
-  else if (s.includes('/jutebag/')) s = s.split('/jutebag/').pop();
+  if (/^andes:\/\/b\//i.test(s)) s = s.replace(/^andes:\/\/b\//i, '').split('/')[0];
+  else if (/^andes:\/\/jutebag\//i.test(s)) s = s.replace(/^andes:\/\/jutebag\//i, '').split('/')[0];
+  else if (s.includes('/jutebag/')) s = s.split('/jutebag/').pop().split('/')[0];
   if (s.includes('?')) s = s.split('?')[0];
   s = s.replace(/^#+/, '').replace(/\//g, '').trim();
   const compact = s.replace(/\s+/g, '');
@@ -291,6 +291,7 @@ export function extractOrderDeliveryArea(order, bag) {
     }
   };
   if (order) {
+    pushVal(order.areaZone);
     pushVal(order.areaKey);
     pushVal(order.area);
     const del = order.deliveryAddress;
@@ -844,29 +845,32 @@ function toIstDayStr(val) {
   if (typeof val === 'string') {
     const s = val.trim();
     if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    if (/^\d{1,9}$/.test(s)) return '';
     const parsed = Date.parse(s);
     if (Number.isFinite(parsed)) {
-      return new Date(parsed + 5.5 * 3600e3).toISOString().slice(0, 10);
+      const d = new Date(parsed + 5.5 * 3600e3);
+      return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
     }
     return '';
   }
-  const ms =
-    typeof val?.toMillis === 'function'
-      ? val.toMillis()
-      : typeof val?.seconds === 'number'
-        ? val.seconds * 1000
-        : typeof val === 'number'
-          ? (val < 1e12 ? val * 1000 : val)
-          : 0;
-  if (!ms) return '';
-  return new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const ms = toAnyMs(val);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + 5.5 * 3600e3);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
 function toAnyMs(val) {
   if (!val) return null;
-  if (typeof val?.toMillis === 'function') return val.toMillis();
-  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val?.toMillis === 'function') {
+    try {
+      const m = val.toMillis();
+      return Number.isFinite(m) ? m : null;
+    } catch { return null; }
+  }
+  if (typeof val?.seconds === 'number' && Number.isFinite(val.seconds)) return val.seconds * 1000;
+  if (typeof val?._seconds === 'number' && Number.isFinite(val._seconds)) return val._seconds * 1000;
   if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
+  if (typeof val === 'string' && /^\d{1,9}$/.test(val.trim())) return null;
   const parsed = Date.parse(String(val));
   return Number.isFinite(parsed) ? parsed : null;
 }
@@ -948,6 +952,7 @@ export function computeBagPriorityMeta(bag, order = null, siblingBags = [], nowM
 export function isTerminalOrderStatus(status) {
   const s = String(status || '').trim().toLowerCase();
   if (!s) return false;
+  if (/\b(not|never|un)\s*cancel/i.test(s) || /\buncancell?ed\b/i.test(s)) return false;
   if (s.includes('cancel')) return true;
   return [
     'delivered',

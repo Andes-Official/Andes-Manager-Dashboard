@@ -8,14 +8,15 @@ import {
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpRight,
   Bike,
   Calendar,
-  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Clock,
   FileEdit,
+  LayoutGrid,
+  List,
   Loader2,
   MapPin,
   Package,
@@ -24,10 +25,13 @@ import {
   Store,
   Table2,
   Truck,
-  User,
   X,
 } from 'lucide-react';
-import { auth, db } from '../../firebase';
+import { auth, db, maskPhone } from '../../firebase';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { MetricFormulaEye, RollingNumber, SlideOverDrawer } from '../ui';
+import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import useDispatchData from '../../hooks/useDispatchData';
 import {
@@ -35,22 +39,36 @@ import {
   classifyOrderForDispatch,
   DISPATCH_SUB_FILTERS,
   filterDispatchItems,
+  formatDispatchSchedule,
+  getRiderDispatchOrders,
   summarizeDispatch,
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
+import { cleanServiceName } from '../../lib/orders';
 import { formatShortIstDate, formatShortIstDateTime, todayIstDay } from '../../lib/delayClassification';
 import { ALL_AREA_NAMES } from '../../lib/puneAreas';
 import { formatSlot24h } from '../../lib/timeFormat';
-import { EmptyState, fmtDay, shiftDay } from './shared';
+import { EmptyState, fmtDay, Sheet, shiftDay } from './shared';
 import { AssignRiderSheet } from './B2CTab';
+
+function useViewportWidth() {
+  const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  return width;
+}
 
 function formatServicesInline(order) {
   const out = [];
   if (Array.isArray(order?.services) && order.services.length > 0) {
     for (const s of order.services) {
-      if (typeof s === 'string') out.push(s);
+      if (typeof s === 'string') out.push(cleanServiceName(s));
       else if (s && typeof s === 'object') {
-        const name = s.serviceName || s.service || s.name || s.title || 'Service';
+        const name = cleanServiceName(s.serviceName || s.service || s.name || s.title || 'Service');
         const qty = s.quantity ?? s.pieces ?? s.count ?? s.weight;
         out.push(qty ? `${name} (${qty})` : name);
       }
@@ -58,103 +76,79 @@ function formatServicesInline(order) {
   } else if (order?.services && typeof order.services === 'object') {
     for (const [k, v] of Object.entries(order.services)) {
       const qty = typeof v === 'number' ? v : Number(v?.quantity ?? v?.qty ?? 0);
-      out.push(qty > 0 ? `${k} × ${qty}` : k);
+      const label = cleanServiceName(k);
+      out.push(qty > 0 ? `${label} × ${qty}` : label);
     }
   }
   return out;
 }
 
-function getBucketPill(item, activeBucket, referenceDay = '', istToday = '') {
+function getBucketMeta(item, activeBucket, referenceDay = '', istToday = '') {
   const isTodayRef = !referenceDay || !istToday || referenceDay === istToday;
-  const dayTag = isTodayRef ? 'TODAY' : formatShortIstDate(referenceDay).toUpperCase();
+  const dayTag = isTodayRef ? 'Today' : formatShortIstDate(referenceDay);
   const targetPickup = item.pickupBucket;
   const targetDelivery = item.deliveryBucket;
   const targetWalkIn = item.walkInBucket;
 
   if (item.isPureStoreWalkIn || activeBucket === 'store_walkins') {
     if (targetWalkIn === 'walkin_collected_today' || item.isDelivered) {
-      return { label: `WALK-IN · COLLECTED ${dayTag}`, bg: '#e0f2fe', fg: '#075985', border: '#7dd3fc' };
+      return { label: `Walk-in · Collected ${dayTag}`, dotClass: 'ck-dot-ok', fg: 'var(--ck-ok)' };
     }
     if (targetWalkIn === 'walkin_ready') {
-      return { label: 'WALK-IN · READY AT STORE', bg: '#1d4ed8', fg: '#ffffff', border: '#1e40af' };
+      return { label: 'Walk-in · Ready', dotClass: 'ck-dot-ok', fg: 'var(--ck-ok)' };
     }
-    return { label: 'WALK-IN · IN STORE', bg: '#dbeafe', fg: '#1e3a8a', border: '#93c5fd' };
+    return { label: 'Walk-in · In Store', dotClass: 'ck-dot-blue', fg: 'var(--ck-text-dim)' };
   }
 
   if (activeBucket === 'pickup_today' || (!targetDelivery && targetPickup?.startsWith('pickup_today'))) {
     if (targetPickup === 'pickup_today_done') {
-      return { label: `PICKED UP ${dayTag}`, bg: '#dbeafe', fg: '#1e3a8a', border: '#93c5fd' };
+      return { label: `Picked up ${dayTag}`, dotClass: 'ck-dot-ok', fg: 'var(--ck-ok)' };
     }
     if (item.isCustomerHold) {
-      return { label: `HOLD · ${item.holdSubReasonLabel || 'Customer'}`, bg: '#eef2ff', fg: '#3730a3', border: '#c7d2fe' };
+      return { label: `Customer Delayed · ${item.holdSubReasonLabel || 'Customer'}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
     }
-    return { label: `PICKUP ${dayTag}`, bg: '#1d4ed8', fg: '#ffffff', border: '#1e40af' };
+    return { label: `Pickup ${dayTag}`, dotClass: 'ck-dot-blue', fg: 'var(--ck-text-dim)' };
   }
 
   if (activeBucket === 'delivery_today' || (!targetPickup && targetDelivery?.startsWith('delivery_today'))) {
     if (targetDelivery === 'delivery_today_cleanup') {
-      return { label: 'CLEANUP · OLD ORDER', bg: '#f1f5f9', fg: '#334155', border: '#94a3b8' };
+      return { label: 'Cleanup · Old order', dotClass: 'ck-dot-neutral', fg: 'var(--ck-text-muted)' };
     }
     if (targetDelivery === 'delivery_today_done') {
-      return { label: `DELIVERED ${dayTag}`, bg: '#e0f2fe', fg: '#075985', border: '#7dd3fc' };
+      return { label: `Delivered ${dayTag}`, dotClass: 'ck-dot-ok', fg: 'var(--ck-ok)' };
     }
     if (targetDelivery === 'delivery_today_in_store') {
-      return { label: `IN STORE · DUE ${dayTag}`, bg: '#f1f5f9', fg: '#334155', border: '#cbd5e1' };
+      return { label: `In Store · Due ${dayTag}`, dotClass: 'ck-dot-neutral', fg: 'var(--ck-text-dim)' };
     }
     if (item.isCustomerHold) {
-      return { label: `HOLD · ${item.holdSubReasonLabel || 'Customer'}`, bg: '#eef2ff', fg: '#3730a3', border: '#c7d2fe' };
+      return { label: `Customer Delayed · ${item.holdSubReasonLabel || 'Customer'}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
     }
-    return { label: `DELIVERY ${dayTag}`, bg: '#0284c7', fg: '#ffffff', border: '#0369a1' };
+    return { label: `Delivery ${dayTag}`, dotClass: 'ck-dot-blue', fg: 'var(--ck-text-dim)' };
   }
 
   if (activeBucket === 'pickup_delayed' || targetPickup === 'pickup_delayed') {
     const d = item.delayInfo?.delayDays || 0;
-    return {
-      label: d >= 1 ? `PICKUP DELAYED ${d}d` : 'PICKUP DELAYED',
-      bg: '#be123c',
-      fg: '#ffffff',
-      border: '#9f1239',
-    };
+    return { label: d >= 1 ? `P0 · Pickup +${d}d` : 'P0 · Pickup delayed', dotClass: 'ck-dot-rose', fg: 'var(--ck-danger)' };
   }
 
   if (activeBucket === 'delivery_delayed' || targetDelivery === 'delivery_delayed' || targetDelivery === 'delivery_in_store_delayed') {
     const d = item.delayInfo?.delayDays || 0;
     if (targetDelivery === 'delivery_in_store_delayed') {
-      return {
-        label: d >= 1 ? `PROCESSING DELAYED ${d}d` : 'PROCESSING DELAYED',
-        bg: '#b45309',
-        fg: '#ffffff',
-        border: '#92400e',
-      };
+      return { label: d >= 1 ? `Processing +${d}d` : 'Processing delayed', dotClass: 'ck-dot-amber', fg: 'var(--ck-warn)' };
     }
-    return {
-      label: d >= 1 ? `DELIVERY DELAYED ${d}d` : 'DELIVERY DELAYED',
-      bg: '#c2410c',
-      fg: '#ffffff',
-      border: '#9a3412',
-    };
+    return { label: d >= 1 ? `Delivery +${d}d` : 'Delivery delayed', dotClass: 'ck-dot-amber', fg: 'var(--ck-warn)' };
   }
 
   if (activeBucket === 'pickup_future' || targetPickup === 'pickup_future') {
-    return {
-      label: `UPCOMING PICKUP · ${formatShortIstDate(item.pickupDay)}`,
-      bg: '#eef2ff',
-      fg: '#3730a3',
-      border: '#c7d2fe',
-    };
+    return { label: `Upcoming pickup · ${formatShortIstDate(item.pickupDay)}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
   }
 
   if (activeBucket === 'delivery_future' || targetDelivery === 'delivery_future' || targetDelivery === 'delivery_future_in_store') {
-    const tag = targetDelivery === 'delivery_future_in_store' ? 'IN STORE · UPCOMING' : 'UPCOMING DELIVERY';
-    return {
-      label: `${tag} · ${formatShortIstDate(item.dropDay)}`,
-      bg: '#dbeafe',
-      fg: '#1e3a8a',
-      border: '#93c5fd',
-    };
+    const tag = targetDelivery === 'delivery_future_in_store' ? 'In Store' : 'Upcoming delivery';
+    return { label: `${tag} · ${formatShortIstDate(item.dropDay)}`, dotClass: 'ck-dot-blue', fg: 'var(--ck-text-dim)' };
   }
 
-  return { label: item.statusLabel.toUpperCase(), bg: '#f1f5f9', fg: '#334155', border: '#cbd5e1' };
+  return { label: item.statusLabel || 'Active', dotClass: 'ck-dot-neutral', fg: 'var(--ck-text-dim)' };
 }
 
 function defaultSubFilterFor(bucketId) {
@@ -164,6 +158,22 @@ function defaultSubFilterFor(bucketId) {
   return 'all';
 }
 
+const bagChipStyle = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 3,
+  padding: '2px 6px',
+  borderRadius: 5,
+  border: '1px solid var(--ck-border-strong)',
+  background: 'var(--ck-surface-2)',
+  color: 'var(--ck-text)',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+  fontSize: 10.5,
+  fontWeight: 600,
+  cursor: 'pointer',
+  lineHeight: 1.25,
+};
+
 export default function DispatchBoardTab({
   initialBucket = 'pickup_today',
   initialRiderId = 'all',
@@ -171,9 +181,31 @@ export default function DispatchBoardTab({
   onOpenOrder,
   onOpenOrderEditor,
   onManageBags,
+  isAdmin = false,
+  isDeveloper = false,
+  isViewer = false,
 }) {
+  const showRawPhone = Boolean(isAdmin || isDeveloper);
+  const { notify } = useConsoleNotice();
+  const {
+    openCustomer,
+    openOrderDetails,
+    openOrderEditor,
+    openBag,
+    openRider,
+    openOrderInAllOrders,
+  } = useOpsNavigation();
+
+  const vpWidth = useViewportWidth();
+  const isWideScoreboard = vpWidth >= 1120;
+  const isMobile = vpWidth < 768;
+  const isNarrowPhone = vpWidth < 460;
+  const [userViewMode, setUserViewMode] = useState(null);
+  const viewMode = userViewMode ?? (vpWidth >= 900 ? 'table' : 'cards');
+
   const istToday = todayIstDay();
   const [referenceDay, setReferenceDay] = useState(istToday);
+  const dayShort = referenceDay === istToday ? 'Today' : formatShortIstDate(referenceDay);
   const [activeBucket, setActiveBucket] = useState(initialBucket || 'pickup_today');
   const [subFilter, setSubFilter] = useState(() => defaultSubFilterFor(initialBucket || 'pickup_today'));
   const [riderFilter, setRiderFilter] = useState(initialRiderId || 'all');
@@ -182,9 +214,40 @@ export default function DispatchBoardTab({
   const [includeDoneToday, setIncludeDoneToday] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
   const [showRiderTable, setShowRiderTable] = useState(true);
+  const [showAreaChips, setShowAreaChips] = useState(false);
+  const [inspectedRiderId, setInspectedRiderId] = useState('');
+  const [riderDrawerTab, setRiderDrawerTab] = useState('all');
   const [assigningItem, setAssigningItem] = useState(null);
+  const [confirmAction, setConfirmAction] = useState(null);
   const [busyActionId, setBusyActionId] = useState('');
-  const [actionToast, setActionToast] = useState('');
+
+  const openRiderDrawer = (rId) => {
+    const clean = String(rId || '').trim();
+    if (!clean) return;
+    setInspectedRiderId(clean);
+    setRiderDrawerTab('all');
+  };
+
+  const handleEditOrder = (orderId) => {
+    if (onOpenOrderEditor) onOpenOrderEditor(orderId);
+    else openOrderEditor(orderId);
+  };
+
+  const handleOpenAllOrders = (orderId) => {
+    if (onOpenOrder) onOpenOrder(orderId);
+    else openOrderInAllOrders(orderId);
+  };
+
+  const handleOpenCustomer = (item) => {
+    openCustomer({
+      userId: item.order?.userId || item.order?.uid,
+      name: item.customerName,
+      phone: item.phone,
+      address: item.address,
+      orderId: item.id,
+      order: item.order,
+    });
+  };
 
   useEffect(() => {
     if (initialBucket || initialRiderId) {
@@ -199,7 +262,7 @@ export default function DispatchBoardTab({
     }
   }, [initialBucket, initialRiderId, onInitialHandled]);
 
-  const { orders, riders, liveBagsByOrderId, loading, error } = useDispatchData({
+  const { orders, riders, liveBagsByOrderId, loading, syncingDay, error } = useDispatchData({
     referenceDay,
     enabled: true,
   });
@@ -305,14 +368,8 @@ export default function DispatchBoardTab({
     }
   };
 
-  const showQuickToast = (msg) => {
-    setActionToast(msg);
-    setTimeout(() => setActionToast((cur) => (cur === msg ? '' : cur)), 4000);
-  };
-
-  const handleMarkWalkInCollected = async (item) => {
+  const executeMarkWalkInCollected = async (item) => {
     if (!item?.id || busyActionId) return;
-    if (!window.confirm(`Mark Store Walk-In ${item.orderNumber} (${item.customerName}) as Collected and free any linked jute bags?`)) return;
     setBusyActionId(item.id);
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
@@ -389,18 +446,24 @@ export default function DispatchBoardTab({
         details: `Marked store walk-in ${item.orderNumber} (${item.customerName}) collected; freed ${boundBags.length} bag(s)`,
         metadata: { orderId: item.id, freedBags: boundBags.map((b) => b.id) },
       });
-      showQuickToast(`${item.orderNumber} marked collected${boundBags.length > 0 ? ` · freed ${boundBags.length} bag(s)` : ''}.`);
+      setConfirmAction(null);
+      notify.success('Walk-in marked collected', {
+        message: `${item.orderNumber} collected${boundBags.length > 0 ? ` · freed ${boundBags.length} bag(s)` : ''}.`,
+      });
     } catch (err) {
-      window.alert(err?.message || 'Could not mark walk-in collected.');
+      notify.error(err, {
+        code: 'ANDES-DISPATCH-WALKIN',
+        title: 'Could not mark walk-in collected',
+        action: 'executeMarkWalkInCollected',
+      });
     } finally {
       setBusyActionId('');
     }
   };
 
-  const handleFreeStuckBags = async (item) => {
+  const executeFreeStuckBags = async (item) => {
     const stuck = item?.stillBoundBags || [];
     if (!item?.id || stuck.length === 0 || busyActionId) return;
-    if (!window.confirm(`Free ${stuck.length} still-bound bag(s) (${item.stillBoundBagCodes.join(', ')}) from delivered order ${item.orderNumber}?`)) return;
     setBusyActionId(item.id);
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
@@ -467,9 +530,16 @@ export default function DispatchBoardTab({
         details: `Freed ${stuck.length} stuck bag(s) (${item.stillBoundBagCodes.join(', ')}) from delivered ${item.orderNumber}`,
         metadata: { orderId: item.id, freedBags: stuck.map((b) => b.id) },
       });
-      showQuickToast(`Freed ${item.stillBoundBagCodes.join(', ')} from ${item.orderNumber}.`);
+      setConfirmAction(null);
+      notify.success('Stuck bag(s) freed', {
+        message: `Released ${item.stillBoundBagCodes.join(', ')} from ${item.orderNumber}.`,
+      });
     } catch (err) {
-      window.alert(err?.message || 'Could not free stuck bag(s).');
+      notify.error(err, {
+        code: 'ANDES-DISPATCH-FREEBAGS',
+        title: 'Could not free stuck bag(s)',
+        action: 'executeFreeStuckBags',
+      });
     } finally {
       setBusyActionId('');
     }
@@ -483,181 +553,455 @@ export default function DispatchBoardTab({
   }, [riderFilter, dropdownSummary.breakdown.rows]);
 
   const { counts, breakdown } = summary;
+  const fleetSummary = breakdown.fleetSummary || {
+    totalRiders: breakdown.rows.filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY).length,
+    onDutyRiders: breakdown.rows.filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY && r.onDuty).length,
+    offDutyRiders: 0,
+    activeRidersCount: 0,
+    assignedOpen: 0,
+    unassignedOpen: 0,
+    totalDoneToday: breakdown.totalRow.totalDoneToday || 0,
+    pickupsDoneToday: breakdown.totalRow.pickupsTodayDone || 0,
+    deliveriesDoneToday: breakdown.totalRow.deliveriesTodayDone || 0,
+    assignedHandled: 0,
+    totalHandledAll: breakdown.totalRow.totalHandled || 0,
+  };
+  const inspectedRiderRow = useMemo(() => {
+    if (!inspectedRiderId) return null;
+    return (
+      breakdown.rows.find((r) => r.riderId === inspectedRiderId)
+      || dropdownSummary.breakdown.rows.find((r) => r.riderId === inspectedRiderId)
+      || null
+    );
+  }, [inspectedRiderId, breakdown.rows, dropdownSummary.breakdown.rows]);
+  const inspectedRiderOrders = useMemo(
+    () => getRiderDispatchOrders(summary.baseFiltered, inspectedRiderId),
+    [summary.baseFiltered, inspectedRiderId],
+  );
   const subFilters = DISPATCH_SUB_FILTERS[activeBucket] || [];
 
+  // STRICT 7-KPI SCOREBOARD PARITY (1-to-1 with DISPATCH_BUCKETS)
   const kpiCards = [
     {
       id: 'pickup_today',
       label: referenceDay === istToday ? 'Pickups Today' : `Pickups (${formatShortIstDate(referenceDay)})`,
       value: counts.pickupTodayTotal,
       sub: `${counts.pickupTodayPending} pending · ${counts.pickupTodayDone} done`,
-      accent: '#1d4ed8',
-      bg: '#eff6ff',
-      border: '#93c5fd',
+      dotClass: 'ck-dot-blue',
+      accentText: 'var(--ck-text-muted)',
+      formula: 'pickup_today_pending + (includeDoneToday ? pickup_today_done : 0)',
+      source: 'dispatchTracker.summarizeDispatch()',
+      note: 'Excludes pure store walk-ins and cancelled/archived orders. Matches pickup rider only.',
     },
     {
       id: 'delivery_today',
       label: referenceDay === istToday ? 'Deliveries Today' : `Deliveries (${formatShortIstDate(referenceDay)})`,
       value: counts.deliveryTodayRiderTotal,
-      sub: `${counts.deliveryTodayActiveNonHold} active · ${counts.deliveryTodayDone} done${counts.deliveryTodayHolds > 0 ? ` · ${counts.deliveryTodayHolds} hold` : ''}${counts.deliveryTodayInStore > 0 ? ` · +${counts.deliveryTodayInStore} in store` : ''}${counts.deliveryTodayCleanup > 0 ? ` · ${counts.deliveryTodayCleanup} cleanup` : ''}`,
-      accent: '#0284c7',
-      bg: '#f0f9ff',
-      border: '#7dd3fc',
+      sub: `${counts.deliveryTodayActiveNonHold} active · ${counts.deliveryTodayDone} done${counts.deliveryTodayHolds > 0 ? ` · ${counts.deliveryTodayHolds} cust. delayed` : ''}${counts.deliveryTodayInStore > 0 ? ` · +${counts.deliveryTodayInStore} store` : ''}${counts.deliveryTodayCleanup > 0 ? ` · ${counts.deliveryTodayCleanup} cleanup` : ''}`,
+      dotClass: 'ck-dot-blue',
+      accentText: 'var(--ck-text-muted)',
+      formula: 'delivery_today_pending + (includeDoneToday ? delivery_today_done : 0)',
+      source: 'dispatchTracker.summarizeDispatch()',
+      note: 'Rider delivery leg only. In-store unassigned orders and manual cleanups are shown separately in sub-filters.',
     },
     {
       id: 'pickup_delayed',
       label: 'Pickups Delayed',
       value: counts.pickupDelayed,
-      sub: 'P0 overdue pickups',
-      accent: '#be123c',
-      bg: '#fff1f2',
-      border: '#fda4af',
+      sub: referenceDay > istToday ? 'Live delays only apply to Today' : 'P0 overdue pickups',
+      dotClass: 'ck-dot-rose',
+      accentText: 'var(--ck-danger)',
+      formula: "count(phase === 'pickup' && category === 'pickup_delay' && !walkInDropOff)",
+      source: 'delayClassification.classifyOrderDelay()',
+      note: 'Customer delayed and store walk-ins are excluded from P0 overdue pickup counts.',
     },
     {
       id: 'delivery_delayed',
       label: 'Deliveries Delayed',
       value: counts.deliveryDelayed,
-      sub: counts.processingDelayed > 0
-        ? `Delivery leg · +${counts.processingDelayed} in store`
-        : 'Overdue delivery leg',
-      accent: '#c2410c',
-      bg: '#fff7ed',
-      border: '#fdba74',
+      sub: referenceDay > istToday
+        ? 'Live delays only apply to Today'
+        : counts.processingDelayed > 0
+          ? `Delivery leg · +${counts.processingDelayed} store`
+          : 'Overdue delivery leg',
+      dotClass: 'ck-dot-amber',
+      accentText: 'var(--ck-warn)',
+      formula: "count(phase === 'delivery' && category === 'delivery_delay')",
+      source: 'delayClassification.classifyOrderDelay()',
+      note: 'Headline count tracks overdue delivery-leg orders only; processing delays appear in the sub-label and sub-filter.',
     },
     {
       id: 'pickup_future',
       label: 'Upcoming Pickups',
       value: counts.pickupFuture,
       sub: `After ${formatShortIstDate(referenceDay)}`,
-      accent: '#4338ca',
-      bg: '#eef2ff',
-      border: '#c7d2fe',
+      dotClass: 'ck-dot-violet',
+      accentText: 'var(--ck-text-muted)',
+      formula: "count(phase === 'pickup' && pickupDay > referenceDay)",
+      source: 'dispatchTracker.classifyOrderForDispatch()',
+      note: 'Scheduled future pickups excluding pure store walk-ins.',
     },
     {
       id: 'delivery_future',
       label: 'Upcoming Deliveries',
       value: counts.deliveryFutureTotal,
-      sub: `${counts.deliveryFuture} ready · ${counts.deliveryFutureInStore} in store`,
-      accent: '#1e3a8a',
-      bg: '#eff6ff',
-      border: '#bfdbfe',
+      sub: `${counts.deliveryFuture} ready · ${counts.deliveryFutureInStore} store`,
+      dotClass: 'ck-dot-blue',
+      accentText: 'var(--ck-text-muted)',
+      formula: 'delivery_future + delivery_future_in_store',
+      source: 'dispatchTracker.summarizeDispatch()',
+      note: 'Combines future ready/assigned deliveries with future-due orders still in store.',
     },
     {
       id: 'store_walkins',
       label: 'Store Walk-Ins',
       value: counts.walkInActiveTotal,
-      sub: `${counts.walkInReady} ready · ${counts.walkInInStore} in store · ${counts.walkInCollectedToday} collected`,
-      accent: '#0b1329',
-      bg: '#f8fafc',
-      border: '#94a3b8',
+      sub: `${counts.walkInReady} ready · ${counts.walkInInStore} store · ${counts.walkInCollectedToday} done`,
+      dotClass: 'ck-dot-ok',
+      accentText: 'var(--ck-text-muted)',
+      formula: 'walkin_ready + walkin_in_store',
+      source: 'isPureStoreWalkIn()',
+      note: 'Counter drop-offs & self-pickups requiring no rider. Collected today is tracked separately.',
     },
   ];
 
   const isDayPreset = (day) => referenceDay === day;
 
+  const maxRiderOpen = useMemo(
+    () => Math.max(1, ...breakdown.rows.filter((x) => x.riderId !== UNASSIGNED_RIDER_KEY).map((x) => x.totalOpen || 0)),
+    [breakdown.rows],
+  );
+  const unassignedCount = useMemo(() => {
+    const u = breakdown.rows.find((r) => r.riderId === UNASSIGNED_RIDER_KEY);
+    return u ? u.totalOpen : 0;
+  }, [breakdown.rows]);
+
+  const cellBtnStyle = (val, colorVar, bgVar, borderVar = 'transparent') => ({
+    border: `1px solid ${val > 0 ? borderVar : 'transparent'}`,
+    borderRadius: 6,
+    padding: '3px 8px',
+    minWidth: 34,
+    background: val > 0 ? bgVar : 'transparent',
+    color: val > 0 ? colorVar : 'var(--ck-text-muted)',
+    fontWeight: val > 0 ? 600 : 500,
+    fontSize: 12,
+    fontFamily: 'var(--ck-font)',
+    cursor: val > 0 ? 'pointer' : 'default',
+    display: 'inline-flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    lineHeight: 1.15,
+  });
+
+  const renderPrimaryCta = (item, compact = false) => {
+    if (isViewer) return null;
+    const isBusy = busyActionId === item.id;
+    const pad = compact ? '4px 8px' : '5px 10px';
+    const fs = compact ? 11 : 11.5;
+
+    if (item.isPureStoreWalkIn && !item.isDelivered) {
+      return (
+        <button
+          type="button"
+          className="ck-btn-primary"
+          disabled={isBusy}
+          style={{ fontSize: fs, padding: pad, borderRadius: 7, boxShadow: 'none' }}
+          onClick={() => setConfirmAction({ kind: 'walkin_collect', item })}
+        >
+          {isBusy ? <Loader2 size={11.5} className="spin" /> : <CheckCircle2 size={11.5} />}
+          {compact ? 'Collect' : 'Mark Collected'}
+        </button>
+      );
+    }
+    if (!item.isPureStoreWalkIn && !item.isDelivered) {
+      const assigned = item.phase === 'delivery' ? item.deliveryRiderAssigned : item.pickupRiderAssigned;
+      return (
+        <button
+          type="button"
+          className={assigned ? 'ck-btn-secondary' : 'ck-btn-primary'}
+          style={{ fontSize: fs, padding: pad, borderRadius: 7, boxShadow: 'none' }}
+          onClick={() => setAssigningItem(item)}
+        >
+          <Bike size={11.5} />
+          {assigned ? (compact ? 'Reassign' : 'Reassign Rider') : (compact ? 'Assign' : item.phase === 'delivery' ? 'Assign Delivery' : 'Assign Rider')}
+        </button>
+      );
+    }
+    if (item.isDelivered && item.stillBoundBags?.length > 0) {
+      return (
+        <button
+          type="button"
+          className="ck-btn-secondary"
+          disabled={isBusy}
+          style={{
+            fontSize: fs,
+            padding: pad,
+            borderRadius: 7,
+            borderColor: 'var(--ck-warn-border)',
+            color: 'var(--ck-warn)',
+          }}
+          onClick={() => setConfirmAction({ kind: 'free_bags', item })}
+        >
+          {isBusy ? <Loader2 size={11.5} className="spin" /> : <Package size={11.5} />}
+          Free Bag{item.stillBoundBags.length > 1 ? 's' : ''}
+        </button>
+      );
+    }
+    return null;
+  };
+
+  const renderRiderLink = (riderKey, riderName, isAssigned, item, phaseLabel) => {
+    if (isAssigned && riderKey && riderKey !== UNASSIGNED_RIDER_KEY) {
+      return (
+        <button
+          type="button"
+          className="ck-link-btn"
+          onClick={(e) => { e.stopPropagation(); openRiderDrawer(riderKey); }}
+          title={`View ${riderName}'s orders & stats`}
+          style={{ fontSize: 12, fontWeight: 500, color: 'var(--ck-text)' }}
+        >
+          {riderName}
+        </button>
+      );
+    }
+    if (phaseLabel === 'D' && item.phase === 'processing') {
+      return <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>Pending Ready</span>;
+    }
+    if (!item.isDelivered && !isViewer) {
+      return (
+        <button
+          type="button"
+          className="ck-link-btn"
+          onClick={(e) => { e.stopPropagation(); setAssigningItem(item); }}
+          style={{ fontSize: 11.5, fontWeight: 600, color: phaseLabel === 'P' ? 'var(--ck-danger)' : 'var(--ck-accent-2)' }}
+        >
+          Assign
+        </button>
+      );
+    }
+    return <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>Unassigned</span>;
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* Toolbar: Date Presets + Rider Filter + Area Filter + Search */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, color: 'var(--ck-text)' }}>
+      {/* 1. Compact Utilitarian Primary Toolbar */}
       <div
-        className="panel"
+        className="ck-bento"
         style={{
-          padding: 14,
+          padding: '10px 12px',
+          borderRadius: 12,
           display: 'flex',
           flexDirection: 'column',
-          gap: 10,
-          border: '1px solid #bfdbfe',
-          background: '#ffffff',
+          gap: 8,
         }}
       >
+        {/* Row 1: Date Controls + Compact Utility Toggles */}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-            {[
-              { id: 'yesterday', label: 'Yesterday', day: shiftDay(istToday, -1) },
-              { id: 'today', label: 'Today', day: istToday },
-              { id: 'tomorrow', label: 'Tomorrow', day: shiftDay(istToday, 1) },
-            ].map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                className={`chip ${isDayPreset(p.day) ? 'chip-active' : ''}`}
-                onClick={() => setReferenceDay(p.day)}
-              >
-                {p.label}
-              </button>
-            ))}
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: 2,
+                borderRadius: 8,
+                background: 'var(--ck-surface-2)',
+                border: '1px solid var(--ck-border)',
+              }}
+            >
+              {[
+                { id: 'yesterday', label: 'Yesterday', day: shiftDay(istToday, -1) },
+                { id: 'today', label: 'Today', day: istToday },
+                { id: 'tomorrow', label: 'Tomorrow', day: shiftDay(istToday, 1) },
+              ].map((p) => {
+                const active = isDayPreset(p.day);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setReferenceDay(p.day)}
+                    style={{
+                      border: `1px solid ${active ? 'var(--ck-border-strong)' : 'transparent'}`,
+                      background: active ? 'var(--ck-surface)' : 'transparent',
+                      color: active ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                      borderRadius: 6,
+                      padding: '4px 10px',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      fontFamily: 'var(--ck-font)',
+                      boxShadow: active ? 'var(--ck-sheen)' : 'none',
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
             <label
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                background: '#f8fafc',
-                border: '1px solid #cbd5e1',
-                borderRadius: 10,
-                padding: '4px 10px',
+                background: 'var(--ck-surface-2)',
+                border: '1px solid var(--ck-border)',
+                borderRadius: 8,
+                padding: '4px 9px',
                 fontSize: 12,
-                fontWeight: 700,
-                color: '#334155',
+                fontWeight: 500,
+                color: 'var(--ck-text-dim)',
               }}
             >
-              <Calendar size={13} color="#1d4ed8" />
+              <Calendar size={12.5} style={{ color: 'var(--ck-text-muted)' }} />
               <input
                 type="date"
                 value={referenceDay}
                 onChange={(e) => e.target.value && setReferenceDay(e.target.value)}
                 aria-label="Dispatch reference date"
-                style={{ border: 'none', background: 'transparent', fontSize: 12, fontWeight: 700, color: '#0f172a', outline: 'none' }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: 'var(--ck-text)',
+                  outline: 'none',
+                  fontFamily: 'var(--ck-font)',
+                }}
               />
             </label>
+            {syncingDay && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: 'var(--ck-accent-2)',
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: 'var(--ck-accent-soft)',
+                  border: '1px solid var(--ck-accent-border)',
+                }}
+              >
+                <Loader2 size={11} className="spin" /> Syncing…
+              </span>
+            )}
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+            {unassignedCount > 0 && (
+              <button
+                type="button"
+                className="ck-btn-danger"
+                style={{ fontSize: 11.5, padding: '5px 10px', borderRadius: 7, boxShadow: 'none' }}
+                onClick={() => selectRiderAndBucket(UNASSIGNED_RIDER_KEY, 'all')}
+              >
+                Unassigned ({unassignedCount})
+              </button>
+            )}
             <button
               type="button"
-              className={`chip ${includeDoneToday ? 'chip-active' : ''}`}
+              className="ck-btn-secondary"
+              style={{
+                fontSize: 11.5,
+                padding: '5px 10px',
+                borderRadius: 7,
+                background: showAreaChips ? 'var(--ck-accent-soft)' : undefined,
+                borderColor: showAreaChips ? 'var(--ck-accent-border)' : undefined,
+                color: showAreaChips ? 'var(--ck-accent-2)' : undefined,
+              }}
+              onClick={() => setShowAreaChips((v) => !v)}
+            >
+              <MapPin size={12} /> Areas ({ALL_AREA_NAMES.length})
+              {showAreaChips ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+            <button
+              type="button"
+              className="ck-btn-secondary"
+              style={{
+                fontSize: 11.5,
+                padding: '5px 10px',
+                borderRadius: 7,
+                color: includeDoneToday ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+              }}
               onClick={() => setIncludeDoneToday((v) => !v)}
-              style={includeDoneToday ? { background: '#1e3a8a', borderColor: '#1e3a8a', color: '#dbeafe', fontWeight: 800 } : undefined}
             >
-              <CheckCircle2 size={12} /> {includeDoneToday ? 'Done Today: Shown' : 'Done Today: Hidden'}
+              <CheckCircle2 size={12} style={{ color: includeDoneToday ? 'var(--ck-ok)' : 'var(--ck-text-muted)' }} />
+              {includeDoneToday ? 'Done: Shown' : 'Done: Hidden'}
             </button>
             <button
               type="button"
-              className={`chip ${groupByRider ? 'chip-active' : ''}`}
+              className="ck-btn-secondary"
+              style={{
+                fontSize: 11.5,
+                padding: '5px 10px',
+                borderRadius: 7,
+                background: groupByRider ? 'var(--ck-accent-soft)' : undefined,
+                borderColor: groupByRider ? 'var(--ck-accent-border)' : undefined,
+                color: groupByRider ? 'var(--ck-accent-2)' : undefined,
+              }}
               onClick={() => setGroupByRider((v) => !v)}
-              style={groupByRider ? { background: '#0b1329', borderColor: '#0b1329', color: '#93c5fd', fontWeight: 800 } : undefined}
             >
-              <Bike size={12} /> {groupByRider ? 'Grouped by Rider' : 'Group by Rider'}
+              <Bike size={12} /> {groupByRider ? 'Grouped' : 'Group by Rider'}
             </button>
             <button
               type="button"
-              className="chip"
+              className="ck-btn-secondary"
+              style={{ fontSize: 11.5, padding: '5px 10px', borderRadius: 7 }}
               onClick={() => setShowRiderTable((v) => !v)}
-              style={{ borderColor: '#93c5fd', color: '#1e3a8a', background: showRiderTable ? '#eff6ff' : '#ffffff', fontWeight: 700 }}
             >
-              <Table2 size={12} /> {showRiderTable ? 'Hide Rider Table' : 'Show Rider Table'}
+              <Table2 size={12} /> {showRiderTable ? 'Hide Riders' : 'Riders'}
               {showRiderTable ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
             </button>
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 200 }}>
-            <Search size={14} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: '#64748b' }} />
+        {/* Row 2: Search + Rider Select + Area Select + Reset */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, alignItems: 'center' }}>
+          <div style={{ position: 'relative', flex: isMobile ? '1 1 100%' : '1 1 220px', minWidth: 0 }}>
+            <Search
+              size={13.5}
+              style={{
+                position: 'absolute',
+                left: 10,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--ck-text-muted)',
+                pointerEvents: 'none',
+              }}
+            />
             <input
               type="text"
-              className="form-input"
+              className="ck-input"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search #order, customer, phone, area, bag, rider..."
-              style={{ paddingLeft: 32, margin: 0, width: '100%' }}
+              style={{ padding: '7px 38px 7px 32px', borderRadius: 8, fontSize: 12.5, margin: 0, width: '100%' }}
+            />
+            <VoiceSearchButton
+              onResult={(spoken) => setSearch(spoken)}
+              style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)' }}
             />
           </div>
 
           <select
-            className="form-input"
+            className="ck-input"
             value={riderFilter}
             onChange={(e) => setRiderFilter(e.target.value)}
             aria-label="Filter dispatch board by rider"
-            style={{ width: 'auto', minWidth: 210, margin: 0, fontSize: 12.5, fontWeight: 700 }}
+            style={{
+              width: 'auto',
+              minWidth: 0,
+              maxWidth: '100%',
+              flex: isMobile ? '1 1 calc(50% - 4px)' : '0 1 230px',
+              margin: 0,
+              padding: '7px 10px',
+              borderRadius: 8,
+              fontSize: 12,
+              fontWeight: 500,
+            }}
           >
             <option value="all">
               All Riders (P: {dropdownSummary.counts.pickupTodayTotal} · D: {dropdownSummary.counts.deliveryTodayRiderTotal})
@@ -672,19 +1016,29 @@ export default function DispatchBoardTab({
               .filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY)
               .map((r) => (
                 <option key={r.riderId} value={r.riderId}>
-                  {r.riderName} (P:{r.pickupsTodayTotal} · D:{r.deliveriesTodayTotal} · Del:{r.pickupsDelayed + r.deliveriesDelayed})
+                  {r.riderName} (P:{r.pickupsTodayTotal} · D:{r.deliveriesTodayTotal} · Done:{r.totalDoneToday} · Del:{r.pickupsDelayed + r.deliveriesDelayed})
                 </option>
               ))}
           </select>
 
           <select
-            className="form-input"
+            className="ck-input"
             value={areaFilter}
             onChange={(e) => setAreaFilter(e.target.value)}
             aria-label="Filter dispatch board by area"
-            style={{ width: 'auto', minWidth: 165, margin: 0, fontSize: 12.5, fontWeight: 700 }}
+            style={{
+              width: 'auto',
+              minWidth: 0,
+              maxWidth: '100%',
+              flex: isMobile ? '1 1 calc(50% - 4px)' : '0 1 165px',
+              margin: 0,
+              padding: '7px 10px',
+              borderRadius: 8,
+              fontSize: 12,
+              fontWeight: 500,
+            }}
           >
-            <option value="all">All Areas (19)</option>
+            <option value="all">All Areas ({ALL_AREA_NAMES.length})</option>
             <option value="no_area">Unknown Area</option>
             {ALL_AREA_NAMES.map((a) => (
               <option key={a} value={a}>{a}</option>
@@ -694,143 +1048,276 @@ export default function DispatchBoardTab({
           {(riderFilter !== 'all' || areaFilter !== 'all' || search.trim()) && (
             <button
               type="button"
-              className="btn-ghost"
-              style={{ minHeight: 36, padding: '0 10px', fontSize: 12 }}
+              className="ck-btn-ghost"
+              style={{ padding: '6px 9px', fontSize: 12, borderRadius: 7 }}
               onClick={() => {
                 setRiderFilter('all');
                 setAreaFilter('all');
                 setSearch('');
               }}
             >
-              <X size={13} /> Reset Filters
+              <X size={13} /> Reset
             </button>
           )}
         </div>
 
+        {/* Collapsible 19 Pune Area Chips Drawer */}
+        {showAreaChips && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 5,
+              paddingTop: 8,
+              borderTop: '1px solid var(--ck-border)',
+            }}
+          >
+            <button
+              type="button"
+              className={areaFilter === 'all' ? 'ck-btn-primary' : 'ck-btn-ghost'}
+              style={{ borderRadius: 6, padding: '3px 9px', fontSize: 11, boxShadow: 'none' }}
+              onClick={() => setAreaFilter('all')}
+            >
+              All ({ALL_AREA_NAMES.length})
+            </button>
+            {ALL_AREA_NAMES.map((a) => (
+              <button
+                key={a}
+                type="button"
+                className={areaFilter === a ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                style={{ borderRadius: 6, padding: '3px 9px', fontSize: 11, boxShadow: 'none' }}
+                onClick={() => setAreaFilter(areaFilter === a ? 'all' : a)}
+              >
+                {a}
+              </button>
+            ))}
+          </div>
+        )}
+
         {activeRiderLabel && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12, color: '#1e3a8a', fontWeight: 700 }}>
-            <span style={{ background: '#dbeafe', padding: '3px 10px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Bike size={12} /> Filtered to: {activeRiderLabel}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5 }}>
+            <span
+              className="ck-pill ck-pill-xs ck-pill-blue"
+              style={{ gap: 5, paddingRight: 5 }}
+            >
+              <Bike size={11} /> Rider: {activeRiderLabel}
               <button
                 type="button"
                 onClick={() => setRiderFilter('all')}
                 aria-label="Clear rider filter"
-                style={{ border: 'none', background: 'transparent', color: '#1e3a8a', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'inherit',
+                  cursor: 'pointer',
+                  padding: 0,
+                  display: 'inline-flex',
+                }}
               >
-                <X size={12} />
+                <X size={11} />
               </button>
             </span>
-            <span style={{ color: '#64748b', fontWeight: 600 }}>
-              Pickup cards match pickup rider · Delivery cards match delivery rider
+            <span style={{ color: 'var(--ck-text-muted)' }}>
+              Pickup rows match pickup rider · Delivery rows match delivery rider
             </span>
           </div>
         )}
       </div>
 
-      {error && <div className="form-error">{error}</div>}
-      {actionToast && (
-        <div style={{ background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e3a8a', borderRadius: 12, padding: '9px 14px', fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <CheckCircle2 size={15} /> {actionToast}
+      {error && (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 14px',
+            borderRadius: 10,
+            background: 'var(--ck-danger-soft)',
+            border: '1px solid var(--ck-danger-border)',
+            color: 'var(--ck-danger)',
+            fontSize: 12.5,
+            fontWeight: 600,
+          }}
+        >
+          {error}
         </div>
       )}
 
-      {/* 7-Card Interactive Scoreboard */}
+      {/* 2. Calm, Utilitarian 7-KPI Metric Strip (strict 1-to-1 parity with DISPATCH_BUCKETS) */}
       <div
+        className="ck-bento"
         style={{
+          borderRadius: 12,
+          overflow: 'hidden',
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))',
-          gap: 10,
+          gridTemplateColumns: isWideScoreboard
+            ? 'repeat(7, minmax(0, 1fr))'
+            : isMobile
+              ? 'repeat(2, minmax(0, 1fr))'
+              : 'repeat(auto-fit, minmax(150px, 1fr))',
         }}
       >
-        {kpiCards.map((c) => {
+        {kpiCards.map((c, idx) => {
           const isActive = activeBucket === c.id;
+          const isLastWide = isWideScoreboard && idx === kpiCards.length - 1;
+          const showDelayTint = c.value > 0 && (c.id === 'pickup_delayed' || c.id === 'delivery_delayed');
+          const spanLastMobile = isMobile && kpiCards.length % 2 === 1 && idx === kpiCards.length - 1;
           return (
-            <button
+            <div
               key={c.id}
-              type="button"
+              role="button"
+              tabIndex={0}
               onClick={() => selectBucket(c.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  selectBucket(c.id);
+                }
+              }}
               style={{
+                position: 'relative',
                 textAlign: 'left',
-                background: isActive ? c.accent : c.bg,
-                border: `${isActive ? 2 : 1.5}px solid ${isActive ? c.accent : c.border}`,
-                borderRadius: 14,
-                padding: '13px 14px',
+                padding: isMobile ? '10px 11px 11px' : '12px 13px 13px',
                 cursor: 'pointer',
-                boxShadow: isActive ? '0 8px 20px rgba(15,23,42,0.14)' : 'none',
-                transition: 'transform 0.12s ease, box-shadow 0.12s ease',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+                minWidth: 0,
+                gridColumn: spanLastMobile ? '1 / -1' : undefined,
+                background: isActive ? 'var(--ck-surface-2)' : 'transparent',
+                borderRight: isWideScoreboard
+                  ? (isLastWide ? 'none' : '1px solid var(--ck-border)')
+                  : isMobile && (idx % 2 === 1 || spanLastMobile)
+                    ? 'none'
+                    : '1px solid var(--ck-border)',
+                borderBottom: isWideScoreboard ? 'none' : (spanLastMobile ? 'none' : '1px solid var(--ck-border)'),
+                boxShadow: isActive ? 'inset 0 -2px 0 #2589f5' : 'none',
+                transition: 'background 130ms var(--ck-ease), box-shadow 130ms var(--ck-ease)',
+              }}
+              onMouseEnter={(e) => {
+                if (!isActive) e.currentTarget.style.background = 'var(--ck-surface-hover)';
+              }}
+              onMouseLeave={(e) => {
+                if (!isActive) e.currentTarget.style.background = 'transparent';
               }}
             >
-              <div style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.04em', color: isActive ? 'rgba(255,255,255,0.88)' : '#475569' }}>
-                {c.label}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  <span className={`ck-dot ${c.dotClass}`} />
+                  <span
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 600,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.045em',
+                      color: isActive ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {c.label}
+                  </span>
+                </div>
+                <MetricFormulaEye
+                  title={c.label}
+                  formula={c.formula}
+                  source={c.source}
+                  note={c.note}
+                />
               </div>
-              <div style={{ fontFamily: 'Outfit, sans-serif', fontSize: 28, fontWeight: 900, lineHeight: 1.1, marginTop: 4, color: isActive ? '#ffffff' : c.accent }}>
-                {loading ? '…' : c.value}
+              <div
+                className="tabular"
+                style={{
+                  fontSize: 24,
+                  fontWeight: 700,
+                  lineHeight: 1.1,
+                  letterSpacing: '-0.025em',
+                  color: showDelayTint ? c.accentText : 'var(--ck-text)',
+                }}
+              >
+                {loading ? '…' : <RollingNumber value={c.value} />}
               </div>
-              <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 4, color: isActive ? 'rgba(255,255,255,0.9)' : '#475569' }}>
+              <div
+                className="tabular"
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                  color: showDelayTint ? c.accentText : 'var(--ck-text-muted)',
+                  lineHeight: 1.3,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+                title={c.sub}
+              >
                 {c.sub}
               </div>
-            </button>
+            </div>
           );
         })}
       </div>
 
-      {/* Extra quick info row: All Matching + Customer Holds + In-Store note */}
+      {/* 3. Sub-Filters (Cards/Table switcher sits directly inside Orders Panel header below!) */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
           <button
             type="button"
-            className={`chip ${activeBucket === 'all' ? 'chip-active' : ''}`}
+            className={activeBucket === 'all' ? 'ck-btn-primary' : 'ck-btn-secondary'}
+            style={{ borderRadius: 7, padding: '5px 10px', fontSize: 11.5, boxShadow: 'none' }}
             onClick={() => selectBucket('all')}
           >
             All Matching ({summary.baseFiltered.filter((x) => x.hasRelevantBucket).length})
           </button>
-          {subFilters.map((sf) => (
-            <button
-              key={sf.id}
-              type="button"
-              onClick={() => setSubFilter(sf.id)}
-              style={{
-                padding: '6px 11px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: 'pointer',
-                border: `1px solid ${subFilter === sf.id ? '#0b1329' : '#cbd5e1'}`,
-                background: subFilter === sf.id ? '#0b1329' : '#ffffff',
-                color: subFilter === sf.id ? '#93c5fd' : '#334155',
-              }}
-            >
-              {sf.label}
-            </button>
-          ))}
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          {subFilters.map((sf) => {
+            const active = subFilter === sf.id;
+            return (
+              <button
+                key={sf.id}
+                type="button"
+                onClick={() => setSubFilter(sf.id)}
+                style={{
+                  borderRadius: 7,
+                  padding: '5px 10px',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  border: `1px solid ${active ? 'var(--ck-accent-border)' : 'var(--ck-border-strong)'}`,
+                  background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+                  color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
+                  cursor: 'pointer',
+                  fontFamily: 'var(--ck-font)',
+                }}
+              >
+                {sf.label}
+              </button>
+            );
+          })}
           {counts.customerHoldCount > 0 && (
             <span
               style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
                 fontSize: 11.5,
-                fontWeight: 800,
-                padding: '4px 10px',
-                borderRadius: 999,
-                background: '#eef2ff',
-                border: '1px solid #c7d2fe',
-                color: '#3730a3',
+                color: 'var(--ck-violet)',
+                marginLeft: 4,
               }}
-              title="Customer holds are excluded from operational delayed counts"
+              title="Customer delayed orders are excluded from operational delayed counts"
             >
-              {counts.customerHoldCount} Customer Hold{counts.customerHoldCount === 1 ? '' : 's'} (excluded from Ops Delays)
+              <span className="ck-dot ck-dot-violet" />
+              {counts.customerHoldCount} Customer Delayed
             </span>
           )}
-          <span style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
-            Showing {visibleItems.length} order{visibleItems.length === 1 ? '' : 's'} · IST {fmtDay(referenceDay)}
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          <span className="tabular" style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)' }}>
+            IST {fmtDay(referenceDay)} · {visibleItems.length} order{visibleItems.length === 1 ? '' : 's'}
           </span>
         </div>
       </div>
 
-      {/* Per-Rider Breakdown Matrix */}
+      {/* 4. Per-Rider Breakdown Matrix (Fleet summary + active-leg counts + Done/Total + Rider Drawer) */}
       {showRiderTable && !loading && (
-        <div className="panel" style={{ overflow: 'hidden', border: '1px solid #bfdbfe' }}>
+        <div className="ck-table-wrap" style={{ borderRadius: 12 }}>
           <div
             style={{
               display: 'flex',
@@ -839,214 +1326,470 @@ export default function DispatchBoardTab({
               gap: 10,
               flexWrap: 'wrap',
               padding: '10px 14px',
-              background: '#0b1329',
-              color: '#f8fafc',
+              background: 'var(--ck-surface-2)',
+              borderBottom: '1px solid var(--ck-border)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 800 }}>
-              <Truck size={15} color="#93c5fd" />
-              <span>Per-Rider Pickups &amp; Deliveries Breakdown</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+              <Truck size={14} style={{ color: 'var(--ck-text-muted)' }} />
+              <span>Riders &amp; Performance Breakdown</span>
+              <MetricFormulaEye
+                title="Active-Leg Load vs Completed"
+                formula="Open Load = active pending + delayed + upcoming legs · Done = pickups + deliveries completed on selected day · Total = Open + Done"
+                source="buildRiderBreakdownRows()"
+                note="Active Open Load counts active legs only so completed trips never inflate cap load. Pure store walk-ins and manual cleanups are excluded."
+              />
             </div>
-            <span style={{ fontSize: 11, color: '#bfdbfe', fontWeight: 600 }}>
-              Click any rider name or number to filter orders below
+            <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
+              {isMobile ? 'Tap any rider to inspect orders & stats' : 'Click any rider to inspect · click a number to filter'}
             </span>
           </div>
 
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 12.5, minWidth: 740 }}>
-              <thead>
-                <tr style={{ background: '#eff6ff', borderBottom: '1px solid #bfdbfe', fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', color: '#1e3a8a' }}>
-                  <th style={{ padding: '10px 12px' }}>Rider</th>
-                  <th style={{ padding: '10px 10px', textAlign: 'center' }}>Pickups Today</th>
-                  <th style={{ padding: '10px 10px', textAlign: 'center' }}>Deliveries Today</th>
-                  <th style={{ padding: '10px 10px', textAlign: 'center' }}>Pickups Delayed</th>
-                  <th style={{ padding: '10px 10px', textAlign: 'center' }}>Deliveries Delayed</th>
-                  <th style={{ padding: '10px 10px', textAlign: 'center' }}>Upcoming Pickups</th>
-                  <th style={{ padding: '10px 10px', textAlign: 'center' }}>Upcoming Deliveries</th>
-                  <th style={{ padding: '10px 12px', textAlign: 'center' }}>Open Load</th>
-                </tr>
-              </thead>
-              <tbody>
-                {breakdown.rows.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} style={{ padding: 18, textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
-                      No riders or orders found for this date.
-                    </td>
-                  </tr>
-                ) : (
-                  breakdown.rows.map((r) => {
-                    const isUnassigned = r.riderId === UNASSIGNED_RIDER_KEY;
-                    const isSelectedRider = riderFilter === r.riderId;
-                    const cellBtnStyle = (val, color = '#0f172a', bg = 'transparent') => ({
-                      border: 'none',
-                      borderRadius: 7,
-                      padding: '4px 9px',
-                      minWidth: 36,
-                      background: val > 0 ? bg : 'transparent',
-                      color: val > 0 ? color : '#94a3b8',
-                      fontWeight: val > 0 ? 800 : 600,
-                      fontSize: 12.5,
-                      cursor: val > 0 ? 'pointer' : 'default',
-                    });
+          {/* Fleet & Riders Summary Strip */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+              gap: 1,
+              background: 'var(--ck-border)',
+              borderBottom: '1px solid var(--ck-border)',
+            }}
+          >
+            {[
+              {
+                label: 'Total Riders',
+                value: fleetSummary.totalRiders,
+                sub: `${fleetSummary.onDutyRiders} on duty · ${fleetSummary.activeRidersCount} with orders`,
+                color: 'var(--ck-text)',
+              },
+              {
+                label: `Total Orders (${dayShort})`,
+                value: fleetSummary.totalHandledAll,
+                sub: `${fleetSummary.assignedHandled} assigned · ${fleetSummary.unassignedOpen} unassigned`,
+                color: 'var(--ck-text)',
+              },
+              {
+                label: `Completed (${dayShort})`,
+                value: fleetSummary.totalDoneToday,
+                sub: `${fleetSummary.pickupsDoneToday} pickups · ${fleetSummary.deliveriesDoneToday} deliveries`,
+                color: 'var(--ck-ok)',
+              },
+              {
+                label: 'Active Open Load',
+                value: fleetSummary.assignedOpen,
+                sub: `${breakdown.totalRow.totalDelayed || 0} delayed across fleet`,
+                color: (breakdown.totalRow.totalDelayed || 0) > 0 ? 'var(--ck-warn)' : 'var(--ck-accent-2)',
+              },
+            ].map((s) => (
+              <div key={s.label} style={{ padding: isMobile ? '10px 12px' : '11px 14px', background: 'var(--ck-surface)' }}>
+                <div style={{ fontSize: 10, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.045em', color: 'var(--ck-text-muted)' }}>
+                  {s.label}
+                </div>
+                <div className="tabular" style={{ fontSize: isMobile ? 19 : 20, fontWeight: 700, color: s.color, lineHeight: 1.2, marginTop: 2 }}>
+                  <RollingNumber value={s.value} />
+                </div>
+                <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', marginTop: 2, lineHeight: 1.3 }}>
+                  {s.sub}
+                </div>
+              </div>
+            ))}
+          </div>
 
-                    return (
-                      <tr
-                        key={r.riderId}
-                        style={{
-                          borderBottom: '1px solid #f1f5f9',
-                          background: isSelectedRider
-                            ? '#dbeafe'
-                            : isUnassigned
-                              ? '#fff1f2'
-                              : '#ffffff',
-                        }}
-                      >
-                        <td style={{ padding: '9px 12px' }}>
-                          <button
-                            type="button"
-                            onClick={() => setRiderFilter(isSelectedRider ? 'all' : r.riderId)}
+          {isMobile ? (
+            /* Touch-friendly Rider Cards on mobile */
+            <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {breakdown.rows.length === 0 ? (
+                <div style={{ padding: 18, textAlign: 'center', color: 'var(--ck-text-dim)', fontSize: 12.5 }}>
+                  No riders or orders found for this date.
+                </div>
+              ) : (
+                breakdown.rows.map((r) => {
+                  const isUnassigned = r.riderId === UNASSIGNED_RIDER_KEY;
+                  const hasDelayed = r.totalDelayed > 0;
+                  const loadPct = Math.min(100, Math.round(((r.totalOpen || 0) / maxRiderOpen) * 100));
+                  return (
+                    <button
+                      key={r.riderId}
+                      type="button"
+                      onClick={() => openRiderDrawer(r.riderId)}
+                      className="ck-bento"
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '11px 12px',
+                        borderRadius: 11,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        background: isUnassigned ? 'var(--ck-danger-soft)' : 'var(--ck-surface-2)',
+                        borderColor: isUnassigned ? 'var(--ck-danger-border)' : 'var(--ck-border)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
+                          {!isUnassigned && (
+                            <span className={`ck-dot ${r.onDuty ? 'ck-dot-ok' : 'ck-dot-neutral'}`} />
+                          )}
+                          <span style={{ fontSize: 13.5, fontWeight: 700, color: isUnassigned ? 'var(--ck-danger)' : 'var(--ck-text)' }}>
+                            {r.riderName}
+                          </span>
+                          {!isUnassigned && (
+                            <span className={`ck-pill ck-pill-xs ${r.onDuty ? 'ck-pill-ok' : 'ck-pill-neutral'}`}>
+                              {r.onDuty ? 'ON DUTY' : 'OFF'}
+                            </span>
+                          )}
+                        </div>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, fontWeight: 600, color: 'var(--ck-accent-2)', flexShrink: 0 }}>
+                          Inspect <ArrowRight size={12} />
+                        </span>
+                      </div>
+
+                      {!isUnassigned && r.assignedAreas?.length > 0 && (
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%' }}>
+                          {r.assignedAreas.slice(0, 3).join(' · ')}{r.assignedAreas.length > 3 ? ` +${r.assignedAreas.length - 3}` : ''}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, width: '100%' }}>
+                        <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 7, padding: '6px 7px' }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 600, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Total</div>
+                          <div className="tabular" style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', marginTop: 1 }}>{r.totalHandled}</div>
+                        </div>
+                        <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 7, padding: '6px 7px' }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 600, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Done</div>
+                          <div className="tabular" style={{ fontSize: 14, fontWeight: 700, color: r.totalDoneToday > 0 ? 'var(--ck-ok)' : 'var(--ck-text-dim)', marginTop: 1 }}>
+                            {r.totalDoneToday}
+                          </div>
+                          <div className="tabular" style={{ fontSize: 9.5, color: 'var(--ck-text-muted)' }}>
+                            {r.pickupsTodayDone}p/{r.deliveriesTodayDone}d
+                          </div>
+                        </div>
+                        <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 7, padding: '6px 7px' }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 600, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Open</div>
+                          <div className="tabular" style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-accent-2)', marginTop: 1 }}>{r.totalOpen}</div>
+                        </div>
+                        <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 7, padding: '6px 7px' }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 600, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Delayed</div>
+                          <div className="tabular" style={{ fontSize: 14, fontWeight: 700, color: hasDelayed ? 'var(--ck-danger)' : 'var(--ck-text-dim)', marginTop: 1 }}>
+                            {r.totalDelayed}
+                          </div>
+                        </div>
+                      </div>
+
+                      {!isUnassigned && (
+                        <div style={{ width: '100%', height: 5, borderRadius: 999, background: 'var(--ck-surface)', overflow: 'hidden' }}>
+                          <div
                             style={{
-                              border: 'none',
-                              background: 'transparent',
-                              padding: 0,
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              fontWeight: 800,
-                              fontSize: 12.5,
-                              color: isUnassigned ? '#9f1239' : '#0f172a',
+                              height: '100%',
+                              width: `${loadPct}%`,
+                              background: hasDelayed ? 'var(--ck-warn)' : 'var(--ck-accent)',
+                              borderRadius: 999,
                             }}
-                          >
-                            <span>{r.riderName}</span>
-                            {!isUnassigned && (
-                              <span
+                          />
+                        </div>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="ck-table" style={{ minWidth: 900 }}>
+                <thead>
+                  <tr>
+                    <th>Rider</th>
+                    <th style={{ textAlign: 'center' }}>Done ({dayShort})</th>
+                    <th style={{ textAlign: 'center' }}>Total</th>
+                    <th style={{ textAlign: 'center' }}>Pickups Today</th>
+                    <th style={{ textAlign: 'center' }}>Deliveries Today</th>
+                    <th style={{ textAlign: 'center' }}>Pickups Delayed</th>
+                    <th style={{ textAlign: 'center' }}>Deliveries Delayed</th>
+                    <th style={{ textAlign: 'center' }}>Upcoming Pickups</th>
+                    <th style={{ textAlign: 'center' }}>Upcoming Deliveries</th>
+                    <th style={{ textAlign: 'center' }}>Active Open Load</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {breakdown.rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} style={{ padding: 20, textAlign: 'center', color: 'var(--ck-text-dim)', fontWeight: 500 }}>
+                        No riders or orders found for this date.
+                      </td>
+                    </tr>
+                  ) : (
+                    breakdown.rows.map((r) => {
+                      const isUnassigned = r.riderId === UNASSIGNED_RIDER_KEY;
+                      const isSelectedRider = riderFilter === r.riderId;
+                      const hasDelayed = (r.pickupsDelayed + r.deliveriesDelayed) > 0;
+                      const loadPct = Math.min(100, Math.round(((r.totalOpen || 0) / maxRiderOpen) * 100));
+
+                      return (
+                        <tr
+                          key={r.riderId}
+                          style={{
+                            background: isSelectedRider
+                              ? 'var(--ck-accent-soft)'
+                              : isUnassigned
+                                ? 'var(--ck-danger-soft)'
+                                : 'transparent',
+                          }}
+                        >
+                          <td>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                              <button
+                                type="button"
+                                onClick={() => openRiderDrawer(r.riderId)}
+                                title={`Inspect ${r.riderName}'s orders & stats`}
                                 style={{
-                                  fontSize: 9.5,
-                                  fontWeight: 800,
-                                  padding: '1px 6px',
-                                  borderRadius: 999,
-                                  background: r.onDuty ? '#dbeafe' : '#f1f5f9',
-                                  color: r.onDuty ? '#1d4ed8' : '#64748b',
+                                  border: 'none',
+                                  background: 'transparent',
+                                  padding: 0,
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  fontWeight: 600,
+                                  fontSize: 12.5,
+                                  fontFamily: 'var(--ck-font)',
+                                  color: isUnassigned ? 'var(--ck-danger)' : 'var(--ck-text)',
                                 }}
                               >
-                                {r.onDuty ? 'ON' : 'OFF'}
+                                {!isUnassigned && (
+                                  <span
+                                    className={`ck-dot ${r.onDuty ? 'ck-dot-ok' : 'ck-dot-neutral'}`}
+                                    title={r.onDuty ? 'On duty' : 'Off duty'}
+                                  />
+                                )}
+                                <span style={{ textDecoration: 'underline', textDecorationColor: 'rgba(155,161,173,0.32)', textUnderlineOffset: 3 }}>
+                                  {r.riderName}
+                                </span>
+                                {!isUnassigned && (
+                                  <span style={{ fontSize: 9.5, fontWeight: 600, color: r.onDuty ? 'var(--ck-ok)' : 'var(--ck-text-muted)' }}>
+                                    {r.onDuty ? 'ON' : 'OFF'}
+                                  </span>
+                                )}
+                              </button>
+                              {!isUnassigned && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openRider(r.riderId);
+                                  }}
+                                  title={`Manage ${r.riderName} in Team & Live → Riders`}
+                                  aria-label={`Manage ${r.riderName} in Team & Live`}
+                                  style={{
+                                    border: 'none',
+                                    background: 'transparent',
+                                    padding: 2,
+                                    borderRadius: 4,
+                                    color: 'var(--ck-text-muted)',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                  }}
+                                >
+                                  <ArrowUpRight size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="tabular" style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              onClick={() => { openRiderDrawer(r.riderId); setRiderDrawerTab('completed'); }}
+                              style={cellBtnStyle(r.totalDoneToday, 'var(--ck-ok)', 'var(--ck-ok-soft)', 'var(--ck-ok-border)')}
+                              title="View completed orders for this rider"
+                            >
+                              <span>{r.totalDoneToday}</span>
+                              {r.totalDoneToday > 0 && (
+                                <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                                  {r.pickupsTodayDone}p / {r.deliveriesTodayDone}d
+                                </span>
+                              )}
+                            </button>
+                          </td>
+
+                          <td className="tabular" style={{ textAlign: 'center', fontWeight: 700, color: 'var(--ck-text)' }}>
+                            <button
+                              type="button"
+                              onClick={() => openRiderDrawer(r.riderId)}
+                              style={cellBtnStyle(r.totalHandled, 'var(--ck-text)', 'var(--ck-surface-2)', 'var(--ck-border-strong)')}
+                              title="View all orders handled by this rider"
+                            >
+                              {r.totalHandled}
+                            </button>
+                          </td>
+
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={r.pickupsTodayTotal === 0}
+                              onClick={() => selectRiderAndBucket(r.riderId, 'pickup_today')}
+                              style={cellBtnStyle(r.pickupsTodayTotal, 'var(--ck-accent-2)', 'var(--ck-accent-soft)', 'var(--ck-accent-border)')}
+                              title="Filter to this rider's pickups today"
+                            >
+                              <span>{r.pickupsTodayTotal}</span>
+                              {r.pickupsTodayTotal > 0 && (
+                                <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                                  {r.pickupsTodayPending}p / {r.pickupsTodayDone}d
+                                </span>
+                              )}
+                            </button>
+                          </td>
+
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={r.deliveriesTodayTotal === 0 && r.deliveriesTodayInStore === 0}
+                              onClick={() => selectRiderAndBucket(r.riderId, 'delivery_today')}
+                              style={cellBtnStyle(r.deliveriesTodayTotal + r.deliveriesTodayInStore, 'var(--ck-accent-2)', 'var(--ck-accent-soft)', 'var(--ck-accent-border)')}
+                              title="Filter to this rider's deliveries today"
+                            >
+                              <span>
+                                {r.deliveriesTodayTotal}
+                                {r.deliveriesTodayTotal === 0 && r.deliveriesTodayInStore > 0 ? (
+                                  <span style={{ fontSize: 10, fontWeight: 600, marginLeft: 2 }}>+{r.deliveriesTodayInStore}s</span>
+                                ) : null}
                               </span>
+                              {(r.deliveriesTodayTotal > 0 || r.deliveriesTodayInStore > 0) && (
+                                <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                                  {r.deliveriesTodayPending}p / {r.deliveriesTodayDone}d{r.deliveriesTodayInStore > 0 ? ` +${r.deliveriesTodayInStore}s` : ''}
+                                </span>
+                              )}
+                            </button>
+                          </td>
+
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={r.pickupsDelayed === 0}
+                              onClick={() => selectRiderAndBucket(r.riderId, 'pickup_delayed')}
+                              style={cellBtnStyle(r.pickupsDelayed, 'var(--ck-danger)', 'var(--ck-danger-soft)', 'var(--ck-danger-border)')}
+                            >
+                              {r.pickupsDelayed}
+                            </button>
+                          </td>
+
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={r.deliveriesDelayed === 0 && r.processingDelayed === 0}
+                              onClick={() => selectRiderAndBucket(r.riderId, 'delivery_delayed')}
+                              style={cellBtnStyle(r.deliveriesDelayed + r.processingDelayed, 'var(--ck-warn)', 'var(--ck-warn-soft)', 'var(--ck-warn-border)')}
+                              title={r.processingDelayed > 0 ? `${r.deliveriesDelayed} delivery leg delayed, ${r.processingDelayed} in store delayed` : 'Filter to delayed deliveries'}
+                            >
+                              <span>{r.deliveriesDelayed}</span>
+                              {r.processingDelayed > 0 && (
+                                <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                                  +{r.processingDelayed}s
+                                </span>
+                              )}
+                            </button>
+                          </td>
+
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={r.pickupsFuture === 0}
+                              onClick={() => selectRiderAndBucket(r.riderId, 'pickup_future')}
+                              style={cellBtnStyle(r.pickupsFuture, 'var(--ck-violet)', 'var(--ck-violet-soft)', 'var(--ck-violet-border)')}
+                            >
+                              {r.pickupsFuture}
+                            </button>
+                          </td>
+
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              type="button"
+                              disabled={r.deliveriesFuture + r.deliveriesFutureInStore === 0}
+                              onClick={() => selectRiderAndBucket(r.riderId, 'delivery_future')}
+                              style={cellBtnStyle(r.deliveriesFuture + r.deliveriesFutureInStore, 'var(--ck-accent-2)', 'var(--ck-accent-soft)', 'var(--ck-accent-border)')}
+                            >
+                              {r.deliveriesFuture + r.deliveriesFutureInStore}
+                            </button>
+                          </td>
+
+                          <td className="tabular" style={{ textAlign: 'center', fontWeight: 600, color: 'var(--ck-text)', minWidth: 112 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: isUnassigned ? 0 : 4 }}>
+                              <span style={{ fontSize: 12 }}>{r.totalOpen}</span>
+                              {!isUnassigned && (
+                                <span style={{ fontSize: 10, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
+                                  {loadPct}%
+                                </span>
+                              )}
+                            </div>
+                            {!isUnassigned && (
+                              <div
+                                style={{
+                                  height: 5,
+                                  borderRadius: 999,
+                                  background: 'var(--ck-surface-2)',
+                                  overflow: 'hidden',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    height: '100%',
+                                    width: `${loadPct}%`,
+                                    background: hasDelayed ? 'var(--ck-warn)' : 'var(--ck-accent)',
+                                    borderRadius: 999,
+                                    transition: 'width 260ms var(--ck-ease)',
+                                  }}
+                                />
+                              </div>
                             )}
-                          </button>
-                        </td>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
 
-                        <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            disabled={r.pickupsTodayTotal === 0}
-                            onClick={() => selectRiderAndBucket(r.riderId, 'pickup_today')}
-                            style={cellBtnStyle(r.pickupsTodayTotal, '#1d4ed8', '#eff6ff')}
-                            title="Filter to this rider's pickups today"
-                          >
-                            {r.pickupsTodayTotal}
-                            {r.pickupsTodayTotal > 0 && (
-                              <span style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569' }}>
-                                {r.pickupsTodayPending}p / {r.pickupsTodayDone}d
-                              </span>
-                            )}
-                          </button>
-                        </td>
-
-                        <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            disabled={r.deliveriesTodayTotal === 0 && r.deliveriesTodayInStore === 0}
-                            onClick={() => selectRiderAndBucket(r.riderId, 'delivery_today')}
-                            style={cellBtnStyle(r.deliveriesTodayTotal + r.deliveriesTodayInStore, '#0284c7', '#f0f9ff')}
-                            title="Filter to this rider's deliveries today"
-                          >
-                            {r.deliveriesTodayTotal}
-                            {(r.deliveriesTodayTotal > 0 || r.deliveriesTodayInStore > 0) && (
-                              <span style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569' }}>
-                                {r.deliveriesTodayPending}p / {r.deliveriesTodayDone}d{r.deliveriesTodayInStore > 0 ? ` +${r.deliveriesTodayInStore}s` : ''}
-                              </span>
-                            )}
-                          </button>
-                        </td>
-
-                        <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            disabled={r.pickupsDelayed === 0}
-                            onClick={() => selectRiderAndBucket(r.riderId, 'pickup_delayed')}
-                            style={cellBtnStyle(r.pickupsDelayed, '#be123c', '#fee2e2')}
-                          >
-                            {r.pickupsDelayed}
-                          </button>
-                        </td>
-
-                        <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            disabled={r.deliveriesDelayed === 0 && r.processingDelayed === 0}
-                            onClick={() => selectRiderAndBucket(r.riderId, 'delivery_delayed')}
-                            style={cellBtnStyle(r.deliveriesDelayed, '#c2410c', '#ffedd5')}
-                          >
-                            {r.deliveriesDelayed}
-                          </button>
-                        </td>
-
-                        <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            disabled={r.pickupsFuture === 0}
-                            onClick={() => selectRiderAndBucket(r.riderId, 'pickup_future')}
-                            style={cellBtnStyle(r.pickupsFuture, '#4338ca', '#eef2ff')}
-                          >
-                            {r.pickupsFuture}
-                          </button>
-                        </td>
-
-                        <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                          <button
-                            type="button"
-                            disabled={r.deliveriesFuture + r.deliveriesFutureInStore === 0}
-                            onClick={() => selectRiderAndBucket(r.riderId, 'delivery_future')}
-                            style={cellBtnStyle(r.deliveriesFuture + r.deliveriesFutureInStore, '#1e3a8a', '#dbeafe')}
-                          >
-                            {r.deliveriesFuture + r.deliveriesFutureInStore}
-                          </button>
-                        </td>
-
-                        <td style={{ padding: '8px 12px', textAlign: 'center', fontWeight: 900, color: '#0b1329' }}>
-                          {r.totalOpen}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-
-                {breakdown.rows.length > 0 && (
-                  <tr style={{ background: '#f8fafc', borderTop: '2px solid #93c5fd', fontWeight: 900, color: '#0b1329' }}>
-                    <td style={{ padding: '10px 12px' }}>Total (Assigned + Unassigned)</td>
-                    <td style={{ padding: '10px 10px', textAlign: 'center', color: '#1d4ed8' }}>
-                      {breakdown.totalRow.pickupsTodayTotal}
-                      <span style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569' }}>
-                        {breakdown.totalRow.pickupsTodayPending}p / {breakdown.totalRow.pickupsTodayDone}d
-                      </span>
-                    </td>
-                    <td style={{ padding: '10px 10px', textAlign: 'center', color: '#0284c7' }}>
-                      {breakdown.totalRow.deliveriesTodayTotal}
-                      <span style={{ display: 'block', fontSize: 10, fontWeight: 700, color: '#475569' }}>
-                        {breakdown.totalRow.deliveriesTodayPending}p / {breakdown.totalRow.deliveriesTodayDone}d
-                      </span>
-                    </td>
-                    <td style={{ padding: '10px 10px', textAlign: 'center', color: '#be123c' }}>{breakdown.totalRow.pickupsDelayed}</td>
-                    <td style={{ padding: '10px 10px', textAlign: 'center', color: '#c2410c' }}>{breakdown.totalRow.deliveriesDelayed}</td>
-                    <td style={{ padding: '10px 10px', textAlign: 'center', color: '#4338ca' }}>{breakdown.totalRow.pickupsFuture}</td>
-                    <td style={{ padding: '10px 10px', textAlign: 'center', color: '#1e3a8a' }}>{breakdown.totalRow.deliveriesFuture + breakdown.totalRow.deliveriesFutureInStore}</td>
-                    <td style={{ padding: '10px 12px', textAlign: 'center' }}>{breakdown.totalRow.totalOpen}</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                  {breakdown.rows.length > 0 && (
+                    <tr
+                      style={{
+                        background: 'var(--ck-surface-2)',
+                        borderTop: '1px solid var(--ck-border-strong)',
+                        fontWeight: 700,
+                        color: 'var(--ck-text)',
+                      }}
+                    >
+                      <td>Total (Assigned + Unassigned)</td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-ok)' }}>
+                        <div>{breakdown.totalRow.totalDoneToday}</div>
+                        <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                          {breakdown.totalRow.pickupsTodayDone}p / {breakdown.totalRow.deliveriesTodayDone}d
+                        </div>
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text)' }}>{breakdown.totalRow.totalHandled}</td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-accent-2)' }}>
+                        <div>{breakdown.totalRow.pickupsTodayTotal}</div>
+                        <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                          {breakdown.totalRow.pickupsTodayPending}p / {breakdown.totalRow.pickupsTodayDone}d
+                        </div>
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-accent-2)' }}>
+                        <div>{breakdown.totalRow.deliveriesTodayTotal}</div>
+                        <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                          {breakdown.totalRow.deliveriesTodayPending}p / {breakdown.totalRow.deliveriesTodayDone}d
+                        </div>
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-danger)' }}>{breakdown.totalRow.pickupsDelayed}</td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-warn)' }}>{breakdown.totalRow.deliveriesDelayed}</td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-violet)' }}>{breakdown.totalRow.pickupsFuture}</td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-accent-2)' }}>
+                        {breakdown.totalRow.deliveriesFuture + breakdown.totalRow.deliveriesFutureInStore}
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text)' }}>{breakdown.totalRow.totalOpen}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {(breakdown.inStoreSummary.dueToday > 0 || breakdown.inStoreSummary.future > 0 || breakdown.inStoreSummary.processingDelayed > 0) && (
             <div
@@ -1056,41 +1799,41 @@ export default function DispatchBoardTab({
                 gap: 10,
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '8px 14px',
-                background: '#eff6ff',
-                borderTop: '1px solid #bfdbfe',
+                padding: '9px 14px',
+                background: 'var(--ck-surface-2)',
+                borderTop: '1px solid var(--ck-border)',
                 fontSize: 11.5,
-                color: '#1e3a8a',
-                fontWeight: 700,
+                color: 'var(--ck-text-dim)',
+                fontWeight: 500,
               }}
             >
               <span>
-                In Store (Not Yet Assigned for Delivery):{' '}
-                <strong>{breakdown.inStoreSummary.dueToday}</strong> due {formatShortIstDate(referenceDay)} ·{' '}
-                <strong>{breakdown.inStoreSummary.future}</strong> upcoming
+                In Store (Unassigned for Delivery):{' '}
+                <strong style={{ color: 'var(--ck-text)' }}>{breakdown.inStoreSummary.dueToday}</strong> due {formatShortIstDate(referenceDay)} ·{' '}
+                <strong style={{ color: 'var(--ck-text)' }}>{breakdown.inStoreSummary.future}</strong> upcoming
                 {breakdown.inStoreSummary.processingDelayed > 0 && (
-                  <> · <strong style={{ color: '#b45309' }}>{breakdown.inStoreSummary.processingDelayed}</strong> processing delayed</>
+                  <> · <strong style={{ color: 'var(--ck-warn)' }}>{breakdown.inStoreSummary.processingDelayed}</strong> processing delayed</>
                 )}
               </span>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 {breakdown.inStoreSummary.dueToday > 0 && (
                   <button
                     type="button"
-                    className="btn-ghost"
-                    style={{ fontSize: 11, padding: '3px 8px', minHeight: 26 }}
+                    className="ck-btn-secondary"
+                    style={{ fontSize: 11, padding: '3px 9px', borderRadius: 6 }}
                     onClick={() => selectBucket('delivery_today', 'in_store')}
                   >
-                    View Due Today
+                    Due Today
                   </button>
                 )}
                 {breakdown.inStoreSummary.future > 0 && (
                   <button
                     type="button"
-                    className="btn-ghost"
-                    style={{ fontSize: 11, padding: '3px 8px', minHeight: 26 }}
+                    className="ck-btn-secondary"
+                    style={{ fontSize: 11, padding: '3px 9px', borderRadius: 6 }}
                     onClick={() => selectBucket('delivery_future', 'in_store')}
                   >
-                    View Upcoming In Store
+                    Upcoming In Store
                   </button>
                 )}
               </div>
@@ -1099,10 +1842,88 @@ export default function DispatchBoardTab({
         </div>
       )}
 
-      {/* Filtered Order List */}
+      {/* 5. Filtered Order List with Anchored Table/Cards Switcher */}
+      <div
+        className="ck-surface"
+        style={{
+          padding: '10px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
+          borderRadius: 12,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Package size={14} style={{ color: 'var(--ck-accent-2)' }} />
+          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ck-text)' }}>
+            Orders List ({visibleItems.length})
+          </span>
+          <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
+            IST {fmtDay(referenceDay)} · click any row or card for full details
+          </span>
+        </div>
+        <div
+          role="group"
+          aria-label="Dispatch orders view mode"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+            padding: 2,
+            borderRadius: 8,
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border)',
+          }}
+        >
+          {[
+            { id: 'table', label: 'Table', Icon: List },
+            { id: 'cards', label: 'Cards', Icon: LayoutGrid },
+          ].map((m) => {
+            const active = viewMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setUserViewMode(m.id)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  border: `1px solid ${active ? 'var(--ck-border-strong)' : 'transparent'}`,
+                  background: active ? 'var(--ck-surface)' : 'transparent',
+                  color: active ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontFamily: 'var(--ck-font)',
+                  boxShadow: active ? 'var(--ck-sheen)' : 'none',
+                }}
+              >
+                <m.Icon size={12.5} /> {m.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {loading ? (
-        <div className="loading-state">
-          <Loader2 size={20} className="spin" />
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 10,
+            padding: '52px 16px',
+            color: 'var(--ck-text-dim)',
+            fontSize: 13,
+          }}
+        >
+          <Loader2 size={18} className="spin" style={{ color: 'var(--ck-accent-2)' }} />
           <span>Loading live pickup &amp; delivery counts…</span>
         </div>
       ) : visibleItems.length === 0 ? (
@@ -1110,308 +1931,551 @@ export default function DispatchBoardTab({
           title="No orders in this bucket"
           sub={riderFilter !== 'all' ? `No matching orders for ${activeRiderLabel}. Try switching buckets or clearing filters.` : 'Try another date, bucket, or area filter.'}
         />
+      ) : viewMode === 'table' ? (
+        <div className="ck-table-wrap" style={{ borderRadius: 12 }}>
+          <table className="ck-table" style={{ minWidth: 920 }}>
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Customer &amp; Area</th>
+                <th>Schedule</th>
+                <th>Riders</th>
+                <th>Bags &amp; Services</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(groupByRider ? groupedItems : [{ key: '__flat__', label: '', items: visibleItems }]).map((grp) => (
+                <React.Fragment key={grp.key}>
+                  {groupByRider && (
+                    <tr style={{ background: 'var(--ck-surface-2)' }}>
+                      <td colSpan={6} style={{ padding: '7px 14px', fontWeight: 600, fontSize: 12, color: 'var(--ck-text)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                            <Bike size={13} style={{ color: 'var(--ck-text-muted)' }} />
+                            {grp.key !== UNASSIGNED_RIDER_KEY && grp.key !== '__in_store__' ? (
+                              <button
+                                type="button"
+                                className="ck-link-btn"
+                                onClick={() => openRiderDrawer(grp.key)}
+                                style={{ fontWeight: 600 }}
+                              >
+                                {grp.label}
+                              </button>
+                            ) : (
+                              <span>{grp.label}</span>
+                            )}
+                          </span>
+                          <span className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
+                            {grp.items.length} order{grp.items.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  {grp.items.map((item) => {
+                    const meta = getBucketMeta(item, activeBucket, referenceDay, istToday);
+                    const services = formatServicesInline(item.order);
+                    const pSlot = formatSlot24h(item.pickupSlot);
+                    const dSlot = formatSlot24h(item.dropSlot);
+                    const displayPhone = item.phone ? (showRawPhone ? item.phone : maskPhone(item.phone)) : '';
+
+                    return (
+                      <tr key={item.id} onClick={() => openOrderDetails(item.id)} style={{ cursor: 'pointer' }}>
+                        {/* Order */}
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span className={`ck-dot ${meta.dotClass}`} title={meta.label} />
+                            <button
+                              type="button"
+                              className="ck-link-btn tabular"
+                              onClick={(e) => { e.stopPropagation(); handleEditOrder(item.id); }}
+                              title="Open order editor"
+                              style={{
+                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                                fontSize: 12.5,
+                                fontWeight: 700,
+                                color: 'var(--ck-text)',
+                              }}
+                            >
+                              {item.orderNumber}
+                            </button>
+                            {item.isEmployeeOrder && (
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 600,
+                                  color: 'var(--ck-violet)',
+                                  border: '1px solid var(--ck-violet-border)',
+                                  borderRadius: 4,
+                                  padding: '1px 4px',
+                                }}
+                                title={item.employeeName ? `Employee: ${item.employeeName}` : 'Employee order (low priority)'}
+                              >
+                                EMP
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 11, fontWeight: 500, color: meta.fg, marginTop: 2, paddingLeft: 12 }}>
+                            {meta.label}
+                          </div>
+                        </td>
+
+                        {/* Customer & Area */}
+                        <td style={{ maxWidth: 230 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="ck-link-btn"
+                              onClick={(e) => { e.stopPropagation(); handleOpenCustomer(item); }}
+                              style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--ck-text)' }}
+                            >
+                              {item.customerName}
+                            </button>
+                            {item.phone && (
+                              <a
+                                href={`tel:${item.phone}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="tabular"
+                                style={{ fontSize: 11, color: 'var(--ck-text-dim)', textDecoration: 'none' }}
+                              >
+                                {displayPhone}
+                              </a>
+                            )}
+                          </div>
+                          {(item.area || item.address) && (
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--ck-text-muted)',
+                                marginTop: 2,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={[item.area, item.address].filter(Boolean).join(' · ')}
+                            >
+                              {item.area ? `${item.area}` : ''}
+                              {item.area && item.address ? ' · ' : ''}
+                              {item.address || ''}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Schedule */}
+                        <td className="tabular" style={{ whiteSpace: 'nowrap', fontSize: 11.5 }}>
+                          <div style={{ color: 'var(--ck-text-dim)' }}>
+                            <span style={{ color: 'var(--ck-text-muted)' }}>P:</span>{' '}
+                            <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.pickupDay, pSlot)}</strong>
+                            <span style={{ color: 'var(--ck-border-strong)', margin: '0 5px' }}>·</span>
+                            <span style={{ color: 'var(--ck-text-muted)' }}>D:</span>{' '}
+                            <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.dropDay, dSlot)}</strong>
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+                            Booked {formatShortIstDateTime(item.bookedMs)}
+                            {item.actualPickedUpDay ? ` · Pkd ${formatShortIstDate(item.actualPickedUpDay)}` : ''}
+                            {item.actualDeliveredDay ? ` · Del ${formatShortIstDate(item.actualDeliveredDay)}` : ''}
+                          </div>
+                        </td>
+
+                        {/* Riders */}
+                        <td style={{ whiteSpace: 'nowrap', fontSize: 11.5 }}>
+                          {item.isPureStoreWalkIn ? (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--ck-text-dim)' }}>
+                              <Store size={12} /> Store Counter
+                            </span>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', width: 14 }}>P:</span>
+                                {renderRiderLink(item.pickupRiderKey, item.pickupRiderName, item.pickupRiderAssigned, item, 'P')}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', width: 14 }}>D:</span>
+                                {renderRiderLink(item.deliveryRiderKey, item.deliveryRiderName, item.deliveryRiderAssigned, item, 'D')}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Bags & Services */}
+                        <td style={{ maxWidth: 210 }}>
+                          {item.bagCodes.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: services.length > 0 ? 3 : 0 }}>
+                              {item.bagCodes.map((code) => (
+                                <button
+                                  key={code}
+                                  type="button"
+                                  style={bagChipStyle}
+                                  onClick={(e) => { e.stopPropagation(); openBag(code); }}
+                                  title={`Open bag ${code} on Floor Map`}
+                                >
+                                  {code}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {item.stillBoundBagCodes?.length > 0 && (
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 600, color: 'var(--ck-warn)', marginBottom: 2 }}>
+                              <AlertTriangle size={11} /> Bound: {item.stillBoundBagCodes.join(', ')}
+                            </div>
+                          )}
+                          {services.length > 0 ? (
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--ck-text-muted)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={services.join(', ')}
+                            >
+                              {services.slice(0, 2).join(', ')}
+                              {services.length > 2 ? ` +${services.length - 2}` : ''}
+                            </div>
+                          ) : item.bagCodes.length === 0 ? (
+                            <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>—</span>
+                          ) : null}
+                        </td>
+
+                        {/* Actions */}
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
+                            {renderPrimaryCta(item, true)}
+                            <button
+                              type="button"
+                              className="ck-btn-ghost"
+                              style={{ fontSize: 11, padding: '4px 7px', borderRadius: 6 }}
+                              onClick={(e) => { e.stopPropagation(); handleEditOrder(item.id); }}
+                            >
+                              Edit
+                            </button>
+                            {onManageBags && (
+                              <button
+                                type="button"
+                                className="ck-btn-ghost"
+                                style={{ fontSize: 11, padding: '4px 7px', borderRadius: 6 }}
+                                onClick={() => onManageBags({ id: item.id, order: item.order })}
+                              >
+                                Bags
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="ck-btn-ghost"
+                              style={{ fontSize: 11, padding: '4px 6px', borderRadius: 6 }}
+                              onClick={() => handleOpenAllOrders(item.id)}
+                              title="Open in All Orders"
+                              aria-label={`Open ${item.orderNumber} in All Orders`}
+                            >
+                              <ArrowRight size={12.5} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: groupByRider ? 16 : 10 }}>
+        /* Structured 3-Zone Utilitarian Cards View */
+        <div style={{ display: 'flex', flexDirection: 'column', gap: groupByRider ? 14 : 10 }}>
           {(groupByRider ? groupedItems : [{ key: '__flat__', label: '', items: visibleItems }]).map((grp) => (
-            <div key={grp.key} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div key={grp.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {groupByRider && (
                 <div
+                  className="ck-bento"
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    padding: '9px 14px',
-                    borderRadius: 12,
-                    background: '#0b1329',
-                    color: '#f8fafc',
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    background: 'var(--ck-surface-2)',
                   }}
                 >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 13 }}>
-                    <Bike size={14} color="#93c5fd" /> {grp.label}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5, color: 'var(--ck-text)' }}>
+                    <Bike size={13.5} style={{ color: 'var(--ck-text-muted)' }} />
+                    {grp.key !== UNASSIGNED_RIDER_KEY && grp.key !== '__in_store__' ? (
+                      <button type="button" className="ck-link-btn" onClick={() => openRiderDrawer(grp.key)}>
+                        {grp.label}
+                      </button>
+                    ) : (
+                      <span>{grp.label}</span>
+                    )}
                   </span>
-                  <span style={{ borderRadius: 999, background: 'rgba(147,197,253,0.2)', color: '#bfdbfe', padding: '2px 9px', fontSize: 11, fontWeight: 800 }}>
+                  <span className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
                     {grp.items.length} order{grp.items.length === 1 ? '' : 's'}
                   </span>
                 </div>
               )}
 
-              <div className="ops-cards">
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 330px), 1fr))',
+                  gap: 10,
+                  alignItems: 'start',
+                }}
+              >
                 {grp.items.map((item) => {
-                  const pill = getBucketPill(item, activeBucket, referenceDay, istToday);
+                  const meta = getBucketMeta(item, activeBucket, referenceDay, istToday);
                   const services = formatServicesInline(item.order);
                   const pSlot = formatSlot24h(item.pickupSlot);
                   const dSlot = formatSlot24h(item.dropSlot);
-                  const isBusy = busyActionId === item.id;
+                  const displayPhone = item.phone ? (showRawPhone ? item.phone : maskPhone(item.phone)) : '';
 
                   return (
                     <div
                       key={item.id}
-                      className="card"
+                      className="ck-bento ck-bento-interactive"
+                      onClick={() => openOrderDetails(item.id)}
                       style={{
-                        padding: 14,
-                        border: `1.5px solid ${pill.border}`,
-                        background: '#ffffff',
+                        borderRadius: 12,
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: 9,
+                        overflow: 'hidden',
+                        minWidth: 0,
+                        cursor: 'pointer',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <span style={{ fontFamily: 'Outfit, sans-serif', fontSize: 15.5, fontWeight: 900, color: '#0b1329' }}>
-                            {item.orderNumber}
-                          </span>
-                          <span
-                            style={{
-                              padding: '2px 8px',
-                              borderRadius: 999,
-                              fontSize: 10.5,
-                              fontWeight: 800,
-                              background: pill.bg,
-                              color: pill.fg,
-                            }}
-                          >
-                            {pill.label}
-                          </span>
-                          {item.isEmployeeOrder && (
-                            <span
-                              style={{
-                                padding: '2px 8px',
-                                borderRadius: 999,
-                                fontSize: 10,
-                                fontWeight: 800,
-                                background: '#eef2ff',
-                                color: '#3730a3',
-                                border: '1px solid #c7d2fe',
-                              }}
-                            >
-                              EMPLOYEE · LOW PRIORITY{item.employeeName ? ` · ${item.employeeName}` : ''}
-                            </span>
-                          )}
-                        </div>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', background: '#f1f5f9', padding: '2px 8px', borderRadius: 6, textTransform: 'capitalize' }}>
-                          {item.statusLabel}
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 800, color: '#0f172a' }}>
-                          <User size={13} color="#1d4ed8" /> {item.customerName}
-                        </span>
-                        {item.phone && (
-                          <a
-                            href={`tel:${item.phone}`}
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 12, color: '#1d4ed8', fontWeight: 700, textDecoration: 'none' }}
-                          >
-                            <Phone size={11} /> {item.phone}
-                          </a>
-                        )}
-                      </div>
-
-                      {(item.area || item.address) && (
-                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 12, color: '#475569', lineHeight: 1.35 }}>
-                          <MapPin size={13} color="#2563eb" style={{ flexShrink: 0, marginTop: 2 }} />
-                          <span>
-                            {item.area && (
-                              <strong style={{ color: '#1e3a8a', background: '#dbeafe', padding: '1px 6px', borderRadius: 5, marginRight: 6, fontSize: 11 }}>
-                                {item.area}
-                              </strong>
-                            )}
-                            {item.address}
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Schedule dates strip */}
+                      {/* Zone 1: Header */}
                       <div
                         style={{
                           display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: 6,
-                          background: '#eff6ff',
-                          border: '1px solid #dbeafe',
-                          borderRadius: 9,
-                          padding: '6px 9px',
-                          fontSize: 11,
-                          color: '#1e3a8a',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '10px 13px',
+                          borderBottom: '1px solid var(--ck-border)',
                         }}
                       >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                          <Clock size={11} /> Booked: <strong>{formatShortIstDateTime(item.bookedMs)}</strong>
-                        </span>
-                        <span>|</span>
-                        <span>
-                          Pickup: <strong>{formatShortIstDate(item.pickupDay)}</strong>
-                          {pSlot ? ` (${pSlot})` : ''}
-                          {item.actualPickedUpDay ? ` · Done ${formatShortIstDate(item.actualPickedUpDay)}` : ''}
-                        </span>
-                        <span>|</span>
-                        <span>
-                          Delivery: <strong>{formatShortIstDate(item.dropDay)}</strong>
-                          {dSlot ? ` (${dSlot})` : ''}
-                          {item.actualDeliveredDay ? ` · Done ${formatShortIstDate(item.actualDeliveredDay)}` : ''}
-                        </span>
-                      </div>
-
-                      {/* Rider attribution pills / Store Walk-In pill */}
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, fontSize: 11.5 }}>
-                        {item.isPureStoreWalkIn ? (
-                          <span
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span className={`ck-dot ${meta.dotClass}`} />
+                          <button
+                            type="button"
+                            className="ck-link-btn tabular"
+                            onClick={(e) => { e.stopPropagation(); handleEditOrder(item.id); }}
                             style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 4,
-                              padding: '3px 9px',
-                              borderRadius: 999,
-                              background: '#f1f5f9',
-                              border: '1px solid #94a3b8',
-                              color: '#0b1329',
-                              fontWeight: 800,
+                              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                              fontSize: 13.5,
+                              fontWeight: 700,
+                              color: 'var(--ck-text)',
                             }}
                           >
-                            <Store size={11} /> Store Counter Pickup · No Rider Needed
-                          </span>
-                        ) : (
-                          <>
+                            {item.orderNumber}
+                          </button>
+                          {item.isEmployeeOrder && (
                             <span
                               style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                padding: '3px 8px',
-                                borderRadius: 999,
-                                background: item.pickupRiderAssigned ? '#eff6ff' : '#fff1f2',
-                                border: `1px solid ${item.pickupRiderAssigned ? '#93c5fd' : '#fda4af'}`,
-                                color: item.pickupRiderAssigned ? '#1e40af' : '#be123c',
-                                fontWeight: 700,
+                                fontSize: 9.5,
+                                fontWeight: 600,
+                                color: 'var(--ck-violet)',
+                                border: '1px solid var(--ck-violet-border)',
+                                borderRadius: 4,
+                                padding: '1px 4px',
                               }}
                             >
-                              <Bike size={11} /> Pickup: {item.pickupRiderName}
+                              EMP
                             </span>
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                padding: '3px 8px',
-                                borderRadius: 999,
-                                background: item.deliveryRiderAssigned ? '#f0f9ff' : '#f8fafc',
-                                border: `1px solid ${item.deliveryRiderAssigned ? '#7dd3fc' : '#cbd5e1'}`,
-                                color: item.deliveryRiderAssigned ? '#0369a1' : '#475569',
-                                fontWeight: 700,
-                              }}
-                            >
-                              <CalendarClock size={11} /> Delivery: {item.deliveryRiderAssigned ? item.deliveryRiderName : (item.phase === 'processing' ? 'Pending Ready' : 'Unassigned')}
-                            </span>
-                          </>
-                        )}
-                        {item.bagCodes.length > 0 && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 8px', borderRadius: 999, background: '#1e3a8a', color: '#dbeafe', fontFamily: 'monospace', fontSize: 10.5, fontWeight: 800 }}>
-                            <Package size={10} /> {item.bagCodes.join(', ')}
-                          </span>
-                        )}
-                        {item.stillBoundBagCodes?.length > 0 && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 8px', borderRadius: 999, background: '#fffbeb', border: '1px solid #f59e0b', color: '#92400e', fontSize: 10.5, fontWeight: 800 }}>
-                            <AlertTriangle size={11} /> Bag still bound: {item.stillBoundBagCodes.join(', ')}
-                          </span>
-                        )}
-                      </div>
-
-                      {services.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                          {services.slice(0, 4).map((svc, idx) => (
-                            <span key={idx} style={{ fontSize: 10.5, fontWeight: 600, color: '#334155', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 6, padding: '2px 7px' }}>
-                              {svc}
-                            </span>
-                          ))}
-                          {services.length > 4 && (
-                            <span style={{ fontSize: 10.5, fontWeight: 700, color: '#64748b' }}>+{services.length - 4} more</span>
                           )}
                         </div>
-                      )}
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            color: meta.fg,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {meta.label}
+                        </span>
+                      </div>
 
-                      {item.delayInfo?.isOperationalDelay && (
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 800, color: '#be123c' }}>
-                          <AlertTriangle size={12} /> {item.delayInfo.delayText}
+                      {/* Zone 2: Body */}
+                      <div style={{ padding: '11px 13px', display: 'flex', flexDirection: 'column', gap: 9 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            onClick={(e) => { e.stopPropagation(); handleOpenCustomer(item); }}
+                            style={{ fontWeight: 600, fontSize: 13, color: 'var(--ck-text)' }}
+                          >
+                            {item.customerName}
+                          </button>
+                          {item.phone && (
+                            <a
+                              href={`tel:${item.phone}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="tabular"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                fontSize: 11.5,
+                                color: 'var(--ck-text-dim)',
+                                textDecoration: 'none',
+                              }}
+                            >
+                              <Phone size={11} /> {displayPhone}
+                            </a>
+                          )}
                         </div>
-                      )}
 
-                      {/* Actions */}
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingTop: 6, borderTop: '1px solid #f1f5f9' }}>
-                        {item.isPureStoreWalkIn && !item.isDelivered && (
-                          <button
-                            type="button"
-                            className="btn-verify"
-                            disabled={isBusy}
-                            style={{ fontSize: 11.5, padding: '5px 10px', minHeight: 30, background: '#0b1329', borderColor: '#0b1329' }}
-                            onClick={() => handleMarkWalkInCollected(item)}
-                          >
-                            {isBusy ? <Loader2 size={12} className="spin" /> : <CheckCircle2 size={12} />} Mark Collected
-                          </button>
+                        {(item.area || item.address) && (
+                          <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', lineHeight: 1.4, wordBreak: 'break-word' }}>
+                            {item.area && (
+                              <strong style={{ color: 'var(--ck-text-dim)', fontWeight: 600 }}>
+                                {item.area}
+                              </strong>
+                            )}
+                            {item.area && item.address ? ' · ' : ''}
+                            {item.address}
+                          </div>
                         )}
-                        {!item.isPureStoreWalkIn && !item.isDelivered && (
-                          <button
-                            type="button"
-                            className="btn-verify"
-                            style={{ fontSize: 11.5, padding: '5px 10px', minHeight: 30 }}
-                            onClick={() => setAssigningItem(item)}
-                          >
-                            <Bike size={12} /> {item.phase === 'delivery' ? (item.deliveryRiderAssigned ? 'Reassign Rider' : 'Assign Delivery Rider') : (item.pickupRiderAssigned ? 'Reassign Rider' : 'Assign Rider')}
-                          </button>
-                        )}
-                        {item.isDelivered && item.stillBoundBags?.length > 0 && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
+
+                        {/* Tight 2-Col Schedule / Riders Grid (stacked on narrow phones) */}
+                        <div
+                          className="tabular"
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: isNarrowPhone ? 'minmax(0, 1fr)' : 'minmax(0, 1.15fr) minmax(0, 1fr)',
+                            gap: isNarrowPhone ? 8 : 10,
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            background: 'var(--ck-surface-2)',
+                            border: '1px solid var(--ck-border)',
+                            fontSize: 11,
+                            color: 'var(--ck-text-dim)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                            <div>
+                              <span style={{ color: 'var(--ck-text-muted)' }}>Pickup:</span>{' '}
+                              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.pickupDay, pSlot)}</strong>
+                            </div>
+                            <div>
+                              <span style={{ color: 'var(--ck-text-muted)' }}>Drop:</span>{' '}
+                              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{formatDispatchSchedule(item.dropDay, dSlot)}</strong>
+                            </div>
+                            <div style={{ color: 'var(--ck-text-muted)', fontSize: 10.5 }}>
+                              Booked {formatShortIstDateTime(item.bookedMs)}
+                            </div>
+                          </div>
+                          <div
                             style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 4,
-                              fontSize: 11.5,
-                              fontWeight: 800,
-                              padding: '5px 10px',
-                              minHeight: 30,
-                              borderRadius: 8,
-                              border: '1px solid #f59e0b',
-                              background: '#fffbeb',
-                              color: '#92400e',
-                              cursor: 'pointer',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 3,
+                              minWidth: 0,
+                              borderLeft: isNarrowPhone ? 'none' : '1px solid var(--ck-border)',
+                              paddingLeft: isNarrowPhone ? 0 : 10,
+                              borderTop: isNarrowPhone ? '1px solid var(--ck-border)' : 'none',
+                              paddingTop: isNarrowPhone ? 7 : 0,
                             }}
-                            onClick={() => handleFreeStuckBags(item)}
                           >
-                            {isBusy ? <Loader2 size={12} className="spin" /> : <Package size={12} />} Free Bag{item.stillBoundBags.length > 1 ? 's' : ''}
-                          </button>
+                            {item.isPureStoreWalkIn ? (
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ck-text-dim)' }}>
+                                <Store size={11.5} /> Store Counter
+                              </div>
+                            ) : (
+                              <>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                                  <span style={{ color: 'var(--ck-text-muted)' }}>P:</span>
+                                  {renderRiderLink(item.pickupRiderKey, item.pickupRiderName, item.pickupRiderAssigned, item, 'P')}
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                                  <span style={{ color: 'var(--ck-text-muted)' }}>D:</span>
+                                  {renderRiderLink(item.deliveryRiderKey, item.deliveryRiderName, item.deliveryRiderAssigned, item, 'D')}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {(item.bagCodes.length > 0 || services.length > 0 || item.stillBoundBagCodes?.length > 0) && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+                            {item.bagCodes.map((code) => (
+                              <button
+                                key={code}
+                                type="button"
+                                style={bagChipStyle}
+                                onClick={(e) => { e.stopPropagation(); openBag(code); }}
+                                title={`Open bag ${code} on Floor Map`}
+                              >
+                                {code}
+                              </button>
+                            ))}
+                            {item.stillBoundBagCodes?.length > 0 && (
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, fontWeight: 600, color: 'var(--ck-warn)' }}>
+                                <AlertTriangle size={11} /> Bound: {item.stillBoundBagCodes.join(', ')}
+                              </span>
+                            )}
+                            {services.length > 0 && (
+                              <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }} title={services.join(', ')}>
+                                {services.slice(0, 3).join(' · ')}
+                                {services.length > 3 ? ` +${services.length - 3}` : ''}
+                              </span>
+                            )}
+                          </div>
                         )}
-                        {onOpenOrderEditor && (
+
+                        {item.delayInfo?.isOperationalDelay && (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: 'var(--ck-danger)' }}>
+                            <AlertTriangle size={12} /> {item.delayInfo.delayText}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Zone 3: Footer Actions */}
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          padding: '8px 13px',
+                          borderTop: '1px solid var(--ck-border)',
+                          background: 'var(--ck-surface-2)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {renderPrimaryCta(item, false)}
                           <button
                             type="button"
-                            className="btn-ghost"
-                            style={{ fontSize: 11.5, padding: '5px 10px', minHeight: 30 }}
-                            onClick={() => onOpenOrderEditor(item.id)}
+                            className="ck-btn-ghost"
+                            style={{ fontSize: 11.5, padding: '5px 8px', borderRadius: 6 }}
+                            onClick={() => handleEditOrder(item.id)}
                           >
-                            <FileEdit size={12} /> Editor
+                            <FileEdit size={11.5} /> Edit
                           </button>
-                        )}
-                        {onManageBags && (
-                          <button
-                            type="button"
-                            className="btn-ghost"
-                            style={{ fontSize: 11.5, padding: '5px 10px', minHeight: 30 }}
-                            onClick={() => onManageBags({ id: item.id, order: item.order })}
-                          >
-                            <Package size={12} /> Bags
-                          </button>
-                        )}
-                        {onOpenOrder && (
-                          <button
-                            type="button"
-                            className="btn-ghost"
-                            style={{ fontSize: 11.5, padding: '5px 10px', minHeight: 30 }}
-                            onClick={() => onOpenOrder(item.id)}
-                          >
-                            All Orders <ArrowRight size={12} />
-                          </button>
-                        )}
+                          {onManageBags && (
+                            <button
+                              type="button"
+                              className="ck-btn-ghost"
+                              style={{ fontSize: 11.5, padding: '5px 8px', borderRadius: 6 }}
+                              onClick={() => onManageBags({ id: item.id, order: item.order })}
+                            >
+                              <Package size={11.5} /> Bags
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="ck-btn-ghost"
+                          style={{ fontSize: 11.5, padding: '5px 8px', borderRadius: 6 }}
+                          onClick={() => handleOpenAllOrders(item.id)}
+                        >
+                          Orders <ArrowRight size={11.5} />
+                        </button>
                       </div>
                     </div>
                   );
@@ -1422,7 +2486,318 @@ export default function DispatchBoardTab({
         </div>
       )}
 
-      {assigningItem && (
+      {/* In-Place Rider Dispatch Detail Drawer */}
+      <SlideOverDrawer
+        open={Boolean(inspectedRiderId && inspectedRiderRow)}
+        onClose={() => setInspectedRiderId('')}
+        title={inspectedRiderRow ? `${inspectedRiderRow.riderName} · Dispatch` : 'Rider Dispatch'}
+        subtitle={inspectedRiderRow ? `IST ${fmtDay(referenceDay)} · ${inspectedRiderRow.riderId === UNASSIGNED_RIDER_KEY ? 'Unassigned active orders' : (inspectedRiderRow.onDuty ? 'On Duty' : 'Off Duty')}` : ''}
+        widthClass="max-w-[600px]"
+        zIndex={9350}
+      >
+        {inspectedRiderRow && (() => {
+          const isUnassigned = inspectedRiderRow.riderId === UNASSIGNED_RIDER_KEY;
+          const rPhone = inspectedRiderRow.phone || '';
+          const rDisplayPhone = rPhone ? (showRawPhone ? rPhone : maskPhone(rPhone)) : '';
+          const rTabs = [
+            { id: 'all', label: `All (${inspectedRiderOrders.all.length})` },
+            { id: 'open', label: `Open (${inspectedRiderOrders.open.length})` },
+            { id: 'completed', label: `Completed (${inspectedRiderOrders.completed.length})` },
+            { id: 'pickups', label: `Pickups (${inspectedRiderOrders.pendingPickups.length + inspectedRiderOrders.completedPickups.length})` },
+            { id: 'deliveries', label: `Deliveries (${inspectedRiderOrders.pendingDeliveries.length + inspectedRiderOrders.completedDeliveries.length})` },
+            { id: 'upcoming', label: `Upcoming (${inspectedRiderOrders.upcoming.length})` },
+          ];
+          const tabItems = (() => {
+            if (riderDrawerTab === 'open') return inspectedRiderOrders.open.map((item) => ({ item, legs: [] }));
+            if (riderDrawerTab === 'completed') return inspectedRiderOrders.completed.map((item) => ({ item, legs: [] }));
+            if (riderDrawerTab === 'pickups') {
+              return [
+                ...inspectedRiderOrders.pendingPickups.map((item) => ({ item, legs: ['pickup'] })),
+                ...inspectedRiderOrders.completedPickups.map((item) => ({ item, legs: ['pickup'] })),
+              ];
+            }
+            if (riderDrawerTab === 'deliveries') {
+              return [
+                ...inspectedRiderOrders.pendingDeliveries.map((item) => ({ item, legs: ['delivery'] })),
+                ...inspectedRiderOrders.completedDeliveries.map((item) => ({ item, legs: ['delivery'] })),
+              ];
+            }
+            if (riderDrawerTab === 'upcoming') return inspectedRiderOrders.upcoming.map((item) => ({ item, legs: [] }));
+            return inspectedRiderOrders.all;
+          })();
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, color: 'var(--ck-text)' }}>
+              {/* Contact + Duty + Actions */}
+              <div className="ck-bento" style={{ padding: '12px 13px', borderRadius: 11, display: 'flex', flexDirection: 'column', gap: 9 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                    {!isUnassigned && (
+                      <span className={`ck-pill ck-pill-xs ${inspectedRiderRow.onDuty ? 'ck-pill-ok' : 'ck-pill-neutral'}`}>
+                        {inspectedRiderRow.onDuty ? 'On Duty' : 'Off Duty'}
+                      </span>
+                    )}
+                    {rPhone && (
+                      <a
+                        href={`tel:${rPhone}`}
+                        className="tabular"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: 'var(--ck-accent-2)', textDecoration: 'none', fontWeight: 600 }}
+                      >
+                        <Phone size={12} /> {rDisplayPhone}
+                      </a>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="ck-btn-secondary"
+                      style={{ padding: '5px 10px', fontSize: 11.5 }}
+                      onClick={() => {
+                        setRiderFilter(inspectedRiderRow.riderId);
+                        setActiveBucket('all');
+                        setInspectedRiderId('');
+                      }}
+                    >
+                      Filter Dispatch Board
+                    </button>
+                    {!isUnassigned && (
+                      <button
+                        type="button"
+                        className="ck-btn-primary"
+                        style={{ padding: '5px 10px', fontSize: 11.5 }}
+                        onClick={() => {
+                          const target = inspectedRiderRow.riderId;
+                          setInspectedRiderId('');
+                          openRider(target);
+                        }}
+                      >
+                        Manage Profile <ArrowUpRight size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {!isUnassigned && inspectedRiderRow.assignedAreas?.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {inspectedRiderRow.assignedAreas.map((a) => (
+                      <span key={a} className="ck-pill ck-pill-xs ck-pill-blue">{a}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 5-Stat Scorecard */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(100px, 1fr))', gap: 8 }}>
+                {[
+                  { label: 'Total Handled', val: inspectedRiderRow.totalHandled, color: 'var(--ck-text)' },
+                  { label: `Done (${dayShort})`, val: inspectedRiderRow.totalDoneToday, sub: `${inspectedRiderRow.pickupsTodayDone}P · ${inspectedRiderRow.deliveriesTodayDone}D`, color: 'var(--ck-ok)' },
+                  { label: 'Active Open', val: inspectedRiderRow.totalOpen, sub: 'Active legs', color: 'var(--ck-accent-2)' },
+                  { label: 'Delayed', val: inspectedRiderRow.totalDelayed, color: inspectedRiderRow.totalDelayed > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)' },
+                  { label: 'Upcoming', val: inspectedRiderRow.totalUpcoming, color: 'var(--ck-violet)' },
+                ].map((c) => (
+                  <div key={c.label} className="ck-bento" style={{ padding: '9px 10px', borderRadius: 10 }}>
+                    <div style={{ fontSize: 9.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>
+                      {c.label}
+                    </div>
+                    <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: c.color, lineHeight: 1.2, marginTop: 2 }}>
+                      {c.val}
+                    </div>
+                    {c.sub && (
+                      <div className="tabular" style={{ fontSize: 10, color: 'var(--ck-text-dim)', marginTop: 1 }}>{c.sub}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Completion Progress Bar */}
+              <div className="ck-bento" style={{ padding: '10px 12px', borderRadius: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, marginBottom: 6 }}>
+                  <span style={{ color: 'var(--ck-text-dim)', fontWeight: 600 }}>
+                    Completion ({dayShort})
+                  </span>
+                  <span className="tabular" style={{ fontWeight: 700, color: 'var(--ck-text)' }}>
+                    {inspectedRiderRow.totalDoneToday} / {inspectedRiderRow.totalTodayScheduled} ({inspectedRiderRow.completionPct}%)
+                  </span>
+                </div>
+                <div style={{ height: 6, borderRadius: 999, background: 'var(--ck-surface-2)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${inspectedRiderRow.completionPct}%`,
+                      background: 'var(--ck-ok)',
+                      borderRadius: 999,
+                      transition: 'width 240ms var(--ck-ease)',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Segmented Tabs */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                {rTabs.map((t) => {
+                  const active = riderDrawerTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setRiderDrawerTab(t.id)}
+                      style={{
+                        minHeight: 34,
+                        padding: '5px 10px',
+                        borderRadius: 8,
+                        border: `1px solid ${active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
+                        background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                        color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        fontFamily: 'var(--ck-font)',
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Order Cards List */}
+              {tabItems.length === 0 ? (
+                <div className="ck-bento" style={{ padding: 24, borderStyle: 'dashed', textAlign: 'center', fontSize: 12.5, color: 'var(--ck-text-muted)' }}>
+                  No orders in this section for {inspectedRiderRow.riderName}.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {tabItems.map(({ item, legs }) => {
+                    const meta = getBucketMeta(item, riderDrawerTab === 'pickups' ? 'pickup_today' : riderDrawerTab === 'deliveries' ? 'delivery_today' : 'all', referenceDay, istToday);
+                    const pSlot = formatSlot24h(item.pickupSlot);
+                    const dSlot = formatSlot24h(item.dropSlot);
+                    const legText = legs?.length === 2 ? 'P+D' : legs?.[0] === 'pickup' ? 'P' : legs?.[0] === 'delivery' ? 'D' : '';
+                    return (
+                      <div
+                        key={`${riderDrawerTab}-${item.id}`}
+                        className="ck-bento ck-bento-interactive"
+                        onClick={() => openOrderDetails(item.id)}
+                        style={{ padding: '11px 12px', borderRadius: 11, cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span className={`ck-dot ${meta.dotClass}`} />
+                            <span className="tabular" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontWeight: 700, fontSize: 13 }}>
+                              {item.orderNumber}
+                            </span>
+                            {legText && (
+                              <span className="ck-pill ck-pill-xs ck-pill-neutral">{legText}</span>
+                            )}
+                          </div>
+                          <span style={{ fontSize: 11, fontWeight: 600, color: meta.fg }}>{meta.label}</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontSize: 12.5, fontWeight: 600 }}
+                            onClick={(e) => { e.stopPropagation(); handleOpenCustomer(item); }}
+                          >
+                            {item.customerName}
+                          </button>
+                          {item.area && <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>{item.area}</span>}
+                        </div>
+                        <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>
+                          P: {formatDispatchSchedule(item.pickupDay, pSlot)} · D: {formatDispatchSchedule(item.dropDay, dSlot)}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {item.bagCodes.map((code) => (
+                              <button key={code} type="button" style={bagChipStyle} onClick={() => openBag(code)}>
+                                {code}
+                              </button>
+                            ))}
+                          </div>
+                          {!isViewer && !item.isDelivered && !item.isPureStoreWalkIn && (
+                            <button
+                              type="button"
+                              className="ck-btn-secondary"
+                              style={{ padding: '4px 9px', fontSize: 11 }}
+                              onClick={() => setAssigningItem(item)}
+                            >
+                              <Bike size={11} /> Reassign
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </SlideOverDrawer>
+
+      {/* Styled In-App Confirmation Modal (portaled Sheet) */}
+      {confirmAction && (
+        <Sheet
+          title={confirmAction.kind === 'walkin_collect' ? 'Confirm Walk-In Collection' : 'Free Still-Bound Bags'}
+          onClose={() => !busyActionId && setConfirmAction(null)}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div
+              style={{
+                background: confirmAction.kind === 'walkin_collect' ? 'var(--ck-accent-soft)' : 'var(--ck-warn-soft)',
+                border: `1px solid ${confirmAction.kind === 'walkin_collect' ? 'var(--ck-accent-border)' : 'var(--ck-warn-border)'}`,
+                borderRadius: 10,
+                padding: '12px 14px',
+                fontSize: 13,
+                color: 'var(--ck-text)',
+                lineHeight: 1.5,
+              }}
+            >
+              {confirmAction.kind === 'walkin_collect' ? (
+                <>
+                  Mark Store Walk-In <strong>{confirmAction.item.orderNumber}</strong> ({confirmAction.item.customerName}) as{' '}
+                  <strong>Collected</strong> and free any linked jute bags back to the crate return queue?
+                </>
+              ) : (
+                <>
+                  Free <strong>{confirmAction.item.stillBoundBags?.length || 0}</strong> still-bound bag(s) (
+                  <strong style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                    {(confirmAction.item.stillBoundBagCodes || []).join(', ')}
+                  </strong>
+                  ) from delivered order <strong>{confirmAction.item.orderNumber}</strong>?
+                </>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="ck-btn-secondary"
+                disabled={Boolean(busyActionId)}
+                onClick={() => setConfirmAction(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={confirmAction.kind === 'walkin_collect' ? 'ck-btn-primary' : 'ck-btn-danger'}
+                disabled={Boolean(busyActionId)}
+                style={{ boxShadow: 'none' }}
+                onClick={() => {
+                  if (confirmAction.kind === 'walkin_collect') {
+                    executeMarkWalkInCollected(confirmAction.item);
+                  } else {
+                    executeFreeStuckBags(confirmAction.item);
+                  }
+                }}
+              >
+                {busyActionId && <Loader2 size={13} className="spin" />}
+                {confirmAction.kind === 'walkin_collect' ? 'Confirm Collected' : 'Confirm Free Bags'}
+              </button>
+            </div>
+          </div>
+        </Sheet>
+      )}
+
+      {assigningItem && !isViewer && (
         <AssignRiderSheet
           row={{
             id: assigningItem.id,
@@ -1430,6 +2805,9 @@ export default function DispatchBoardTab({
             globalOrderNumber: assigningItem.globalOrderNumber,
             customer: assigningItem.customerName,
             address: assigningItem.address,
+            orderStatus: assigningItem.order?.orderStatus || assigningItem.order?.status || assigningItem.statusLabel || '',
+            pickupRider: assigningItem.pickupRiderName || '',
+            riderName: assigningItem.deliveryRiderName || assigningItem.pickupRiderName || '',
           }}
           onClose={() => setAssigningItem(null)}
         />

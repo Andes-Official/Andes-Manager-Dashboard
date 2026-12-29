@@ -1,27 +1,52 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import {
-  X, Phone, MapPin, RefreshCw, Loader2, ShoppingBag, Wallet, AlertTriangle, Copy, Check,
-  ChevronDown, ChevronUp, CreditCard, Bike, Calendar, Clock, Sparkles, ArrowUpRight, ArrowDownLeft, Award,
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Award,
+  Bike,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  CreditCard,
+  Edit3,
+  Loader2,
+  MapPin,
+  MessageCircle,
+  Package,
+  Phone,
+  RefreshCw,
+  ShoppingBag,
+  Sparkles,
+  Wallet,
+  X,
 } from 'lucide-react';
 import {
   fetchCustomerOrders,
-  fetchOrderById,
   fetchCustomerWalletSummary,
   fetchCustomerWalletTransactions,
+  fetchOrderById,
   fetchUserProfile,
 } from '../../firebase';
-import { buildB2cRow, isPlaceholderPhone, SERVICE_GROUPS, num, isCancelledOrder } from '../../lib/orders';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { buildB2cRow, isCancelledOrder, isPlaceholderPhone, num, SERVICE_GROUPS } from '../../lib/orders';
 import { fmtDay, fmtKg } from './shared';
+import { SlidingTabs, StatusPill } from '../ui';
 import CustomerAvatar from './CustomerAvatar';
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 const isKgLine = (l) => l.group === 'wash_fold' || l.group === 'wash_iron';
 
 // In-memory session caches so reopening the same customer costs 0 Firestore reads.
-const ordersCache = new Map();  // cacheKey -> { orders, hasMore, limit }
-const walletCache = new Map();  // uid -> { wallet, error }
-const profileCache = new Map(); // uid -> { profile, error }
-const txCache = new Map();      // uid -> { transactions, error }
+const ordersCache = new Map();
+const walletCache = new Map();
+const profileCache = new Map();
+const txCache = new Map();
 
 export function clearCustomerDrawerCaches() {
   ordersCache.clear();
@@ -41,9 +66,9 @@ function fmtTimestamp(ts) {
     d = new Date(ts < 1e11 ? ts * 1000 : ts);
   } else if (typeof ts === 'string') {
     const parsed = Date.parse(ts);
-    if (!isNaN(parsed)) d = new Date(parsed);
+    if (!Number.isNaN(parsed)) d = new Date(parsed);
   }
-  if (!d || isNaN(d.getTime())) return '—';
+  if (!d || Number.isNaN(d.getTime())) return '—';
   return d.toLocaleString('en-IN', {
     day: 'numeric',
     month: 'short',
@@ -74,7 +99,43 @@ function extractCustomerAddress(orders) {
   return '';
 }
 
+function extractBagCodes(order) {
+  const out = [];
+  const seen = new Set();
+  const push = (val) => {
+    const s = String(val || '').trim().toUpperCase();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  };
+  if (Array.isArray(order?.bags)) {
+    order.bags.forEach((b) => push(typeof b === 'string' ? b : (b?.bagCode || b?.short_code || b?.bagId || b?.bag_id)));
+  }
+  if (Array.isArray(order?.juteBagIds)) order.juteBagIds.forEach(push);
+  if (Array.isArray(order?.receivedJuteBagIds)) order.receivedJuteBagIds.forEach(push);
+  return out;
+}
+
+function statusDotClass(status, cancelled) {
+  if (cancelled) return 'ck-dot-rose';
+  const s = String(status || '').toLowerCase();
+  if (s.includes('deliver') || s.includes('complet')) return 'ck-dot-ok';
+  if (s.includes('ready') || s.includes('out for')) return 'ck-dot-blue';
+  if (s.includes('hold') || s.includes('delay') || s.includes('pend')) return 'ck-dot-amber';
+  return 'ck-dot-neutral';
+}
+
+function normalizeWaPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return digits;
+  return digits;
+}
+
 function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
+  const { openOrderDetails, openOrderEditor, openBag, openRider, openOrderInAllOrders } = useOpsNavigation();
   const [open, setOpen] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
   const row = useMemo(() => buildB2cRow(order, null, categories || {}), [order, categories]);
@@ -86,9 +147,10 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
     || order.pickupAddress
     || order.formattedAddress
     || order.customerAddress
-    || ''
+    || '',
   ).trim();
   const cancelled = isCancelledOrder(order);
+  const bagCodes = useMemo(() => extractBagCodes(order), [order]);
   const walletUsed = num(order.walletAmountUsed);
   const cashbackAmt = num(order.cashback?.amount);
   const couponDisc = num(order.couponDiscount ?? order.discountAmount ?? order.discount);
@@ -96,152 +158,256 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
   const rider = typeof row.pickupRider === 'string' && row.pickupRider
     ? row.pickupRider
     : typeof row.riderName === 'string' ? row.riderName : '';
+  const riderId = String(order.deliveryRiderId || order.pickupRiderId || order.riderId || rider || '').trim();
 
   const copyPayId = (e) => {
     e.stopPropagation();
     if (!row.payment?.paymentId) return;
     navigator.clipboard?.writeText(row.payment.paymentId);
     setCopiedPayId(true);
-    setTimeout(() => setCopiedPayId(false), 1800);
+    window.setTimeout(() => setCopiedPayId(false), 1800);
   };
 
+  const payTone = row.payment.status === 'paid' ? 'ok' : row.payment.status === 'failed' ? 'danger' : 'warn';
+  const payLabel = row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Due';
+
   return (
-    <div className={`cd-order-card ${cancelled ? 'cd-order-cancelled' : ''}`}>
-      <button type="button" className="cd-order-head" onClick={() => setOpen((v) => !v)}>
-        <div className="cd-order-left">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span className="b2c-id-pill" style={{ cursor: 'pointer' }}>{orderNumber}</span>
-            {row.orderStatus && (
-              <span className={`b2c-order-status-badge ${cancelled ? 'badge-red' : ''}`}>
-                {row.orderStatus}
-              </span>
-            )}
+    <div
+      style={{
+        border: '1px solid var(--ck-border)',
+        borderRadius: 12,
+        background: 'var(--ck-surface)',
+        overflow: 'hidden',
+        opacity: cancelled ? 0.72 : 1,
+      }}
+    >
+      <div
+        style={{
+          padding: '12px 14px',
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: 10,
+        }}
+      >
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="ck-link-btn tabular"
+              style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12.5, fontWeight: 700, color: 'var(--ck-text)' }}
+              onClick={(e) => { e.stopPropagation(); openOrderEditor(row.id); }}
+              title="Open Order Editor"
+            >
+              {orderNumber}
+            </button>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--ck-text-dim)', fontWeight: 500 }}>
+              <span className={`ck-dot ${statusDotClass(row.orderStatus, cancelled)}`} />
+              <span style={{ textTransform: 'capitalize' }}>{row.orderStatus || 'Pending'}</span>
+            </span>
+            {row.rewash?.isRewash && <StatusPill tone="violet" size="xs" label="Rewash" />}
             {showOrderCustomer && row.customer && (
-              <span className="badge badge-gray" style={{ padding: '1px 7px', fontSize: 10 }}>
-                {row.customer}{row.phone ? ` · ${row.phone}` : ''}
+              <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
+                · {row.customer}
               </span>
             )}
-            {row.rewash?.isRewash && <span className="badge badge-rewash">REWASH</span>}
           </div>
-          <div className="ops-muted" style={{ marginTop: 4 }}>
-            Pickup {fmtDay(row.pickupDay)}
-            {row.dropDay ? ` · Drop ${fmtDay(row.dropDay)}` : ''}
-          </div>
-          {orderAddr && (
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 4, fontSize: 11.5, color: '#475569', marginTop: 3 }}>
-              <MapPin size={11} style={{ color: '#2563eb', flexShrink: 0, marginTop: 2 }} />
-              <span>{orderAddr}</span>
-            </div>
-          )}
-          <div className="cd-order-quick" style={{ flexWrap: 'wrap' }}>
+
+          <div className="tabular" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 5 }}>
+            <span>Pickup {fmtDay(row.pickupDay)}{row.dropDay ? ` · Drop ${fmtDay(row.dropDay)}` : ''}</span>
+            <span>·</span>
             <span>{row.kg > 0 ? fmtKg(row.kg) : '—'}</span>
             <span>·</span>
             <span>{row.clothes} pcs</span>
-            <span>·</span>
-            <span className={`badge ${row.payment.status === 'paid' ? 'badge-sky' : row.payment.status === 'failed' ? 'badge-red' : 'badge-amber'}`} style={{ padding: '1px 7px', fontSize: 10 }}>
-              {row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Unpaid'} · {row.payment.methodLabel}
-            </span>
+            <StatusPill tone={payTone} size="xs" label={`${payLabel} · ${row.payment.methodLabel}`} />
           </div>
-          {row.payment.paymentId && (
-            <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span
-                role="button"
-                tabIndex={0}
-                onClick={copyPayId}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') copyPayId(e); }}
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10,
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  background: '#f1f5f9', color: '#334155', padding: '2px 7px', borderRadius: 6,
-                }}
-                title={`Copy Payment ID: ${row.payment.paymentId}`}
-              >
-                Pay ID: {row.payment.paymentId}
-                {copiedPayId ? <Check size={10} color="#1d4ed8" /> : <Copy size={10} style={{ opacity: 0.6 }} />}
-              </span>
+
+          {orderAddr && (
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 5, lineHeight: 1.35 }}>
+              <MapPin size={11} style={{ color: 'var(--ck-text-muted)', flexShrink: 0, marginTop: 2 }} />
+              <span>{orderAddr}</span>
+            </div>
+          )}
+
+          {bagCodes.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
+              {bagCodes.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); openBag(code); }}
+                  title={`Inspect bag ${code}`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    border: '1px solid var(--ck-accent-border)',
+                    background: 'var(--ck-accent-soft)',
+                    color: 'var(--ck-accent-2)',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Package size={10} /> {code}
+                </button>
+              ))}
             </div>
           )}
         </div>
 
-        <div className="cd-order-right">
-          <span className="cd-order-amt">₹{(row.payment.amount || 0).toLocaleString('en-IN')}</span>
-          <span className="cd-order-chevron">{open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}</span>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
+          <span className="tabular" style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}>
+            ₹{(row.payment.amount || 0).toLocaleString('en-IN')}
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              className="ck-btn-ghost"
+              style={{ padding: '3px 7px', fontSize: 10.5, borderRadius: 7, color: 'var(--ck-accent-2)' }}
+              onClick={(e) => { e.stopPropagation(); openOrderDetails(row); }}
+              title="Open order details"
+            >
+              Details
+            </button>
+            <button
+              type="button"
+              className="ck-btn-secondary"
+              style={{ padding: '3px 7px', fontSize: 10.5, borderRadius: 7 }}
+              onClick={(e) => { e.stopPropagation(); openOrderEditor(row.id); }}
+              title="Edit order"
+            >
+              <Edit3 size={11} /> Edit
+            </button>
+            <button
+              type="button"
+              className="ck-icon-btn"
+              style={{ width: 24, height: 24 }}
+              onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+              aria-label={open ? 'Collapse order preview' : 'Expand order preview'}
+              aria-expanded={open}
+            >
+              {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+          </div>
         </div>
-      </button>
+      </div>
 
       {open && (
-        <div className="cd-order-body">
-          {/* Services breakdown */}
+        <div
+          style={{
+            borderTop: '1px solid var(--ck-border)',
+            background: 'var(--ck-surface-2)',
+            padding: '12px 14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
           {row.lines.length > 0 ? (
-            <table className="ops-lines" style={{ margin: '0 0 8px' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
               <tbody>
                 {row.lines.map((l) => (
-                  <tr key={l.name}>
-                    <td>
+                  <tr key={l.name} style={{ borderBottom: '1px solid var(--ck-border)' }}>
+                    <td style={{ padding: '5px 0', color: 'var(--ck-text)' }}>
                       <strong>{l.name}</strong>
-                      <span className="ops-muted"> · {groupLabel[l.group] || l.group}</span>
+                      <span style={{ color: 'var(--ck-text-muted)' }}> · {groupLabel[l.group] || l.group}</span>
                     </td>
-                    <td className="ops-num">
-                      {isKgLine(l) && <span style={{ fontWeight: 700 }}>{fmtKg(l.kg)} · </span>}
-                      <span>{l.qty} pcs</span>
+                    <td className="tabular" style={{ padding: '5px 0', textAlign: 'right', color: 'var(--ck-text-dim)', fontWeight: 600 }}>
+                      {isKgLine(l) ? `${fmtKg(l.kg)} · ` : ''}{l.qty} pcs
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           ) : (
-            <div className="ops-muted" style={{ marginBottom: 8 }}>No service line items recorded.</div>
+            <div style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>No service line items recorded.</div>
           )}
 
-          {/* Meta pills: rider, slots, wallet used, cashback, coupon */}
-          <div className="cd-order-meta">
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
             {rider && (
-              <span className="b2c-schedule-item">
-                <Bike size={12} style={{ color: '#7c3aed' }} /> Rider: <strong>{rider}</strong>
-              </span>
+              <button
+                type="button"
+                className="ck-link-btn"
+                style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}
+                onClick={() => openRider(riderId)}
+                title="Open rider details"
+              >
+                <Bike size={12} style={{ color: 'var(--ck-accent-2)' }} /> Rider: <strong style={{ color: 'var(--ck-text)' }}>{rider}</strong>
+              </button>
             )}
             {typeof row.pickupSlot === 'string' && row.pickupSlot && (
-              <span className="b2c-schedule-item">
-                <Calendar size={12} style={{ color: '#2563eb' }} /> Pickup: {row.pickupSlot}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Calendar size={11} /> Pickup: {row.pickupSlot}
               </span>
             )}
             {typeof row.dropSlot === 'string' && row.dropSlot && (
-              <span className="b2c-schedule-item">
-                <Clock size={12} style={{ color: '#0284c7' }} /> Drop: {row.dropSlot}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Clock size={11} /> Drop: {row.dropSlot}
               </span>
             )}
-            {walletUsed > 0 && (
-              <span className="badge badge-purple">
-                <Wallet size={11} style={{ marginRight: 3, verticalAlign: -1 }} /> Wallet used: ₹{walletUsed}
-              </span>
-            )}
-            {cashbackAmt > 0 && (
-              <span className="badge badge-amber">
-                <Sparkles size={11} style={{ marginRight: 3, verticalAlign: -1 }} /> Cashback: +₹{cashbackAmt}
-              </span>
-            )}
-            {couponDisc > 0 && (
-              <span className="badge badge-sky">
-                Discount: -₹{couponDisc}{order.couponCode ? ` (${order.couponCode})` : ''}
-              </span>
-            )}
+            {walletUsed > 0 && <StatusPill tone="violet" size="xs" label={`Wallet -₹${walletUsed}`} />}
+            {cashbackAmt > 0 && <StatusPill tone="warn" size="xs" label={`Cashback +₹${cashbackAmt}`} />}
+            {couponDisc > 0 && <StatusPill tone="blue" size="xs" label={`Discount -₹${couponDisc}${order.couponCode ? ` (${order.couponCode})` : ''}`} />}
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            {row.payment.paymentId ? (
+              <button
+                type="button"
+                onClick={copyPayId}
+                title={`Copy Payment ID: ${row.payment.paymentId}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 10.5,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  background: 'var(--ck-surface)',
+                  border: '1px solid var(--ck-border-strong)',
+                  color: 'var(--ck-text-dim)',
+                  padding: '3px 8px',
+                  borderRadius: 6,
+                  cursor: 'pointer',
+                }}
+              >
+                Pay ID: {row.payment.paymentId}
+                {copiedPayId ? <Check size={10} color="var(--ck-ok)" /> : <Copy size={10} />}
+              </button>
+            ) : <span />}
+
+            <button
+              type="button"
+              className="ck-link-btn"
+              style={{ fontSize: 11.5, color: 'var(--ck-accent-2)' }}
+              onClick={() => openOrderDetails(row)}
+            >
+              Open details
+            </button>
+            <button
+              type="button"
+              className="ck-link-btn"
+              style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}
+              onClick={() => openOrderInAllOrders(row.id)}
+            >
+              View in All Orders
+            </button>
           </div>
 
           {row.removedServices.length > 0 && (
-            <div className="ops-muted" style={{ marginTop: 6 }}>
-              Removed services: {row.removedServices.join(', ')}
-            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>Removed: {row.removedServices.join(', ')}</div>
           )}
-
           {upgrades.length > 0 && (
-            <div className="ops-muted" style={{ marginTop: 6 }}>
-              Free upgrades: {upgrades.map((u) => `${u.count} ${u.itemType || 'pcs'} (${u.fromService} → ${u.toService})`).join(', ')}
+            <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
+              Upgrades: {upgrades.map((u) => `${u.count} ${u.itemType || 'pcs'} (${u.fromService} -> ${u.toService})`).join(', ')}
             </div>
           )}
-
           {row.payment.notes && (
-            <div className="ops-muted" style={{ marginTop: 6 }}>
-              <CreditCard size={11} style={{ marginRight: 4, verticalAlign: -1 }} /> Note: {row.payment.notes}
+            <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 5 }}>
+              <CreditCard size={11} /> {row.payment.notes}
             </div>
           )}
         </div>
@@ -258,22 +424,21 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     ? `order_${customer?.orderId || customer?.order?.id || `${customer?.name || ''}_${customer?.address || ''}`}`
     : (uid || phone || customer?.name || '');
 
-  const [tab, setTab] = useState('orders'); // 'orders' | 'wallet'
+  const [tab, setTab] = useState('orders');
   const [onlyThisPerson, setOnlyThisPerson] = useState(false);
+  const [copiedPhone, setCopiedPhone] = useState(false);
   const [ordersState, setOrdersState] = useState({ loading: true, orders: [], hasMore: false, limit: 30, error: '' });
-  const [walletState, setWalletState] = useState({ loading: !!uid, wallet: null, error: null });
-  const [profileState, setProfileState] = useState({ loading: !!uid, profile: null });
+  const [walletState, setWalletState] = useState({ loading: Boolean(uid), wallet: null, error: null });
+  const [profileState, setProfileState] = useState({ loading: Boolean(uid), profile: null });
   const [txState, setTxState] = useState({ loaded: false, loading: false, transactions: [], ledgerAudit: null, paymentRecords: [], error: null });
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // Close on Escape
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const copyPhoneTimerRef = useRef(null);
+  useOverlayEscape(Boolean(customer), () => onClose?.());
+  useEffect(() => () => {
+    if (copyPhoneTimerRef.current) window.clearTimeout(copyPhoneTimerRef.current);
+  }, []);
 
-  // 1. Load customer orders + 1-doc wallet balance summary on open (cached per session).
   useEffect(() => {
     if (!customer) return undefined;
     let alive = true;
@@ -347,26 +512,22 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     }
 
     return () => { alive = false; };
-  }, [customer, uid, phone, cacheKey, refreshTick]);
+  }, [customer, uid, phone, cacheKey, isPlaceholder, refreshTick]);
 
-  // 2. Lazy-load wallet transactions ONLY when the Wallet tab is opened (cached per session).
   useEffect(() => {
     if (tab !== 'wallet' || !uid) return undefined;
     let alive = true;
-
     const cachedTx = txCache.get(uid);
     if (cachedTx) {
       setTxState({ loaded: true, loading: false, ...cachedTx });
       return undefined;
     }
-
     setTxState((s) => ({ ...s, loading: true, error: null }));
     fetchCustomerWalletTransactions(uid, 30).then((res) => {
       if (!alive) return;
       txCache.set(uid, res);
       setTxState({ loaded: true, loading: false, ...res });
     });
-
     return () => { alive = false; };
   }, [tab, uid, refreshTick]);
 
@@ -393,7 +554,6 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     setRefreshTick((t) => t + 1);
   };
 
-  // Detect if this UID has multiple distinct names (e.g. shared Rider/WhatsApp account vs order customer name).
   const identityInfo = useMemo(() => {
     const profileName = String(profileState.profile?.name || walletState.wallet?.userName || '').trim();
     const profileEmail = String(profileState.profile?.email || '').trim();
@@ -416,15 +576,12 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
       orderNameCounts.set(k, { name: n, count: (orderNameCounts.get(k)?.count || 0) + 1 });
     }
     const allNames = [...seen.values()];
-    const hasMultipleNames = allNames.length > 1;
-    const isSharedRider = /^(andes)?rider/i.test(profileName) || /rider\d*@/i.test(profileEmail) || orderNameCounts.size > 1;
     return {
       profileName,
       profileEmail,
       allNames,
-      hasMultipleNames,
-      isSharedRider,
-      orderNameCount: orderNameCounts.size,
+      hasMultipleNames: allNames.length > 1,
+      isSharedRider: /^(andes)?rider/i.test(profileName) || /rider\d*@/i.test(profileEmail) || orderNameCounts.size > 1,
     };
   }, [customer?.name, profileState.profile, walletState.wallet, ordersState.orders]);
 
@@ -446,26 +603,17 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     const totalSpent = Math.round(
       live.reduce((sum, o) => sum + num(o.totalCost ?? o.payableAmount ?? o.totalAmount ?? o.amount ?? 0), 0),
     );
-    return {
-      totalOrders: live.length,
-      allCount: visibleOrders.length,
-      totalSpent,
-    };
+    return { totalOrders: live.length, allCount: visibleOrders.length, totalSpent };
   }, [visibleOrders]);
 
-  // Order-level wallet activity (always available from already-fetched orders, even if wallet rules aren't updated yet).
   const orderWalletActivity = useMemo(() => {
     const items = [];
     for (const o of ordersState.orders) {
       const orderNum = o.globalOrderNumber ? `#${o.globalOrderNumber}` : `#${o.id.slice(-6).toUpperCase()}`;
       const used = num(o.walletAmountUsed);
       const cb = num(o.cashback?.amount);
-      if (used > 0) {
-        items.push({ id: `${o.id}-used`, type: 'debit', amount: used, description: `Wallet used on order ${orderNum}`, timestamp: o.createdAt || o.orderTimestamp });
-      }
-      if (cb > 0) {
-        items.push({ id: `${o.id}-cb`, type: 'credit', amount: cb, description: `Cashback credited for order ${orderNum}`, timestamp: o.cashback?.creditedAt || o.updatedAt || o.createdAt });
-      }
+      if (used > 0) items.push({ id: `${o.id}-used`, type: 'debit', amount: used, description: `Wallet used on order ${orderNum}`, timestamp: o.createdAt || o.orderTimestamp });
+      if (cb > 0) items.push({ id: `${o.id}-cb`, type: 'credit', amount: cb, description: `Cashback credited for order ${orderNum}`, timestamp: o.cashback?.creditedAt || o.updatedAt || o.createdAt });
     }
     return items;
   }, [ordersState.orders]);
@@ -475,6 +623,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     [customer?.address, profileState.profile?.defaultAddress, ordersState.orders],
   );
   const displayPhone = phone || walletState.wallet?.mobile || profileState.profile?.mobile || '';
+  const waPhone = normalizeWaPhone(displayPhone);
 
   const subInfo = useMemo(() => {
     if (customer?.subscription) return customer.subscription;
@@ -505,224 +654,280 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     };
   }, [customer?.subscription, profileState.profile, ordersState.orders]);
 
-  if (!customer) return null;
+  if (!customer || typeof document === 'undefined') return null;
 
-  return (
-    <div className="cd-backdrop" onClick={onClose}>
-      <aside className="cd-drawer" onClick={(e) => e.stopPropagation()} aria-label="Customer details">
+  const copyPhone = () => {
+    if (!displayPhone) return;
+    Promise.resolve(navigator.clipboard?.writeText(displayPhone)).catch(() => {});
+    setCopiedPhone(true);
+    if (copyPhoneTimerRef.current) window.clearTimeout(copyPhoneTimerRef.current);
+    copyPhoneTimerRef.current = window.setTimeout(() => setCopiedPhone(false), 1600);
+  };
+
+  return createPortal(
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9250,
+        background: 'var(--ck-backdrop)',
+        backdropFilter: 'blur(5px)',
+        WebkitBackdropFilter: 'blur(5px)',
+        display: 'flex',
+        justifyContent: 'flex-end',
+        fontFamily: 'var(--ck-font)',
+      }}
+    >
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="Customer dossier"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: '100%',
+          maxWidth: 560,
+          height: '100dvh',
+          background: 'var(--ck-rail)',
+          borderLeft: '1px solid var(--ck-border-strong)',
+          boxShadow: 'var(--ck-shadow-lg)',
+          display: 'flex',
+          flexDirection: 'column',
+          color: 'var(--ck-text)',
+        }}
+      >
         {/* Header */}
-        <div className="cd-header">
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, minWidth: 0, flex: 1 }}>
-            <CustomerAvatar
-              userId={uid}
-              phone={displayPhone}
-              name={customer.name || walletState.wallet?.userName || 'Customer'}
-              photoUrl={profileState.profile?.profilePhotoUrl || ''}
-              size={46}
-            />
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <h2 className="cd-name">{customer.name || walletState.wallet?.userName || 'Customer'}</h2>
-              <div className="cd-sub">
-                {displayPhone && (
-                  <a href={`tel:${displayPhone}`} className="b2c-cust-phone">
-                    <Phone size={12} /> {displayPhone}
-                  </a>
-                )}
-                {isPlaceholder && (
-                  <span className="badge badge-sky" style={{ fontSize: 10 }}>
-                    Individual order (placeholder phone)
-                  </span>
-                )}
-                {uid && <span className="ops-muted" title={uid}>UID: {uid.slice(0, 8)}…</span>}
-              </div>
-              {address && (
-                <div className="cd-address">
-                  <MapPin size={12} style={{ flexShrink: 0, marginTop: 2, color: '#2563eb' }} />
-                  <span>{address}</span>
+        <div
+          style={{
+            padding: '18px 20px 14px',
+            borderBottom: '1px solid var(--ck-border)',
+            background: 'var(--ck-rail)',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, minWidth: 0, flex: 1 }}>
+              <CustomerAvatar
+                userId={uid}
+                phone={displayPhone}
+                name={customer.name || walletState.wallet?.userName || 'Customer'}
+                photoUrl={profileState.profile?.profilePhotoUrl || ''}
+                size={44}
+              />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <h2 style={{ margin: 0, fontSize: 17.5, fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--ck-text)', lineHeight: 1.25 }}>
+                  {customer.name || walletState.wallet?.userName || 'Customer'}
+                </h2>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                  {displayPhone && (
+                    <>
+                      <a
+                        href={`tel:${displayPhone}`}
+                        className="ck-btn-secondary tabular"
+                        style={{ padding: '4px 9px', fontSize: 11.5, textDecoration: 'none' }}
+                      >
+                        <Phone size={11.5} /> {displayPhone}
+                      </a>
+                      <button
+                        type="button"
+                        className="ck-icon-btn"
+                        style={{ width: 26, height: 26, borderRadius: 7 }}
+                        onClick={copyPhone}
+                        title="Copy phone number"
+                        aria-label="Copy phone number"
+                      >
+                        {copiedPhone ? <Check size={12} style={{ color: 'var(--ck-ok)' }} /> : <Copy size={12} />}
+                      </button>
+                      {waPhone && (
+                        <a
+                          href={`https://wa.me/${waPhone}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="ck-btn-secondary"
+                          style={{ padding: '4px 8px', fontSize: 11, textDecoration: 'none' }}
+                          title="Open WhatsApp chat"
+                        >
+                          <MessageCircle size={11.5} /> WhatsApp
+                        </a>
+                      )}
+                    </>
+                  )}
+                  {isPlaceholder && <StatusPill tone="warn" size="xs" label="Placeholder phone" />}
+                  {uid && (
+                    <span
+                      title={uid}
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 10,
+                        color: 'var(--ck-text-muted)',
+                        padding: '2px 6px',
+                        borderRadius: 5,
+                        border: '1px solid var(--ck-border)',
+                        background: 'var(--ck-surface)',
+                      }}
+                    >
+                      {uid.slice(0, 8)}
+                    </span>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={handleRefresh}
-              disabled={ordersState.loading || walletState.loading || txState.loading}
-              title="Refresh from Firestore"
-            >
-              <RefreshCw size={16} className={ordersState.loading || txState.loading ? 'spin' : ''} />
-            </button>
-            <button type="button" className="icon-btn" onClick={onClose} title="Close (Esc)">
-              <X size={18} />
-            </button>
-          </div>
-        </div>
-
-        {/* Multi-name / Shared Account Warning */}
-        {identityInfo.hasMultipleNames && (
-          <div style={{
-            margin: '0 16px 10px', padding: '10px 12px', borderRadius: 12,
-            background: '#fffbeb', border: '1px solid #fcd34d', fontSize: 12, color: '#92400e',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, marginBottom: 4 }}>
-              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
-              <span>
-                {identityInfo.isSharedRider
-                  ? `Multiple names on this account (${identityInfo.allNames.length} names · Shared/Rider UID)`
-                  : `Account has ${identityInfo.allNames.length} different names`}
-              </span>
-            </div>
-            <div style={{ lineHeight: 1.45 }}>
-              {identityInfo.profileName && (
-                <div>
-                  Account profile: <strong>{identityInfo.profileName}</strong>
-                  {identityInfo.profileEmail ? ` (${identityInfo.profileEmail})` : ''}
-                </div>
-              )}
-              <div>
-                Names seen: <strong>{identityInfo.allNames.slice(0, 6).join(', ')}</strong>
-                {identityInfo.allNames.length > 6 ? ` +${identityInfo.allNames.length - 6} more` : ''}
+                {address && (
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5, fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 8, lineHeight: 1.4 }}>
+                    <MapPin size={12} style={{ flexShrink: 0, marginTop: 2, color: 'var(--ck-text-muted)' }} />
+                    <span>{address}</span>
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-        )}
 
-        {/* Summary Pill */}
-        <div className="cd-summary-wrap">
-          <div className="b2c-metrics-grid">
-            <div className="b2c-metric-cell">
-              <span className="b2c-metric-val">{ordersState.loading && !ordersState.orders.length ? '…' : stats.totalOrders}</span>
-              <span className="b2c-metric-lbl">Total Orders</span>
-            </div>
-            <div className="b2c-metric-cell">
-              <span className="b2c-metric-val b2c-price-highlight">
-                {ordersState.loading && !ordersState.orders.length ? '…' : `₹${stats.totalSpent.toLocaleString('en-IN')}`}
-              </span>
-              <span className="b2c-metric-lbl">Total Spent</span>
-            </div>
-            <div className="b2c-metric-cell">
-              <span className="b2c-metric-val" style={{ color: '#7c3aed' }}>
-                {walletState.loading
-                  ? '…'
-                  : walletState.wallet
-                    ? `₹${num(walletState.wallet.balance).toLocaleString('en-IN')}`
-                    : '—'}
-              </span>
-              <span className="b2c-metric-lbl">Wallet Balance</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="ck-icon-btn"
+                onClick={handleRefresh}
+                disabled={ordersState.loading || walletState.loading || txState.loading}
+                title="Refresh customer data"
+                aria-label="Refresh"
+              >
+                <RefreshCw size={14} className={ordersState.loading || txState.loading ? 'spin' : ''} />
+              </button>
+              <button type="button" className="ck-icon-btn" onClick={onClose} title="Close (Esc)" aria-label="Close">
+                <X size={15} />
+              </button>
             </div>
           </div>
-        </div>
 
-        {/* Subscription Plan Card (shown for Subscribers & subscribed regular customers) */}
-        {subInfo && (
+          {/* 4-column hairline stat strip */}
           <div
             style={{
-              margin: '0 16px 10px',
-              padding: '11px 13px',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+              marginTop: 14,
               borderRadius: 12,
-              background: subInfo.active ? '#eff6ff' : '#f8fafc',
-              border: `1px solid ${subInfo.active ? '#bfdbfe' : '#e2e8f0'}`,
-              fontSize: 12,
-              color: '#0f172a',
+              border: '1px solid var(--ck-border)',
+              background: 'var(--ck-surface)',
+              overflow: 'hidden',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800 }}>
-                <Award size={14} style={{ color: subInfo.active ? '#1d4ed8' : '#64748b' }} />
-                <span>
-                  {subInfo.planLabel
-                    || (subInfo.planKind === 'pieces' && subInfo.planPieces
-                      ? `${subInfo.planPieces} pieces`
-                      : subInfo.planKg
-                        ? `${subInfo.planKg} kg Plan`
-                        : subInfo.planId || 'Subscription Plan')}
-                </span>
-                {subInfo.amount > 0 && (
-                  <span style={{ fontWeight: 900, color: '#1e3a8a' }}>· ₹{Number(subInfo.amount).toLocaleString('en-IN')}</span>
-                )}
-              </div>
-              <span
+            {[
+              { label: 'Orders', value: ordersState.loading && !ordersState.orders.length ? '…' : String(stats.totalOrders) },
+              { label: 'Total Spent', value: ordersState.loading && !ordersState.orders.length ? '…' : `₹${stats.totalSpent.toLocaleString('en-IN')}` },
+              { label: 'Wallet', value: walletState.loading ? '…' : walletState.wallet ? `₹${num(walletState.wallet.balance).toLocaleString('en-IN')}` : '—' },
+              { label: 'Plan', value: subInfo ? (subInfo.active ? 'Active' : 'Expired') : 'Standard' },
+            ].map((stat, idx) => (
+              <div
+                key={stat.label}
                 style={{
-                  fontSize: 10,
-                  fontWeight: 800,
-                  padding: '2px 8px',
-                  borderRadius: 99,
-                  background: subInfo.active ? '#dbeafe' : '#e2e8f0',
-                  color: subInfo.active ? '#1d4ed8' : '#475569',
+                  padding: '9px 10px',
+                  borderRight: idx < 3 ? '1px solid var(--ck-border)' : 'none',
+                  textAlign: 'center',
                 }}
               >
-                {subInfo.active ? 'Active Plan' : 'Expired Plan'}
-              </span>
-            </div>
-            <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: '#334155' }}>
-              <span>Started: <strong>{fmtTimestamp(subInfo.startMs)}</strong></span>
-              <span>Expires: <strong>{fmtTimestamp(subInfo.expiryMs)}</strong></span>
-              {subInfo.ordersCount != null && <span>Orders on plan: <strong>{subInfo.ordersCount}</strong></span>}
-              {Number(subInfo.usedKg) > 0 && <span>Used: <strong>{subInfo.usedKg} kg</strong></span>}
-            </div>
-            {(subInfo.society || subInfo.room || subInfo.note) && (
-              <div style={{ marginTop: 4, fontSize: 11, color: '#475569' }}>
-                {[subInfo.society && `Society: ${subInfo.society}`, subInfo.room && `Room: ${subInfo.room}`, subInfo.note && `Note: ${subInfo.note}`]
-                  .filter(Boolean)
-                  .join(' · ')}
+                <div className="tabular" style={{ fontSize: 13.5, fontWeight: 700, color: stat.label === 'Plan' && subInfo?.active ? 'var(--ck-ok)' : 'var(--ck-text)' }}>
+                  {stat.value}
+                </div>
+                <div style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--ck-text-muted)', marginTop: 2 }}>
+                  {stat.label}
+                </div>
               </div>
-            )}
+            ))}
           </div>
-        )}
 
-        {/* Tabs */}
-        <div className="cd-tabs">
-          <button
-            type="button"
-            className={`cd-tab ${tab === 'orders' ? 'active' : ''}`}
-            onClick={() => setTab('orders')}
-          >
-            <ShoppingBag size={14} /> Orders ({stats.allCount})
-          </button>
-          <button
-            type="button"
-            className={`cd-tab ${tab === 'wallet' ? 'active' : ''}`}
-            onClick={() => setTab('wallet')}
-          >
-            <Wallet size={14} /> Wallet
-          </button>
+          {identityInfo.hasMultipleNames && (
+            <div
+              style={{
+                marginTop: 10,
+                padding: '8px 11px',
+                borderRadius: 10,
+                border: '1px solid var(--ck-warn-border)',
+                background: 'var(--ck-warn-soft)',
+                color: 'var(--ck-warn)',
+                fontSize: 11.5,
+                lineHeight: 1.4,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                <AlertTriangle size={13} />
+                {identityInfo.isSharedRider
+                  ? `Shared UID · ${identityInfo.allNames.length} customer names`
+                  : `${identityInfo.allNames.length} names linked to this account`}
+              </div>
+              <div style={{ marginTop: 3, color: 'var(--ck-text-dim)' }}>
+                {identityInfo.allNames.slice(0, 5).join(', ')}{identityInfo.allNames.length > 5 ? ` +${identityInfo.allNames.length - 5}` : ''}
+              </div>
+            </div>
+          )}
+
+          {subInfo && (
+            <div
+              style={{
+                marginTop: 10,
+                padding: '9px 12px',
+                borderRadius: 10,
+                border: `1px solid ${subInfo.active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
+                background: subInfo.active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+                fontSize: 11.5,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
+                  <Award size={13} style={{ color: 'var(--ck-accent-2)' }} />
+                  {subInfo.planLabel
+                    || (subInfo.planKind === 'pieces' && subInfo.planPieces ? `${subInfo.planPieces} pieces` : subInfo.planKg ? `${subInfo.planKg} kg Plan` : subInfo.planId || 'Subscription')}
+                  {subInfo.amount > 0 ? ` · ₹${Number(subInfo.amount).toLocaleString('en-IN')}` : ''}
+                </span>
+                <StatusPill tone={subInfo.active ? 'ok' : 'neutral'} size="xs" label={subInfo.active ? 'Active' : 'Expired'} />
+              </div>
+              <div className="tabular" style={{ marginTop: 4, color: 'var(--ck-text-dim)', display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11 }}>
+                <span>Start {fmtTimestamp(subInfo.startMs)}</span>
+                <span>·</span>
+                <span>Exp {fmtTimestamp(subInfo.expiryMs)}</span>
+                {Number(subInfo.usedKg) > 0 && <span>· Used {subInfo.usedKg} kg</span>}
+              </div>
+            </div>
+          )}
+
+          <div style={{ marginTop: 12 }}>
+            <SlidingTabs
+              tabs={[
+                { id: 'orders', label: 'Orders', icon: ShoppingBag, count: stats.allCount },
+                { id: 'wallet', label: 'Wallet & Ledger', icon: Wallet },
+              ]}
+              activeId={tab}
+              onChange={setTab}
+              layoutId="customer-dossier-tabs"
+            />
+          </div>
         </div>
 
-        {/* Body */}
-        <div className="cd-body">
+        {/* Scrollable body */}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '14px 20px 28px', background: 'var(--ck-canvas)' }}>
           {tab === 'orders' ? (
-            <>
-              {ordersState.error && <div className="form-error">{ordersState.error}</div>}
-              {ordersState.loading && ordersState.orders.length === 0 ? (
-                <div className="loading-state" style={{ padding: '48px 0' }}>
-                  <Loader2 size={20} className="spin" />
-                  <span>Loading customer orders…</span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {ordersState.error && (
+                <div style={{ padding: '9px 12px', borderRadius: 10, border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', fontSize: 12 }}>
+                  {ordersState.error}
                 </div>
-              ) : ordersState.orders.length === 0 ? (
-                <div className="ops-muted" style={{ textAlign: 'center', padding: '36px 12px' }}>
+              )}
+              {identityInfo.hasMultipleNames && (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className={!onlyThisPerson ? 'ck-btn-primary' : 'ck-btn-secondary'} style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={() => setOnlyThisPerson(false)}>
+                    All under UID ({ordersState.orders.length})
+                  </button>
+                  <button type="button" className={onlyThisPerson ? 'ck-btn-primary' : 'ck-btn-secondary'} style={{ padding: '5px 10px', fontSize: 11.5 }} onClick={() => setOnlyThisPerson(true)}>
+                    Only {customer.name || 'this customer'}
+                  </button>
+                </div>
+              )}
+              {ordersState.loading && ordersState.orders.length === 0 ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '44px 0', color: 'var(--ck-text-dim)', fontSize: 13 }}>
+                  <Loader2 size={16} className="spin" /> Loading orders…
+                </div>
+              ) : visibleOrders.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '40px 12px', color: 'var(--ck-text-muted)', fontSize: 13 }}>
                   No orders found for this customer.
                 </div>
               ) : (
-                <div className="cd-order-list">
-                  {identityInfo.hasMultipleNames && (
-                    <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                      <button
-                        type="button"
-                        className={`chip ${!onlyThisPerson ? 'chip-active' : ''}`}
-                        onClick={() => setOnlyThisPerson(false)}
-                      >
-                        All under UID ({ordersState.orders.length})
-                      </button>
-                      <button
-                        type="button"
-                        className={`chip ${onlyThisPerson ? 'chip-active' : ''}`}
-                        onClick={() => setOnlyThisPerson(true)}
-                      >
-                        Only {customer.name || 'this customer'}
-                      </button>
-                    </div>
-                  )}
+                <>
                   {visibleOrders.map((o) => (
                     <DrawerOrderItem
                       key={o.id}
@@ -732,178 +937,202 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                     />
                   ))}
                   {ordersState.hasMore && (
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      disabled={ordersState.loading}
-                      onClick={loadOlderOrders}
-                      style={{ width: '100%', justifyContent: 'center' }}
-                    >
-                      {ordersState.loading ? <Loader2 size={14} className="spin" /> : null} Load older orders
+                    <button type="button" className="ck-btn-secondary" disabled={ordersState.loading} onClick={loadOlderOrders} style={{ width: '100%' }}>
+                      {ordersState.loading && <Loader2 size={13} className="spin" />} Load older orders
                     </button>
                   )}
-                </div>
+                </>
               )}
-            </>
+            </div>
           ) : (
-            <div className="cd-wallet-tab">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {!uid ? (
-                <div className="ops-muted" style={{ textAlign: 'center', padding: '28px 12px' }}>
-                  This customer has no app account UID (walk-in order), so there is no wallet linked.
+                <div style={{ textAlign: 'center', padding: '36px 12px', color: 'var(--ck-text-muted)', fontSize: 13 }}>
+                  Walk-in customer with no linked app account, so no wallet ledger exists.
                 </div>
               ) : (
                 <>
-                  {/* Wallet Balance Card */}
-                  {identityInfo.isSharedRider && (
-                    <div style={{
-                      marginBottom: 10, padding: '8px 10px', borderRadius: 10,
-                      background: '#fef3c7', border: '1px solid #f59e0b', fontSize: 11, color: '#78350f',
-                    }}>
-                      Shared UID wallet ({identityInfo.profileName || uid.slice(0, 8)}): this balance includes cashback/credits from all orders placed under this account.
-                    </div>
-                  )}
-                  <div className="cd-wallet-card">
+                  <div
+                    className="ck-bento"
+                    style={{
+                      padding: '15px 16px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      flexWrap: 'wrap',
+                    }}
+                  >
                     <div>
-                      <div className="cd-wallet-lbl">Current Wallet Balance</div>
-                      <div className="cd-wallet-bal">
+                      <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>
+                        Wallet Balance
+                      </div>
+                      <div className="tabular" style={{ fontSize: 28, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
                         {walletState.loading
-                          ? 'Loading…'
+                          ? '…'
                           : walletState.wallet
                             ? `₹${num(walletState.wallet.balance).toLocaleString('en-IN')}`
-                            : walletState.error
-                              ? 'Unavailable'
-                              : '₹0'}
+                            : walletState.error ? 'Unavailable' : '₹0'}
                       </div>
                       {walletState.wallet?.updatedAt && (
-                        <div className="ops-muted" style={{ marginTop: 4 }}>
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 3 }}>
                           Updated {fmtTimestamp(walletState.wallet.updatedAt)}
                         </div>
                       )}
                     </div>
                     {walletState.wallet?.firstOrderBonusCredited && (
-                      <span className="badge badge-sky">First-order bonus credited</span>
+                      <StatusPill tone="blue" size="xs" label="First-order bonus" />
                     )}
                   </div>
 
                   {(walletState.error || txState.error) && (
-                    <div className="cd-perm-note">
-                      <strong>Wallet read permission needed:</strong>{' '}
-                      {String(txState.error || walletState.error).includes('permission')
-                        ? 'Update Firestore Rules on wallets/{userId} and wallets/{userId}/transactions to allow isOps() || isManagerPortal() read access.'
-                        : String(txState.error || walletState.error)}
+                    <div style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', fontSize: 12 }}>
+                      {String(txState.error || walletState.error)}
                     </div>
                   )}
 
-                  {/* Ledger Integrity / Fraud Check Banner */}
                   {txState.ledgerAudit && (txState.ledgerAudit.hasLedgerMismatch || txState.ledgerAudit.hasNegativeAmountBug) && (
                     <div
                       style={{
-                        marginTop: 10,
-                        marginBottom: 10,
                         padding: '10px 12px',
                         borderRadius: 10,
-                        border: `1px solid ${txState.ledgerAudit.hasLedgerMismatch ? '#fecaca' : '#fde68a'}`,
-                        background: txState.ledgerAudit.hasLedgerMismatch ? '#fef2f2' : '#fffbeb',
-                        color: txState.ledgerAudit.hasLedgerMismatch ? '#991b1b' : '#92400e',
+                        border: `1px solid ${txState.ledgerAudit.hasLedgerMismatch ? 'var(--ck-danger-border)' : 'var(--ck-warn-border)'}`,
+                        background: txState.ledgerAudit.hasLedgerMismatch ? 'var(--ck-danger-soft)' : 'var(--ck-warn-soft)',
+                        color: txState.ledgerAudit.hasLedgerMismatch ? 'var(--ck-danger)' : 'var(--ck-warn)',
                         fontSize: 12,
                       }}
                     >
-                      <div style={{ fontWeight: 800 }}>
+                      <div style={{ fontWeight: 700 }}>
                         {txState.ledgerAudit.hasLedgerMismatch
-                          ? `Ledger Mismatch: ${txState.ledgerAudit.unloggedDelta > 0 ? `+₹${txState.ledgerAudit.unloggedDelta} unlogged credits` : `₹${txState.ledgerAudit.unloggedDelta} unlogged debits`}`
-                          : `Legacy negative-debit entry normalized (${txState.ledgerAudit.negativeAmountBugCount})`}
+                          ? `Ledger mismatch: ${txState.ledgerAudit.unloggedDelta > 0 ? `+₹${txState.ledgerAudit.unloggedDelta} unlogged credits` : `₹${txState.ledgerAudit.unloggedDelta} unlogged debits`}`
+                          : `Legacy negative debit normalized (${txState.ledgerAudit.negativeAmountBugCount})`}
                       </div>
-                      <div style={{ fontSize: 11, marginTop: 3 }}>
-                        Actual balance: <b>₹{num(txState.ledgerAudit.actualBalance).toLocaleString('en-IN')}</b> · Logged net: <b>₹{num(txState.ledgerAudit.ledgerNet).toLocaleString('en-IN')}</b> (Credited +₹{num(txState.ledgerAudit.ledgerCredited).toLocaleString('en-IN')}, Debited −₹{num(txState.ledgerAudit.ledgerDebited).toLocaleString('en-IN')})
+                      <div className="tabular" style={{ fontSize: 11, marginTop: 3, color: 'var(--ck-text-dim)' }}>
+                        Actual ₹{num(txState.ledgerAudit.actualBalance).toLocaleString('en-IN')} · Logged net ₹{num(txState.ledgerAudit.ledgerNet).toLocaleString('en-IN')}
                       </div>
                     </div>
                   )}
 
-                  {/* Wallet Transactions Ledger */}
-                  <div className="cd-section-title">Wallet Transactions ({txState.transactions.length})</div>
+                  <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)', marginTop: 4 }}>
+                    Transactions ({txState.transactions.length})
+                  </div>
+
                   {txState.loading ? (
-                    <div className="loading-state" style={{ padding: '32px 0' }}>
-                      <Loader2 size={18} className="spin" />
-                      <span>Loading wallet transactions…</span>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '24px 0', color: 'var(--ck-text-dim)', fontSize: 12.5 }}>
+                      <Loader2 size={15} className="spin" /> Loading ledger…
                     </div>
                   ) : txState.transactions.length > 0 ? (
-                    <div className="cd-tx-list">
-                      {txState.transactions.map((tx) => {
+                    <div style={{ border: '1px solid var(--ck-border)', borderRadius: 12, background: 'var(--ck-surface)', overflow: 'hidden' }}>
+                      {txState.transactions.map((tx, idx) => {
                         const isCredit = String(tx.type || '').toLowerCase() === 'credit';
                         const absAmt = Math.abs(num(tx.amount));
                         return (
-                          <div key={tx.id} className="cd-tx-row">
-                            <div className={`cd-tx-icon ${isCredit ? 'credit' : 'debit'}`}>
+                          <div
+                            key={tx.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '10px 12px',
+                              borderBottom: idx < txState.transactions.length - 1 ? '1px solid var(--ck-border)' : 'none',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 8,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                background: isCredit ? 'var(--ck-ok-soft)' : 'var(--ck-danger-soft)',
+                                color: isCredit ? 'var(--ck-ok)' : 'var(--ck-danger)',
+                                flexShrink: 0,
+                              }}
+                            >
                               {isCredit ? <ArrowDownLeft size={14} /> : <ArrowUpRight size={14} />}
-                            </div>
-                            <div className="cd-tx-info">
-                              <div className="cd-tx-desc">
+                            </span>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)', wordBreak: 'break-word' }}>
                                 {tx.description || (isCredit ? 'Wallet credit' : 'Wallet debit')}
-                                {tx.hadNegativeAmountBug && (
-                                  <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, background: '#fef3c7', color: '#92400e' }}>
-                                    Legacy −ve raw ({tx.rawAmount})
-                                  </span>
-                                )}
                               </div>
-                              <div className="ops-muted">{fmtTimestamp(tx.timestampMs || tx.timestamp || tx.createdAt)}</div>
+                              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
+                                {fmtTimestamp(tx.timestampMs || tx.timestamp || tx.createdAt)}
+                              </div>
                             </div>
-                            <div className={`cd-tx-amt ${isCredit ? 'credit' : 'debit'}`}>
+                            <span className="tabular" style={{ fontSize: 13, fontWeight: 700, color: isCredit ? 'var(--ck-ok)' : 'var(--ck-danger)', whiteSpace: 'nowrap' }}>
                               {isCredit ? '+' : '−'}₹{absAmt.toLocaleString('en-IN')}
-                            </div>
+                            </span>
                           </div>
                         );
                       })}
                     </div>
                   ) : !txState.error ? (
-                    <div className="ops-muted" style={{ padding: '12px 0' }}>
-                      No wallet transactions recorded yet.
-                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>No wallet transactions recorded yet.</div>
                   ) : null}
 
-                  {/* Gateway Top-ups & Pre-CF Payment Records */}
                   {Array.isArray(txState.paymentRecords) && txState.paymentRecords.length > 0 && (
                     <>
-                      <div className="cd-section-title" style={{ marginTop: 16 }}>
-                        Gateway Top-ups &amp; Payments ({txState.paymentRecords.length})
+                      <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)', marginTop: 6 }}>
+                        Gateway Payments ({txState.paymentRecords.length})
                       </div>
-                      <div className="cd-tx-list">
-                        {txState.paymentRecords.map((p) => (
-                          <div key={p.id} className="cd-tx-row">
-                            <div className="cd-tx-icon credit">
-                              <CreditCard size={14} />
+                      <div style={{ border: '1px solid var(--ck-border)', borderRadius: 12, background: 'var(--ck-surface)', overflow: 'hidden' }}>
+                        {txState.paymentRecords.map((p, idx) => (
+                          <div
+                            key={p.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              padding: '10px 12px',
+                              borderBottom: idx < txState.paymentRecords.length - 1 ? '1px solid var(--ck-border)' : 'none',
+                            }}
+                          >
+                            <CreditCard size={14} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+                                {p.gateway} · {p.purpose || 'Payment'} ({p.state || '—'})
+                              </div>
+                              <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', fontFamily: 'ui-monospace, monospace' }}>
+                                {fmtTimestamp(p.createdAtMs)} · {p.merchantTransactionId}
+                              </div>
                             </div>
-                            <div className="cd-tx-info">
-                              <div className="cd-tx-desc">{p.gateway} · {p.purpose || 'Payment'} ({p.state || '—'})</div>
-                              <div className="ops-muted">{fmtTimestamp(p.createdAtMs)} · {p.merchantTransactionId}</div>
-                            </div>
-                            <div className="cd-tx-amt credit">₹{num(p.amount).toLocaleString('en-IN')}</div>
+                            <span className="tabular" style={{ fontSize: 13, fontWeight: 700, color: 'var(--ck-text)' }}>
+                              ₹{num(p.amount).toLocaleString('en-IN')}
+                            </span>
                           </div>
                         ))}
                       </div>
                     </>
                   )}
 
-                  {/* Order-derived wallet activity fallback */}
                   {orderWalletActivity.length > 0 && txState.transactions.length === 0 && (
                     <>
-                      <div className="cd-section-title" style={{ marginTop: 16 }}>
-                        From Order Records (Wallet Used / Cashback)
+                      <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-muted)', marginTop: 6 }}>
+                        Order Wallet Activity
                       </div>
-                      <div className="cd-tx-list">
-                        {orderWalletActivity.map((tx) => {
+                      <div style={{ border: '1px solid var(--ck-border)', borderRadius: 12, background: 'var(--ck-surface)', overflow: 'hidden' }}>
+                        {orderWalletActivity.map((tx, idx) => {
                           const isCredit = tx.type === 'credit';
                           return (
-                            <div key={tx.id} className="cd-tx-row">
-                              <div className={`cd-tx-icon ${isCredit ? 'credit' : 'debit'}`}>
-                                {isCredit ? <ArrowDownLeft size={14} /> : <ArrowUpRight size={14} />}
+                            <div
+                              key={tx.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 10,
+                                padding: '10px 12px',
+                                borderBottom: idx < orderWalletActivity.length - 1 ? '1px solid var(--ck-border)' : 'none',
+                              }}
+                            >
+                              {isCredit ? <Sparkles size={13} style={{ color: 'var(--ck-ok)' }} /> : <Wallet size={13} style={{ color: 'var(--ck-danger)' }} />}
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>{tx.description}</div>
+                                <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>{fmtTimestamp(tx.timestamp)}</div>
                               </div>
-                              <div className="cd-tx-info">
-                                <div className="cd-tx-desc">{tx.description}</div>
-                                <div className="ops-muted">{fmtTimestamp(tx.timestamp)}</div>
-                              </div>
-                              <div className={`cd-tx-amt ${isCredit ? 'credit' : 'debit'}`}>
-                                {isCredit ? '+' : '-'}₹{tx.amount.toLocaleString('en-IN')}
-                              </div>
+                              <span className="tabular" style={{ fontSize: 13, fontWeight: 700, color: isCredit ? 'var(--ck-ok)' : 'var(--ck-danger)' }}>
+                                {isCredit ? '+' : '−'}₹{tx.amount.toLocaleString('en-IN')}
+                              </span>
                             </div>
                           );
                         })}
@@ -916,6 +1145,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
           )}
         </div>
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }

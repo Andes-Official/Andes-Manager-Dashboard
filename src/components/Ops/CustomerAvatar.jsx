@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { User, X } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
+import { useOverlayEscape } from '../../lib/overlayStack';
 
 const uidCache = new Map();
 const phoneCache = new Map();
@@ -84,6 +86,7 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
   });
   const [failed, setFailed] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
+  useOverlayEscape(previewOpen, () => setPreviewOpen(false));
 
   useEffect(() => {
     let alive = true;
@@ -122,9 +125,9 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
     height: size,
     borderRadius: '50%',
     flexShrink: 0,
-    background: '#eff6ff',
-    border: '1px solid #bfdbfe',
-    color: '#1e40af',
+    background: 'var(--ck-accent-soft)',
+    border: '1px solid var(--ck-accent-border)',
+    color: 'var(--ck-accent-2)',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -161,7 +164,7 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
           onError={() => setFailed(true)}
         />
       </button>
-      {previewOpen && (
+      {previewOpen && typeof document !== 'undefined' && createPortal(
         <div
           onClick={(e) => {
             e.stopPropagation();
@@ -170,8 +173,10 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
           style={{
             position: 'fixed',
             inset: 0,
-            zIndex: 9999,
-            background: 'rgba(15, 23, 42, 0.72)',
+            zIndex: 9900,
+            background: 'var(--ck-backdrop)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -179,15 +184,19 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={name ? `${name} photo preview` : 'Customer photo preview'}
             onClick={(e) => e.stopPropagation()}
             style={{
               position: 'relative',
-              background: '#ffffff',
+              background: 'var(--ck-surface)',
+              border: '1px solid var(--ck-border-strong)',
               borderRadius: 16,
               padding: 12,
               maxWidth: 360,
               width: '100%',
-              boxShadow: '0 24px 48px rgba(15, 23, 42, 0.35)',
+              boxShadow: 'var(--ck-shadow-lg)',
               textAlign: 'center',
             }}
           >
@@ -202,9 +211,9 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
                 width: 30,
                 height: 30,
                 borderRadius: '50%',
-                border: '1px solid #cbd5e1',
-                background: '#ffffff',
-                color: '#0f172a',
+                border: '1px solid var(--ck-border-strong)',
+                background: 'var(--ck-surface-2)',
+                color: 'var(--ck-text)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -225,12 +234,13 @@ export default function CustomerAvatar({ userId = '', phone = '', name = '', pho
               }}
             />
             {name && (
-              <div style={{ marginTop: 10, fontWeight: 700, fontSize: 14, color: '#0f172a' }}>
+              <div style={{ marginTop: 10, fontWeight: 700, fontSize: 14, color: 'var(--ck-text)' }}>
                 {name}
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

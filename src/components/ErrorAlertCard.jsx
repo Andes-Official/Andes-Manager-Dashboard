@@ -1,31 +1,59 @@
 import React, { useState } from 'react';
-import { AlertTriangle, RefreshCw, X, ChevronDown, ChevronUp } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, Check, RefreshCw, X } from 'lucide-react';
+import { inferErrorCode } from '../lib/consoleErrors';
 import { classifyError } from '../lib/errorGuidance';
 
-export default function ErrorAlertCard({ error, context = '', onRetry, onDismiss, compact = false }) {
+export default function ErrorAlertCard({ error, context = '', code = '', onRetry, onDismiss, compact = false }) {
   const [showTech, setShowTech] = useState(false);
+  const [copied, setCopied] = useState(false);
   if (!error) return null;
   const info = classifyError(error, context);
+  const errorCode = inferErrorCode(error, code);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ code: errorCode, context, raw: info.raw, timestamp: new Date().toISOString() }, null, 2));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   return (
     <div
       role="alert"
       style={{
-        background: '#fef2f2',
-        border: '1px solid #fecaca',
-        borderRadius: compact ? 12 : 16,
-        padding: compact ? '12px 14px' : '16px 18px',
-        color: '#7f1d1d',
+        background: 'var(--ck-danger-soft)',
+        border: '1px solid var(--ck-danger-border)',
+        borderRadius: compact ? 12 : 14,
+        padding: compact ? '12px 14px' : '15px 17px',
+        color: 'var(--ck-text)',
         margin: compact ? '8px 0' : '12px 0',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
-        <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2, color: '#b91c1c' }} />
+        <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 2, color: 'var(--ck-danger)' }} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 800, fontSize: 14, color: '#991b1b' }}>{info.title}</div>
-          <div style={{ fontSize: 13, color: '#7f1d1d', marginTop: 3, lineHeight: 1.4 }}>{info.explanation}</div>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 7 }}>
+            <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ck-text)' }}>{info.title}</span>
+            <span
+              style={{
+                borderRadius: 5,
+                padding: '1px 6px',
+                background: 'rgba(244, 63, 94, 0.16)',
+                color: 'var(--ck-danger)',
+                fontFamily: 'ui-monospace, monospace',
+                fontSize: 10,
+                fontWeight: 700,
+              }}
+            >
+              {errorCode}
+            </span>
+          </div>
+          <div style={{ fontSize: 12.5, color: 'var(--ck-text-dim)', marginTop: 4, lineHeight: 1.45 }}>{info.explanation}</div>
           {info.suggestions?.length > 0 && (
-            <ul style={{ margin: '8px 0 0', paddingLeft: 18, fontSize: 12.5, color: '#991b1b', lineHeight: 1.5 }}>
+            <ul style={{ margin: '7px 0 0', paddingLeft: 18, fontSize: 12, color: 'var(--ck-text-dim)', lineHeight: 1.5 }}>
               {info.suggestions.map((s, idx) => (
                 <li key={idx}>{s}</li>
               ))}
@@ -35,48 +63,59 @@ export default function ErrorAlertCard({ error, context = '', onRetry, onDismiss
             {onRetry && (
               <button
                 type="button"
-                className="btn-ghost"
+                className="ck-btn-danger"
                 onClick={onRetry}
-                style={{
-                  background: '#b91c1c',
-                  color: '#fff',
-                  borderColor: '#b91c1c',
-                  fontSize: 12,
-                  padding: '6px 12px',
-                  borderRadius: 8,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
+                style={{ fontSize: 12, padding: '6px 12px', borderRadius: 8 }}
               >
-                <RefreshCw size={13} /> Retry
+                <RefreshCw size={12.5} /> Retry
               </button>
             )}
             <button
               type="button"
-              className="btn-ghost"
+              className="ck-btn-ghost"
               onClick={() => setShowTech((v) => !v)}
-              style={{ fontSize: 11.5, color: '#991b1b', padding: '5px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              style={{ fontSize: 11.5, padding: '5px 8px' }}
             >
-              Technical details {showTech ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              Developer details {showTech ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
           </div>
           {showTech && (
-            <pre
-              style={{
-                marginTop: 8,
-                padding: '8px 10px',
-                background: '#fff',
-                border: '1px solid #fecaca',
-                borderRadius: 8,
-                fontSize: 11,
-                color: '#475569',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-              }}
-            >
-              {info.raw}
-            </pre>
+            <div style={{ marginTop: 8, padding: '8px 10px', background: 'var(--ck-canvas)', border: '1px solid var(--ck-border)', borderRadius: 9 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    border: '1px solid var(--ck-border-strong)',
+                    borderRadius: 6,
+                    background: 'var(--ck-surface)',
+                    color: 'var(--ck-text)',
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    padding: '2px 7px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {copied ? <Check size={11} /> : <Copy size={11} />}
+                  {copied ? 'Copied' : 'Copy JSON'}
+                </button>
+              </div>
+              <pre
+                style={{
+                  margin: 0,
+                  fontSize: 10.5,
+                  color: 'var(--ck-text-dim)',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  fontFamily: 'ui-monospace, monospace',
+                }}
+              >
+                {info.raw}
+              </pre>
+            </div>
           )}
         </div>
         {onDismiss && (
@@ -84,15 +123,9 @@ export default function ErrorAlertCard({ error, context = '', onRetry, onDismiss
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss error"
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: '#991b1b',
-              cursor: 'pointer',
-              padding: 4,
-            }}
+            style={{ background: 'transparent', border: 'none', color: 'var(--ck-text-muted)', cursor: 'pointer', padding: 4 }}
           >
-            <X size={16} />
+            <X size={15} />
           </button>
         )}
       </div>

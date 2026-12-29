@@ -660,9 +660,8 @@ export function resolveActivatedArea({
       }
     }
 
-    const compactCombined = cleanText.toLowerCase().replace(/[^a-z0-9]+/g, '');
     for (const [pin, defaultTarget] of Object.entries(EXTENDED_PINCODE_TO_ACTIVATED)) {
-      if (compactCombined.includes(pin)) {
+      if (new RegExp(`(?:^|\\D)${pin}(?:\\D|$)`).test(cleanText)) {
         let target = defaultTarget;
         if (
           pin === '411041' &&
@@ -714,7 +713,7 @@ export function normalizeAreaKey(raw) {
   if (!clean) return '';
   const direct = directActivatedMatch(clean);
   if (direct) return direct.toLowerCase();
-  const compact = String(raw || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const rawPinText = String(raw || '');
   const corePins = {
     '411038': 'kothrud',
     '411052': 'karve nagar',
@@ -728,7 +727,7 @@ export function normalizeAreaKey(raw) {
     '411030': 'sadashiv peth',
   };
   for (const [pin, canon] of Object.entries(corePins)) {
-    if (compact.includes(pin)) return canon;
+    if (new RegExp(`(?:^|\\D)${pin}(?:\\D|$)`).test(rawPinText)) return canon;
   }
   return clean;
 }

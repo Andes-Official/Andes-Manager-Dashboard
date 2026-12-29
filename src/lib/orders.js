@@ -5,17 +5,44 @@
 import { buildCompactServiceBreakdown, buildOrderServiceBreakdownFromLines } from './orderBagDetails';
 import { effectiveOrderStatus } from './darkStore';
 import { formatSlot24h } from './timeFormat';
+import { isWalkInOrder, isPureStoreWalkIn, isTestOrderLike } from './walkIn.js';
+import { classifyOrderDelay } from './delayClassification.js';
+
+export { isWalkInOrder, isPureStoreWalkIn, isTestOrderLike };
 
 export const SERVICE_GROUPS = [
   { id: 'wash_iron', label: 'Wash & Iron', byKg: true },
   { id: 'wash_fold', label: 'Wash & Fold', byKg: true },
   { id: 'dry_clean', label: 'Dry Cleaning', byKg: false },
   { id: 'iron', label: 'Only Iron', byKg: false },
-  { id: 'other', label: 'Other (shoes, household…)', byKg: false },
+  { id: 'shoes', label: 'Footwear & Bags', byKg: false },
+  { id: 'household', label: 'Household & Bedding', byKg: false },
+  { id: 'other', label: 'Other', byKg: false },
 ];
 
 export const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
 export const round1 = (n) => Math.round(num(n) * 10) / 10;
+
+export function formatPieces(n) {
+  const count = Math.round(num(n));
+  return `${count} ${count === 1 ? 'pc' : 'pcs'}`;
+}
+
+export function formatInrSigned(n) {
+  const v = Math.round(num(n));
+  if (v < 0) return `-₹${Math.abs(v).toLocaleString('en-IN')}`;
+  return `₹${v.toLocaleString('en-IN')}`;
+}
+
+export function resolveOrderNumberDisplay(order) {
+  if (!order) return '#—';
+  const gn = order.globalOrderNumber;
+  if (gn !== null && gn !== undefined && Number(gn) > 0) return `#${gn}`;
+  const on = order.orderNumber;
+  if (on !== null && on !== undefined && /^\d+$/.test(String(on).trim())) return `#${String(on).trim()}`;
+  const id = String(order.id || '').trim();
+  return id ? `#${id.slice(-6).toUpperCase()}` : '#—';
+}
 
 export function isPlaceholderPhone(raw) {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -23,6 +50,44 @@ export function isPlaceholderPhone(raw) {
   if (/^(\d)\1+$/.test(digits)) return true;
   if (/^0{5,}/.test(digits)) return true;
   return false;
+}
+
+const SNAKE_SERVICE_NAMES = {
+  wash_fold: 'Wash & Fold',
+  wash_and_fold: 'Wash & Fold',
+  wash_iron: 'Wash & Iron',
+  wash_and_iron: 'Wash & Iron',
+  dry_clean: 'Dry Cleaning',
+  dry_cleaning: 'Dry Cleaning',
+  iron_only: 'Only Iron',
+  only_iron: 'Only Iron',
+  steam_iron: 'Steam Iron',
+  shoes: 'Footwear & Bags',
+  footwear: 'Footwear & Bags',
+};
+
+export function cleanServiceName(raw) {
+  let k = String(raw ?? '').trim();
+  if (!k) return '';
+  if (k.toLowerCase().endsWith('_piece')) k = k.slice(0, -6);
+  if (k.startsWith('Iron_')) {
+    const last = k.lastIndexOf('_');
+    if (last > 4) k = k.slice(5, last) || 'Iron';
+  }
+  k = k.replace(/_(regular|instant|premium|express|deal)$/i, '').trim();
+  const snakeHit = SNAKE_SERVICE_NAMES[k.toLowerCase().replace(/\s+/g, '_')];
+  if (snakeHit) return snakeHit;
+  if (/^[a-z]+(_[a-z]+)+$/i.test(k)) {
+    k = k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+  const lower = k.toLowerCase();
+  if (lower === 'wash & iron (wash & steam iron)' || lower === 'wash & iron (steam iron)') {
+    return 'Wash & Steam Iron';
+  }
+  if (lower.startsWith('wash & iron (') && k.endsWith(')')) {
+    return k.slice('wash & iron ('.length, -1).trim() || k;
+  }
+  return k;
 }
 
 const META_KEYS = new Set([
@@ -37,21 +102,7 @@ const qtyOf = (val) => (typeof val === 'number'
 // "Iron_Saree Ironing_regular" -> "Saree Ironing"
 // "Wash & Iron (Wash & Steam Iron)_regular" -> "Wash & Steam Iron"
 export function cleanName(key) {
-  let k = String(key).trim();
-  if (k.toLowerCase().endsWith('_piece')) k = k.slice(0, -6);
-  if (k.startsWith('Iron_')) {
-    const last = k.lastIndexOf('_');
-    if (last > 4) k = k.slice(5, last) || 'Iron';
-  }
-  k = k.replace(/_(regular|instant)$/i, '').trim();
-  const lower = k.toLowerCase();
-  if (lower === 'wash & iron (wash & steam iron)' || lower === 'wash & iron (steam iron)') {
-    return 'Wash & Steam Iron';
-  }
-  if (lower.startsWith('wash & iron (') && k.endsWith(')')) {
-    return k.slice('wash & iron ('.length, -1).trim() || k;
-  }
-  return k;
+  return cleanServiceName(key);
 }
 
 // Same formats the server's normalizeServices() accepts.
@@ -62,7 +113,12 @@ function parseServices(raw) {
     raw.forEach((item) => {
       if (!item || typeof item !== 'object') return;
       const svc = String(item.service ?? item.serviceName ?? item.name ?? '').trim();
-      if (svc) { out.push({ key: svc, qty: num(item.quantity ?? item.pieces ?? item.piece ?? 1) || 1 }); return; }
+      if (svc) {
+        const rawQ = item.quantity ?? item.pieces ?? item.piece;
+        const parsedQ = (rawQ === 0 || rawQ === '0') ? 0 : (num(rawQ) || 1);
+        out.push({ key: svc, qty: parsedQ });
+        return;
+      }
       Object.entries(item).forEach(([k, v]) => { if (!META_KEYS.has(k)) out.push({ key: k, qty: qtyOf(v) }); });
     });
   } else if (typeof raw === 'object') {
@@ -88,12 +144,17 @@ function washGroup(name) {
 
 /** Service group for a line name; `categories` maps lower-case price name -> price category. */
 export function groupOf(rawKey, categories = {}) {
-  const wash = washGroup(cleanName(rawKey));
+  const cleaned = cleanName(rawKey);
+  const wash = washGroup(cleaned);
   if (wash) return wash;
-  const name = cleanName(rawKey).toLowerCase();
+  const name = cleaned.toLowerCase();
   const cat = String(categories[name] || '').toLowerCase();
+  if (name.includes('wash & iron') || name.includes('wash and iron')) return 'wash_iron';
+  if (name.includes('wash & fold') || name.includes('wash and fold')) return 'wash_fold';
   if (cat.includes('dry') || name.includes('dry clean')) return 'dry_clean';
   if (String(rawKey).startsWith('Iron_') || cat.includes('iron') || /\b(iron|ironing|press)\b/.test(name)) return 'iron';
+  if (/\b(shoe|shoes|sneaker|sneakers|boot|boots|sandal|loafer|heels|footwear|bag|handbag|backpack|suitcase|luggage)\b/.test(name)) return 'shoes';
+  if (/\b(bed\s*sheet|bedsheet|blanket|duvet|quilt|comforter|curtain|pillow|towel|linen|bedding|carpet|rug|sofa)\b/.test(name)) return 'household';
   return 'other';
 }
 
@@ -120,14 +181,22 @@ const toDate = (v) => {
     }
   }
   if (v instanceof Date) return isNaN(v.getTime()) ? null : v;
-  if (typeof v === 'number' || /^\d{10,}$/.test(String(v).trim())) {
+  if (typeof v === 'object' && typeof v.seconds === 'number' && Number.isFinite(v.seconds)) {
+    const d = new Date(v.seconds * 1000 + Math.floor((Number(v.nanoseconds) || 0) / 1e6));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof v === 'object' && typeof v._seconds === 'number' && Number.isFinite(v._seconds)) {
+    const d = new Date(v._seconds * 1000 + Math.floor((Number(v._nanoseconds) || 0) / 1e6));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  if ((typeof v === 'number' && Number.isFinite(v)) || /^\d{10,}$/.test(String(v).trim())) {
     const n = Number(v);
     const d = new Date(n < 10000000000 ? n * 1000 : n);
     return isNaN(d.getTime()) ? null : d;
   }
   if (typeof v === 'string') {
     const trimmed = v.trim();
-    if (!trimmed) return null;
+    if (!trimmed || /^\d{1,9}$/.test(trimmed)) return null;
     const parsed = Date.parse(trimmed);
     if (!isNaN(parsed)) return new Date(parsed);
   }
@@ -325,7 +394,7 @@ export function getOrderLeadSource(order) {
   // 1. Explicit leadSource / orderSource / source field (set by Rider app or system)
   const raw = String(order.leadSource || order.orderSource || order.source || '').toLowerCase().trim();
   if (raw === 'whatsapp') return 'whatsapp';
-  if (raw === 'walk in' || raw === 'walk_in' || raw === 'walkin' || raw === 'outlet') return 'walk_in';
+  if (raw === 'walk in' || raw === 'walk_in' || raw === 'walkin' || raw === 'outlet' || raw === 'counter' || raw === 'store_pickup' || raw === 'self_pickup' || raw === 'store_walk_in') return 'walk_in';
   if (raw === 'call' || raw === 'phone_call' || raw === 'phone' || raw === 'phone call') return 'call';
   if (raw === 'online_missed' || raw === 'missed_online') return 'user_app';
   if (raw === 'website' || raw === 'web') return 'website';
@@ -350,9 +419,6 @@ export function getOrderLeadSource(order) {
 /** Rider-recorded order weight, newest field first. */
 const orderWeight = (o) => num(o.riderRecordedWeightKg ?? o.clothesWeightKg ?? o.internalWeightKg ?? o.weightKg ?? o.weight);
 
-const PURE_STORE_ADDR_RE =
-  /^(store\s*walk[-\s]*in|walk[-\s]*in|andes(\s+laundry(\s+store)?)?|dark\s*store|self\s*pickup|store\s*pickup|counter|shop|unknown|n\/a|-)$/i;
-
 export const DEFAULT_DELIVERY_POLICY = {
   mode: 'threshold',
   minOrderValue: 149,
@@ -363,32 +429,6 @@ export const DEFAULT_DELIVERY_POLICY = {
   subscriberMinOrderValue: 0,
   passPlanOrderFreeDelivery: true,
 };
-
-export function isWalkInOrder(order) {
-  if (!order) return false;
-  const id = String(order.id ?? order.orderId ?? '').toLowerCase().trim();
-  if (id.startsWith('walkin_')) return true;
-  if (order.isWalkIn === true || order.walkIn === true) return true;
-  const src = String(order.leadSource || order.orderSource || order.source || order.channel || '').toLowerCase().trim();
-  return src === 'walk_in' || src === 'walk-in' || src === 'walkin' || src === 'walk in' || src === 'store_walk_in';
-}
-
-export function isPureStoreWalkIn(order) {
-  if (!isWalkInOrder(order)) return false;
-  if (order.isStorePickup === true) return true;
-  if (order.deliverySelected === false) return true;
-  if (order.deliverySelected === true) return false;
-  const addr = [
-    order.location?.userEnteredAddress,
-    order.location?.address,
-    typeof order.deliveryAddress === 'string'
-      ? order.deliveryAddress
-      : order.deliveryAddress?.address || order.deliveryAddress?.addressLine,
-    order.address,
-    order.formattedAddress,
-  ].find((c) => typeof c === 'string' && c.trim());
-  return !addr || PURE_STORE_ADDR_RE.test(addr.trim());
-}
 
 /** Mirrors backend `delivery_policy.ts` fee resolution. */
 export function resolveDeliveryFeeForOrder(order, itemSubtotal = 0, policy = null) {
@@ -530,7 +570,12 @@ export const linesSig = (lines) => lines.map((l) => `${l.name}|${Math.round(num(
 export const sumKg = (lines) => Math.round(lines.reduce((s, l) => s + num(l.kg), 0) * 100) / 100;
 export const sumQty = (lines) => lines.reduce((s, l) => s + num(l.qty), 0);
 
-export const isCancelledOrder = (o) => /cancel/i.test(String(o.status || ''));
+export const isCancelledOrder = (o) => {
+  if (!o) return false;
+  const st = String(o.zoneStatus || o.status || o.rawStatus || '').trim().toLowerCase();
+  if (!st || /\b(not|never|un)\s*cancel/i.test(st) || /\buncancell?ed\b/i.test(st)) return false;
+  return /cancel/i.test(st);
+};
 
 export const DELIVERED_STATUSES = new Set([
   'completed',
@@ -562,22 +607,19 @@ export function isOrderClosed(status) {
 const DELAYED_CLEARED_BEFORE = '2026-11-17';
 
 export function getOrderDelay(order, referenceDay = istDay(new Date())) {
-  if (!order || isOrderClosed(order.status)) return 0;
+  if (!order || isOrderClosed(effectiveOrderStatus(order)) || isWalkInOrder(order)) return 0;
 
-  const drop = getDropDay(order);
-  const pickup = pickupDay(order);
-  const targetDay = drop || pickup;
-  if (!targetDay) return 0;
+  const info = classifyOrderDelay(order, { referenceDay });
+  if (!info.isOperationalDelay) return 0;
 
-  if (targetDay >= referenceDay) return 0;
+  const targetDay = info.category === 'pickup_delay'
+    ? info.pickupDay
+    : (info.dropDay || info.pickupDay);
   // Backlog cleared on 2026-11-17: orders due before this day are no longer
   // flagged as delayed. Order status is untouched.
-  if (targetDay < DELAYED_CLEARED_BEFORE) return 0;
+  if (targetDay && targetDay < DELAYED_CLEARED_BEFORE) return 0;
 
-  const targetMs = new Date(`${targetDay}T12:00:00+05:30`).getTime();
-  const refMs = new Date(`${referenceDay}T12:00:00+05:30`).getTime();
-  const diffDays = Math.round((refMs - targetMs) / 86400000);
-  return diffDays > 0 ? diffDays : 0;
+  return Math.max(1, info.delayDays || Math.ceil((info.delayHours || 0) / 24));
 }
 
 /** Canonical in-store statuses across Manager Dashboard, Store App & Admin Portal. */
@@ -610,7 +652,10 @@ export function resolveActiveLegAndRider(order) {
   const st = String(effectiveOrderStatus(order) || order.rawStatus || order.status || order.zoneStatus || '')
     .toLowerCase()
     .trim();
-  if (!st || CLOSED_STATUSES.has(st) || st.includes('cancel') || IN_STORE_STATUSES.has(st)) {
+  if (!st || CLOSED_STATUSES.has(st) || isCancelledOrder(order) || IN_STORE_STATUSES.has(st)) {
+    return { leg: null, riderId: '', riderName: '' };
+  }
+  if (order.isStorePickup === true || isPureStoreWalkIn(order)) {
     return { leg: null, riderId: '', riderName: '' };
   }
   const isDelivery =
@@ -713,10 +758,21 @@ export function resolveOrderRiderDisplay(order, ridersByKey = null) {
 /** Statuses that mean the rider has collected the bags (or the order is further along). */
 const PICKED_STATUSES = new Set([
   ...IN_STORE_STATUSES,
-  'ready for delivery', 'delivery partner on the way', 'out for delivery',
+  'ready for delivery', 'ready_for_delivery', 'ready for dispatch', 'ready_for_dispatch',
+  'ready for pickup', 'ready_for_pickup', 'order ready', 'ready',
+  'rescheduled_return', 'rescheduled return',
+  'partial', 'partially delivered', 'partially_delivered',
+  'qc', 'quality check', 'quality_check',
+  'delivery partner on the way', 'delivery_partner_on_the_way',
+  'dispatched for delivery', 'dispatched_for_delivery',
+  'out for delivery', 'out_for_delivery',
   'delivered', 'delivered_at_next_door', 'completed',
 ]);
-export const hasBeenPickedUp = (status) => PICKED_STATUSES.has(String(status || '').toLowerCase().trim());
+export const hasBeenPickedUp = (status) => {
+  const s = String(status || '').toLowerCase().trim();
+  const norm = s.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return PICKED_STATUSES.has(s) || PICKED_STATUSES.has(norm);
+};
 
 /** Bags the rider recorded at pickup: the intake bags, else the bags on the order. */
 function pickedBagCount(order) {
@@ -757,7 +813,6 @@ export function extractPaymentId(order, verification) {
     pd.transactionId,
     pd.txnId,
     pd.utr,
-    order?.zohoPaymentSessionId,
   ];
   for (const c of candidates) {
     if (typeof c === 'string' && c.trim()) return c.trim();
@@ -799,7 +854,7 @@ export function getPaymentInfo(order, verification) {
     gateway = 'Razorpay';
   }
 
-  let methodLabel = 'Cash (COD)';
+  let methodLabel = 'UPI';
   if (rawMethod === 'wallet' || (walletUsed > 0 && amount === 0 && isPaid)) {
     methodLabel = 'Wallet';
   } else if (gateway) {
@@ -812,8 +867,10 @@ export function getPaymentInfo(order, verification) {
     methodLabel = walletUsed > 0 ? 'Wallet + Card' : 'Card';
   } else if (rawMethod.includes('wallet')) {
     methodLabel = 'Wallet';
-  } else if (rawMethod === 'cod' || rawMethod.includes('cash')) {
-    methodLabel = walletUsed > 0 ? 'Wallet + Cash (COD)' : (order?.paymentMethodOnDelivery ? 'Cash (Rider)' : 'Cash (COD)');
+  } else if (rawMethod === 'cash') {
+    methodLabel = walletUsed > 0 ? 'Wallet + Cash' : 'Cash';
+  } else if (rawMethod === 'cod' || rawMethod.includes('doorstep')) {
+    methodLabel = walletUsed > 0 ? 'Wallet + UPI' : 'UPI';
   } else if (rawMethod) {
     methodLabel = rawMethod.toUpperCase();
   }
@@ -1434,7 +1491,7 @@ export function calculateBatchWeight(items) {
 
 export function isHostel99Client(clientName) {
   const c = String(clientName || '').trim().toLowerCase();
-  return c.includes('hostel 99') || c.includes('hostel99') || c.startsWith('99');
+  return c.includes('hostel 99') || c.includes('hostel99') || /^99(?:\s*(?:hostel|pg|residenc\w*|stays?|coliv\w*|homes?))?$/i.test(c);
 }
 
 export function isAalayClient(clientName) {
@@ -1586,20 +1643,333 @@ export function isSubscriptionRow(r) {
   );
 }
 
-/** Which tab a B2C order sits in: only a pending order is "placed"; delivered ones have their own tab. */
+/**
+ * Canonical 6-stage Shift Pipeline classifier shared across Overview, App, and B2CTab.
+ * Returns null for cancelled or rewash orders.
+ */
+export function classifyPipelineStage(r) {
+  if (!r) return null;
+  if (
+    r.status === 'cancelled' ||
+    isCancelledOrder(r.order || {}) ||
+    /cancel/i.test(String(r.effectiveOrderStatus || r.orderStatus || ''))
+  ) {
+    return null;
+  }
+  if (r.rewash?.isRewash) return null;
+  if (r.isDelivered) return 'delivered';
+  const st = String(r.effectiveOrderStatus || r.orderStatus || r.order?.zoneStatus || r.order?.status || '')
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/out for delivery|delivery partner|dispatched for delivery/.test(st)) return 'out_for_delivery';
+  if (/ready for delivery|ready for dispatch|ready for pickup|\border ready\b|^ready$|rescheduled return/.test(st)) return 'ready';
+  if (/reached laundry|reached store|at store|in store|washing|drying|ironing|folding|processing|tagging|sorting|packing|quality check|\bqc\b|partial/.test(st)) return 'at_store';
+  if (r.pickedUp || /picked up|order picked/.test(st)) {
+    return r.receipt ? 'at_store' : 'picked_up';
+  }
+  return 'placed';
+}
+
+/**
+ * Which tab a B2C order sits in: exact coarsening of classifyPipelineStage().
+ * 'confirmed', 'pickup partner on the way', 'out for pickup', 'assigned', 'pending', 'placed' -> 'placed'.
+ */
 export const stageOf = (r) => {
-  const s = String(r?.orderStatus || '').toLowerCase().trim().replace(/_/g, ' ');
-  if (/cancel/.test(s) || r?.status === 'cancelled') return 'cancelled';
+  if (
+    r?.status === 'cancelled' ||
+    isCancelledOrder(r?.order || {}) ||
+    /cancel/i.test(String(r?.effectiveOrderStatus || r?.orderStatus || ''))
+  ) {
+    return 'cancelled';
+  }
   if (r?.isDelivered) return 'delivered';
-  if (['', 'pending'].includes(s)) return 'placed';
+  const p = classifyPipelineStage(r);
+  if (!p || p === 'placed') return 'placed';
+  if (p === 'delivered') return 'delivered';
   return 'pickedup';
 };
 
-/** Totals for live (non-cancelled) rows plus per-group breakdown. */
-export function b2cTotals(rows) {
+/** IST YYYY-MM-DD when an order was actually delivered/completed, falling back to dropDay / pickupDay. */
+export function actualDeliveredDayOf(row) {
+  const o = row?.order || row || {};
+  const candidates = [
+    o.deliveredAt,
+    o.deliveryCompletedAt,
+    o.deliveredMarkedAt,
+    o.completedAt,
+    o.juteBagsDeliveredAt,
+  ];
+  for (const val of candidates) {
+    const d = toDate(val);
+    if (d) return istDay(d);
+  }
+  return row?.dropDay || row?.pickupDay || '';
+}
+
+/**
+ * Strict stage-specific date-range membership.
+ * Never leaks yesterday's pending/picked-up orders into tomorrow via dropDay.
+ * Delivered orders match strictly on actualDeliveredDayOf(row).
+ */
+export function isRowInDateRange(row, range) {
+  if (!range?.from || !range?.to) return true;
+  const inRange = (d) => Boolean(d && d >= range.from && d <= range.to);
+  const st = stageOf(row);
+  if (st === 'delivered') return inRange(actualDeliveredDayOf(row));
+  if (st === 'cancelled') return inRange(row.pickupDay);
+  if (st === 'placed') return inRange(row.pickupDay);
+  return row.pickupDay ? inRange(row.pickupDay) : inRange(row.dropDay);
+}
+
+/**
+ * Single source of truth partitioning date-range orders into Rider orders, Walk-Ins,
+ * Subscriptions, Pipeline counts, and Orders tab badge counts.
+ */
+export function partitionRangeOrders(mappedRows = [], range = null) {
+  const inRangeRows = range?.from && range?.to
+    ? mappedRows.filter((r) => isRowInDateRange(r, range))
+    : [...mappedRows];
+  const nonTest = inRangeRows.filter((r) => !isTestOrderLike(r));
+  const walkInRows = nonTest.filter((r) => isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
+  const riderRows = nonTest.filter((r) => !isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
+  const subInRangeCheck = (r) => {
+    if (!range?.from || !range?.to) return true;
+    if (isRowInDateRange(r, range)) return true;
+    if (r.isDelivered) {
+      const dd = actualDeliveredDayOf(r);
+      return Boolean(dd && dd >= range.from && dd <= range.to);
+    }
+    return false;
+  };
+  const subRows = mappedRows.filter((r) => !isTestOrderLike(r) && isSubscriptionRow(r) && !r.rewash?.isRewash && subInRangeCheck(r));
+
+  const pipelineCounts = {
+    placed: 0,
+    picked_up: 0,
+    at_store: 0,
+    ready: 0,
+    out_for_delivery: 0,
+    delivered: 0,
+    total: 0,
+  };
+  for (const r of riderRows) {
+    const p = classifyPipelineStage(r);
+    if (p && pipelineCounts[p] !== undefined) {
+      pipelineCounts[p] += 1;
+    }
+  }
+  pipelineCounts.total =
+    pipelineCounts.placed +
+    pipelineCounts.picked_up +
+    pipelineCounts.at_store +
+    pipelineCounts.ready +
+    pipelineCounts.out_for_delivery +
+    pipelineCounts.delivered;
+
+  const stageCounts = {
+    placed: pipelineCounts.placed,
+    pickedup:
+      pipelineCounts.picked_up +
+      pipelineCounts.at_store +
+      pipelineCounts.ready +
+      pipelineCounts.out_for_delivery,
+    delivered: pipelineCounts.delivered,
+  };
+
+  const walkInActiveCount = walkInRows.filter((r) => stageOf(r) !== 'cancelled').length;
+  const subStageCounts = { placed: 0, pickedup: 0, delivered: 0 };
+  for (const r of subRows) {
+    const st = stageOf(r);
+    if (subStageCounts[st] !== undefined) subStageCounts[st] += 1;
+  }
+  const subActiveCount = subRows.filter((r) => stageOf(r) !== 'cancelled').length;
+
+  return {
+    inRangeRows: nonTest,
+    riderRows,
+    walkInRows,
+    subRows,
+    pipelineCounts,
+    stageCounts,
+    walkInActiveCount,
+    subActiveCount,
+    subStageCounts,
+  };
+}
+
+/** True when an order has server-verified prepaid online payment proof. */
+export function hasVerifiedOnlinePayment(row) {
+  const o = row?.order || {};
+  return Boolean(
+    o.paymentVerifiedByServer === true ||
+    o.reconciledByWebhook === true ||
+    (row?.payment?.paymentId && String(row.payment.paymentId).trim()),
+  );
+}
+
+/**
+ * Financial truth: whether money has genuinely been collected for this order.
+ * Excludes pending, unweighed (without verified online prepayment), cancelled, rewash, test, and ₹0 orders.
+ */
+export function isPaymentCollected(row) {
+  if (!row) return false;
+  if (
+    row.status === 'cancelled' ||
+    isCancelledOrder(row.order || {}) ||
+    row.rewash?.isRewash ||
+    isTestOrderLike(row)
+  ) {
+    return false;
+  }
+  if (!row.payment?.isPaid || num(row.payment?.amount) <= 0) return false;
+  if (row.isDelivered === true) return true;
+  if (hasVerifiedOnlinePayment(row)) return true;
+  if (row.weightPending === true) return false;
+  if (stageOf(row) === 'placed') return false;
+  return true;
+}
+
+/** IST YYYY-MM-DD when payment was collected. */
+export function paymentCollectedDayOf(row) {
+  const candidates = [
+    row?.payment?.updatedAt,
+    row?.order?.paidAt,
+    row?.order?.paymentUpdatedAt,
+    row?.order?.paymentRecordedAt,
+  ];
+  for (const val of candidates) {
+    const d = toDate(val);
+    if (d) return istDay(d);
+  }
+  if (row?.isDelivered) return actualDeliveredDayOf(row);
+  return row?.pickupDay || '';
+}
+
+/** True when a non-cancelled, non-rewash, non-test, non-subscription order counts toward revenue (Ready, Out for delivery, or Delivered). */
+export function isRevenueEligibleOrder(row) {
+  if (!row) return false;
+  if (
+    row.status === 'cancelled' ||
+    isCancelledOrder(row.order || {}) ||
+    row.rewash?.isRewash ||
+    isTestOrderLike(row) ||
+    isSubscriptionRow(row)
+  ) {
+    return false;
+  }
+  const p = classifyPipelineStage(row);
+  return p === 'ready' || p === 'out_for_delivery' || p === 'delivered';
+}
+
+/**
+ * Canonical order bill calculation shared by OrderRow cards and OrderDetailsDrawer
+ * so line items, fees, discounts, wallet, total, paid, and due always agree.
+ */
+export function computeCanonicalOrderBill(row) {
+  const o = row?.order || {};
+  const lines = Array.isArray(row?.lines) ? row.lines : [];
+  const lineSum = lines.reduce((s, l) => {
+    const isKg = l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron';
+    if (isKg && num(l.kg) <= 0) return s;
+    const amt = num(l.amount) || (num(l.rate) > 0 ? Math.round((isKg ? num(l.kg) : num(l.qty)) * num(l.rate)) : 0);
+    return s + amt;
+  }, 0);
+  const bdKg = num(o?.breakdown?.perKg?.subtotal);
+  const bdPc = num(o?.breakdown?.perPiece?.subtotal);
+  const hasUnweighedKg = lines.some((l) => (l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron') && num(l.kg) <= 0);
+  const itemsSubtotal = Math.round(
+    (row?.verification?.lines?.length > 0 && lineSum > 0)
+      ? lineSum
+      : ((bdKg + bdPc) > 0 ? (bdKg + bdPc) : lineSum),
+  );
+  const deliveryFee = Math.round(Math.max(num(o?.deliveryFee), num(o?.deliveryCharge)));
+  const convenienceFee = Math.round(num(o?.convenienceFee));
+  const riderTip = Math.round(num(o?.riderTip ?? o?.breakdown?.fees?.riderTip));
+  const discount = Math.round(
+    num(o?.couponDiscount ?? o?.coupon_discount) +
+    num(o?.promotionDiscount ?? o?.promoDiscount) +
+    num(o?.passSteamIroningDiscount) +
+    num(o?.breakdown?.subscription?.discount ?? o?.subscriptionDiscount),
+  );
+  const walletUsed = Math.round(num(row?.payment?.walletUsed ?? o?.walletAmountUsed));
+  const isPlanCovered = isSubscriptionRow(row) && num(o?.totalCost ?? row?.payment?.amount ?? 0) <= 0;
+  const weightPending = Boolean(row?.weightPending || (!row?.isDelivered && hasUnweighedKg && itemsSubtotal <= 0));
+  const hasManualZero = (
+    o?.manualAmountOverride === true &&
+    (o?.totalCost === 0 || o?.total === 0 || row?.verification?.payment?.amount === 0)
+  ) || row?.verification?.payment?.amount === 0;
+  const rawCanonicalCandidate = row?.verification?.payment?.amount ?? o?.totalCost ?? o?.total ?? o?.finalAmount ?? o?.payableAmount ?? o?.breakdown?.total ?? row?.payment?.amount ?? 0;
+  const rawCanonical = Math.round(num(rawCanonicalCandidate));
+  const computedGross = Math.max(0, itemsSubtotal + deliveryFee + convenienceFee + riderTip - discount - walletUsed);
+  const total = hasManualZero
+    ? 0
+    : (rawCanonical > 0 ? rawCanonical : (isPlanCovered ? 0 : computedGross));
+  const isPaid = Boolean(row?.payment?.isPaid);
+  const explicitPartialPaid = num(o?.manualPaidAmount ?? o?.amountPaid);
+  const paid = isPaid ? total : Math.max(0, Math.min(total, Math.round(explicitPartialPaid)));
+  const due = isPaid ? 0 : Math.max(0, total - paid);
+  const hasSubtotalMismatch = !weightPending && itemsSubtotal > 0 && rawCanonical > 0 && Math.abs(computedGross - rawCanonical) > 2;
+  return {
+    itemsSubtotal,
+    deliveryFee,
+    convenienceFee,
+    discount,
+    walletUsed,
+    total,
+    paid,
+    due,
+    isPaid,
+    weightPending,
+    hasUnweighedKg,
+    isPlanCovered,
+    hasSubtotalMismatch,
+  };
+}
+
+/** True only for weighed, non-cancelled Ready/Out-for-Delivery/Delivered orders with unpaid amount > 0. */
+export function isConfirmedUnpaidDue(row) {
+  if (!row) return false;
+  if (
+    row.status === 'cancelled' ||
+    isCancelledOrder(row.order || {}) ||
+    row.rewash?.isRewash ||
+    isTestOrderLike(row)
+  ) {
+    return false;
+  }
+  if (row.payment?.isPaid === true || num(row.payment?.amount) <= 0) return false;
+  if (row.weightPending === true) return false;
+  const pStage = classifyPipelineStage(row);
+  return pStage === 'ready' || pStage === 'out_for_delivery' || pStage === 'delivered';
+}
+
+/** Settled collected-payment rows whose collection date falls inside range. */
+export function getCollectedPaymentRows(rows = [], range = null) {
+  const inRange = (d) => !range?.from || !range?.to || (Boolean(d) && d >= range.from && d <= range.to);
+  return (rows || []).filter((r) => isPaymentCollected(r) && inRange(paymentCollectedDayOf(r)));
+}
+
+function isCashPaymentRow(r) {
+  const method = String(r?.payment?.method || '').toLowerCase().trim();
+  const label = String(r?.payment?.methodLabel || '').toLowerCase().trim();
+  if (method.includes('upi') || method.includes('phonepe') || method.includes('zoho') || method.includes('razorpay') || method.includes('online')) {
+    return false;
+  }
+  return method === 'cod' || method.includes('cash') || label.startsWith('cash');
+}
+
+/** Totals for live (non-cancelled, non-rewash, non-test) rows plus per-group breakdown. */
+export function b2cTotals(rows, range = null) {
+  const hasRange = Boolean(range?.from && range?.to);
+  const inRange = (d) => !!d && d >= range.from && d <= range.to;
   // A rewash re-handles clothes already counted on its original order.
-  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash);
-  const delayed = rows.filter((r) => r.isDelayed && r.status !== 'cancelled');
+  const allLive = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash && !isTestOrderLike(r));
+  const live = hasRange
+    ? allLive.filter((r) => inRange(r.pickupDay) || (!r.pickupDay && inRange(r.dropDay)))
+    : allLive;
+  const delayed = allLive.filter((r) => r.isDelayed && r.status !== 'cancelled');
   const groups = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, { orders: new Set(), kg: 0, clothes: 0, rows: [] }]));
   live.forEach((r) => r.lines.forEach((l) => {
     const g = groups[l.group] || groups.other;
@@ -1608,11 +1978,23 @@ export function b2cTotals(rows) {
     g.clothes += num(l.qty);
   }));
 
-  // Overview B2C order revenue only counts Regular orders in the Delivered column
-  // (includes delivered, completed, delivered_at_next_door, archived; excludes pending/processing/subscription).
-  const deliveredRegular = live.filter((r) => !isSubscriptionRow(r) && r.isDelivered);
+  // Revenue = non-cancelled, non-rewash, non-test, non-subscription orders that are
+  // Ready for delivery, Out for delivery, or Delivered in range.
+  const revEligible = allLive.filter((r) => {
+    if (!isRevenueEligibleOrder(r)) return false;
+    if (!hasRange) return true;
+    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
+    return inRange(r.dropDay) || inRange(r.pickupDay);
+  });
   const totalRevenue = Math.round(
-    deliveredRegular.reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)), 0)
+    revEligible.reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)), 0)
+  );
+  const walkInLive = live.filter((r) => isWalkInOrder(r.order || r));
+  const walkInRevenue = Math.round(
+    walkInLive.filter((r) => {
+      const p = classifyPipelineStage(r);
+      return p === 'ready' || p === 'out_for_delivery' || p === 'delivered';
+    }).reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.amount ?? 0)), 0)
   );
 
   return {
@@ -1622,6 +2004,9 @@ export function b2cTotals(rows) {
     clothes: live.reduce((s, r) => s + r.clothes, 0),
     verified: live.filter((r) => r.status === 'verified').length,
     totalRevenue,
+    revenueOrderCount: revEligible.length,
+    walkInOrders: walkInLive.length,
+    walkInRevenue,
     groups: Object.fromEntries(Object.entries(groups).map(([id, g]) => [id, { orders: g.orders.size, kg: Math.round(g.kg * 100) / 100, clothes: g.clothes, rows: g.rows }])),
   };
 }
@@ -1631,9 +2016,7 @@ export function b2bTotals(entries) {
   const totalKg = live.reduce((s, e) => {
     const directKg = num(e.kg);
     if (directKg > 0) return s + directKg;
-    // Fall back to estimated item weights if kg was not entered directly
-    const itemKg = (e.items || []).reduce((is, it) => is + (num(it.qty) * getEstimatedItemWeight(it.name)), 0);
-    return s + itemKg;
+    return s + calculateBatchWeight(e.items);
   }, 0);
 
   // Group Hostel 99 batches by date
@@ -1673,24 +2056,61 @@ export function b2bTotals(entries) {
 }
 
 /**
- * Pickup -> store receipt and delivery numbers for [from, to]. Each order is
- * counted once, however many attempts the rider made. Rewashes are left out.
+ * Pickup -> store receipt, delivery, walk-in, and financial collection numbers for [from, to].
+ * Each order is counted once. Rewashes and test orders are left out.
+ * Rider counts exclude walk-ins so Overview matches Orders -> Placed/Picked Up/Delivered 1-to-1.
  */
 export function receiptTotals(rows, range) {
   const inRange = (d) => !!d && d >= range.from && d <= range.to;
-  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash);
-  const picked = live.filter((r) => r.pickedUp && inRange(r.pickupDay));
-  const received = picked.filter((r) => r.receipt);
-  const awaiting = picked.filter((r) => !r.receipt);
-  const mismatched = received.filter((r) => r.bagDiff !== 0);
+  const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash && !isTestOrderLike(r));
+  const riderLive = live.filter((r) => !isWalkInOrder(r.order || r));
+  const walkInLive = live.filter((r) => isWalkInOrder(r.order || r));
+  const picked = riderLive.filter((r) => r.pickedUp && inRange(r.pickupDay));
+  const isAtStoreOrBeyond = (r) => {
+    if (r.receipt) return true;
+    const p = classifyPipelineStage(r);
+    return p === 'at_store' || p === 'ready' || p === 'out_for_delivery' || p === 'delivered';
+  };
+  const received = picked.filter(isAtStoreOrBeyond);
+  const awaiting = picked.filter((r) => !isAtStoreOrBeyond(r));
+  const mismatched = picked.filter((r) => r.receipt && r.bagDiff !== 0);
   const missingBags = mismatched.reduce((t, r) => t + (r.bagDiff < 0 ? -r.bagDiff : 0), 0);
-  const delivered = live.filter((r) => r.isDelivered && inRange(r.dropDay || r.pickupDay));
-  const inScope = live.filter((r) => inRange(r.pickupDay) || inRange(r.dropDay));
-  const collected = Math.round(inScope.filter((r) => r.payment.isPaid).reduce((t, r) => t + (r.payment.amount || 0), 0));
-  const due = Math.round(inScope.filter((r) => !r.payment.isPaid).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const delivered = riderLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
+  const walkInsInRange = walkInLive.filter((r) => isRowInDateRange(r, range));
+  const walkInsDelivered = walkInLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
+  const paidRows = getCollectedPaymentRows(rows, range);
+  const collectedCash = Math.round(paidRows.filter(isCashPaymentRow).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const collectedUpi = Math.round(paidRows.filter((r) => !isCashPaymentRow(r)).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const collected = collectedUpi + collectedCash;
+  const dueRows = live.filter((r) => {
+    if (!isConfirmedUnpaidDue(r)) return false;
+    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
+    return inRange(r.dropDay) || inRange(r.pickupDay);
+  });
+  const due = Math.round(dueRows.reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const revenueRows = live.filter((r) => {
+    if (!isRevenueEligibleOrder(r)) return false;
+    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
+    return inRange(r.dropDay) || inRange(r.pickupDay);
+  });
+  const revenue = Math.round(revenueRows.reduce((t, r) => t + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.amount ?? 0)), 0));
   return {
-    pickedUp: picked.length, received: received.length, awaiting: awaiting.length,
-    mismatched: mismatched.length, missingBags, delivered: delivered.length, collected, due,
+    pickedUp: picked.length,
+    received: received.length,
+    awaiting: awaiting.length,
+    mismatched: mismatched.length,
+    missingBags,
+    delivered: delivered.length,
+    walkInsTotal: walkInsInRange.length,
+    walkInsDelivered: walkInsDelivered.length,
+    collected,
+    collectedUpi,
+    collectedCash,
+    collectedCount: paidRows.length,
+    due,
+    dueCount: dueRows.length,
+    revenue,
+    revenueCount: revenueRows.length,
   };
 }
 
@@ -1707,4 +2127,399 @@ export function diffLines(before, after) {
     if (num(old.qty) !== num(l.qty)) changes.push({ field: `${l.name} clothes`, from: num(old.qty), to: num(l.qty) });
   });
   return changes;
+}
+
+/** Compact table-safe stage label (full label kept for tooltip/drawer). */
+export function formatCompactStage(rawStage) {
+  const raw = String(rawStage || '').trim();
+  if (!raw) return 'Pending';
+  const low = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (low.includes('cancel') && !/\b(not|never|un)\s*cancel/.test(low) && !/\buncancell?ed\b/.test(low)) return 'Cancelled';
+  if (low.includes('delivered at next door') || low === 'delivered' || low === 'order delivered' || low === 'delivery completed' || low === 'completed') return 'Delivered';
+  if (low === 'collected') return 'Collected';
+  if (low.includes('ready for pickup') || low.includes('awaiting store pickup')) return 'Ready · Pickup';
+  if (low.includes('out for delivery') || low.includes('delivery partner')) return 'Out for Deliv.';
+  if (low.includes('ready for delivery') || low.includes('ready for dispatch') || low.includes('order ready') || low === 'ready') return 'Ready';
+  if (low.includes('reached laundry') || low.includes('reached store') || low.includes('at store intake') || low.includes('store intake') || low === 'at store' || low === 'in store') return 'At Store';
+  if (low.includes('tagging intake')) return 'Tagging';
+  if (low.includes('sorting pre wash')) return 'Sorting';
+  if (low.includes('in wash dry')) return 'Wash & Dry';
+  if (low.includes('ready for finishing') || low.includes('in finishing')) return 'Finishing';
+  if (low.includes('pre treating')) return 'Pre-treating';
+  if (low.includes('sun drying')) return 'Sun Drying';
+  if (low.includes('pickup partner assigned')) return 'Pickup · Assigned';
+  if (low.includes('pickup partner') || low.includes('out for pickup')) return 'Pickup · On way';
+  if (low.includes('picked up') || low.includes('order picked')) return 'Picked Up';
+  if (low.includes('washing')) return 'Washing';
+  if (low.includes('drying')) return 'Drying';
+  if (low.includes('ironing')) return 'Ironing';
+  if (low.includes('folding')) return 'Folding';
+  if (low.includes('processing')) return 'Processing';
+  if (low.includes('rescheduled')) return 'Rescheduled';
+  if (low.includes('placed')) return 'Placed';
+  if (low.includes('pending')) return 'Pending';
+  return raw.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function anyTsToMs(raw) {
+  if (!raw) return 0;
+  if (typeof raw?.toMillis === 'function') {
+    try {
+      const m = raw.toMillis();
+      return Number.isFinite(m) ? m : 0;
+    } catch { return 0; }
+  }
+  if (typeof raw?.toDate === 'function') {
+    try { return raw.toDate().getTime(); } catch { return 0; }
+  }
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? 0 : raw.getTime();
+  if (typeof raw?.seconds === 'number' && Number.isFinite(raw.seconds)) return raw.seconds * 1000;
+  if (typeof raw?._seconds === 'number' && Number.isFinite(raw._seconds)) return raw._seconds * 1000;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw < 1e12 ? raw * 1000 : raw;
+  const p = Date.parse(String(raw));
+  return Number.isFinite(p) ? p : 0;
+}
+
+/**
+ * Resolves who cancelled an order from live Customer, Rider, System, and Manager/Admin schemas.
+ */
+export function resolveCancellationAttribution(order = null, verification = null) {
+  const o = order || {};
+  const v = verification || {};
+  const isCancelled = isCancelledOrder(o)
+    || String(o.zoneStatus || '').toLowerCase().includes('cancel')
+    || (String(o.rawStatus || '').toLowerCase().includes('cancel') && !/\b(not|never|un)\s*cancel/i.test(String(o.rawStatus || '')))
+    || String(v.status || '').toLowerCase() === 'cancelled';
+  if (!isCancelled) {
+    return {
+      isCancelled: false,
+      actorType: 'none',
+      badgeLabel: '',
+      actorDisplay: '',
+      reason: '',
+      note: '',
+      atMs: 0,
+    };
+  }
+
+  const cancelHist = Array.isArray(v.history)
+    ? [...v.history].reverse().find((h) => /cancel/i.test(String(h?.action || '')))
+    : null;
+
+  const cancelledBy = String(o.cancelledBy || '').trim();
+  const cancelledByLow = cancelledBy.toLowerCase();
+  const cancelledByRole = String(o.cancelledByRole || '').trim().toLowerCase();
+  const cancelledByEmail = String(o.cancelledByEmail || cancelHist?.by || '').trim();
+  const cancelledByName = String(o.cancelledByName || '').trim();
+  const cancelledBySource = String(o.cancelledBySource || '').trim().toLowerCase();
+  const riderCancelledBy = String(o.riderCancelledBy || '').trim();
+  const reason = String(
+    o.riderCancelReason
+    || o.cancellationReason
+    || o.cancelReason
+    || cancelHist?.reason
+    || o.cancellationReasonCode
+    || '',
+  ).trim().replace(/^Order cancelled\s*[-—–]\s*/i, '');
+  const note = String(o.cancellationNote || '').trim();
+  const atMs = anyTsToMs(o.cancelledAt || o.riderCancelledAt || cancelHist?.at || o.updatedAt);
+
+  if (cancelledByLow === 'system' || o.highDemandArea?.cancelled === true || cancelledByRole === 'system') {
+    return {
+      isCancelled: true,
+      actorType: 'system',
+      badgeLabel: 'By System',
+      actorDisplay: 'Automated system rule',
+      reason: reason || (o.highDemandArea?.title ? String(o.highDemandArea.title) : ''),
+      note,
+      atMs,
+    };
+  }
+
+  if (riderCancelledBy || o.riderCancelReason || cancelledByRole === 'rider') {
+    return {
+      isCancelled: true,
+      actorType: 'rider',
+      badgeLabel: 'By Rider',
+      actorDisplay: String(o.riderName || o.pickupRiderName || o.deliveryRiderName || (riderCancelledBy.length > 18 ? 'Delivery Rider' : riderCancelledBy) || 'Delivery Rider'),
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (
+    cancelledByLow === 'customer'
+    || cancelledByRole === 'customer'
+    || (o.userId && cancelledBy && cancelledBy === String(o.userId).trim())
+    || (o.uid && cancelledBy && cancelledBy === String(o.uid).trim())
+  ) {
+    return {
+      isCancelled: true,
+      actorType: 'customer',
+      badgeLabel: 'By Customer',
+      actorDisplay: String(o.userName || o.customerName || 'Customer'),
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (cancelledByRole === 'admin' || cancelledByRole === 'developer') {
+    return {
+      isCancelled: true,
+      actorType: 'admin',
+      badgeLabel: cancelledByRole === 'developer' ? 'By Dev' : 'By Admin',
+      actorDisplay: cancelledByName || cancelledByEmail || (cancelledByRole === 'developer' ? 'Developer' : 'Admin'),
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (
+    cancelledByEmail
+    || cancelledByName
+    || cancelledByRole === 'manager'
+    || cancelledBySource === 'manager_dashboard'
+    || cancelHist
+  ) {
+    return {
+      isCancelled: true,
+      actorType: 'manager',
+      badgeLabel: 'By Manager',
+      actorDisplay: cancelledByName || cancelledByEmail || (cancelledBy.length > 20 ? 'Manager' : cancelledBy) || 'Manager',
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (cancelledBy && cancelledByLow !== 'unknown') {
+    return {
+      isCancelled: true,
+      actorType: 'unknown',
+      badgeLabel: 'Cancelled',
+      actorDisplay: cancelledBy.length > 24 ? 'Recorded' : cancelledBy,
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  return {
+    isCancelled: true,
+    actorType: 'unknown',
+    badgeLabel: 'Cancelled',
+    actorDisplay: 'Not recorded',
+    reason,
+    note,
+    atMs,
+  };
+}
+
+/**
+ * Merges order lifecycle milestones, verification/edit history, contact attempts,
+ * bag_assignment_history events, staff activity entries, and cancellation attribution
+ * into a single chronological audit trail (newest first).
+ */
+export function buildOrderActivityTimeline(row, extra = {}) {
+  const { bagEvents = [], staffEvents = [] } = extra || {};
+  const o = row?.order || {};
+  const v = row?.verification || {};
+  const events = [];
+  const seen = new Set();
+
+  const pushEvent = ({ id, atMs, title, detail = '', actorRole = 'System', actorLabel = '', tone = 'neutral' }) => {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) return;
+    const msNum = Number(atMs) || 0;
+    const normDetail = String(detail || '').trim().toLowerCase();
+    const bucketKey = msNum > 0
+      ? `${Math.floor(msNum / 5000)}|${cleanTitle.toLowerCase()}|${normDetail}`
+      : `noidx|${id || events.length}|${cleanTitle.toLowerCase()}|${normDetail}`;
+    if (seen.has(bucketKey)) return;
+    seen.add(bucketKey);
+    events.push({
+      id: id || `${events.length}_${bucketKey}`,
+      atMs: msNum,
+      title: cleanTitle,
+      detail: String(detail || '').trim(),
+      actorRole,
+      actorLabel: String(actorLabel || '').trim(),
+      tone,
+    });
+  };
+
+  // 1. Order placed
+  const createdMs = anyTsToMs(o.createdAt || o.orderTimestamp || row?.createdAt);
+  const walkIn = isWalkInOrder(o);
+  if (createdMs > 0) {
+    pushEvent({
+      id: 'milestone_created',
+      atMs: createdMs,
+      title: walkIn ? 'Walk-in order created at store' : 'Order placed',
+      detail: o.leadSource ? `Source: ${cleanServiceName(o.leadSource)}` : '',
+      actorRole: walkIn ? 'Manager' : 'Customer',
+      actorLabel: walkIn
+        ? String(o.createdByEmail || o.createdBy || 'Store counter')
+        : String(row?.customer || o.userName || 'Customer'),
+      tone: 'blue',
+    });
+  }
+
+  // 2. Picked up
+  const pickedMs = anyTsToMs(o.pickedUpAt || o.actualPickedUpAt);
+  if (pickedMs > 0) {
+    pushEvent({
+      id: 'milestone_picked',
+      atMs: pickedMs,
+      title: 'Order picked up',
+      detail: o.pickupRiderName ? `Rider: ${o.pickupRiderName}` : '',
+      actorRole: 'Rider',
+      actorLabel: String(o.pickupRiderName || o.riderName || 'Pickup rider'),
+      tone: 'blue',
+    });
+  }
+
+  // 3. Reached store & receipt
+  const storeMs = anyTsToMs(o.reachedStoreAt || o.reachedLaundryAt || v.storeReceipt?.at);
+  if (storeMs > 0) {
+    const bagTxt = v.storeReceipt?.bags != null ? `${v.storeReceipt.bags} bag(s) received` : '';
+    pushEvent({
+      id: 'milestone_store',
+      atMs: storeMs,
+      title: 'Received at dark store',
+      detail: bagTxt,
+      actorRole: 'Staff',
+      actorLabel: String(v.storeReceipt?.by || 'Store team'),
+      tone: 'neutral',
+    });
+  }
+
+  // 4. Verification & edit history
+  const rawHist = [
+    ...(Array.isArray(v.history) ? v.history : []),
+    ...(Array.isArray(o.editHistory) ? o.editHistory : []),
+  ];
+  rawHist.forEach((h, idx) => {
+    if (!h || typeof h !== 'object') return;
+    const atMs = anyTsToMs(h.at || h.timestamp || h.createdAt);
+    const act = String(h.action || h.field || 'updated').trim();
+    if (/^(cancel_order|order_cancelled|cancelled)$/i.test(act)) return; // Handled authoritatively by cancellation block below
+    const changeTxt = Array.isArray(h.changes) && h.changes.length > 0
+      ? h.changes.map((c) => `${c.field}: ${c.from} → ${c.to}`).join(', ')
+      : '';
+    const detail = [h.reason || h.note || '', changeTxt].filter(Boolean).join(' · ');
+    const who = String(h.by || h.updatedBy || h.actorEmail || h.actor || '').trim();
+    pushEvent({
+      id: `hist_${idx}_${atMs}`,
+      atMs,
+      title: cleanServiceName(act),
+      detail,
+      actorRole: /admin/i.test(who) ? 'Admin' : who ? 'Manager' : 'Staff',
+      actorLabel: who || 'Manager',
+      tone: /verify|paid|payment/i.test(act) ? 'ok' : 'neutral',
+    });
+  });
+
+  // 5. Contact attempt logs
+  if (Array.isArray(o.contactAttemptLogs)) {
+    o.contactAttemptLogs.forEach((log, idx) => {
+      pushEvent({
+        id: `contact_${idx}`,
+        atMs: anyTsToMs(log?.at || log?.timestamp),
+        title: `Contact attempt: ${cleanServiceName(log?.outcome || log?.channel || 'Attempt')}`,
+        detail: String(log?.note || log?.reason || ''),
+        actorRole: 'Staff',
+        actorLabel: String(log?.by || log?.actor || 'Team'),
+        tone: 'warn',
+      });
+    });
+  }
+
+  // 6. Bag assignment history
+  (bagEvents || []).forEach((ev, idx) => {
+    const evName = String(ev?.event || ev?.action || 'bag_update').trim();
+    const move = ev?.previous_slot_id && ev?.slot_id
+      ? `${ev.previous_slot_id} → ${ev.slot_id}`
+      : (ev?.slot_id ? `Rack ${ev.slot_id}` : '');
+    const code = String(ev?.bag_code || ev?.bag_id || '').trim();
+    const who = String(ev?.worker_name || ev?.actor_id || ev?.by || '').trim();
+    pushEvent({
+      id: `bag_${ev?.id || idx}`,
+      atMs: anyTsToMs(ev?.timestamp || ev?.at),
+      title: `${cleanServiceName(evName)}${code ? ` · ${code}` : ''}`,
+      detail: [move, ev?.cloth_count ? `${ev.cloth_count} pcs` : ''].filter(Boolean).join(' · '),
+      actorRole: ev?.rider_id ? 'Rider' : 'Staff',
+      actorLabel: who && who.length <= 24 ? who : 'Store floor',
+      tone: 'neutral',
+    });
+  });
+
+  // 7. Staff activity entries
+  (staffEvents || []).forEach((ev, idx) => {
+    const roleRaw = String(ev?.byRole || '').toLowerCase();
+    const actorRole = roleRaw === 'admin' || roleRaw === 'developer' ? 'Admin' : roleRaw === 'rider' ? 'Rider' : 'Manager';
+    pushEvent({
+      id: `staff_${ev?.id || idx}`,
+      atMs: anyTsToMs(ev?.atMs || ev?.timestamp || ev?.createdAt),
+      title: cleanServiceName(ev?.action || 'Activity'),
+      detail: String(ev?.details || ''),
+      actorRole,
+      actorLabel: String(ev?.byName || ev?.by || actorRole),
+      tone: /cancel/i.test(String(ev?.action || '')) ? 'danger' : 'neutral',
+    });
+  });
+
+  // 8. Payment recorded
+  const paidMs = anyTsToMs(o.paidAt || o.paymentUpdatedAt || v.payment?.updatedAt || v.payment?.at);
+  if (paidMs > 0 && row?.payment?.isPaid) {
+    pushEvent({
+      id: 'milestone_paid',
+      atMs: paidMs,
+      title: `Payment recorded · ₹${Math.round(num(row.payment.amount)).toLocaleString('en-IN')}`,
+      detail: `${row.payment.methodLabel || 'UPI'}${row.payment.paymentId ? ` · ${row.payment.paymentId}` : ''}`,
+      actorRole: o.paymentUpdatedBy ? 'Manager' : 'System',
+      actorLabel: String(o.paymentUpdatedBy || 'Payment gateway'),
+      tone: 'ok',
+    });
+  }
+
+  // 9. Delivered OR Cancelled
+  const deliveredMs = anyTsToMs(o.deliveredAt || o.completedAt || o.actualDeliveredAt);
+  if (row?.isDelivered || deliveredMs > 0) {
+    pushEvent({
+      id: 'milestone_delivered',
+      atMs: deliveredMs,
+      title: 'Order delivered',
+      detail: o.deliveryRiderName ? `Delivered by ${o.deliveryRiderName}` : (walkIn ? 'Collected at store' : ''),
+      actorRole: walkIn ? 'Staff' : 'Rider',
+      actorLabel: walkIn ? 'Store counter' : String(o.deliveryRiderName || o.riderName || 'Delivery rider'),
+      tone: 'ok',
+    });
+  }
+
+  const cancelAttr = resolveCancellationAttribution(o, v);
+  if (cancelAttr.isCancelled) {
+    const roleMap = {
+      customer: 'Customer',
+      manager: 'Manager',
+      admin: 'Admin',
+      rider: 'Rider',
+      system: 'System',
+      unknown: 'System',
+    };
+    pushEvent({
+      id: 'milestone_cancelled',
+      atMs: cancelAttr.atMs,
+      title: `Order cancelled (${cancelAttr.badgeLabel})`,
+      detail: [cancelAttr.reason, cancelAttr.note].filter(Boolean).join(' · '),
+      actorRole: roleMap[cancelAttr.actorType] || 'System',
+      actorLabel: cancelAttr.actorDisplay,
+      tone: 'danger',
+    });
+  }
+
+  return events.sort((a, b) => (b.atMs || 0) - (a.atMs || 0));
 }

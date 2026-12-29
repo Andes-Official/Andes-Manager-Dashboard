@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { createPortal } from 'react-dom';
+import { addDoc, arrayRemove, arrayUnion, collection, doc, getDoc, getDocFromServer, getDocs, limit, orderBy, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { AlertTriangle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronUp, Edit3, Layers, Lock, MapPin, MessageSquare, Package, Phone, Plus, RefreshCw, Save, Search, Send, Trash2, Truck, User, X } from 'lucide-react';
-import { auth, db, searchOrdersInDatabase } from '../../firebase';
+import { auth, db, maskPhone, searchOrdersInDatabase } from '../../firebase';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, expandBagAliasSet, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, stripBagAliasesFromOrderDoc, WORKFLOW_LANES } from '../../lib/darkStore';
 import BagTimelinePanel from './BagTimelinePanel';
@@ -108,7 +111,9 @@ export default function ManagerManualBagOrderModal({
   onMarkOrderDelivered = null,
   onMarkBagConflict = null,
   onClearBagConflict = null,
+  showRawPhone = false,
 }) {
+  const { openCustomer: navOpenCustomer, openOrderEditor: navOpenOrderEditor } = useOpsNavigation();
   const [selectedBagId, setSelectedBagId] = useState(() => bag?.id || '');
   useEffect(() => {
     setSelectedBagId(bag?.id || '');
@@ -174,6 +179,7 @@ export default function ManagerManualBagOrderModal({
   const stageTouchedRef = useRef(false);
   const startedOnBackdropRef = useRef(false);
   const targetBagInputRef = useRef(null);
+  const targetOrderReqIdRef = useRef(0);
   const [bagNotes, setBagNotes] = useState(() => (Array.isArray(activeBag?.bag_notes) ? activeBag.bag_notes : []));
   const [noteInput, setNoteInput] = useState('');
   const [sendingNote, setSendingNote] = useState(false);
@@ -201,6 +207,10 @@ export default function ManagerManualBagOrderModal({
   const [linkedOrderHits, setLinkedOrderHits] = useState([]);
   const [linkedOrderOpen, setLinkedOrderOpen] = useState(false);
   const [linkedLookupBusy, setLinkedLookupBusy] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState(null);
+
+  useOverlayEscape(Boolean(confirmDialog), () => setConfirmDialog(null));
+  useOverlayEscape(Boolean(bag || order) && !confirmDialog && !saving, () => onClose?.());
 
   useEffect(() => {
     let live = true;
@@ -760,9 +770,10 @@ export default function ManagerManualBagOrderModal({
 
   useEffect(() => {
     if (!targetOrderOpen) return undefined;
+    const reqId = ++targetOrderReqIdRef.current;
     const t = window.setTimeout(async () => {
       const hits = await searchMultiFieldOrders(targetOrderInput);
-      setTargetOrderHits(hits);
+      if (targetOrderReqIdRef.current === reqId) setTargetOrderHits(hits);
     }, 220);
     return () => window.clearTimeout(t);
   }, [targetOrderInput, targetOrderOpen]);
@@ -854,6 +865,15 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     setError('');
     try {
+      const freshNewBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
+      if (freshNewBagSnap?.exists()) {
+        const freshNewData = { id: freshNewBagSnap.id, ...freshNewBagSnap.data() };
+        if (bagIsInCirculation(freshNewData) && freshNewData.current_order_id !== savedOrderId) {
+          setError(`Bag ${bagDisplayCode(freshNewData)} is already active on Order #${freshNewData.order_global_number || freshNewData.current_order_id}. Choose a Free bag.`);
+          setSaving(false);
+          return;
+        }
+      }
       const actorEmail = user?.email || auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const freshLoaded = await fetchFreshOrderDoc(savedOrderId, activeBag.current_collection);
@@ -862,6 +882,8 @@ export default function ManagerManualBagOrderModal({
       const targetCol = freshLoaded?.col || orderCollection || activeBag.current_collection || 'cartdetails';
       const batch = writeBatch(db);
       const curSlot = String(form.slot_id || activeBag.slot_id || '').trim().toUpperCase();
+      const prevNewSlot = String(freshNewBagSnap?.exists() ? (freshNewBagSnap.data()?.slot_id || '') : (newBag.slot_id || '')).trim().toUpperCase();
+      const prevActiveSlot = String(activeBag.slot_id || '').trim().toUpperCase();
       const isFreeTarget = form.status === 'unassigned';
       const rawSwapCnt = String(form.cloth_count ?? '').trim();
       const explicitSwapCnt = rawSwapCnt !== '' && Number.isFinite(Number(rawSwapCnt)) && Number(rawSwapCnt) >= 0 ? Math.round(Number(rawSwapCnt)) : null;
@@ -896,6 +918,16 @@ export default function ManagerManualBagOrderModal({
         assigned_worker_id: isFreeTarget ? null : (form.assigned_worker_id || activeBag.assigned_worker_id || null),
         assigned_worker_name: isFreeTarget ? null : (form.assigned_worker_name || activeBag.assigned_worker_name || null),
         assigned_worker_role: isFreeTarget ? null : (form.assigned_worker_role || activeBag.assigned_worker_role || null),
+        awaiting_crate_return: false,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
       };
       const newBagPayload = {
         ...newBagBase,
@@ -926,13 +958,28 @@ export default function ManagerManualBagOrderModal({
         order_items_summary: '',
         split_note: '',
         bag_notes: [],
-        latest_bag_note: '',
+        latest_bag_note: null,
+        latest_bag_note_at: null,
+        latest_bag_note_by: null,
         priority_pinned: false,
-        priority_pin_note: '',
+        priority_pin_note: null,
+        delivery_rack_override: false,
+        delivery_rack_override_rack: null,
+        delivery_rack_override_reason: null,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
         assigned_worker_id: null,
         assigned_worker_name: null,
         assigned_worker_role: null,
         assigned_worker_at: null,
+        awaiting_crate_return: true,
       };
       batch.set(
         doc(db, 'jute_bags', activeBag.id),
@@ -940,12 +987,37 @@ export default function ManagerManualBagOrderModal({
         { merge: true },
       );
 
+      // Detach newBag from its previous slot (including CR1/CR2) and activeBag from activeBag.slot_id if different from curSlot
+      if (prevNewSlot && prevNewSlot !== curSlot) {
+        const oldNewSnap = await getDoc(doc(db, 'dark_store_slots', prevNewSlot)).catch(() => null);
+        if (oldNewSnap?.exists()) {
+          const remNewIds = (Array.isArray(oldNewSnap.data()?.bagIds) ? oldNewSnap.data().bagIds : []).filter((id) => id !== newBag.id);
+          batch.set(doc(db, 'dark_store_slots', prevNewSlot), { slotId: prevNewSlot, bagIds: remNewIds, usedUnits: remNewIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
+      if (prevActiveSlot && prevActiveSlot !== curSlot) {
+        const oldActSnap = await getDoc(doc(db, 'dark_store_slots', prevActiveSlot)).catch(() => null);
+        if (oldActSnap?.exists()) {
+          const remActIds = (Array.isArray(oldActSnap.data()?.bagIds) ? oldActSnap.data().bagIds : []).filter((id) => id !== activeBag.id);
+          batch.set(doc(db, 'dark_store_slots', prevActiveSlot), { slotId: prevActiveSlot, bagIds: remActIds, usedUnits: remActIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
       if (curSlot) {
-        const sl = slots.find((s) => s.slotId === curSlot);
-        const nextIds = Array.from(new Set([...(sl?.bagIds || []).filter((id) => id !== activeBag.id), newBag.id]));
+        const isCrate = curSlot === 'CR1' || curSlot === 'CR2';
+        const freshSlotSnap = await getDoc(doc(db, 'dark_store_slots', curSlot)).catch(() => null);
+        const curIds = freshSlotSnap?.exists() && Array.isArray(freshSlotSnap.data()?.bagIds)
+          ? freshSlotSnap.data().bagIds
+          : [];
+        const nextIds = Array.from(new Set([...curIds.filter((id) => id !== activeBag.id), newBag.id]));
         batch.set(
           doc(db, 'dark_store_slots', curSlot),
-          { slotId: curSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+          {
+            slotId: curSlot,
+            ...(isCrate ? { rackCode: curSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+            bagIds: nextIds,
+            usedUnits: nextIds.length,
+            updatedAt: serverTimestamp(),
+          },
           { merge: true },
         );
       }
@@ -1054,6 +1126,28 @@ export default function ManagerManualBagOrderModal({
     setError('');
     setScanOpFeedback(null);
     try {
+      const freshSplitBagSnap = await getDoc(doc(db, 'jute_bags', newBag.id)).catch(() => null);
+      if (freshSplitBagSnap?.exists()) {
+        const fsb = { id: freshSplitBagSnap.id, ...freshSplitBagSnap.data() };
+        if (bagIsInCirculation(fsb) && fsb.current_order_id !== savedOrderId) {
+          setError(`Bag ${bagDisplayCode(fsb)} is already active on Order #${fsb.order_global_number || fsb.current_order_id}.`);
+          setSaving(false);
+          return;
+        }
+      }
+      const cleanSlotCheck = String(splitSlotId || '').trim().toUpperCase();
+      let freshSplitSlotSnap = null;
+      if (cleanSlotCheck) {
+        freshSplitSlotSnap = await getDoc(doc(db, 'dark_store_slots', cleanSlotCheck)).catch(() => null);
+        if (cleanSlotCheck !== 'CR1' && cleanSlotCheck !== 'CR2' && freshSplitSlotSnap?.exists()) {
+          const curSlotIds = Array.isArray(freshSplitSlotSnap.data()?.bagIds) ? freshSplitSlotSnap.data().bagIds : [];
+          if (!curSlotIds.includes(newBag.id) && curSlotIds.length >= 3) {
+            setError(`Rack slot ${cleanSlotCheck} is full (3/3 bags). Choose another slot.`);
+            setSaving(false);
+            return;
+          }
+        }
+      }
       const actorEmail = auth.currentUser?.email || 'manager';
       const actorName = String(user?.displayName || auth.currentUser?.displayName || actorEmail || 'Manager').trim();
       const freshLoaded = await fetchFreshOrderDoc(savedOrderId, activeBag.current_collection);
@@ -1089,6 +1183,16 @@ export default function ManagerManualBagOrderModal({
         bag_stage: 'at_store_intake',
         service_lane: chosenLane,
         slot_id: cleanSlot || null,
+        awaiting_crate_return: false,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
         current_order_id: freshOrder?.id || savedOrderId,
         current_collection: targetCol,
         current_customer_name: activeBag.current_customer_name || syncedSplit.current_customer_name || freshOrder?.userName || freshOrder?.customerName || '',
@@ -1107,12 +1211,29 @@ export default function ManagerManualBagOrderModal({
       };
       batch.set(doc(db, 'jute_bags', newBag.id), newBagPayload, { merge: true });
 
+      const prevSplitSlot = String(freshSplitBagSnap?.exists() ? (freshSplitBagSnap.data()?.slot_id || '') : (newBag.slot_id || '')).trim().toUpperCase();
+      if (prevSplitSlot && prevSplitSlot !== cleanSlot) {
+        const oldSplitSnap = await getDoc(doc(db, 'dark_store_slots', prevSplitSlot)).catch(() => null);
+        if (oldSplitSnap?.exists()) {
+          const remIds = (Array.isArray(oldSplitSnap.data()?.bagIds) ? oldSplitSnap.data().bagIds : []).filter((id) => id !== newBag.id);
+          batch.set(doc(db, 'dark_store_slots', prevSplitSlot), { slotId: prevSplitSlot, bagIds: remIds, usedUnits: remIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        }
+      }
       if (cleanSlot) {
-        const sl = slots.find((s) => s.slotId === cleanSlot);
-        const nextIds = Array.from(new Set([...(sl?.bagIds || []), newBag.id]));
+        const isCrate = cleanSlot === 'CR1' || cleanSlot === 'CR2';
+        const curIds = freshSplitSlotSnap?.exists() && Array.isArray(freshSplitSlotSnap.data()?.bagIds)
+          ? freshSplitSlotSnap.data().bagIds
+          : [];
+        const nextIds = Array.from(new Set([...curIds, newBag.id]));
         batch.set(
           doc(db, 'dark_store_slots', cleanSlot),
-          { slotId: cleanSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
+          {
+            slotId: cleanSlot,
+            ...(isCrate ? { rackCode: cleanSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+            bagIds: nextIds,
+            usedUnits: nextIds.length,
+            updatedAt: serverTimestamp(),
+          },
           { merge: true },
         );
       }
@@ -1201,7 +1322,7 @@ export default function ManagerManualBagOrderModal({
     }
   };
 
-  const handleExecuteMoveToOrder = async () => {
+  const handleExecuteMoveToOrder = async (skipConflictConfirm = false) => {
     if (!canEdit || !activeBag || !foundTargetOrder) return;
     const isConflictReassign = Boolean(activeBag?.conflict_flag);
     const effectivePrevOrderId = savedOrderId || String(activeBag?.conflict_order_id || '').trim();
@@ -1211,11 +1332,15 @@ export default function ManagerManualBagOrderModal({
     }
     const targetLabel = foundTargetOrder.globalOrderNumber || foundTargetOrder.id;
     const prevLabel = activeBag?.conflict_order_number || orderDoc?.globalOrderNumber || effectivePrevOrderId;
-    if (isConflictReassign) {
-      const ok = window.confirm(
-        `Reassign conflicted bag ${bagDisplayCode(activeBag)} to Order #${targetLabel}?\n\nThis will clear the conflict${effectivePrevOrderId ? ` and AUTOMATICALLY mark previous Order #${prevLabel} as DELIVERED` : ''}.`,
-      );
-      if (!ok) return;
+    if (isConflictReassign && !skipConflictConfirm) {
+      setConfirmDialog({
+        title: `Reassign Conflicted Bag ${bagDisplayCode(activeBag)}?`,
+        description: `Reassign to Order #${targetLabel}? This will clear the conflict${effectivePrevOrderId ? ` and AUTOMATICALLY mark previous Order #${prevLabel} as DELIVERED` : ''}.`,
+        confirmLabel: 'Reassign & Clear Conflict',
+        tone: 'warn',
+        onConfirm: () => handleExecuteMoveToOrder(true),
+      });
+      return;
     }
     setSaving(true);
     setError('');
@@ -1241,27 +1366,27 @@ export default function ManagerManualBagOrderModal({
       });
 
       if (freshPrev?.id) {
-        const nextOldBags = (Array.isArray(freshPrev.bags) ? freshPrev.bags : []).filter((x) => (x?.bagId || x?.bag_id) !== activeBag.id);
-        const filterOut = (arr) => (Array.isArray(arr) ? arr.filter((x) => x !== activeBag.id) : undefined);
+        const { patch: strippedPatch } = stripBagAliasesFromOrderDoc(freshPrev, [activeBag.id, activeBag.short_code]);
         const oldPatch = {
-          bags: nextOldBags,
-          juteBagIds: filterOut(freshPrev.juteBagIds) || [],
+          ...strippedPatch,
           updatedAt: serverTimestamp(),
         };
-        if (Array.isArray(freshPrev.readyBagIds)) oldPatch.readyBagIds = filterOut(freshPrev.readyBagIds);
-        if (Array.isArray(freshPrev.deliveryJuteBagIds)) oldPatch.deliveryJuteBagIds = filterOut(freshPrev.deliveryJuteBagIds);
         if (isConflictReassign) {
+          const remainingJuteIds = Array.isArray(strippedPatch.juteBagIds) ? strippedPatch.juteBagIds : [];
+          const hasSiblingActiveBags = remainingJuteIds.length > 0;
           Object.assign(oldPatch, {
-            status: 'delivered',
-            zoneStatus: 'delivered',
-            deliveredAt: serverTimestamp(),
-            deliveredMarkedAt: serverTimestamp(),
-            deliveryCompletedAt: serverTimestamp(),
-            deliveredMarkedBy: actorEmail,
-            deliveredMarkedByUid: actorUid,
-            deliveredReason: 'conflict_bag_reassigned',
-            juteBagsDelivered: true,
-            juteBagsDeliveredAt: serverTimestamp(),
+            ...(!hasSiblingActiveBags ? {
+              status: 'delivered',
+              zoneStatus: 'delivered',
+              deliveredAt: serverTimestamp(),
+              deliveredMarkedAt: serverTimestamp(),
+              deliveryCompletedAt: serverTimestamp(),
+              deliveredMarkedBy: actorEmail,
+              deliveredMarkedByUid: actorUid,
+              deliveredReason: 'conflict_bag_reassigned',
+              juteBagsDelivered: true,
+              juteBagsDeliveredAt: serverTimestamp(),
+            } : {}),
             deliveredJuteBagIds: arrayUnion(activeBag.id),
             conflictFlag: false,
             conflictStatus: 'resolved',
@@ -1293,9 +1418,9 @@ export default function ManagerManualBagOrderModal({
         ? Array.from(new Set([activeBag.slot_id, activeBag.conflict_slot_id].filter(Boolean)))
         : (isCrateSlot ? [activeBag.slot_id] : []);
       for (const sid of slotsToClear) {
-        const slDoc = slots.find((s) => s.slotId === sid);
-        if (slDoc) {
-          const nextIds = (slDoc.bagIds || []).filter((x) => x !== activeBag.id);
+        const freshSlSnap = await getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null);
+        if (freshSlSnap?.exists()) {
+          const nextIds = (Array.isArray(freshSlSnap.data()?.bagIds) ? freshSlSnap.data().bagIds : []).filter((x) => x !== activeBag.id);
           batch.set(
             doc(db, 'dark_store_slots', sid),
             { slotId: sid, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() },
@@ -1435,29 +1560,32 @@ export default function ManagerManualBagOrderModal({
     setSaving(true);
     setError('');
     try {
+      const cid = String(crateId || '').trim().toUpperCase();
+      const prevSlot = String(activeBag.slot_id || '').trim().toUpperCase();
+      const [prevSnap, crateSnap] = await Promise.all([
+        prevSlot && prevSlot !== cid ? getDoc(doc(db, 'dark_store_slots', prevSlot)).catch(() => null) : Promise.resolve(null),
+        getDoc(doc(db, 'dark_store_slots', cid)).catch(() => null),
+      ]);
       const batch = writeBatch(db);
-      const prevSlot = String(activeBag.slot_id || '').trim();
       batch.set(
         doc(db, 'jute_bags', activeBag.id),
-        { status: 'unassigned', slot_id: crateId, awaiting_crate_return: false, updated_at: serverTimestamp() },
+        { status: 'unassigned', bag_stage: null, slot_id: cid, awaiting_crate_return: false, updated_at: serverTimestamp() },
         { merge: true },
       );
-      if (prevSlot && prevSlot !== crateId) {
-        const oldSl = slots.find((s) => s.slotId === prevSlot);
-        if (oldSl) {
-          const nextOldIds = (oldSl.bagIds || []).filter((x) => x !== activeBag.id);
-          batch.set(
-            doc(db, 'dark_store_slots', prevSlot),
-            { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() },
-            { merge: true },
-          );
-        }
+      if (prevSlot && prevSlot !== cid && prevSnap?.exists()) {
+        const prevIds = Array.isArray(prevSnap.data()?.bagIds) ? prevSnap.data().bagIds : [];
+        const nextOldIds = prevIds.filter((x) => x !== activeBag.id);
+        batch.set(
+          doc(db, 'dark_store_slots', prevSlot),
+          { slotId: prevSlot, bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() },
+          { merge: true },
+        );
       }
-      const crateSl = slots.find((s) => s.slotId === crateId);
-      const nextCrateIds = Array.from(new Set([...(crateSl?.bagIds || []), activeBag.id]));
+      const curCrateIds = crateSnap?.exists() && Array.isArray(crateSnap.data()?.bagIds) ? crateSnap.data().bagIds : [];
+      const nextCrateIds = Array.from(new Set([...curCrateIds, activeBag.id]));
       batch.set(
-        doc(db, 'dark_store_slots', crateId),
-        { slotId: crateId, bagIds: nextCrateIds, usedUnits: nextCrateIds.length, updatedAt: serverTimestamp() },
+        doc(db, 'dark_store_slots', cid),
+        { slotId: cid, rackCode: cid, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25, bagIds: nextCrateIds, usedUnits: nextCrateIds.length, updatedAt: serverTimestamp() },
         { merge: true },
       );
       await batch.commit();
@@ -1503,8 +1631,8 @@ export default function ManagerManualBagOrderModal({
     });
   };
 
-  const handleSave = async (e) => {
-    e.preventDefault();
+  const handleSave = async (e, { skipSlotConfirm = false } = {}) => {
+    e?.preventDefault?.();
     if (!canEdit) return;
     setError('');
     if (activeBag) {
@@ -1526,11 +1654,15 @@ export default function ManagerManualBagOrderModal({
           setError(`Rack ${plannedSlotCheck} is already full (3/3 max). Pick another slot.`);
           return;
         }
-        if (existingIds.length >= 1) {
-          const ok = window.confirm(
-            `Rack ${plannedSlotCheck} already holds ${existingIds.length} bag${existingIds.length === 1 ? '' : 's'} (${existingIds.slice(0, 3).join(', ')}). Share this slot (${existingIds.length + 1}/3)?`,
-          );
-          if (!ok) return;
+        if (existingIds.length >= 1 && !skipSlotConfirm) {
+          setConfirmDialog({
+            title: `Share Rack ${plannedSlotCheck}?`,
+            description: `Rack ${plannedSlotCheck} already holds ${existingIds.length} bag${existingIds.length === 1 ? '' : 's'} (${existingIds.slice(0, 3).join(', ')}). Share this slot (${existingIds.length + 1}/3)?`,
+            confirmLabel: `Share Slot (${existingIds.length + 1}/3)`,
+            tone: 'warn',
+            onConfirm: () => handleSave(null, { skipSlotConfirm: true }),
+          });
+          return;
         }
       }
     }
@@ -1639,6 +1771,7 @@ export default function ManagerManualBagOrderModal({
 
       let appliedOrderChangesToTarget = false;
       let appliedOrderChangesToPrev = false;
+      let targetOrderLoaded = null;
 
       if (activeBag) {
         const prevSlotId = String(activeBag.slot_id || '').trim();
@@ -1653,7 +1786,7 @@ export default function ManagerManualBagOrderModal({
             : form.bag_stage || (rawOrderInput && form.status === 'unassigned' ? 'at_store_intake' : null);
         const isCrateSlot = nextSlotId === 'CR1' || nextSlotId === 'CR2';
 
-        const targetOrderLoaded =
+        targetOrderLoaded =
           effectiveStatusInput !== 'unassigned' && rawOrderInput
             ? await fetchFreshOrderDoc(rawOrderInput, activeBag.current_collection)
             : null;
@@ -1743,7 +1876,7 @@ export default function ManagerManualBagOrderModal({
           slot_id: finalSlotId || null,
           ...((effectiveStatus === 'unassigned' && (finalSlotId === 'CR1' || finalSlotId === 'CR2')) || effectiveStatus !== 'unassigned'
             ? { awaiting_crate_return: false }
-            : {}),
+            : { awaiting_crate_return: true }),
           ...(effectiveStatus === 'unassigned'
             ? {
                 cloth_count: null,
@@ -1762,7 +1895,12 @@ export default function ManagerManualBagOrderModal({
                 order_items_summary: '',
                 split_note: '',
                 bag_notes: [],
-                latest_bag_note: '',
+                latest_bag_note: null,
+                latest_bag_note_at: null,
+                latest_bag_note_by: null,
+                delivery_rack_override: false,
+                delivery_rack_override_rack: null,
+                delivery_rack_override_reason: null,
               }
             : {
                 ...(parsedCnt !== null
@@ -1776,9 +1914,18 @@ export default function ManagerManualBagOrderModal({
           current_customer_name: resolvedCustomerName || targetSynced.current_customer_name || null,
           current_service: resolvedCurrentService,
           priority_pinned: effectiveStatus === 'unassigned' ? false : Boolean(form.priority_pinned),
-          priority_pin_note: effectiveStatus === 'unassigned' ? '' : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
+          priority_pin_note: effectiveStatus === 'unassigned' ? null : (form.priority_pinned ? form.priority_pin_note.trim() : ''),
           ...(effectiveStatus === 'unassigned'
             ? {
+                conflict_flag: false,
+                conflict_status: null,
+                conflict_reason: null,
+                conflict_slot_id: null,
+                conflict_order_id: null,
+                conflict_order_number: null,
+                conflict_customer_name: null,
+                conflict_previous_order_id: null,
+                conflict_detected_at: null,
                 assigned_worker_id: null,
                 assigned_worker_name: null,
                 assigned_worker_role: null,
@@ -1803,15 +1950,37 @@ export default function ManagerManualBagOrderModal({
         };
         batch.set(doc(db, 'jute_bags', activeBag.id), bagPatch, { merge: true });
 
-        if (prevSlotId && prevSlotId !== finalSlotId) {
-          const oldSlot = slots.find((s) => s.slotId === prevSlotId);
-          const nextOldIds = (oldSlot?.bagIds || []).filter((id) => id !== activeBag.id);
-          batch.set(doc(db, 'dark_store_slots', prevSlotId), { bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        const normPrevSlot = String(prevSlotId || '').trim().toUpperCase();
+        const normFinalSlot = String(finalSlotId || '').trim().toUpperCase();
+        const [freshOldSlotSnap, freshNewSlotSnap] = await Promise.all([
+          normPrevSlot && normPrevSlot !== normFinalSlot ? getDoc(doc(db, 'dark_store_slots', normPrevSlot)).catch(() => null) : Promise.resolve(null),
+          normFinalSlot && normFinalSlot !== normPrevSlot ? getDoc(doc(db, 'dark_store_slots', normFinalSlot)).catch(() => null) : Promise.resolve(null),
+        ]);
+        if (normPrevSlot && normPrevSlot !== normFinalSlot && freshOldSlotSnap?.exists()) {
+          const oldIds = Array.isArray(freshOldSlotSnap.data()?.bagIds) ? freshOldSlotSnap.data().bagIds : [];
+          const nextOldIds = oldIds.filter((id) => id !== activeBag.id);
+          batch.set(doc(db, 'dark_store_slots', normPrevSlot), { slotId: normPrevSlot, bagIds: nextOldIds, usedUnits: nextOldIds.length, updatedAt: serverTimestamp() }, { merge: true });
         }
-        if (finalSlotId && finalSlotId !== prevSlotId) {
-          const newSlot = slots.find((s) => s.slotId === finalSlotId);
-          const nextNewIds = Array.from(new Set([...(newSlot?.bagIds || []), activeBag.id]));
-          batch.set(doc(db, 'dark_store_slots', finalSlotId), { bagIds: nextNewIds, usedUnits: nextNewIds.length, updatedAt: serverTimestamp() }, { merge: true });
+        if (normFinalSlot && normFinalSlot !== normPrevSlot) {
+          const isCrate = normFinalSlot === 'CR1' || normFinalSlot === 'CR2';
+          const curNewIds = freshNewSlotSnap?.exists() && Array.isArray(freshNewSlotSnap.data()?.bagIds) ? freshNewSlotSnap.data().bagIds : [];
+          if (!isCrate && !curNewIds.includes(activeBag.id) && curNewIds.length >= 3) {
+            setError(`Rack ${normFinalSlot} is already full (3/3 max). Pick another slot.`);
+            setSaving(false);
+            return;
+          }
+          const nextNewIds = Array.from(new Set([...curNewIds, activeBag.id]));
+          batch.set(
+            doc(db, 'dark_store_slots', normFinalSlot),
+            {
+              slotId: normFinalSlot,
+              ...(isCrate ? { rackCode: normFinalSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+              bagIds: nextNewIds,
+              usedUnits: nextNewIds.length,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
         }
 
         const aliasSet = new Set(
@@ -1833,36 +2002,36 @@ export default function ManagerManualBagOrderModal({
           batch.set(doc(db, prevOrderLoaded.col, pd.id), prevPatch, { merge: true });
           touchedOrderKeys.add(`${prevOrderLoaded.col}::${pd.id}`);
         }
-        // Sweep orphan order refs when saving as unassigned (even if current_order_id was already empty)
+        // Sweep orphan order refs when saving as unassigned with no known linked order (trimmed query cost)
         if (effectiveStatus === 'unassigned') {
           const rawAliasArr = Array.from(aliasSet);
-          const sweepAliases = Array.from(expandBagAliasSet(rawAliasArr)).slice(0, 8);
+          const sweepAliases = Array.from(new Set([activeBag.id, activeBag.short_code].filter(Boolean))).slice(0, 2);
           for (const colName of ['cartdetails', 'hostels_orders']) {
             for (const a of sweepAliases) {
-              for (const field of ['juteBagIds', 'deliveryJuteBagIds', 'readyBagIds']) {
-                const qs = await getDocs(query(collection(db, colName), where(field, 'array-contains', a), limit(20))).catch(() => null);
-                if (qs) {
-                  qs.docs.forEach((d) => {
-                    const key = `${colName}::${d.id}`;
-                    if (touchedOrderKeys.has(key)) return;
-                    const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
-                    if (!changed) return;
-                    touchedOrderKeys.add(key);
-                    batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
-                  });
-                }
+              const qs = await getDocs(query(collection(db, colName), where('juteBagIds', 'array-contains', a), limit(10))).catch(() => null);
+              if (qs) {
+                qs.docs.forEach((d) => {
+                  const key = `${colName}::${d.id}`;
+                  if (touchedOrderKeys.has(key)) return;
+                  const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
+                  if (!changed) return;
+                  touchedOrderKeys.add(key);
+                  batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
+                });
               }
             }
-            const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(150))).catch(() => null);
-            if (recentSnap) {
-              recentSnap.docs.forEach((d) => {
-                const key = `${colName}::${d.id}`;
-                if (touchedOrderKeys.has(key)) return;
-                const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
-                if (!changed) return;
-                touchedOrderKeys.add(key);
-                batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
-              });
+            if (!prevOrderLoaded?.data?.id) {
+              const recentSnap = await getDocs(query(collection(db, colName), orderBy('updatedAt', 'desc'), limit(40))).catch(() => null);
+              if (recentSnap) {
+                recentSnap.docs.forEach((d) => {
+                  const key = `${colName}::${d.id}`;
+                  if (touchedOrderKeys.has(key)) return;
+                  const { changed, patch: oPatch } = stripBagAliasesFromOrderDoc(d.data() || {}, rawAliasArr);
+                  if (!changed) return;
+                  touchedOrderKeys.add(key);
+                  batch.set(doc(db, colName, d.id), { ...oPatch, updatedAt: serverTimestamp() }, { merge: true });
+                });
+              }
             }
           }
         }
@@ -1991,17 +2160,20 @@ export default function ManagerManualBagOrderModal({
     }
   };
 
-  if (!bag && !order) return null;
+  if ((!bag && !order) || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <>
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Manage Bag & Order"
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 9750,
-        background: 'rgba(11, 19, 41, 0.58)',
-        backdropFilter: 'blur(3px)',
+        background: 'var(--ck-backdrop)',
+        backdropFilter: 'blur(4px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -2017,6 +2189,7 @@ export default function ManagerManualBagOrderModal({
       }}
     >
       <form
+        className="ck-bento"
         onSubmit={handleSave}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && e.target?.tagName === 'INPUT') {
@@ -2030,44 +2203,45 @@ export default function ManagerManualBagOrderModal({
           maxWidth: 660,
           maxHeight: '92vh',
           overflowY: 'auto',
-          background: '#fff',
+          background: 'var(--ck-surface)',
+          border: '1px solid var(--ck-border-strong)',
           borderRadius: 18,
           padding: 20,
-          boxShadow: '0 24px 60px rgba(11, 19, 41, 0.3)',
+          boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)',
           display: 'flex',
           flexDirection: 'column',
           gap: 14,
         }}
       >
         {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, borderBottom: '1px solid #e2e8f0', paddingBottom: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, borderBottom: '1px solid var(--ck-border)', paddingBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ width: 36, height: 36, borderRadius: 10, background: '#0b1329', color: '#60a5fa', display: 'grid', placeItems: 'center' }}>
+            <span style={{ width: 36, height: 36, borderRadius: 10, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', display: 'grid', placeItems: 'center' }}>
               <Package size={18} />
             </span>
             <div>
-              <div style={{ fontSize: 16, fontWeight: 900, color: '#0f172a' }}>
+              <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--ck-text)' }}>
                 {activeBag ? `Override Bag ${bagDisplayCode(activeBag)}` : `Override Order${orderDoc?.globalOrderNumber ? ` #${orderDoc.globalOrderNumber}` : ''}`}
               </div>
-              <div style={{ fontSize: 12, color: '#64748b' }}>
+              <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
                 {activeBag ? `Bag ID: ${activeBag.id}` : 'No bag linked yet'}
                 {orderDoc?.globalOrderNumber ? ` · Order #${orderDoc.globalOrderNumber}` : ''}{displayOrderId && !savedOrderId && !order ? ' (Save below to link)' : ''}
               </div>
             </div>
           </div>
-          <button type="button" onClick={onClose} style={{ border: 'none', background: '#f1f5f9', borderRadius: 8, padding: 6, cursor: 'pointer', color: '#475569' }}>
+          <button type="button" onClick={onClose} className="ck-btn-ghost" style={{ borderRadius: 8, padding: 6 }} aria-label="Close">
             <X size={17} />
           </button>
         </div>
 
         {/cancel/i.test(String(form.orderStatus || orderDoc?.status || orderDoc?.zoneStatus || '')) || orderDoc?.deleted === true ? (
-          <div style={{ background: '#dc2626', color: '#ffffff', borderRadius: 12, padding: '14px 16px', border: '2px solid #991b1b', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <AlertTriangle size={24} color="#ffffff" />
+          <div style={{ background: 'var(--ck-danger-solid)', color: '#fafafa', borderRadius: 12, padding: '14px 16px', border: '1.5px solid var(--ck-danger-border)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <AlertTriangle size={24} />
             <div style={{ flex: '1 1 240px' }}>
               <div style={{ fontSize: 15, fontWeight: 900, letterSpacing: '0.02em' }}>
                 STOP · CANCELLED ORDER — DO NOT PROCESS
               </div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#fee2e2', marginTop: 2 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, opacity: 0.92, marginTop: 2 }}>
                 Do not wash, dry, iron, or pack this bag. Release or segregate it immediately.
               </div>
             </div>
@@ -2075,13 +2249,13 @@ export default function ManagerManualBagOrderModal({
         ) : null}
 
         {activeBag?.conflict_flag && (
-          <div style={{ border: '2px solid #e879f9', background: '#fdf4ff', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
               <div>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 900, textTransform: 'uppercase', color: '#a21caf' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-violet)' }}>
                   <AlertTriangle size={15} /> Conflicted Bag Detected
                 </div>
-                <div style={{ marginTop: 4, fontSize: 12, fontWeight: 600, color: '#1e293b' }}>
+                <div style={{ marginTop: 4, fontSize: 12, fontWeight: 600, color: 'var(--ck-text)' }}>
                   {activeBag.conflict_order_number || activeBag.conflict_order_id || activeBag.current_order_id
                     ? `Prev Order #${activeBag.conflict_order_number || activeBag.conflict_order_id || activeBag.current_order_id}`
                     : 'Unlinked conflict'}
@@ -2089,13 +2263,13 @@ export default function ManagerManualBagOrderModal({
                   {activeBag.conflict_slot_id ? ` · Slot ${activeBag.conflict_slot_id}` : ''}
                 </div>
                 {activeBag.conflict_reason && (
-                  <div style={{ marginTop: 2, fontSize: 11.5, fontWeight: 700, color: '#a21caf' }}>
+                  <div style={{ marginTop: 2, fontSize: 11.5, fontWeight: 600, color: 'var(--ck-violet)' }}>
                     Reason: {activeBag.conflict_reason}
                   </div>
                 )}
               </div>
-              <span style={{ background: '#a21caf', color: '#fff', borderRadius: 999, padding: '2px 10px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>
-                CONFLICT
+              <span style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-violet-border)', color: 'var(--ck-violet)', borderRadius: 999, padding: '2px 10px', fontSize: 10, fontWeight: 700, textTransform: 'uppercase' }}>
+                Conflict
               </span>
             </div>
             {canEdit && (
@@ -2105,8 +2279,8 @@ export default function ManagerManualBagOrderModal({
                     type="button"
                     disabled={saving}
                     onClick={() => onClearBagConflict(activeBag)}
-                    className="jb-btn"
-                    style={{ borderColor: '#e879f9', background: '#fff', color: '#a21caf', fontWeight: 800 }}
+                    className="ck-btn-secondary"
+                    style={{ borderColor: 'var(--ck-violet-border)', color: 'var(--ck-violet)', fontSize: 11.5, padding: '6px 10px' }}
                   >
                     Clear Conflict
                   </button>
@@ -2116,8 +2290,8 @@ export default function ManagerManualBagOrderModal({
                     type="button"
                     disabled={saving}
                     onClick={() => onMarkOrderDelivered(activeBag)}
-                    className="jb-btn"
-                    style={{ borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff', fontWeight: 800 }}
+                    className="ck-btn-primary"
+                    style={{ fontSize: 11.5, padding: '6px 10px' }}
                   >
                     Mark Prev Order Delivered
                   </button>
@@ -2126,8 +2300,8 @@ export default function ManagerManualBagOrderModal({
                   type="button"
                   disabled={saving}
                   onClick={() => { setError(''); setScanOpFeedback(null); setBagOpMode('move_order'); }}
-                  className="jb-btn"
-                  style={{ borderColor: '#a21caf', background: '#a21caf', color: '#fff', fontWeight: 800 }}
+                  className="ck-btn-secondary"
+                  style={{ borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', fontSize: 11.5, padding: '6px 10px' }}
                 >
                   Reassign to Another Order (Auto-Delivered)
                 </button>
@@ -2137,10 +2311,10 @@ export default function ManagerManualBagOrderModal({
         )}
 
         {activeBag && form.status === 'unassigned' && activeBag?.awaiting_crate_return && (
-          <div style={{ border: '2px solid #f59e0b', background: '#fffbeb', borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12, color: '#78350f' }}>
+          <div style={{ border: '1.5px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', borderRadius: 12, padding: 12, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--ck-warn)' }}>
             <div>
-              <div style={{ fontWeight: 900 }}>Unassigned (Order Marked Delivered)</div>
-              <div style={{ fontSize: 11, fontWeight: 600, color: '#92400e' }}>
+              <div style={{ fontWeight: 800 }}>Unassigned (Order Marked Delivered)</div>
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--ck-text-dim)' }}>
                 {activeBag.last_delivered_order_number ? `Order #${activeBag.last_delivered_order_number} marked delivered. ` : ''}
                 Put this bag in Crate 1 (CR1) or Crate 2 (CR2).
               </div>
@@ -2153,10 +2327,8 @@ export default function ManagerManualBagOrderModal({
                     type="button"
                     disabled={saving}
                     onClick={() => handlePlaceInCrate(cid)}
-                    className="jb-btn"
-                    style={form.slot_id === cid
-                      ? { borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff', fontFamily: 'monospace', fontWeight: 900 }
-                      : { borderColor: '#f59e0b', background: '#fff', color: '#78350f', fontFamily: 'monospace', fontWeight: 900 }}
+                    className={form.slot_id === cid ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                    style={{ fontFamily: 'monospace', fontWeight: 800, padding: '5px 10px', fontSize: 11 }}
                   >
                     {cid === 'CR1' ? 'Crate 1 (CR1)' : 'Crate 2 (CR2)'}
                   </button>
@@ -2167,7 +2339,7 @@ export default function ManagerManualBagOrderModal({
         )}
 
         {!canEdit && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px solid #fde68a', background: '#fffbeb', fontSize: 12, fontWeight: 600, color: '#92400e' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', fontSize: 12, fontWeight: 600, color: 'var(--ck-warn)' }}>
             <Lock size={14} style={{ flexShrink: 0 }} />
             <span>Read-only preview. Enable &ldquo;Manual Edit Dark Store Orders/Bags&rdquo; on this staff account to edit stages, racks, or order status.</span>
           </div>
@@ -2175,14 +2347,14 @@ export default function ManagerManualBagOrderModal({
 
         {/* Pick / link bag when opened from an unbagged order */}
         {order && bags.length > 0 && (
-          <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 12 }}>
-            <label style={{ display: 'block', fontSize: 11, fontWeight: 800, color: '#475569', textTransform: 'uppercase', marginBottom: 4 }}>
+          <div style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: 12 }}>
+            <label style={{ display: 'block', fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)', textTransform: 'uppercase', marginBottom: 4 }}>
               Linked Jute Bag
             </label>
             <select
               disabled={!canEdit || saving}
-              className="form-input"
-              style={{ margin: 0, fontWeight: 700, fontFamily: 'monospace' }}
+              className="ck-input"
+              style={{ fontWeight: 700, fontFamily: 'monospace' }}
               value={selectedBagId}
               onChange={(e) => setSelectedBagId(e.target.value)}
             >
@@ -2198,9 +2370,9 @@ export default function ManagerManualBagOrderModal({
 
         {/* Bag fields */}
         {activeBag && (
-          <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-accent-2)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Edit3 size={13} /> Bag Stage, Lane &amp; Rack Placement
               </span>
               {canEdit && (
@@ -2209,13 +2381,8 @@ export default function ManagerManualBagOrderModal({
                     <button
                       type="button"
                       onClick={() => onCreateOrderForBag(activeBag)}
-                      className="jb-btn"
-                      style={{
-                        borderColor: '#1d4ed8',
-                        background: '#1d4ed8',
-                        color: '#ffffff',
-                        fontWeight: 800,
-                      }}
+                      className="ck-btn-primary"
+                      style={{ padding: '5px 10px', fontSize: 11 }}
                     >
                       <Plus size={11} /> Create &amp; Link Order
                     </button>
@@ -2225,10 +2392,8 @@ export default function ManagerManualBagOrderModal({
                       <button
                         type="button"
                         onClick={() => { setError(''); setScanOpFeedback(null); setSplitSuccessInfo(null); setBagOpMode(bagOpMode === 'swap' ? '' : 'swap'); }}
-                        className="jb-btn"
-                        style={bagOpMode === 'swap'
-                          ? { borderColor: '#1d4ed8', background: '#1e3a8a', color: '#ffffff' }
-                          : { borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                        className={bagOpMode === 'swap' ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                        style={{ padding: '5px 9px', fontSize: 11 }}
                       >
                         <ArrowRightLeft size={11} /> Swap Bag
                       </button>
@@ -2241,10 +2406,8 @@ export default function ManagerManualBagOrderModal({
                           setSplitNote(`Split load · Bag ${Math.max(2, linkedBags.length + 1)}`);
                           setBagOpMode(bagOpMode === 'split' ? '' : 'split');
                         }}
-                        className="jb-btn"
-                        style={bagOpMode === 'split'
-                          ? { borderColor: '#4338ca', background: '#3730a3', color: '#ffffff' }
-                          : { borderColor: '#c7d2fe', background: '#eef2ff', color: '#4338ca' }}
+                        className={bagOpMode === 'split' ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                        style={{ padding: '5px 9px', fontSize: 11, ...(bagOpMode !== 'split' ? { borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)' } : {}) }}
                       >
                         <Plus size={11} /> Add Bag (Split)
                       </button>
@@ -2253,10 +2416,8 @@ export default function ManagerManualBagOrderModal({
                   <button
                     type="button"
                     onClick={() => { setError(''); setScanOpFeedback(null); setBagOpMode(bagOpMode === 'move_order' ? '' : 'move_order'); }}
-                    className="jb-btn"
-                    style={bagOpMode === 'move_order'
-                      ? { borderColor: '#0284c7', background: '#0369a1', color: '#ffffff' }
-                      : { borderColor: '#bae6fd', background: '#f0f9ff', color: '#0369a1' }}
+                    className={bagOpMode === 'move_order' ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                    style={{ padding: '5px 9px', fontSize: 11 }}
                   >
                     <Layers size={11} /> {savedOrderId ? 'Move Order' : 'Assign to Order'}
                   </button>
@@ -2265,8 +2426,8 @@ export default function ManagerManualBagOrderModal({
                       type="button"
                       disabled={saving}
                       onClick={() => onMarkOrderDelivered(activeBag)}
-                      className="jb-btn"
-                      style={{ borderColor: '#1d4ed8', background: '#1d4ed8', color: '#fff', fontWeight: 800 }}
+                      className="ck-btn-primary"
+                      style={{ padding: '5px 10px', fontSize: 11 }}
                     >
                       <CheckCircle2 size={11} /> Mark Order as Delivered
                     </button>
@@ -2276,8 +2437,8 @@ export default function ManagerManualBagOrderModal({
                       type="button"
                       disabled={saving}
                       onClick={() => onMarkBagConflict(activeBag)}
-                      className="jb-btn"
-                      style={{ borderColor: '#e879f9', background: '#fdf4ff', color: '#a21caf', fontWeight: 800 }}
+                      className="ck-btn-secondary"
+                      style={{ borderColor: 'var(--ck-violet-border)', background: 'var(--ck-violet-soft)', color: 'var(--ck-violet)', padding: '5px 9px', fontSize: 11 }}
                     >
                       <AlertTriangle size={11} /> Mark as Conflict
                     </button>
@@ -2286,8 +2447,8 @@ export default function ManagerManualBagOrderModal({
                     <button
                       type="button"
                       onClick={handleQuickFreeBag}
-                      className="jb-btn"
-                      style={{ borderColor: '#fde68a', background: '#fffbeb', color: '#92400e' }}
+                      className="ck-btn-secondary"
+                      style={{ borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', padding: '5px 9px', fontSize: 11 }}
                     >
                       <RefreshCw size={11} /> Unassign &amp; Free Bag
                     </button>
@@ -2296,8 +2457,8 @@ export default function ManagerManualBagOrderModal({
                     <button
                       type="button"
                       onClick={() => onRequestDeleteBag(activeBag)}
-                      className="jb-btn"
-                      style={{ borderColor: '#fecaca', background: '#fef2f2', color: '#dc2626' }}
+                      className="ck-btn-secondary"
+                      style={{ borderColor: 'var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', padding: '5px 9px', fontSize: 11 }}
                     >
                       <Trash2 size={11} /> Delete Bag
                     </button>
@@ -2306,12 +2467,12 @@ export default function ManagerManualBagOrderModal({
               )}
             </div>
 
-            {/* Inline Swap / Split / Move Order drawer (Strictly Blue Palette) */}
+            {/* Inline Swap / Split / Move Order drawer */}
             {canEdit && bagOpMode && (
-              <div style={{ border: '1px solid #93c5fd', background: '#ffffff', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 11, boxShadow: '0 4px 14px rgba(30, 58, 138, 0.08)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid #e2e8f0', paddingBottom: 8 }}>
+              <div style={{ border: '1px solid var(--ck-accent-border)', background: 'var(--ck-surface)', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 11, boxShadow: 'var(--ck-shadow-sm)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--ck-border)', paddingBottom: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 11.5, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                    <strong style={{ fontSize: 11.5, textTransform: 'uppercase', color: 'var(--ck-accent-2)' }}>
                       {bagOpMode === 'swap'
                         ? `Swap ${bagDisplayCode(activeBag)} With a Free Bag`
                         : bagOpMode === 'split'
@@ -2321,7 +2482,7 @@ export default function ManagerManualBagOrderModal({
                             : `Assign Bag ${bagDisplayCode(activeBag)} to an Order`}
                     </strong>
                     {(bagOpMode === 'swap' || bagOpMode === 'split') && (
-                      <span style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', borderRadius: 99, padding: '2px 8px', fontSize: 10, fontWeight: 800 }}>
+                      <span className="ck-pill ck-pill-xs ck-pill-blue">
                         {allFreeBags.length} Free Ready
                       </span>
                     )}
@@ -2329,7 +2490,8 @@ export default function ManagerManualBagOrderModal({
                   <button
                     type="button"
                     onClick={() => { setBagOpMode(''); setScanOpFeedback(null); setSplitSuccessInfo(null); }}
-                    style={{ border: 'none', background: '#f1f5f9', borderRadius: 7, padding: '3px 9px', fontSize: 11, fontWeight: 700, color: '#475569', cursor: 'pointer' }}
+                    className="ck-btn-ghost"
+                    style={{ padding: '3px 9px', fontSize: 11 }}
                   >
                     Done
                   </button>
@@ -2338,8 +2500,8 @@ export default function ManagerManualBagOrderModal({
                 {(bagOpMode === 'swap' || bagOpMode === 'split') && (
                   <>
                     {bagOpMode === 'split' && linkedBags.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '7px 10px' }}>
-                        <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: '7px 10px' }}>
+                        <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>
                           Already on Order ({linkedBags.length}):
                         </span>
                         {linkedBags.map((lb) => {
@@ -2355,9 +2517,9 @@ export default function ManagerManualBagOrderModal({
                                 alignItems: 'center',
                                 gap: 4,
                                 borderRadius: 7,
-                                border: `1px solid ${isCur ? '#1d4ed8' : '#cbd5e1'}`,
-                                background: isCur ? '#0b1329' : '#ffffff',
-                                color: isCur ? '#bfdbfe' : '#0f172a',
+                                border: `1px solid ${isCur ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                                background: isCur ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                                color: isCur ? '#fafafa' : 'var(--ck-text)',
                                 padding: '2px 8px',
                                 fontFamily: 'monospace',
                                 fontSize: 10.5,
@@ -2375,15 +2537,16 @@ export default function ManagerManualBagOrderModal({
                     )}
 
                     {splitSuccessInfo && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 10, padding: '8px 10px', fontSize: 12, color: '#1e3a8a' }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800 }}>
-                          <CheckCircle2 size={14} color="#1d4ed8" />
+                      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 10, padding: '8px 10px', fontSize: 12, color: 'var(--ck-accent-2)' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+                          <CheckCircle2 size={14} />
                           Attached <strong style={{ fontFamily: 'monospace' }}>{splitSuccessInfo.code}</strong> to Order {splitSuccessInfo.orderLabel}
                         </span>
                         <button
                           type="button"
                           onClick={() => setSelectedBagId(splitSuccessInfo.id)}
-                          style={{ border: '1px solid #1d4ed8', background: '#1d4ed8', color: '#ffffff', borderRadius: 7, padding: '3px 9px', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
+                          className="ck-btn-primary"
+                          style={{ padding: '3px 9px', fontSize: 10.5 }}
                         >
                           Inspect {splitSuccessInfo.code}
                         </button>
@@ -2393,7 +2556,7 @@ export default function ManagerManualBagOrderModal({
                     {/* Scanner-ready bag search bar */}
                     <div>
                       <div style={{ position: 'relative' }}>
-                        <Search size={13} color="#1d4ed8" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+                        <Search size={13} style={{ color: 'var(--ck-accent-2)', position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
                         <input
                           ref={targetBagInputRef}
                           value={targetBagSearch}
@@ -2410,15 +2573,13 @@ export default function ManagerManualBagOrderModal({
                             }
                           }}
                           placeholder="Scan barcode or search Free bag code (e.g. XQN2)..."
-                          className="form-input"
+                          className="ck-input"
                           style={{
-                            margin: 0,
                             paddingLeft: 30,
                             paddingRight: 126,
                             fontFamily: 'monospace',
-                            fontWeight: 800,
-                            border: '2px solid #93c5fd',
-                            background: '#f8fafc',
+                            fontWeight: 700,
+                            border: '1.5px solid var(--ck-accent-border)',
                           }}
                         />
                         <div style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -2431,30 +2592,30 @@ export default function ManagerManualBagOrderModal({
                                 setScanOpFeedback(null);
                                 targetBagInputRef.current?.focus();
                               }}
-                              style={{ border: 'none', background: '#e2e8f0', color: '#334155', borderRadius: 5, padding: '2px 6px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
+                              style={{ border: 'none', background: 'var(--ck-surface-hover)', color: 'var(--ck-text-dim)', borderRadius: 5, padding: '2px 6px', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}
                             >
                               Clear
                             </button>
                           )}
-                          <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 5, padding: '2px 6px', fontSize: 9.5, fontWeight: 900 }}>
+                          <span className="ck-pill ck-pill-xs ck-pill-blue">
                             Scanner Ready
                           </span>
                         </div>
                       </div>
-                      <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 4 }}>
+                      <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', marginTop: 4 }}>
                         Scan sticker or type code — spaces are ignored and Enter selects without closing this modal.
                       </div>
                     </div>
 
                     {/* Selected Free bag preview */}
                     {resolvedCandidateBag && (
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 10, padding: '8px 10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 10, padding: '8px 10px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span style={{ background: '#0b1329', color: '#93c5fd', borderRadius: 7, padding: '2px 8px', fontFamily: 'monospace', fontWeight: 900, fontSize: 12 }}>
+                          <span style={{ background: 'var(--ck-accent)', color: '#fafafa', borderRadius: 7, padding: '2px 8px', fontFamily: 'monospace', fontWeight: 800, fontSize: 12 }}>
                             {bagDisplayCode(resolvedCandidateBag)}
                           </span>
-                          <span style={{ fontSize: 12, fontWeight: 800, color: '#1e3a8a' }}>Free bag ready</span>
-                          <span style={{ background: '#ffffff', border: '1px solid #bfdbfe', color: '#1d4ed8', borderRadius: 6, padding: '1px 6px', fontSize: 10, fontWeight: 800 }}>
+                          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>Free bag ready</span>
+                          <span className="ck-pill ck-pill-xs ck-pill-blue">
                             {resolvedCandidateBag.pasted_confirmed_at
                               ? '4-Char Pasted'
                               : resolvedCandidateBag.pending_short_code
@@ -2472,7 +2633,7 @@ export default function ManagerManualBagOrderModal({
                             setScanOpFeedback(null);
                             targetBagInputRef.current?.focus();
                           }}
-                          style={{ border: 'none', background: 'none', fontSize: 11, fontWeight: 700, color: '#1d4ed8', cursor: 'pointer' }}
+                          style={{ border: 'none', background: 'none', fontSize: 11, fontWeight: 700, color: 'var(--ck-accent-2)', cursor: 'pointer' }}
                         >
                           Change
                         </button>
@@ -2480,7 +2641,7 @@ export default function ManagerManualBagOrderModal({
                     )}
 
                     {conflictingBagMatch && (
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, fontWeight: 700, color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 9, padding: '7px 10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, fontWeight: 700, color: 'var(--ck-warn)', background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', borderRadius: 9, padding: '7px 10px' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                           <AlertTriangle size={13} />
                           {conflictingBagMatch.retired_legacy_bag
@@ -2490,7 +2651,8 @@ export default function ManagerManualBagOrderModal({
                         <button
                           type="button"
                           onClick={() => setSelectedBagId(conflictingBagMatch.id)}
-                          style={{ border: '1px solid #f59e0b', background: '#ffffff', color: '#92400e', borderRadius: 6, padding: '2px 8px', fontSize: 10.5, fontWeight: 800, cursor: 'pointer' }}
+                          className="ck-btn-secondary"
+                          style={{ padding: '2px 8px', fontSize: 10.5 }}
                         >
                           Inspect {bagDisplayCode(conflictingBagMatch)}
                         </button>
@@ -2498,15 +2660,15 @@ export default function ManagerManualBagOrderModal({
                     )}
 
                     {scanOpFeedback && !resolvedCandidateBag && !conflictingBagMatch && (
-                      <div style={{ fontSize: 11, fontWeight: 700, color: scanOpFeedback.type === 'warn' ? '#92400e' : '#334155', background: scanOpFeedback.type === 'warn' ? '#fffbeb' : '#f8fafc', border: `1px solid ${scanOpFeedback.type === 'warn' ? '#fde68a' : '#e2e8f0'}`, borderRadius: 8, padding: '6px 10px' }}>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: scanOpFeedback.type === 'warn' ? 'var(--ck-warn)' : 'var(--ck-text-dim)', background: scanOpFeedback.type === 'warn' ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)', border: `1px solid ${scanOpFeedback.type === 'warn' ? 'var(--ck-warn-border)' : 'var(--ck-border)'}`, borderRadius: 8, padding: '6px 10px' }}>
                         {scanOpFeedback.text}
                       </div>
                     )}
 
-                    {/* All Free Bags Scrollable Interactive Grid (no 40-bag limit) */}
-                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {/* All Free Bags Scrollable Interactive Grid */}
+                    <div style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 10.5, fontWeight: 900, textTransform: 'uppercase', color: '#475569' }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-text-dim)' }}>
                           Pick Any Free Bag ({filteredFreeBags.length}{filteredFreeBags.length !== allFreeBags.length ? ` of ${allFreeBags.length}` : ''})
                         </span>
                         <div style={{ display: 'flex', gap: 4 }}>
@@ -2523,9 +2685,9 @@ export default function ManagerManualBagOrderModal({
                                 onClick={() => setFreeBagTypeFilter(fTab.id)}
                                 style={{
                                   borderRadius: 6,
-                                  border: `1px solid ${active ? '#1d4ed8' : '#cbd5e1'}`,
-                                  background: active ? '#1e3a8a' : '#ffffff',
-                                  color: active ? '#ffffff' : '#475569',
+                                  border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                                  background: active ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                                  color: active ? '#fafafa' : 'var(--ck-text-dim)',
                                   padding: '2px 8px',
                                   fontSize: 10,
                                   fontWeight: 700,
@@ -2539,7 +2701,7 @@ export default function ManagerManualBagOrderModal({
                         </div>
                       </div>
                       {filteredFreeBags.length === 0 ? (
-                        <div style={{ textAlign: 'center', padding: '12px 0', fontSize: 11, color: '#94a3b8' }}>
+                        <div style={{ textAlign: 'center', padding: '12px 0', fontSize: 11, color: 'var(--ck-text-muted)' }}>
                           No Free bags match this search or filter.
                         </div>
                       ) : (
@@ -2562,16 +2724,16 @@ export default function ManagerManualBagOrderModal({
                                   flexDirection: 'column',
                                   alignItems: 'flex-start',
                                   borderRadius: 8,
-                                  border: `1px solid ${isSelected ? '#1d4ed8' : '#cbd5e1'}`,
-                                  background: isSelected ? '#0b1329' : '#ffffff',
-                                  color: isSelected ? '#bfdbfe' : '#0f172a',
+                                  border: `1px solid ${isSelected ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                                  background: isSelected ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                                  color: isSelected ? '#fafafa' : 'var(--ck-text)',
                                   padding: '5px 8px',
                                   cursor: 'pointer',
                                   textAlign: 'left',
                                 }}
                               >
-                                <span style={{ fontFamily: 'monospace', fontSize: 12, fontWeight: 900, lineHeight: 1.2 }}>{code}</span>
-                                <span style={{ fontSize: 9, fontWeight: 700, color: isSelected ? '#93c5fd' : '#64748b' }}>
+                                <span style={{ fontFamily: 'monospace', fontSize: 12, fontWeight: 800, lineHeight: 1.2 }}>{code}</span>
+                                <span style={{ fontSize: 9, fontWeight: 700, color: isSelected ? 'rgba(255,255,255,0.85)' : 'var(--ck-text-muted)' }}>
                                   {fb.pasted_confirmed_at ? 'Pasted' : fb.pending_short_code ? 'Pending' : isShortCode(fb.id) ? '4-Char' : 'Legacy'}
                                 </span>
                               </button>
@@ -2582,9 +2744,9 @@ export default function ManagerManualBagOrderModal({
                     </div>
 
                     {bagOpMode === 'split' && (
-                      <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
                         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
-                          <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>Service Preset:</span>
+                          <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>Service Preset:</span>
                           {SPLIT_SERVICE_PRESETS.map((preset) => {
                             const active = splitService.trim().toLowerCase() === preset.toLowerCase();
                             return (
@@ -2597,9 +2759,9 @@ export default function ManagerManualBagOrderModal({
                                 }}
                                 style={{
                                   borderRadius: 7,
-                                  border: `1px solid ${active ? '#1d4ed8' : '#cbd5e1'}`,
-                                  background: active ? '#1e3a8a' : '#ffffff',
-                                  color: active ? '#ffffff' : '#334155',
+                                  border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                                  background: active ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                                  color: active ? '#fafafa' : 'var(--ck-text-dim)',
                                   padding: '2px 8px',
                                   fontSize: 10.5,
                                   fontWeight: 700,
@@ -2612,22 +2774,22 @@ export default function ManagerManualBagOrderModal({
                           })}
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
-                          <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
+                          <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>
                             Service Label
                             <input
                               value={splitService}
                               onChange={(e) => { setSplitService(e.target.value); setSplitLane(inferLaneFromSvc(e.target.value)); }}
                               placeholder="Service (e.g. Wash & Iron)"
-                              className="form-input"
+                              className="ck-input"
                               style={{ marginTop: 3, fontWeight: 700 }}
                             />
                           </label>
-                          <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
+                          <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>
                             Workflow Lane
                             <select
                               value={splitLane}
                               onChange={(e) => setSplitLane(e.target.value)}
-                              className="form-input"
+                              className="ck-input"
                               style={{ marginTop: 3, fontWeight: 700 }}
                             >
                               {WORKFLOW_LANES.map((l) => (
@@ -2637,12 +2799,12 @@ export default function ManagerManualBagOrderModal({
                               ))}
                             </select>
                           </label>
-                          <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
+                          <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>
                             Rack (Optional)
                             <select
                               value={splitSlotId}
                               onChange={(e) => setSplitSlotId(e.target.value)}
-                              className="form-input"
+                              className="ck-input"
                               style={{ marginTop: 3, fontFamily: 'monospace', fontWeight: 700 }}
                             >
                               <option value="">Floor / Unracked</option>
@@ -2651,7 +2813,7 @@ export default function ManagerManualBagOrderModal({
                               ))}
                             </select>
                           </label>
-                          <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
+                          <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>
                             Clothes in New Bag
                             <input
                               type="number"
@@ -2659,11 +2821,11 @@ export default function ManagerManualBagOrderModal({
                               value={splitClothCount}
                               onChange={(e) => setSplitClothCount(e.target.value)}
                               placeholder="Piece count (e.g. 4)"
-                              className="form-input"
+                              className="ck-input tabular"
                               style={{ marginTop: 3, fontFamily: 'monospace', fontWeight: 700 }}
                             />
                           </label>
-                          <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>
+                          <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>
                             Weight in New Bag (kg)
                             <input
                               type="number"
@@ -2672,17 +2834,17 @@ export default function ManagerManualBagOrderModal({
                               value={splitWeightKg}
                               onChange={(e) => setSplitWeightKg(e.target.value)}
                               placeholder="e.g. 2.5"
-                              className="form-input"
+                              className="ck-input tabular"
                               style={{ marginTop: 3, fontFamily: 'monospace', fontWeight: 700 }}
                             />
                           </label>
-                          <label style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase', gridColumn: '1 / -1' }}>
+                          <label style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase', gridColumn: '1 / -1' }}>
                             Split Note
                             <input
                               value={splitNote}
                               onChange={(e) => setSplitNote(e.target.value)}
                               placeholder="Split label (e.g. Split load · Bag 2)"
-                              className="form-input"
+                              className="ck-input"
                               style={{ marginTop: 3 }}
                             />
                           </label>
@@ -2691,7 +2853,7 @@ export default function ManagerManualBagOrderModal({
                     )}
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', paddingTop: 2 }}>
-                      <span style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
+                      <span style={{ fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 600 }}>
                         {resolvedCandidateBag
                           ? `Ready to ${bagOpMode === 'swap' ? 'swap with' : 'attach'} ${bagDisplayCode(resolvedCandidateBag)}`
                           : 'Scan or click a Free bag above to enable'}
@@ -2700,7 +2862,7 @@ export default function ManagerManualBagOrderModal({
                         <button
                           type="button"
                           onClick={() => { setBagOpMode(''); setScanOpFeedback(null); setSplitSuccessInfo(null); }}
-                          className="jb-btn"
+                          className="ck-btn-secondary"
                         >
                           Cancel
                         </button>
@@ -2708,8 +2870,7 @@ export default function ManagerManualBagOrderModal({
                           type="button"
                           disabled={saving || !resolvedCandidateBag}
                           onClick={bagOpMode === 'swap' ? handleExecuteSwapBag : handleExecuteAddSplitBag}
-                          className="btn-action-primary"
-                          style={{ opacity: saving || !resolvedCandidateBag ? 0.45 : 1 }}
+                          className="ck-btn-primary"
                         >
                           {saving
                             ? 'Working…'
@@ -2744,15 +2905,15 @@ export default function ManagerManualBagOrderModal({
                           }
                         }}
                         placeholder="Search name, phone, #order, area, or bag..."
-                        className="form-input"
-                        style={{ flex: 1, margin: 0, fontWeight: 700 }}
+                        className="ck-input"
+                        style={{ flex: 1, fontWeight: 700 }}
                       />
-                      <button type="button" disabled={lookupOrderBusy} onClick={handleLookupTargetOrder} className="jb-btn" style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}>
+                      <button type="button" disabled={lookupOrderBusy} onClick={handleLookupTargetOrder} className="ck-btn-secondary" style={{ borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}>
                         <Search size={12} /> {lookupOrderBusy ? 'Finding…' : 'Find Order'}
                       </button>
                     </div>
                     {targetOrderOpen && targetOrderHits.length > 0 && (
-                      <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid #bfdbfe', borderRadius: 10, background: '#ffffff' }}>
+                      <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid var(--ck-accent-border)', borderRadius: 10, background: 'var(--ck-surface)' }}>
                         {targetOrderHits.map((o) => (
                           <button
                             key={o.id}
@@ -2762,30 +2923,30 @@ export default function ManagerManualBagOrderModal({
                               setTargetOrderInput(String(o.globalOrderNumber || o.id));
                               setTargetOrderOpen(false);
                             }}
-                            style={{ width: '100%', textAlign: 'left', padding: '8px 12px', border: 'none', borderBottom: '1px solid #e2e8f0', background: 'transparent', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+                            style={{ width: '100%', textAlign: 'left', padding: '8px 12px', border: 'none', borderBottom: '1px solid var(--ck-border)', background: 'transparent', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
                           >
                             <div style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: 12, fontWeight: 800, color: '#1e3a8a' }}>
+                              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
                                 #{o.globalOrderNumber || o.id} · {o.userName || o.customerName || o.name || 'Customer'}
                               </div>
-                              <div style={{ fontSize: 10.5, color: '#475569', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {[o.status, o.userMobile || o.phoneNumber, o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
+                              <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {[o.status, (o.userMobile || o.phoneNumber) ? maskPhone(o.userMobile || o.phoneNumber, showRawPhone) : '', o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
                               </div>
                             </div>
-                            <span style={{ fontSize: 10.5, fontWeight: 800, color: '#1d4ed8', whiteSpace: 'nowrap' }}>Select</span>
+                            <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', whiteSpace: 'nowrap' }}>Select</span>
                           </button>
                         ))}
                       </div>
                     )}
                     {foundTargetOrder && (
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 10, padding: '8px 12px', fontSize: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 10, padding: '8px 12px', fontSize: 12 }}>
                         <div>
-                          <strong style={{ color: '#1e3a8a' }}>
+                          <strong style={{ color: 'var(--ck-text)' }}>
                             #{foundTargetOrder.globalOrderNumber || foundTargetOrder.id} · {foundTargetOrder.userName || foundTargetOrder.customerName || 'Customer'}
                           </strong>
-                          <div style={{ fontSize: 11, color: '#1d4ed8' }}>Status: {foundTargetOrder.status || 'Unknown'} · {foundTargetOrder.area || 'No area'}</div>
+                          <div style={{ fontSize: 11, color: 'var(--ck-accent-2)' }}>Status: {foundTargetOrder.status || 'Unknown'} · {foundTargetOrder.area || 'No area'}</div>
                         </div>
-                        <button type="button" disabled={saving} onClick={handleExecuteMoveToOrder} className="btn-action-primary">
+                        <button type="button" disabled={saving} onClick={() => handleExecuteMoveToOrder()} className="ck-btn-primary">
                           {savedOrderId ? 'Move Bag Here' : 'Assign Bag Here'}
                         </button>
                       </div>
@@ -2815,13 +2976,13 @@ export default function ManagerManualBagOrderModal({
               const targetRackPrefix = String(placementRec?.matchedRack || '').trim().toUpperCase();
               const slotMismatch = !placementRec?.noRackNeeded && curSlotClean && targetRackPrefix && !curSlotClean.startsWith(targetRackPrefix);
               return (
-                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 12, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ fontSize: 11.5, fontWeight: 900, color: '#1e3a8a' }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ck-accent-2)' }}>
                       Process &amp; Rack Placement
                     </div>
                     {placementRec?.deliveryRack && (
-                      <span style={{ fontSize: 11, fontWeight: 800, background: '#1e3a8a', color: '#ffffff', borderRadius: 999, padding: '2px 9px' }}>
+                      <span className="ck-pill ck-pill-xs ck-pill-blue">
                         {placementRec.deliveryAreaMatched || 'Delivery Area'} &rarr; Rack {placementRec.deliveryRack}
                       </span>
                     )}
@@ -2835,23 +2996,23 @@ export default function ManagerManualBagOrderModal({
                           padding: '4px 2px',
                           borderRadius: 8,
                           fontSize: 10,
-                          fontWeight: 800,
-                          border: idx === activeStep ? '1px solid #1d4ed8' : '1px solid #cbd5e1',
-                          background: idx === activeStep ? '#1d4ed8' : idx < activeStep ? '#dbeafe' : '#ffffff',
-                          color: idx === activeStep ? '#ffffff' : idx < activeStep ? '#1e3a8a' : '#64748b',
+                          fontWeight: 700,
+                          border: idx === activeStep ? '1px solid var(--ck-accent)' : idx < activeStep ? '1px solid var(--ck-accent-border)' : '1px solid var(--ck-border)',
+                          background: idx === activeStep ? 'var(--ck-accent)' : idx < activeStep ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+                          color: idx === activeStep ? '#fafafa' : idx < activeStep ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)',
                         }}
                       >
                         {idx + 1}. {lbl}
                       </div>
                     ))}
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: '#ffffff', border: `1px solid ${slotMismatch ? '#f59e0b' : '#cbd5e1'}`, borderRadius: 10, padding: '7px 10px' }}>
-                    <div style={{ fontSize: 11.5, color: '#0f172a' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: 'var(--ck-surface)', border: `1px solid ${slotMismatch ? 'var(--ck-warn-border)' : 'var(--ck-border)'}`, borderRadius: 10, padding: '7px 10px' }}>
+                    <div style={{ fontSize: 11.5, color: 'var(--ck-text)' }}>
                       <div style={{ fontWeight: 800 }}>
                         {placementRec?.displayTarget || 'Pick a Rack'}
                         {curSlotClean ? ` · Current Rack: ${curSlotClean}` : ' · Not on rack yet'}
                       </div>
-                      <div style={{ fontSize: 10.5, fontWeight: 600, color: slotMismatch ? '#b45309' : '#475569' }}>
+                      <div style={{ fontSize: 10.5, fontWeight: 600, color: slotMismatch ? 'var(--ck-warn)' : 'var(--ck-text-dim)' }}>
                         {slotMismatch
                           ? `Current rack ${curSlotClean} does not match ${placementRec?.reason}`
                           : placementRec?.reason}
@@ -2864,16 +3025,8 @@ export default function ManagerManualBagOrderModal({
                             type="button"
                             disabled={saving}
                             onClick={() => set({ slot_id: sugSlotClean })}
-                            style={{
-                              borderRadius: 8,
-                              border: '1px solid #1d4ed8',
-                              background: '#1d4ed8',
-                              color: '#ffffff',
-                              padding: '4px 10px',
-                              fontSize: 11,
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                            }}
+                            className="ck-btn-primary"
+                            style={{ padding: '4px 10px', fontSize: 11 }}
                           >
                             Use {sugSlotClean}
                           </button>
@@ -2883,16 +3036,8 @@ export default function ManagerManualBagOrderModal({
                             type="button"
                             disabled={saving}
                             onClick={() => set({ slot_id: '' })}
-                            style={{
-                              borderRadius: 8,
-                              border: '1px solid #d97706',
-                              background: '#fffbeb',
-                              color: '#92400e',
-                              padding: '4px 10px',
-                              fontSize: 11,
-                              fontWeight: 800,
-                              cursor: 'pointer',
-                            }}
+                            className="ck-btn-secondary"
+                            style={{ borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', padding: '4px 10px', fontSize: 11 }}
                           >
                             Clear Rack ({curSlotClean})
                           </button>
@@ -2907,7 +3052,7 @@ export default function ManagerManualBagOrderModal({
             {/* 1-Click Quick Stage Pills */}
             {canEdit && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>Quick Stage:</span>
+                <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>Quick Stage:</span>
                 {[
                   ['at_store_intake', 'Intake', 'at_store'],
                   ['in_wash_dry', 'Wash/Dry', 'at_store'],
@@ -2932,9 +3077,9 @@ export default function ManagerManualBagOrderModal({
                       }}
                       style={{
                         borderRadius: 8,
-                        border: `1px solid ${active ? '#1d4ed8' : '#cbd5e1'}`,
-                        background: active ? '#1e3a8a' : '#ffffff',
-                        color: active ? '#ffffff' : '#334155',
+                        border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                        background: active ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                        color: active ? '#fafafa' : 'var(--ck-text-dim)',
                         padding: '3px 9px',
                         fontSize: 10.5,
                         fontWeight: 700,
@@ -2949,15 +3094,15 @@ export default function ManagerManualBagOrderModal({
             )}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 Bag Stage
-                <select disabled={!canEdit || saving} value={form.bag_stage} onChange={(e) => { stageTouchedRef.current = true; set({ bag_stage: e.target.value }); }} className="form-input" style={{ marginTop: 4, fontWeight: 700 }}>
+                <select disabled={!canEdit || saving} value={form.bag_stage} onChange={(e) => { stageTouchedRef.current = true; set({ bag_stage: e.target.value }); }} className="ck-input" style={{ marginTop: 4, fontWeight: 700 }}>
                   <option value="">None / Cleared</option>
                   {BAG_STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
                 </select>
               </label>
 
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 Bag Status
                 <select
                   disabled={!canEdit || saving}
@@ -2993,14 +3138,14 @@ export default function ManagerManualBagOrderModal({
                       });
                     }
                   }}
-                  className="form-input"
+                  className="ck-input"
                   style={{ marginTop: 4, fontWeight: 700 }}
                 >
                   {BAG_STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
                 </select>
               </label>
 
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 Workflow Lane
                 <select
                   disabled={!canEdit || saving}
@@ -3012,16 +3157,16 @@ export default function ManagerManualBagOrderModal({
                       current_service: canonicalServiceDisplay(e.target.value),
                     });
                   }}
-                  className="form-input"
+                  className="ck-input"
                   style={{ marginTop: 4, fontWeight: 700 }}
                 >
                   {WORKFLOW_LANES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
                 </select>
               </label>
 
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 Rack / Crate
-                <select disabled={!canEdit || saving} value={form.slot_id} onChange={(e) => set({ slot_id: e.target.value })} className="form-input" style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}>
+                <select disabled={!canEdit || saving} value={form.slot_id} onChange={(e) => set({ slot_id: e.target.value })} className="ck-input" style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}>
                   <option value="">Not on rack (Keep in Crate 1 / Crate 2 if free)</option>
                   {sortedSlots.map((sl) => (
                     <option key={sl.slotId} value={sl.slotId}>
@@ -3030,7 +3175,7 @@ export default function ManagerManualBagOrderModal({
                   ))}
                 </select>
                 {form.status === 'unassigned' && (
-                  <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: '6px 8px', fontSize: 10.5, fontWeight: 700, color: '#1e3a8a' }}>
+                  <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 8, padding: '6px 8px', fontSize: 10.5, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                     <span>Unassigned Bag: Put in Crate 1 (CR1) or Crate 2 (CR2)</span>
                     <span style={{ display: 'inline-flex', gap: 4 }}>
                       {['CR1', 'CR2'].map((cid) => (
@@ -3046,9 +3191,9 @@ export default function ManagerManualBagOrderModal({
                             fontSize: 10,
                             fontWeight: 800,
                             cursor: 'pointer',
-                            border: form.slot_id === cid ? '1px solid #1d4ed8' : '1px solid #93c5fd',
-                            background: form.slot_id === cid ? '#1d4ed8' : '#ffffff',
-                            color: form.slot_id === cid ? '#ffffff' : '#1e40af',
+                            border: form.slot_id === cid ? '1px solid var(--ck-accent)' : '1px solid var(--ck-accent-border)',
+                            background: form.slot_id === cid ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                            color: form.slot_id === cid ? '#fafafa' : 'var(--ck-accent-2)',
                           }}
                         >
                           {cid === 'CR1' ? 'Crate 1' : 'Crate 2'}
@@ -3059,7 +3204,7 @@ export default function ManagerManualBagOrderModal({
                 )}
               </label>
 
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 <div>Linked Order (Search by Name, Phone, #Order, Area, Bag)</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                   <input
@@ -3092,16 +3237,16 @@ export default function ManagerManualBagOrderModal({
                       }
                     }}
                     placeholder="Search name, phone, #order, area, or bag..."
-                    className="form-input"
-                    style={{ margin: 0, flex: 1 }}
+                    className="ck-input"
+                    style={{ flex: 1 }}
                   />
                   {canEdit && (
                     <button
                       type="button"
                       disabled={saving || linkedLookupBusy}
                       onClick={handleLookupLinkedOrder}
-                      className="jb-btn"
-                      style={{ whiteSpace: 'nowrap', borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8' }}
+                      className="ck-btn-secondary"
+                      style={{ whiteSpace: 'nowrap', borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' }}
                       title="Search orders by name, phone, area, bag code, or Order #"
                     >
                       {linkedLookupBusy ? '…' : 'Find'}
@@ -3109,29 +3254,29 @@ export default function ManagerManualBagOrderModal({
                   )}
                 </div>
                 {canEdit && linkedOrderOpen && linkedOrderHits.length > 0 && (
-                  <div style={{ marginTop: 6, maxHeight: 200, overflowY: 'auto', border: '1px solid #bfdbfe', borderRadius: 10, background: '#ffffff' }}>
+                  <div style={{ marginTop: 6, maxHeight: 200, overflowY: 'auto', border: '1px solid var(--ck-accent-border)', borderRadius: 10, background: 'var(--ck-surface)' }}>
                     {linkedOrderHits.map((o) => (
                       <button
                         key={o.id}
                         type="button"
                         onClick={() => applyLinkedOrderSelection(o)}
-                        style={{ width: '100%', textAlign: 'left', padding: '7px 10px', border: 'none', borderBottom: '1px solid #e2e8f0', background: 'transparent', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+                        style={{ width: '100%', textAlign: 'left', padding: '7px 10px', border: 'none', borderBottom: '1px solid var(--ck-border)', background: 'transparent', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
                       >
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 11.5, fontWeight: 800, color: '#1e3a8a' }}>
+                          <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text)' }}>
                             #{o.globalOrderNumber || o.id} · {o.userName || o.customerName || o.name || 'Customer'}
                           </div>
-                          <div style={{ fontSize: 10, color: '#475569', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {[o.status, o.userMobile || o.phoneNumber, o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
+                          <div style={{ fontSize: 10, color: 'var(--ck-text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {[o.status, (o.userMobile || o.phoneNumber) ? maskPhone(o.userMobile || o.phoneNumber, showRawPhone) : '', o.area || o.areaKey || o.hostel].filter(Boolean).join(' · ')}
                           </div>
                         </div>
-                        <span style={{ fontSize: 10, fontWeight: 800, color: '#1d4ed8', whiteSpace: 'nowrap' }}>Link</span>
+                        <span style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', whiteSpace: 'nowrap' }}>Link</span>
                       </button>
                     ))}
                   </div>
                 )}
                 {linkedOrderLookup && (
-                  <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5, fontWeight: 800, color: '#1d4ed8' }}>
+                  <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                     <CustomerAvatar
                       userId={linkedOrderLookup.userId || linkedOrderLookup.uid || ''}
                       phone={linkedOrderLookup.userMobile || linkedOrderLookup.phone || ''}
@@ -3148,12 +3293,12 @@ export default function ManagerManualBagOrderModal({
                 )}
               </div>
 
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 Customer Name
-                <input disabled={!canEdit || saving} value={form.current_customer_name} onChange={(e) => set({ current_customer_name: e.target.value })} className="form-input" style={{ marginTop: 4 }} />
+                <input disabled={!canEdit || saving} value={form.current_customer_name} onChange={(e) => set({ current_customer_name: e.target.value })} className="ck-input" style={{ marginTop: 4 }} />
               </label>
 
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 Items / Clothes in This Bag
                 <input
                   type="number"
@@ -3162,12 +3307,12 @@ export default function ManagerManualBagOrderModal({
                   value={form.cloth_count}
                   onChange={(e) => set({ cloth_count: e.target.value })}
                   placeholder="Piece count in this bag"
-                  className="form-input"
+                  className="ck-input tabular"
                   style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}
                 />
               </label>
 
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                 Bag Weight (kg)
                 <input
                   type="number"
@@ -3177,12 +3322,12 @@ export default function ManagerManualBagOrderModal({
                   value={form.weight_kg}
                   onChange={(e) => set({ weight_kg: e.target.value })}
                   placeholder="e.g. 3.5"
-                  className="form-input"
+                  className="ck-input tabular"
                   style={{ marginTop: 4, fontFamily: 'monospace', fontWeight: 700 }}
                 />
               </label>
 
-              <label style={{ fontSize: 11, fontWeight: 700, color: '#1e3a8a' }}>
+              <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <span>Assigned Worker</span>
                   {canEdit && !saving && form.assigned_worker_id && (
@@ -3190,13 +3335,13 @@ export default function ManagerManualBagOrderModal({
                       type="button"
                       onClick={() => set({ assigned_worker_id: '', assigned_worker_name: '', assigned_worker_role: '' })}
                       style={{
-                        border: '1px solid #bfdbfe',
-                        background: '#eff6ff',
-                        color: '#1d4ed8',
+                        border: '1px solid var(--ck-accent-border)',
+                        background: 'var(--ck-accent-soft)',
+                        color: 'var(--ck-accent-2)',
                         borderRadius: 6,
                         padding: '1px 7px',
                         fontSize: 10,
-                        fontWeight: 800,
+                        fontWeight: 700,
                         cursor: 'pointer',
                       }}
                     >
@@ -3216,13 +3361,11 @@ export default function ManagerManualBagOrderModal({
                       assigned_worker_role: foundW?.store_role || foundW?.role || '',
                     });
                   }}
-                  className="form-input"
+                  className="ck-input"
                   style={{
                     marginTop: 4,
                     fontWeight: 700,
-                    borderColor: form.assigned_worker_id ? '#93c5fd' : undefined,
-                    background: form.assigned_worker_id ? '#eff6ff' : undefined,
-                    color: form.assigned_worker_id ? '#1e3a8a' : undefined,
+                    ...(form.assigned_worker_id ? { borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)' } : {}),
                   }}
                 >
                   <option value="">Unassigned (Auto-Partition)</option>
@@ -3254,7 +3397,7 @@ export default function ManagerManualBagOrderModal({
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, alignItems: 'center' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#fff', fontSize: 12, fontWeight: 700, cursor: canEdit ? 'pointer' : 'default' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)', color: 'var(--ck-text)', fontSize: 12, fontWeight: 700, cursor: canEdit ? 'pointer' : 'default' }}>
                 <input type="checkbox" disabled={!canEdit || saving} checked={form.priority_pinned} onChange={(e) => set({ priority_pinned: e.target.checked })} />
                 Pin to Priority Top
               </label>
@@ -3263,25 +3406,24 @@ export default function ManagerManualBagOrderModal({
                 value={form.priority_pin_note}
                 onChange={(e) => set({ priority_pin_note: e.target.value })}
                 placeholder="Priority note for floor crew"
-                className="form-input"
-                style={{ margin: 0 }}
+                className="ck-input"
               />
             </div>
 
-            {/* Two-Way Bag Notes (Manager <-> Rider) - Strictly Blue Aesthetic */}
-            <div style={{ background: '#ffffff', border: '1px solid #bfdbfe', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {/* Two-Way Bag Notes (Manager <-> Rider) */}
+            <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
-                  <MessageSquare size={12} color="#1d4ed8" /> Bag Notes (Manager &lt;-&gt; Rider) ({bagNotes.length})
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-accent-2)' }}>
+                  <MessageSquare size={12} /> Bag Notes (Manager &lt;-&gt; Rider) ({bagNotes.length})
                 </span>
                 {activeBag?.latest_bag_note && (
-                  <span style={{ fontSize: 10.5, color: '#64748b', fontWeight: 600 }}>
+                  <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', fontWeight: 600 }}>
                     Latest: {activeBag.latest_bag_note}
                   </span>
                 )}
               </div>
               {bagNotes.length === 0 ? (
-                <div style={{ fontSize: 11, color: '#64748b' }}>
+                <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
                   No notes on this bag yet. Add instructions for store staff or the delivery rider.
                 </div>
               ) : (
@@ -3292,24 +3434,22 @@ export default function ManagerManualBagOrderModal({
                       const role = String(n?.authorRole || 'staff').toLowerCase();
                       const isRider = role === 'rider';
                       const isMgr = role === 'manager' || role === 'admin';
-                      const badgeBg = isRider ? '#e0f2fe' : isMgr ? '#eff6ff' : '#f1f5f9';
-                      const badgeColor = isRider ? '#0369a1' : isMgr ? '#1e3a8a' : '#334155';
-                      const badgeBorder = isRider ? '#bae6fd' : isMgr ? '#bfdbfe' : '#cbd5e1';
+                      const pillClass = isRider ? 'ck-pill-sky' : isMgr ? 'ck-pill-blue' : 'ck-pill-neutral';
                       const timeStr = n?.createdAtMs
                         ? new Date(Number(n.createdAtMs)).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
                         : '';
                       return (
-                        <div key={n?.id || idx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: '6px 9px', fontSize: 11.5 }}>
+                        <div key={n?.id || idx} style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 8, padding: '6px 9px', fontSize: 11.5 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <span style={{ background: badgeBg, color: badgeColor, border: `1px solid ${badgeBorder}`, borderRadius: 5, padding: '1px 6px', fontSize: 9.5, fontWeight: 900, textTransform: 'uppercase' }}>
+                              <span className={`ck-pill ck-pill-xs ${pillClass}`} style={{ textTransform: 'uppercase' }}>
                                 {role}
                               </span>
-                              <span style={{ fontWeight: 800, color: '#0f172a' }}>{n?.authorName || 'Staff'}</span>
+                              <span style={{ fontWeight: 800, color: 'var(--ck-text)' }}>{n?.authorName || 'Staff'}</span>
                             </div>
-                            {timeStr && <span style={{ fontSize: 10, color: '#64748b' }}>{timeStr}</span>}
+                            {timeStr && <span className="tabular" style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>{timeStr}</span>}
                           </div>
-                          <div style={{ marginTop: 3, color: '#1e293b', lineHeight: 1.35 }}>{n?.text}</div>
+                          <div style={{ marginTop: 3, color: 'var(--ck-text-dim)', lineHeight: 1.35 }}>{n?.text}</div>
                         </div>
                       );
                     })}
@@ -3328,15 +3468,14 @@ export default function ManagerManualBagOrderModal({
                       }
                     }}
                     placeholder="Write a note visible to Managers, Store & Riders…"
-                    className="form-input"
-                    style={{ flex: 1, margin: 0, background: '#f8fafc' }}
+                    className="ck-input"
+                    style={{ flex: 1 }}
                   />
                   <button
                     type="button"
                     disabled={sendingNote || !noteInput.trim()}
                     onClick={handleSendBagNote}
-                    className="btn-action-primary"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}
+                    className="ck-btn-primary"
                   >
                     <Send size={12} /> {sendingNote ? 'Sending…' : 'Add Note'}
                   </button>
@@ -3348,34 +3487,34 @@ export default function ManagerManualBagOrderModal({
 
         {/* Linked Order Contents, Linked Bags & Overrides */}
         {displayOrderId && (
-          <div style={{ background: '#fff', border: '1px solid #bfdbfe', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border-strong)', borderRadius: 12, padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <button
               type="button"
               onClick={() => setOrderDetailsOpen((v) => !v)}
               style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, width: '100%', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 12, fontWeight: 900, textTransform: 'uppercase', color: '#1e3a8a' }}>
+                <span style={{ fontSize: 12, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-accent-2)' }}>
                   Order {orderDoc?.globalOrderNumber ? `#${orderDoc.globalOrderNumber}` : 'Details'}
                 </span>
                 {linkedBags.length > 0 && (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10.5, fontWeight: 800, background: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', borderRadius: 99, padding: '2px 8px' }}>
+                  <span className="ck-pill ck-pill-xs ck-pill-violet">
                     <Layers size={10} /> {linkedBags.length} Linked Bag{linkedBags.length === 1 ? '' : 's'}
                   </span>
                 )}
                 {parsedContents.totalPieces > 0 && (
-                  <span style={{ fontSize: 10.5, fontWeight: 700, background: '#f1f5f9', color: '#334155', borderRadius: 99, padding: '2px 8px' }}>
+                  <span className="ck-pill ck-pill-xs ck-pill-neutral">
                     {parsedContents.totalPieces} pcs{parsedContents.weightKg > 0 ? ` · ${parsedContents.weightKg} kg` : ''}
                   </span>
                 )}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 {orderDoc && (
-                  <span style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
+                  <span style={{ fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 600 }}>
                     {parsedContents.customerName || 'Customer'}{parsedContents.customerPhone ? ` · ${parsedContents.customerPhone}` : ''}
                   </span>
                 )}
-                <span style={{ background: '#eff6ff', color: '#1d4ed8', borderRadius: 6, padding: 3, display: 'inline-flex' }}>
+                <span style={{ background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', borderRadius: 6, padding: 3, display: 'inline-flex' }}>
                   {orderDetailsOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                 </span>
               </div>
@@ -3388,7 +3527,8 @@ export default function ManagerManualBagOrderModal({
                     onClose?.();
                     onOpenOrderEditor(displayOrderId);
                   }}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, border: 'none', background: '#1e3a8a', color: '#eff6ff', borderRadius: 8, padding: '6px 12px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                  className="ck-btn-secondary"
+                  style={{ borderColor: 'var(--ck-accent-border)', background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', padding: '6px 12px', fontSize: 11 }}
                 >
                   <Edit3 size={12} /> Open Full Order Editor →
                 </button>
@@ -3396,32 +3536,32 @@ export default function ManagerManualBagOrderModal({
             )}
 
             {orderLoading ? (
-              <div style={{ fontSize: 12, color: '#94a3b8' }}>Loading order details…</div>
+              <div style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>Loading order details…</div>
             ) : !orderDoc ? (
-              <div style={{ fontSize: 12, color: '#b45309' }}>Order document not found in cartdetails or hostels_orders (bag changes above still apply).</div>
+              <div style={{ fontSize: 12, color: 'var(--ck-warn)' }}>Order document not found in cartdetails or hostels_orders (bag changes above still apply).</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {orderDetailsOpen && (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, padding: 12, borderRadius: 10, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, padding: 12, borderRadius: 10, border: '1px solid var(--ck-border)', background: 'var(--ck-surface)' }}>
                     <div style={{ fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <div style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Customer &amp; Riders</div>
-                      <div style={{ fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <User size={12} color="#1d4ed8" /> {parsedContents.customerName || activeBag?.current_customer_name || 'Customer'}
+                      <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Customer &amp; Riders</div>
+                      <div style={{ fontWeight: 800, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <User size={12} style={{ color: 'var(--ck-accent-2)' }} /> {parsedContents.customerName || activeBag?.current_customer_name || 'Customer'}
                       </div>
                       {parsedContents.customerPhone && (
-                        <div style={{ color: '#475569', display: 'flex', alignItems: 'center', gap: 5 }}>
-                          <Phone size={11} color="#64748b" /> {parsedContents.customerPhone}
+                        <div style={{ color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <Phone size={11} style={{ color: 'var(--ck-text-muted)' }} /> {parsedContents.customerPhone}
                         </div>
                       )}
                       {parsedContents.addressText && (
-                        <div style={{ color: '#475569', display: 'flex', alignItems: 'flex-start', gap: 5 }}>
-                          <MapPin size={11} color="#64748b" style={{ marginTop: 2, flexShrink: 0 }} />
+                        <div style={{ color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'flex-start', gap: 5 }}>
+                          <MapPin size={11} style={{ color: 'var(--ck-text-muted)', marginTop: 2, flexShrink: 0 }} />
                           <span>{parsedContents.addressText}</span>
                         </div>
                       )}
                       {(parsedContents.pickupRider || parsedContents.deliveryRider) && (
-                        <div style={{ color: '#475569', display: 'flex', alignItems: 'flex-start', gap: 5 }}>
-                          <Truck size={11} color="#64748b" style={{ marginTop: 2, flexShrink: 0 }} />
+                        <div style={{ color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'flex-start', gap: 5 }}>
+                          <Truck size={11} style={{ color: 'var(--ck-text-muted)', marginTop: 2, flexShrink: 0 }} />
                           <span>
                             {parsedContents.pickupRider ? `Pickup: ${parsedContents.pickupRider}` : ''}
                             {parsedContents.pickupRider && parsedContents.deliveryRider ? ' · ' : ''}
@@ -3431,12 +3571,12 @@ export default function ManagerManualBagOrderModal({
                       )}
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 4 }}>
                         {parsedContents.amount > 0 && (
-                          <span style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6, padding: '2px 7px', fontSize: 10.5, fontWeight: 800, color: '#0f172a' }}>
+                          <span className="ck-pill ck-pill-xs ck-pill-neutral" style={{ color: 'var(--ck-text)' }}>
                             ₹{parsedContents.amount.toLocaleString('en-IN')}{parsedContents.paymentStatus ? ` · ${parsedContents.paymentStatus}` : ''}
                           </span>
                         )}
                         {orderDoc.pickupDate && (
-                          <span style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6, padding: '2px 7px', fontSize: 10.5, fontWeight: 600, color: '#475569' }}>
+                          <span className="ck-pill ck-pill-xs ck-pill-neutral">
                             Pickup: {String(orderDoc.pickupDate)}
                           </span>
                         )}
@@ -3445,8 +3585,8 @@ export default function ManagerManualBagOrderModal({
 
                     <div style={{ fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 5 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Order Contents</span>
-                        <span style={{ fontSize: 10.5, fontWeight: 800, color: '#1d4ed8' }}>
+                        <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Order Contents</span>
+                        <span className="tabular" style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)' }}>
                           {parsedContents.totalPieces || 0} pcs{parsedContents.weightKg > 0 ? ` · ${parsedContents.weightKg} kg` : ''}
                         </span>
                       </div>
@@ -3460,17 +3600,17 @@ export default function ManagerManualBagOrderModal({
                               style={{
                                 padding: '5px 7px',
                                 borderRadius: 7,
-                                border: `1px solid ${active ? '#bfdbfe' : '#e2e8f0'}`,
-                                background: active ? '#eff6ff' : '#f8fafc',
+                                border: `1px solid ${active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
+                                background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
                                 display: 'flex',
                                 flexDirection: 'column',
                                 gap: 1,
                               }}
                             >
-                              <span style={{ fontSize: 9.5, fontWeight: 800, color: active ? '#1e40af' : '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              <span style={{ fontSize: 9.5, fontWeight: 700, color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                 {bucket.label}
                               </span>
-                              <span style={{ fontSize: 11, fontWeight: 900, color: active ? '#1e3a8a' : '#94a3b8' }}>
+                              <span className="tabular" style={{ fontSize: 11, fontWeight: 800, color: active ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}>
                                 {bData.qty || 0} pcs{bData.kg > 0 ? ` · ${bData.kg}kg` : ''}
                               </span>
                             </div>
@@ -3478,20 +3618,20 @@ export default function ManagerManualBagOrderModal({
                         })}
                       </div>
                       {(parsedContents.serviceBreakdown?.other?.qty > 0 || parsedContents.serviceBreakdown?.other?.kg > 0) && (
-                        <div style={{ background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: 7, padding: '4px 8px', fontSize: 10.5, fontWeight: 700, color: '#3730a3' }}>
+                        <div style={{ background: 'var(--ck-violet-soft)', border: '1px solid var(--ck-violet-border)', borderRadius: 7, padding: '4px 8px', fontSize: 10.5, fontWeight: 700, color: 'var(--ck-violet)' }}>
                           Other: {parsedContents.serviceBreakdown.other.qty || 0} pcs{parsedContents.serviceBreakdown.other.kg > 0 ? ` · ${parsedContents.serviceBreakdown.other.kg} kg` : ''}
                         </div>
                       )}
                       {parsedContents.lines.length === 0 ? (
-                        <div style={{ fontSize: 11, color: '#94a3b8' }}>No itemized services recorded.</div>
+                        <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>No itemized services recorded.</div>
                       ) : (
                         <div style={{ maxHeight: 130, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
                           {parsedContents.lines.map((line, idx) => (
-                            <div key={`${line.label}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, background: '#fff', border: '1px solid #e2e8f0', borderRadius: 7, padding: '4px 8px', fontSize: 11 }}>
-                              <span style={{ fontWeight: 700, color: '#1e293b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <div key={`${line.label}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 7, padding: '4px 8px', fontSize: 11 }}>
+                              <span style={{ fontWeight: 700, color: 'var(--ck-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {line.label}{line.note ? ` (${line.note})` : ''}
                               </span>
-                              <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1d4ed8', flexShrink: 0 }}>
+                              <span className="tabular" style={{ fontFamily: 'monospace', fontWeight: 800, color: 'var(--ck-accent-2)', flexShrink: 0 }}>
                                 {line.kg > 0 ? `${line.kg} kg` : ''}{line.kg > 0 && line.qty > 0 ? ' · ' : ''}{line.qty > 0 ? `×${line.qty}` : ''}
                               </span>
                             </div>
@@ -3499,19 +3639,19 @@ export default function ManagerManualBagOrderModal({
                         </div>
                       )}
                       {parsedContents.notes && (
-                        <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 7, padding: '4px 8px', fontSize: 10.5, color: '#92400e', fontWeight: 600 }}>
+                        <div style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', borderRadius: 7, padding: '4px 8px', fontSize: 10.5, color: 'var(--ck-warn)', fontWeight: 600 }}>
                           Note: {parsedContents.notes}
                         </div>
                       )}
                     </div>
 
                     {linkedBags.length > 0 && (
-                      <div style={{ gridColumn: '1 / -1', background: '#fff', border: '1px solid #c7d2fe', borderRadius: 10, padding: 8 }}>
+                      <div style={{ gridColumn: '1 / -1', background: 'var(--ck-surface-2)', border: '1px solid var(--ck-violet-border)', borderRadius: 10, padding: 8 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                          <span style={{ fontSize: 10, fontWeight: 900, color: '#3730a3', textTransform: 'uppercase' }}>
+                          <span style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-violet)', textTransform: 'uppercase' }}>
                             All Linked Bags on This Order ({linkedBags.length})
                           </span>
-                          <span style={{ fontSize: 10, color: '#64748b' }}>Click another bag to switch</span>
+                          <span style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>Click another bag to switch</span>
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                           {linkedBags.map((lb) => {
@@ -3528,31 +3668,31 @@ export default function ManagerManualBagOrderModal({
                                   gap: 5,
                                   padding: '4px 9px',
                                   borderRadius: 8,
-                                  border: `1px solid ${isCur ? '#1e3a8a' : '#cbd5e1'}`,
-                                  background: isCur ? '#0b1329' : '#f8fafc',
-                                  color: isCur ? '#ffffff' : '#0f172a',
+                                  border: `1px solid ${isCur ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                                  background: isCur ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                                  color: isCur ? '#fafafa' : 'var(--ck-text)',
                                   fontSize: 11,
                                   fontWeight: 700,
                                   cursor: isCur || !lb.bagObj ? 'default' : 'pointer',
                                 }}
                               >
-                                <span style={{ fontFamily: 'monospace', fontWeight: 900 }}>{lb.displayCode}</span>
+                                <span style={{ fontFamily: 'monospace', fontWeight: 800 }}>{lb.displayCode}</span>
                                 {lb.service && <span style={{ opacity: 0.85 }}>· {lb.service}</span>}
                                 {lb.clothCount != null && (
-                                  <span style={{ fontSize: 10, fontWeight: 800, background: isCur ? 'rgba(96,165,250,0.22)' : '#eff6ff', color: isCur ? '#bfdbfe' : '#1d4ed8', padding: '1px 5px', borderRadius: 4 }}>
+                                  <span style={{ fontSize: 10, fontWeight: 700, background: isCur ? 'rgba(255,255,255,0.2)' : 'var(--ck-accent-soft)', color: isCur ? '#fafafa' : 'var(--ck-accent-2)', padding: '1px 5px', borderRadius: 4 }}>
                                     {lb.clothCount} pcs
                                   </span>
                                 )}
                                 {lb.latestBagNote && (
-                                  <MessageSquare size={10} color={isCur ? '#93c5fd' : '#1d4ed8'} title={lb.latestBagNote} />
+                                  <MessageSquare size={10} title={lb.latestBagNote} />
                                 )}
                                 {lb.slot_id && (
-                                  <span style={{ fontFamily: 'monospace', fontSize: 10, background: isCur ? 'rgba(96,165,250,0.2)' : '#1e3a8a', color: isCur ? '#93c5fd' : '#dbeafe', padding: '1px 5px', borderRadius: 4 }}>
+                                  <span style={{ fontFamily: 'monospace', fontSize: 10, background: isCur ? 'rgba(255,255,255,0.18)' : 'var(--ck-accent-soft)', color: isCur ? '#fafafa' : 'var(--ck-accent-2)', padding: '1px 5px', borderRadius: 4 }}>
                                     {lb.slot_id}
                                   </span>
                                 )}
                                 {lb.stageLabel && <span style={{ fontSize: 10, opacity: 0.85 }}>{lb.stageLabel}</span>}
-                                {isCur && <span style={{ fontSize: 9.5, fontWeight: 900, background: '#2563eb', color: '#fff', padding: '1px 5px', borderRadius: 4 }}>THIS</span>}
+                                {isCur && <span style={{ fontSize: 9.5, fontWeight: 900, background: 'rgba(0,0,0,0.28)', color: '#fafafa', padding: '1px 5px', borderRadius: 4 }}>THIS</span>}
                               </button>
                             );
                           })}
@@ -3564,7 +3704,7 @@ export default function ManagerManualBagOrderModal({
 
                 {canEdit && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>Quick Status:</span>
+                    <span style={{ fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>Quick Status:</span>
                     {['reached laundry facility', 'washing', 'drying', 'ironing', 'ready for delivery', 'out for delivery'].map((stLabel) => {
                       const active = String(form.orderStatus || '').toLowerCase() === stLabel;
                       return (
@@ -3574,9 +3714,9 @@ export default function ManagerManualBagOrderModal({
                           onClick={() => set({ orderStatus: stLabel })}
                           style={{
                             borderRadius: 8,
-                            border: `1px solid ${active ? '#1d4ed8' : '#cbd5e1'}`,
-                            background: active ? '#1e3a8a' : '#ffffff',
-                            color: active ? '#ffffff' : '#334155',
+                            border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                            background: active ? 'var(--ck-accent)' : 'var(--ck-surface)',
+                            color: active ? '#fafafa' : 'var(--ck-text-dim)',
                             padding: '3px 9px',
                             fontSize: 10.5,
                             fontWeight: 700,
@@ -3592,24 +3732,24 @@ export default function ManagerManualBagOrderModal({
                 )}
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                     Order Status
-                    <select disabled={!canEdit || saving} value={form.orderStatus} onChange={(e) => set({ orderStatus: e.target.value })} className="form-input" style={{ marginTop: 4, fontWeight: 700 }}>
+                    <select disabled={!canEdit || saving} value={form.orderStatus} onChange={(e) => set({ orderStatus: e.target.value })} className="ck-input" style={{ marginTop: 4, fontWeight: 700 }}>
                       {!form.orderStatus && <option value="">Unset / Keep Current</option>}
                       {statusChoices.map((st) => <option key={st} value={st}>{st}</option>)}
                     </select>
                   </label>
 
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                     Dark Store Zone Status
-                    <select disabled={!canEdit || saving} value={form.orderZoneStatus} onChange={(e) => set({ orderZoneStatus: e.target.value })} className="form-input" style={{ marginTop: 4, fontWeight: 700 }}>
+                    <select disabled={!canEdit || saving} value={form.orderZoneStatus} onChange={(e) => set({ orderZoneStatus: e.target.value })} className="ck-input" style={{ marginTop: 4, fontWeight: 700 }}>
                       {zoneStatusChoices.map((z) => <option key={z.id} value={z.id}>{z.label}</option>)}
                     </select>
                   </label>
 
-                  <label style={{ fontSize: 11, fontWeight: 700, color: '#475569', gridColumn: '1 / -1' }}>
+                  <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)', gridColumn: '1 / -1' }}>
                     Floor / Override Note
-                    <input disabled={!canEdit || saving} value={form.orderNote} onChange={(e) => set({ orderNote: e.target.value })} placeholder="Optional note for skipped stage or manual fix" className="form-input" style={{ marginTop: 4 }} />
+                    <input disabled={!canEdit || saving} value={form.orderNote} onChange={(e) => set({ orderNote: e.target.value })} placeholder="Optional note for skipped stage or manual fix" className="ck-input" style={{ marginTop: 4 }} />
                   </label>
                 </div>
               </div>
@@ -3627,17 +3767,17 @@ export default function ManagerManualBagOrderModal({
               flexWrap: 'wrap',
               padding: '9px 12px',
               borderRadius: 10,
-              border: `1px solid ${fullDeliveryStatus.allReady ? '#93c5fd' : '#c7d2fe'}`,
-              background: fullDeliveryStatus.allReady ? '#eff6ff' : '#eef2ff',
+              border: `1px solid ${fullDeliveryStatus.allReady ? 'var(--ck-accent-border)' : 'var(--ck-violet-border)'}`,
+              background: fullDeliveryStatus.allReady ? 'var(--ck-accent-soft)' : 'var(--ck-violet-soft)',
               fontSize: 11.5,
               fontWeight: 800,
-              color: fullDeliveryStatus.allReady ? '#1e3a8a' : '#3730a3',
+              color: fullDeliveryStatus.allReady ? 'var(--ck-accent-2)' : 'var(--ck-violet)',
             }}
           >
             <span>
               FULL DELIVERY ONLY · {fullDeliveryStatus.readyCount} / {fullDeliveryStatus.totalCount} bag{fullDeliveryStatus.totalCount === 1 ? '' : 's'} ready
             </span>
-            <span style={{ fontSize: 10.5, fontWeight: 700, color: '#475569' }}>
+            <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-dim)' }}>
               {fullDeliveryStatus.allReady
                 ? 'All bags ready — order can move to Ready for Delivery.'
                 : 'Order stays in store until ALL bags are ready (no partial delivery).'}
@@ -3652,8 +3792,17 @@ export default function ManagerManualBagOrderModal({
             orders={orders}
             linkedBags={linkedBags}
             slotCoOccupants={slotCoOccupants}
+            onOpenCustomer={(payload) => {
+              onClose?.();
+              navOpenCustomer(payload);
+            }}
+            onOpenOrderEditor={(oid) => {
+              onClose?.();
+              (onOpenOrderEditor || navOpenOrderEditor)(oid);
+            }}
             onSelectBag={(nb) => {
               if (!nb?.id) return;
+              formDirtyRef.current = false;
               setSelectedBagId(nb.id);
               onSelectBag?.(nb);
             }}
@@ -3661,26 +3810,89 @@ export default function ManagerManualBagOrderModal({
         )}
 
         {canEdit && (
-          <label style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>
+          <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
             Audit Reason (logged)
-            <input disabled={saving} value={form.reason} onChange={(e) => set({ reason: e.target.value })} placeholder="e.g. Worker skipped stage scan, corrected manually" className="form-input" style={{ marginTop: 4 }} />
+            <input disabled={saving} value={form.reason} onChange={(e) => set({ reason: e.target.value })} placeholder="e.g. Worker skipped stage scan, corrected manually" className="ck-input" style={{ marginTop: 4 }} />
           </label>
         )}
 
-        {error && <div className="form-error">{error}</div>}
+        {error && (
+          <div style={{ padding: '9px 12px', borderRadius: 10, border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', fontSize: 12, fontWeight: 600 }}>
+            {error}
+          </div>
+        )}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
-          <button type="button" className="jb-btn" disabled={saving} onClick={onClose}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, borderTop: '1px solid var(--ck-border)', paddingTop: 12 }}>
+          <button type="button" className="ck-btn-secondary" disabled={saving} onClick={onClose}>
             {canEdit ? 'Cancel' : 'Close'}
           </button>
           {canEdit && (
-            <button type="submit" className="btn-action-primary" disabled={saving}>
+            <button type="submit" className="ck-btn-primary" disabled={saving}>
               <Save size={14} /> {saving ? 'Saving…' : 'Save Override'}
             </button>
           )}
         </div>
       </form>
     </div>
-    </>
+
+    {confirmDialog && (
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 9930,
+          background: 'var(--ck-backdrop)',
+          backdropFilter: 'blur(4px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 16,
+        }}
+        onClick={() => setConfirmDialog(null)}
+      >
+        <div
+          className="ck-bento"
+          style={{
+            width: '100%',
+            maxWidth: 420,
+            background: 'var(--ck-surface)',
+            border: '1px solid var(--ck-border-strong)',
+            boxShadow: 'var(--ck-sheen), var(--ck-shadow-lg)',
+            overflow: 'hidden',
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ width: 32, height: 32, borderRadius: 9, background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
+              <AlertTriangle size={16} />
+            </span>
+            <strong style={{ fontSize: 14.5, color: 'var(--ck-text)' }}>{confirmDialog.title}</strong>
+          </div>
+          <div style={{ padding: '16px 20px', fontSize: 12.5, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+            {confirmDialog.description}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '12px 20px', borderTop: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
+            <button type="button" className="ck-btn-secondary" onClick={() => setConfirmDialog(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="ck-btn-primary"
+              onClick={() => {
+                const fn = confirmDialog.onConfirm;
+                setConfirmDialog(null);
+                fn?.();
+              }}
+            >
+              {confirmDialog.confirmLabel || 'Confirm'}
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>,
+    document.body,
   );
 }

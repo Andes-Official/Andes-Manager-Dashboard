@@ -1,9 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, CreditCard, Pencil, RotateCcw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, Pencil, RotateCcw,
+  Building2, Calendar, ChevronDown, ChevronUp, LayoutGrid, Search, Table2,
+} from 'lucide-react';
 import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto } from '../../firebase';
+import { useOverlayEscape } from '../../lib/overlayStack';
+import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { num, round1, calculateB2bBatchRevenue, hasManualB2bAmount, calculateBatchWeight, isHostel99Client, isAalayClient, getAalayCycleRange } from '../../lib/orders';
 import {
-  fmtKg, fmtDay, todayStr, rangeLabel, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, ConfirmDeleteSheet, HistoryList,
+  fmtKg, fmtDay, todayStr, rangeLabel, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
 } from './shared';
 
@@ -87,7 +94,8 @@ const datesBetween = (from, to) => {
 };
 const MAX_RANGE_DAYS = 62;
 
-function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
+function EntrySheet({ entry, countOnDate = 1, getCountOnDate, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
+  const { notify } = useConsoleNotice();
   const isEdit = !!entry;
   // A new entry starts on the dates picked at the top of the page: a range when
   // more than one day is selected (up to the 62-day limit), else that one day.
@@ -96,15 +104,23 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
   const startsAsRange = spanDays > 1 && spanDays <= MAX_RANGE_DAYS;
   const areaOf = useMemo(() => Object.fromEntries(properties.map((p) => [p.name, p.area || ''])), [properties]);
   const [form, setForm] = useState(() => entry
-    ? { ...entry, items: entry.items || [], students: entry.students ?? '', photoUrl: entry.photoUrl || '' }
-    : { client: defaultClient || clients[0] || '', date: startsAsRange ? defaultFrom : defaultDate, batchNo: '1', kg: '', clothes: '', students: '', photoUrl: '', items: [], note: '',
+    ? { ...entry, batchNo: String(entry.batchNo || '1'), items: entry.items || [], students: entry.students ?? '', photoUrl: entry.photoUrl || '' }
+    : { client: defaultClient || '', date: startsAsRange ? defaultFrom : defaultDate, batchNo: '1', kg: '', clothes: '', students: '', photoUrl: '', items: [], note: '',
         isRange: startsAsRange, to: startsAsRange ? defaultTo : defaultDate, skipSundays: false });
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState(() => entry?.photoUrl || '');
+  const photoPreviewRef = useRef(photoPreview);
+  useEffect(() => { photoPreviewRef.current = photoPreview; }, [photoPreview]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [pendingRangeConfirm, setPendingRangeConfirm] = useState(null);
+  useOverlayEscape(Boolean(pendingRangeConfirm), () => setPendingRangeConfirm(null));
+  useEffect(() => () => {
+    const cur = photoPreviewRef.current;
+    if (cur && cur.startsWith('blob:')) URL.revokeObjectURL(cur);
+  }, []);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const updateItems = (newItems) => {
@@ -112,7 +128,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
     setForm((f) => ({
       ...f,
       items: newItems,
-      kg: autoWeight > 0 ? autoWeight : f.kg,
+      kg: autoWeight > 0 ? autoWeight : (newItems.length === 0 ? '' : f.kg),
     }));
   };
 
@@ -172,22 +188,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
     updateItems(newItems);
   };
 
-  const submit = async (e) => {
-    e.preventDefault();
-    const items = form.items.filter((it) => it.name.trim() && num(it.qty) > 0).map((it) => ({ name: it.name.trim(), qty: num(it.qty) }));
-    if (!form.client.trim()) { setError('Choose the client.'); return; }
-    if (round1(form.kg) <= 0 && (items.length ? itemTotal : num(form.clothes)) <= 0) {
-      setError('Enter the KG or the clothes count.'); return;
-    }
-
-    let rangeDates = [form.date];
-    if (!isEdit && form.isRange) {
-      if (!form.to || form.to < form.date) { setError('Pick a valid range (From must be on or before To).'); return; }
-      rangeDates = datesBetween(form.date, form.to).filter((d) => !form.skipSundays || new Date(`${d}T00:00:00Z`).getUTCDay() !== 0);
-      if (rangeDates.length > MAX_RANGE_DAYS) { setError(`A range can cover at most ${MAX_RANGE_DAYS} days.`); return; }
-      if (rangeDates.length > 1 && !window.confirm(`Add ${rangeDates.length} entries for ${form.client} (${rangeDates[0]} to ${rangeDates[rangeDates.length - 1]})?`)) return;
-    }
-
+  const executeSubmit = async (rangeDates, items) => {
     setSaving(true);
     let photoUrl = form.photoUrl || '';
     if (photoFile) {
@@ -217,7 +218,10 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
       items,
       note: form.note.trim(),
     };
-    const calculatedRevenue = calculateB2bBatchRevenue(clean, isEdit ? countOnDate : 1, { ignoreManual: true });
+    const effectiveDateCount = isEdit
+      ? (typeof getCountOnDate === 'function' ? getCountOnDate(clean.client, clean.date) : countOnDate)
+      : 1;
+    const calculatedRevenue = calculateB2bBatchRevenue(clean, effectiveDateCount, { ignoreManual: true });
     clean.calculatedRevenue = calculatedRevenue;
     clean.amount = isEdit && hasManualB2bAmount(entry) ? Number(entry.manualAmount) : calculatedRevenue;
 
@@ -241,10 +245,36 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
             if (rangeDates.length > 1 && /already entered/.test(err.message)) skipped += 1; else throw err;
           }
         }
-        if (skipped) alert(`${skipped} day${skipped === 1 ? ' was' : 's were'} already entered and skipped.`);
+        if (skipped) {
+          notify.warn(`${skipped} duplicate day${skipped === 1 ? '' : 's'} skipped`, {
+            message: `${skipped} day${skipped === 1 ? ' was' : 's were'} already entered and skipped.`,
+            action: 'B2BTab.addRange',
+          });
+        }
       }
       onClose();
     } catch (err) { setError(err.message); setSaving(false); }
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const items = form.items.filter((it) => it.name.trim() && num(it.qty) > 0).map((it) => ({ name: it.name.trim(), qty: num(it.qty) }));
+    if (!form.client.trim()) { setError('Choose the client.'); return; }
+    if (round1(form.kg) <= 0 && (items.length ? itemTotal : num(form.clothes)) <= 0) {
+      setError('Enter the KG or the clothes count.'); return;
+    }
+
+    let rangeDates = [form.date];
+    if (!isEdit && form.isRange) {
+      if (!form.to || form.to < form.date) { setError('Pick a valid range (From must be on or before To).'); return; }
+      rangeDates = datesBetween(form.date, form.to).filter((d) => !form.skipSundays || new Date(`${d}T00:00:00Z`).getUTCDay() !== 0);
+      if (rangeDates.length > MAX_RANGE_DAYS) { setError(`A range can cover at most ${MAX_RANGE_DAYS} days.`); return; }
+      if (rangeDates.length > 1) {
+        setPendingRangeConfirm({ rangeDates, items });
+        return;
+      }
+    }
+    await executeSubmit(rangeDates, items);
   };
 
   return (
@@ -279,11 +309,18 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
             </label>
           </div>
         )}
-        <div className="form-row">
-          <label className="form-label">Client / property</label>
-          <select className="form-input" value={form.client} onChange={(e) => set('client', e.target.value)}>
-            {(entry?.client && !clients.includes(entry.client) ? [entry.client, ...clients] : clients).map((c) => <option key={c} value={c}>{areaOf[c] ? `${displayB2bClientName(c)} · ${areaOf[c]}` : displayB2bClientName(c)}</option>)}
-          </select>
+        <div className="form-row two-col">
+          <div>
+            <label className="form-label">Client / property</label>
+            <select className="form-input" value={form.client} onChange={(e) => set('client', e.target.value)}>
+              <option value="">Select client…</option>
+              {(entry?.client && !clients.includes(entry.client) ? [entry.client, ...clients] : clients).map((c) => <option key={c} value={c}>{areaOf[c] ? `${displayB2bClientName(c)} · ${areaOf[c]}` : displayB2bClientName(c)}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="form-label">Batch #</label>
+            <input className="form-input" type="text" value={form.batchNo || '1'} onChange={(e) => set('batchNo', e.target.value)} placeholder="1" />
+          </div>
         </div>
         <div className="form-row two-col">
           <div>
@@ -319,7 +356,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
                   <ImageIcon size={14} /> Gallery
                   <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                 </label>
-                <button type="button" className="btn-ghost" style={{ color: 'var(--red)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
+                <button type="button" className="btn-ghost" style={{ color: 'var(--ck-danger)', display: 'inline-flex', alignItems: 'center', gap: 6 }} onClick={removePhoto}>
                   <Trash2 size={14} /> Remove photo
                 </button>
               </div>
@@ -328,7 +365,7 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
             <div className="b2b-photo-dropzone" style={{ padding: '20px 16px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
               <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
                 <Camera size={22} className="ops-muted" />
-                <span style={{ color: '#cbd5e1' }}>|</span>
+                <span style={{ color: 'var(--ck-border-strong)' }}>|</span>
                 <ImageIcon size={22} className="ops-muted" />
               </div>
               <div style={{ textAlign: 'center' }}>
@@ -338,11 +375,11 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
                 <span className="ops-muted" style={{ fontSize: 12 }}>Attach receipt or clothes photo (optional)</span>
               </div>
               <div style={{ display: 'flex', gap: 8, marginTop: 4, width: '100%', maxWidth: 280 }}>
-                <label className="btn-secondary" style={{ flex: 1, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 12, padding: '7px 10px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                <label className="ck-btn-secondary" style={{ flex: 1, cursor: 'pointer', fontSize: 12, padding: '7px 10px', borderRadius: 8 }}>
                   <Camera size={14} /> Take Photo
                   <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                 </label>
-                <label className="btn-secondary" style={{ flex: 1, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 12, padding: '7px 10px', borderRadius: 8, background: '#f1f5f9', border: '1px solid #cbd5e1', fontWeight: 600 }}>
+                <label className="ck-btn-secondary" style={{ flex: 1, cursor: 'pointer', fontSize: 12, padding: '7px 10px', borderRadius: 8 }}>
                   <ImageIcon size={14} /> Gallery
                   <input type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoSelect} />
                 </label>
@@ -449,24 +486,88 @@ function EntrySheet({ entry, countOnDate = 1, defaultDate, defaultFrom, defaultT
           </button>
         )}
       </form>
+      {pendingRangeConfirm && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
+          <div className="ck-overlay" onClick={() => setPendingRangeConfirm(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Add {pendingRangeConfirm.rangeDates.length} B2B entries?
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+                Add <strong style={{ color: 'var(--ck-text)' }}>{pendingRangeConfirm.rangeDates.length} entries</strong> for{' '}
+                <strong style={{ color: 'var(--ck-text)' }}>{displayB2bClientName(form.client)}</strong> ({pendingRangeConfirm.rangeDates[0]} to {pendingRangeConfirm.rangeDates[pendingRangeConfirm.rangeDates.length - 1]})?
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingRangeConfirm(null)}>Cancel</button>
+                <button
+                  type="button"
+                  className="ck-btn-primary"
+                  onClick={() => {
+                    const pending = pendingRangeConfirm;
+                    setPendingRangeConfirm(null);
+                    executeSubmit(pending.rangeDates, pending.items);
+                  }}
+                >
+                  Add {pendingRangeConfirm.rangeDates.length} entries
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
     </Sheet>
   );
 }
 
 function PhotoModal({ url, title, onClose }) {
-  if (!url) return null;
-  return (
-    <div className="modal-backdrop" onClick={onClose} style={{ zIndex: 100 }}>
-      <div className="modal-sheet photo-modal-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="modal-title">{title || 'Challan Photo'}</div>
-          <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
+  useOverlayEscape(Boolean(url), onClose);
+  if (!url || typeof document === 'undefined') return null;
+  return createPortal(
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title || 'Challan Photo'}
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9750,
+        background: 'var(--ck-backdrop)',
+        backdropFilter: 'blur(6px)',
+        WebkitBackdropFilter: 'blur(6px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16,
+      }}
+    >
+      <div
+        className="ck-modal-card photo-modal-sheet"
+        style={{ maxWidth: 820, width: '100%', overflow: 'hidden' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '13px 18px',
+            background: 'var(--ck-surface-2)',
+            borderBottom: '1px solid var(--ck-border)',
+          }}
+        >
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}>{title || 'Challan Photo'}</div>
+          <button type="button" className="ck-icon-btn" style={{ width: 30, height: 30 }} onClick={onClose} aria-label="Close photo"><X size={16} /></button>
         </div>
-        <div className="modal-body" style={{ textAlign: 'center', padding: 16 }}>
-          <img src={url} alt={title || 'Challan'} className="b2b-lightbox-img" />
+        <div style={{ textAlign: 'center', padding: 16, background: 'var(--ck-canvas)' }}>
+          <img src={url} alt={title || 'Challan'} className="b2b-lightbox-img" style={{ maxHeight: '72vh', borderRadius: 10 }} />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -498,14 +599,21 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
       if ((entry.paymentNotes || '') !== notes.trim()) {
         changes.push({ field: 'Payment note', from: entry.paymentNotes || '—', to: notes.trim() || '—' });
       }
+      const isNoteOnlyAuto = !isManual && cleanAmt === currentAmount;
+      const patch = isNoteOnlyAuto
+        ? {
+            paymentNotes: notes.trim(),
+            paymentUpdatedAt: new Date().toISOString(),
+          }
+        : {
+            manualAmount: cleanAmt,
+            amount: cleanAmt,
+            paymentNotes: notes.trim(),
+            paymentUpdatedAt: new Date().toISOString(),
+          };
       await updateB2bEntry(entry.id, 'update_payment', {
-        patch: {
-          manualAmount: cleanAmt,
-          amount: cleanAmt,
-          paymentNotes: notes.trim(),
-          paymentUpdatedAt: new Date().toISOString(),
-        },
-        reason: notes.trim() || 'B2B payment amount updated',
+        patch,
+        reason: notes.trim() || (isNoteOnlyAuto ? 'B2B payment note updated' : 'B2B payment amount updated'),
         changes,
       });
       onClose();
@@ -543,10 +651,7 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
           <div className="ops-muted">
             {fmtDay(entry.date)} · Batch {entry.batchNo}
           </div>
-          <span className="badge badge-sky">
-            <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
-            Paid · B2B
-          </span>
+          <StatusPill tone="ok" size="xs" label="Paid · B2B" />
         </div>
 
         <div className="b2c-price-calc-box" style={{ marginTop: 0 }}>
@@ -603,102 +708,178 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
   );
 }
 
-function EntryRow({ entry, countOnDate = 1, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
+function EntryRow({ entry, countOnDate = 1, isViewer = false, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
+  const { notify } = useConsoleNotice();
   const [busy, setBusy] = useState(false);
-  const run = async (action) => {
+  const [pendingAction, setPendingAction] = useState(null);
+  useOverlayEscape(Boolean(pendingAction), () => setPendingAction(null));
+  const run = (action) => {
     const labelMap = {
       verify: `Verify ${displayB2bClientName(entry.client)} Batch ${entry.batchNo}?`,
       restore: `Restore ${displayB2bClientName(entry.client)} Batch ${entry.batchNo} back to pending?`,
     };
     const promptMsg = labelMap[action] || `Run "${action}" on ${displayB2bClientName(entry.client)} Batch ${entry.batchNo}?`;
-    if (!window.confirm(promptMsg)) return;
+    setPendingAction({ action, promptMsg });
+  };
+  const executePendingAction = async () => {
+    if (!pendingAction) return;
+    const { action } = pendingAction;
+    setPendingAction(null);
     setBusy(true);
-    try { await updateB2bEntry(entry.id, action); } catch (err) { alert(err.message); }
+    try {
+      await updateB2bEntry(entry.id, action);
+    } catch (err) {
+      notify.error(err, { title: `Could not ${action} B2B entry`, action: `B2BTab.EntryRow.${action}` });
+    }
     setBusy(false);
   };
 
   const isH99 = isHostel99Client(entry.client);
+  const isManual = hasManualB2bAmount(entry);
   const displayKg = num(entry.kg) > 0 ? num(entry.kg) : calculateBatchWeight(entry.items);
   const displayAmount = calculateB2bBatchRevenue(entry, countOnDate);
 
   return (
-    <div className={`card ops-row ops-st-${entry.status}`}>
-      <div className="card-top">
-        <div>
-          <div className="card-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>{displayB2bClientName(entry.client)}</span>
-            {isH99 && (
-              <span className="badge badge-purple" style={{ fontSize: 10, padding: '1px 6px' }}>Hostel 99</span>
-            )}
+    <div
+      className="ck-bento"
+      style={{
+        padding: '14px 16px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        opacity: entry.status === 'cancelled' ? 0.72 : 1,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 14.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+              {displayB2bClientName(entry.client)}
+            </span>
+            {isH99 && <StatusPill tone="violet" size="xs" label="Hostel 99" />}
+            {entry.students > 0 && <StatusPill tone="blue" size="xs" label={`${entry.students} students`} />}
           </div>
-          <div className="ops-muted">
+          <div className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginTop: 2 }}>
             {fmtDay(entry.date)} · Batch {entry.batchNo}
-            {entry.students > 0 && ` · ${entry.students} students`}
-            {entry.note && ` · ${entry.note}`}
+            {entry.note ? ` · ${entry.note}` : ''}
           </div>
+          {isH99 && !isManual && (
+            <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+              Pro-rated from fixed ₹28,000/mo retainer (divided by days in month and daily batches)
+            </div>
+          )}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <StatusBadge status={entry.status} locked={!!entry.adminLockedAt} />
+          {entry.photoUrl && (
+            <button
+              type="button"
+              className="ck-btn-secondary"
+              style={{ padding: '4px 9px', fontSize: 11.5 }}
+              onClick={() => onZoomPhoto(entry.photoUrl, `${displayB2bClientName(entry.client)} (Batch ${entry.batchNo})`)}
+              title="Click to view challan photo"
+            >
+              <Camera size={12} /> Challan
+            </button>
+          )}
         </div>
       </div>
 
       {entry.items?.length > 0 && (
-        <div className="svc-items">{entry.items.map((it) => `${it.name} × ${it.qty}`).join(', ')}</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+          {entry.items.map((it, idx) => (
+            <span
+              key={`${it.name}-${idx}`}
+              className="tabular"
+              style={{
+                padding: '2px 8px',
+                borderRadius: 6,
+                background: 'var(--ck-surface-2)',
+                border: '1px solid var(--ck-border)',
+                fontSize: 11.5,
+                color: 'var(--ck-text-dim)',
+              }}
+            >
+              {it.name} <strong style={{ color: 'var(--ck-text)' }}>×{it.qty}</strong>
+            </span>
+          ))}
+        </div>
       )}
 
-      {/* Key Metrics Grid: Total Weight, Clothes Count, Order Amount (matches B2C) */}
-      <div className="b2c-metrics-grid" style={{ margin: '10px 0 8px' }}>
-        <div className="b2c-metric-cell">
-          <span className="b2c-metric-val">{displayKg > 0 ? fmtKg(displayKg) : '—'}</span>
-          <span className="b2c-metric-lbl">Total Weight</span>
+      {/* Flat Hairline Metrics Strip */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+          border: '1px solid var(--ck-border)',
+          borderRadius: 10,
+          overflow: 'hidden',
+        }}
+      >
+        <div style={{ background: 'var(--ck-surface-2)', padding: '8px 11px' }}>
+          <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--ck-text-muted)' }}>Total Weight</div>
+          <div className="tabular" style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>{displayKg > 0 ? fmtKg(displayKg) : '—'}</div>
         </div>
-        <div className="b2c-metric-cell">
-          <span className="b2c-metric-val">{entry.clothes} pcs</span>
-          <span className="b2c-metric-lbl">Clothes Count</span>
+        <div style={{ background: 'var(--ck-surface-2)', padding: '8px 11px' }}>
+          <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--ck-text-muted)' }}>Clothes Count</div>
+          <div className="tabular" style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>{entry.clothes} pcs</div>
         </div>
-        <div className="b2c-metric-cell">
-          <span className="b2c-metric-val b2c-price-highlight">₹{displayAmount.toLocaleString('en-IN')}</span>
-          <span className="b2c-metric-lbl">Order Amount</span>
+        <div style={{ background: 'var(--ck-surface-2)', padding: '8px 11px' }}>
+          <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--ck-text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <span>Amount</span>
+            <span style={{ fontSize: 9.5, fontWeight: 700, padding: '0 5px', borderRadius: 4, background: isManual ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)', color: isManual ? 'var(--ck-warn)' : 'var(--ck-accent-2)' }}>
+              {isManual ? 'Manual' : 'Auto'}
+            </span>
+          </div>
+          <div className="tabular" style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>₹{displayAmount.toLocaleString('en-IN')}</div>
         </div>
       </div>
 
-      <div className="card-badges">
-        <StatusBadge status={entry.status} locked={!!entry.adminLockedAt} />
-        {entry.students > 0 && <span className="badge badge-purple">{entry.students} students</span>}
-        {entry.photoUrl && (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+          <StatusPill tone="ok" size="xs" label="Paid · B2B" />
+          {entry.paymentNotes && (
+            <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }} title={entry.paymentNotes}>({entry.paymentNotes})</span>
+          )}
+        </div>
+        {!isViewer && (
           <button
             type="button"
-            className="b2b-photo-pill"
-            onClick={() => onZoomPhoto(entry.photoUrl, `${displayB2bClientName(entry.client)} (Batch ${entry.batchNo})`)}
-            title="Click to view challan photo"
+            className="ck-btn-secondary"
+            style={{ padding: '4px 10px', fontSize: 11.5 }}
+            onClick={() => onEditPayment(entry)}
+            title="Edit B2B order amount"
           >
-            <Camera size={12} /> Challan Photo
+            <Pencil size={11} />
+            <span>Edit Amount</span>
           </button>
         )}
       </div>
 
-      <div className="ops-payment-wrap">
-        <div className="ops-payment-info">
-          <span className="badge badge-sky">
-            <CreditCard size={12} style={{ marginRight: 3, verticalAlign: -1 }} />
-            Paid · B2B
-          </span>
-          {entry.paymentNotes && (
-            <span className="ops-muted" title={entry.paymentNotes}>({entry.paymentNotes})</span>
-          )}
-        </div>
-        <button
-          type="button"
-          className="btn-payment-edit"
-          onClick={() => onEditPayment(entry)}
-          title="Edit B2B order amount"
-        >
-          <Pencil size={12} />
-          <span>Edit Amount</span>
-        </button>
-      </div>
-
-      <RowActions status={entry.status} locked={!!entry.adminLockedAt} busy={busy} isB2b={true}
+      <RowActions status={entry.status} locked={!!entry.adminLockedAt || isViewer} busy={busy} isB2b={true}
         onVerify={() => run('verify')} onRestore={() => run('restore')}
         onEdit={() => onEdit(entry)} onCancel={() => onCancel(entry)} onDelete={onDelete ? () => onDelete(entry) : undefined} />
       <HistoryList history={entry.history} />
+      {pendingAction && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
+          <div className="ck-overlay" onClick={() => setPendingAction(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Confirm Action
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>{pendingAction.promptMsg}</p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingAction(null)}>Cancel</button>
+                <button type="button" className="ck-btn-primary" onClick={executePendingAction}>Confirm</button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
@@ -715,109 +896,212 @@ function StoreReference({ range, entries }) {
   const entered = (client) => entries.filter((e) => e.client === client && e.status !== 'cancelled')
     .reduce((s, e) => s + num(e.clothes), 0);
   return (
-    <div className="panel">
-      <div className="panel-title"><Info size={14} /> Store app records (for checking only — not counted)</div>
-      <table className="ops-lines">
-        <thead><tr><th>Client</th><th className="ops-num">Store clothes</th><th className="ops-num">You entered</th></tr></thead>
-        <tbody>
-          {rows.map((r) => {
-            const mine = entered(r.client);
-            return (
-              <tr key={r.client}>
-                <td>{displayB2bClientName(r.client)} <span className="ops-muted">· {r.orders} order{r.orders === 1 ? '' : 's'}</span></td>
-                <td className="ops-num">{r.clothes}</td>
-                <td className={`ops-num ${mine !== r.clothes ? 'ops-mismatch' : ''}`}>{mine}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+    <div className="ck-bento" style={{ overflow: 'hidden', padding: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '11px 14px', borderBottom: '1px solid var(--ck-border)', fontSize: 12.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+        <Info size={14} style={{ color: 'var(--ck-accent-2)' }} />
+        <span>Store App Records (reference check only, not counted in revenue)</span>
+      </div>
+      <div className="ck-table-wrap" style={{ border: 'none', borderRadius: 0 }}>
+        <table className="ck-table">
+          <thead>
+            <tr>
+              <th>Client</th>
+              <th style={{ textAlign: 'right' }}>Store Clothes</th>
+              <th style={{ textAlign: 'right' }}>You Entered</th>
+              <th style={{ textAlign: 'right' }}>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const mine = entered(r.client);
+              const match = mine === r.clothes;
+              return (
+                <tr key={r.client}>
+                  <td>
+                    <span style={{ fontWeight: 600, color: 'var(--ck-text)' }}>{displayB2bClientName(r.client)}</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginLeft: 6 }}>· {r.orders} order{r.orders === 1 ? '' : 's'}</span>
+                  </td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{r.clothes}</td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: match ? 'var(--ck-ok)' : 'var(--ck-danger)' }}>{mine}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <StatusPill tone={match ? 'ok' : 'warn'} size="xs" label={match ? 'Matched' : `Diff ${mine - r.clothes > 0 ? '+' : ''}${mine - r.clothes}`} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
 
 /** The day's B2B properties (added by admin), grouped by area. Tap one to enter its order. */
 function PropertiesForDay({ date, properties, entries, onPick }) {
+  const [expanded, setExpanded] = useState(false);
   const done = useMemo(() => new Set(entries.filter((e) => e.date === date && e.status !== 'cancelled').map((e) => e.client)), [entries, date]);
   if (!properties.length) return null;
   const byArea = {};
   properties.forEach((p) => { (byArea[p.area || 'No area'] ||= []).push(p); });
   const pending = properties.filter((p) => !done.has(p.name)).length;
   return (
-    <div className="panel" style={{ marginBottom: 16 }}>
-      <div className="panel-title">Properties for {fmtDay(date)} · {pending ? `${pending} to enter` : 'all entered'}</div>
-      {Object.entries(byArea).map(([area, list]) => (
-        <div key={area} style={{ marginBottom: 10 }}>
-          <div className="ops-muted" style={{ fontWeight: 700, marginBottom: 4 }}>{area}</div>
-          <div className="chip-row" style={{ flexWrap: 'wrap' }}>
-            {list.map((p) => (
-              <button key={p.id} type="button" className={`chip ${done.has(p.name) ? 'chip-active' : ''}`}
-                title={p.location || ''} onClick={() => onPick(p)}>
-                {done.has(p.name) ? '✓ ' : <Plus size={11} />} {displayB2bClientName(p.name)}
-              </button>
-            ))}
-          </div>
+    <div className="ck-bento" style={{ padding: 0, overflow: 'hidden' }}>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        style={{
+          width: '100%',
+          border: 'none',
+          background: 'transparent',
+          padding: '11px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          cursor: 'pointer',
+          color: 'var(--ck-text)',
+          textAlign: 'left',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Building2 size={14} style={{ color: 'var(--ck-accent-2)' }} />
+          <span style={{ fontSize: 13, fontWeight: 700 }}>Quick Entry · {fmtDay(date)}</span>
+          <StatusPill tone={pending > 0 ? 'warn' : 'ok'} size="xs" label={pending > 0 ? `${pending} pending` : 'All entered'} />
+          <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
+            {properties.length - pending}/{properties.length} properties logged
+          </span>
         </div>
-      ))}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--ck-text-dim)', fontWeight: 600 }}>
+          {expanded ? 'Hide' : 'Pick property'}
+          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </span>
+      </button>
+      {expanded && (
+        <div style={{ padding: '10px 14px 14px', borderTop: '1px solid var(--ck-border)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {Object.entries(byArea).map(([area, list]) => (
+            <div key={area}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-text-muted)', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.04em' }}>{area}</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {list.map((p) => {
+                  const isDone = done.has(p.name);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => onPick(p)}
+                      title={p.location || ''}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '5px 10px',
+                        borderRadius: 8,
+                        border: `1px solid ${isDone ? 'var(--ck-ok-border)' : 'var(--ck-border-strong)'}`,
+                        background: isDone ? 'var(--ck-ok-soft)' : 'var(--ck-surface-2)',
+                        color: isDone ? 'var(--ck-ok)' : 'var(--ck-text)',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {isDone ? '✓' : <Plus size={11} />}
+                      <span>{displayB2bClientName(p.name)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
-/** Right-side sidebar tallying revenue and stats per business for the active filter & date range. */
+/** Right-side sticky Business Tally bento with revenue share progress bars. */
 function BusinessTallySidebar({ range, items, grandTotal }) {
   const periodText = rangeLabel(range);
   return (
-    <aside className="b2b-tally-sidebar">
-      <div className="b2b-tally-head">
-        <div className="panel-title" style={{ marginBottom: 2 }}>Business Tally</div>
-        <div className="ops-muted">{periodText}</div>
+    <aside
+      className="ck-bento"
+      style={{
+        padding: 0,
+        overflow: 'hidden',
+        position: 'sticky',
+        top: 16,
+        alignSelf: 'start',
+      }}
+    >
+      <div style={{ padding: '13px 16px', borderBottom: '1px solid var(--ck-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div>
+          <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)' }}>Business Tally</div>
+          <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 1 }}>{periodText}</div>
+        </div>
+        <StatusPill tone="blue" size="xs" label={`${items.length} clients`} />
       </div>
 
-      <div className="b2b-tally-total">
-        <div className="b2b-tally-total-lbl">Total Revenue</div>
-        <div className="b2b-tally-total-val">₹{Math.round(grandTotal.revenue).toLocaleString('en-IN')}</div>
-        <div className="ops-muted" style={{ marginTop: 4 }}>
-          {items.length} {items.length === 1 ? 'business' : 'businesses'} · {grandTotal.batches} {grandTotal.batches === 1 ? 'batch' : 'batches'} · {fmtKg(grandTotal.kg)} · {grandTotal.clothes} pcs
+      <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
+        <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Total B2B Revenue</div>
+        <div className="tabular" style={{ fontSize: 26, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
+          ₹{Math.round(grandTotal.revenue).toLocaleString('en-IN')}
+        </div>
+        <div className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', marginTop: 4 }}>
+          {grandTotal.batches} {grandTotal.batches === 1 ? 'batch' : 'batches'} · {fmtKg(grandTotal.kg)} · {grandTotal.clothes} pcs
         </div>
       </div>
 
       {items.length === 0 ? (
-        <div className="ops-muted" style={{ textAlign: 'center', padding: '16px 4px' }}>
+        <div style={{ textAlign: 'center', padding: '20px 16px', fontSize: 12.5, color: 'var(--ck-text-muted)' }}>
           No businesses for this filter.
         </div>
       ) : (
-        <div className="b2b-tally-list">
-          {items.map((b) => (
-            <div key={b.client} className="b2b-tally-item">
-              <div className="b2b-tally-top">
-                <span className="b2b-tally-name">{displayB2bClientName(b.client)}</span>
-                <span className="b2b-tally-amt">₹{b.revenue.toLocaleString('en-IN')}</span>
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {items.map((b, idx) => {
+            const share = grandTotal.revenue > 0 ? Math.max(0, Math.min(100, Math.round((b.revenue / grandTotal.revenue) * 100))) : 0;
+            return (
+              <div
+                key={b.client}
+                style={{
+                  padding: '11px 16px',
+                  borderBottom: idx < items.length - 1 ? '1px solid var(--ck-border)' : 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {displayB2bClientName(b.client)}
+                  </span>
+                  <span className="tabular" style={{ fontSize: 13, fontWeight: 700, color: 'var(--ck-text)', flexShrink: 0 }}>
+                    ₹{Math.round(b.revenue).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div style={{ height: 4, borderRadius: 999, background: 'var(--ck-surface-2)', overflow: 'hidden' }}>
+                  <div style={{ height: '100%', width: `${share}%`, borderRadius: 999, background: 'var(--ck-accent)', transition: 'width 260ms var(--ck-ease)' }} />
+                </div>
+                <div className="tabular" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--ck-text-muted)' }}>
+                  <span>
+                    {b.batches}b · {b.kg > 0 ? fmtKg(b.kg) : '—'} · {b.clothes} pcs{b.students > 0 ? ` · ${b.students} st` : ''}
+                  </span>
+                  <span style={{ fontWeight: 600, color: 'var(--ck-accent-2)' }}>{share}%</span>
+                </div>
               </div>
-              <div className="b2b-tally-range">{b.rangeText || periodText}</div>
-              <div className="b2b-tally-meta">
-                <span>{b.batches} {b.batches === 1 ? 'batch' : 'batches'}</span>
-                <span>·</span>
-                <span>{b.kg > 0 ? fmtKg(b.kg) : '—'}</span>
-                <span>·</span>
-                <span>{b.clothes} pcs</span>
-                {b.students > 0 && (
-                  <>
-                    <span>·</span>
-                    <span>{b.students} students</span>
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </aside>
   );
 }
 
-export default function B2BTab({ range, entries, clients, properties = [], adding, onAddClose, canDelete = true }) {
+export default function B2BTab({ range, entries = [], clients = [], properties = [], adding, onAddClose, canDelete = false, permissions = {}, isAdmin = false, isViewer = false }) {
+  const allowDelete = Boolean(!isViewer && (isAdmin || permissions?.canDelete || canDelete));
   const [pickedClient, setPickedClient] = useState(null);
+  const [quickPickDate, setQuickPickDate] = useState('');
   const [filter, setFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [editing, setEditing] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
   const [cancelling, setCancelling] = useState(null);
@@ -826,9 +1110,6 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
 
   const aalayCycleRange = useMemo(() => getAalayCycleRange(range), [range]);
 
-  // Only these properties can be picked when adding an entry: every Hostel 99
-  // outlet, Meera, Zolo, One 8 and the two Dtr outlets. Others stay in the
-  // database and in old entries, they just aren't offered here.
   const clientList = useMemo(() => {
     const allowed = (n) => {
       const c = String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -836,7 +1117,7 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
     };
     return Array.from(new Set([
       ...(clients || []),
-      ...properties.map((p) => p.name),
+      ...properties.filter((p) => p?.active !== false).map((p) => p.name),
       ...entries.map((e) => e.client),
       'One 8',
       'Zolo stays',
@@ -857,7 +1138,15 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
   }, [entries]);
 
   const counts = useMemo(() => Object.fromEntries(B2B_STATUS_FILTERS.map((f) => [f.id, entries.filter((e) => matchesFilter(e.status, f.id)).length])), [entries]);
-  const list = entries.filter((e) => matchesFilter(e.status, filter));
+  const list = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return entries.filter((e) => {
+      if (!matchesFilter(e.status, filter)) return false;
+      if (!q) return true;
+      const hay = `${e.client || ''} ${displayB2bClientName(e.client)} ${e.batchNo || ''} ${e.date || ''} ${e.note || ''} ${(e.items || []).map((i) => i.name).join(' ')}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [entries, filter, searchQuery]);
 
   const businessTally = useMemo(() => {
     const byClient = {};
@@ -912,84 +1201,352 @@ export default function B2BTab({ range, entries, clients, properties = [], addin
     };
   }, [list, h99CountsByDate, range, aalayCycleRange]);
 
-  return (
-    <div className="b2b-layout">
-      <div className="b2b-main">
-        <PropertiesForDay date={range.to} properties={properties} entries={entries} onPick={(p) => setPickedClient(p.name)} />
+  const b2bRevenueChartOption = useMemo(() => {
+    const topClients = [...businessTally.items].slice(0, 8).reverse();
+    return {
+      grid: { left: 10, right: 32, top: 10, bottom: 20, containLabel: true },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params) => {
+          const p = params?.[0];
+          if (!p) return '';
+          const rev = topClients[p.dataIndex];
+          if (!rev) return '';
+          return `<b>${rev.client}</b><br/>Revenue: <b>₹${Math.round(rev.revenue).toLocaleString('en-IN')}</b><br/>${fmtKg(rev.kg)} · ${rev.batches} batch${rev.batches === 1 ? '' : 'es'}`;
+        },
+      },
+      xAxis: {
+        type: 'value',
+        axisLabel: { formatter: (v) => (v >= 1000 ? `₹${Math.round(v / 1000)}k` : `₹${v}`) },
+      },
+      yAxis: {
+        type: 'category',
+        data: topClients.map((b) => (b.client.length > 18 ? `${b.client.slice(0, 17)}…` : b.client)),
+      },
+      series: [
+        {
+          name: 'Revenue',
+          type: 'bar',
+          barMaxWidth: 18,
+          data: topClients.map((b) => ({ value: Math.round(b.revenue), client: b.client })),
+          itemStyle: {
+            borderRadius: [0, 6, 6, 0],
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 1,
+              y2: 0,
+              colorStops: [
+                { offset: 0, color: '#2563eb' },
+                { offset: 1, color: '#38bdf8' },
+              ],
+            },
+          },
+        },
+      ],
+    };
+  }, [businessTally.items]);
 
-        <div className="chip-row scroll">
-          {B2B_STATUS_FILTERS.map((f) => (
-            <button key={f.id} className={`chip ${filter === f.id ? 'chip-active' : ''}`} onClick={() => setFilter(f.id)}>{f.label} ({counts[f.id]})</button>
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
+      {/* Clear B2B Ledger Header + Aaalay Cycle Badge */}
+      <div
+        className="ck-bento"
+        style={{ padding: 0, overflow: 'hidden' }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '12px 16px',
+            borderBottom: '1px solid var(--ck-border)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ width: 32, height: 32, borderRadius: 9, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--ck-accent-2)' }}>
+              <Building2 size={16} />
+            </div>
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)', display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                <span>B2B Institutional Ledger</span>
+                <StatusPill tone="blue" size="xs" label={rangeLabel(range)} />
+                <MetricFormulaEye
+                  title="B2B Batch Reconciliation"
+                  formula="Total kg, pieces & revenue summed across verified managerB2bEntries"
+                  algorithm="Hostel and commercial batches stay separated from B2C retail orders so bulk loads never skew consumer AOV."
+                  source="B2BTab.jsx · managerB2bEntries"
+                />
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 1 }}>
+                Hostels, hotels &amp; corporate batches logged separately from retail orders
+              </div>
+            </div>
+          </div>
+          {aalayCycleRange && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '5px 10px',
+                borderRadius: 8,
+                background: 'var(--ck-violet-soft)',
+                border: '1px solid var(--ck-violet-border)',
+                color: 'var(--ck-violet)',
+                fontSize: 11.5,
+                fontWeight: 600,
+              }}
+            >
+              <Calendar size={12} />
+              <span>Aaalay cycle: 25th–24th ({rangeLabel(aalayCycleRange)})</span>
+            </div>
+          )}
+        </div>
+
+        {/* 4-Cell Hairline KPI Strip */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gap: 1,
+            background: 'var(--ck-border)',
+          }}
+        >
+          {[
+            { label: filter === 'cancelled' ? 'Cancelled Value' : 'B2B Revenue', val: `₹${Math.round(businessTally.grandTotal.revenue).toLocaleString('en-IN')}`, sub: `${businessTally.items.length} ${filter === 'cancelled' ? 'cancelled' : 'active'} clients` },
+            { label: filter === 'cancelled' ? 'Cancelled Batches' : 'Active Batches', val: businessTally.grandTotal.batches, sub: filter === 'cancelled' ? 'Excluded from totals' : `${counts.todo || 0} pending review` },
+            { label: 'Total Weight', val: fmtKg(businessTally.grandTotal.kg), sub: 'Across filtered batches' },
+            { label: 'Total Clothes', val: `${businessTally.grandTotal.clothes.toLocaleString('en-IN')} pcs`, sub: 'Logged garment count' },
+          ].map((k) => (
+            <div key={k.label} style={{ background: 'var(--ck-surface)', padding: '11px 15px' }}>
+              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{k.label}</div>
+              <div className="tabular" style={{ fontSize: 20, fontWeight: 700, color: 'var(--ck-text)', marginTop: 3 }}>
+                {typeof k.val === 'number' ? <RollingNumber value={k.val} /> : k.val}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 1 }}>{k.sub}</div>
+            </div>
           ))}
         </div>
-        {entries.length === 0 ? (
-          <EmptyState title="No B2B entries for these dates" sub="Tap “Add B2B entry” to log a client batch." />
-        ) : list.length === 0 ? (
-          <EmptyState title="No matches" sub="Try another filter." />
-        ) : (
-          <div className="ops-cards">
-            {list.map((e) => (
-              <EntryRow
-                key={e.id}
-                entry={e}
-                countOnDate={isHostel99Client(e.client) ? (h99CountsByDate[e.date] || 1) : 1}
-                onEdit={setEditing}
-                onEditPayment={setEditingPayment}
-                onCancel={setCancelling}
-                onDelete={canDelete ? setDeleting : undefined}
-                onZoomPhoto={(url, title) => setZoomPhoto({ url, title })}
-              />
-            ))}
-          </div>
-        )}
-
-        <StoreReference range={range} entries={entries} />
       </div>
 
-      <BusinessTallySidebar range={range} items={businessTally.items} grandTotal={businessTally.grandTotal} />
+      {/* Top Hostels & Clients Throughput/Revenue Chart */}
+      {businessTally.items.length > 0 && (
+        <CockpitChart
+          title="Top Hostels & Clients (Revenue)"
+          subtitle="Click a bar to filter batches by client"
+          height={Math.min(260, Math.max(150, businessTally.items.slice(0, 8).length * 28 + 44))}
+          option={b2bRevenueChartOption}
+          onChartClick={(p) => {
+            if (p?.data?.client) setSearchQuery((prev) => (prev === p.data.client ? '' : p.data.client));
+          }}
+        />
+      )}
 
-      {(adding || editing || pickedClient) && (
+      {/* Main Responsive Split: Entries | Sticky Business Tally */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))',
+          gap: 14,
+          alignItems: 'start',
+        }}
+        className="ck-b2b-split"
+      >
+        <style>{`@media (min-width: 980px) { .ck-b2b-split { grid-template-columns: minmax(0, 1fr) 310px !important; } }`}</style>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+          {!isViewer && (
+            <PropertiesForDay date={range.to} properties={properties} entries={entries} onPick={(p) => { setPickedClient(p.name); setQuickPickDate(range.to); }} />
+          )}
+
+          {/* Clean 1-Row Filter + Search + Cards/Table Switcher */}
+          <div className="ck-surface" style={{ padding: '9px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ display: 'inline-flex', gap: 3, padding: 3, borderRadius: 9, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', flexWrap: 'wrap' }}>
+              {B2B_STATUS_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFilter(f.id)}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: 7,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 12,
+                    background: filter === f.id ? 'var(--ck-surface)' : 'transparent',
+                    color: filter === f.id ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                    fontWeight: filter === f.id ? 700 : 500,
+                    boxShadow: filter === f.id ? 'var(--ck-shadow-sm)' : 'none',
+                  }}
+                >
+                  {f.label} ({counts[f.id]})
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ position: 'relative' }}>
+                <Search size={13} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--ck-text-muted)' }} />
+                <input
+                  type="text"
+                  className="ck-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Client, batch, item…"
+                  style={{ paddingLeft: 28, height: 32, minWidth: 170, fontSize: 12 }}
+                />
+              </div>
+              <div style={{ display: 'inline-flex', padding: 2, borderRadius: 8, border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)' }}>
+                <button type="button" onClick={() => setViewMode('cards')} title="Cards view" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 26, borderRadius: 6, border: 'none', cursor: 'pointer', background: viewMode === 'cards' ? 'var(--ck-surface)' : 'transparent', color: viewMode === 'cards' ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}>
+                  <LayoutGrid size={13} />
+                </button>
+                <button type="button" onClick={() => setViewMode('table')} title="Table view" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 26, borderRadius: 6, border: 'none', cursor: 'pointer', background: viewMode === 'table' ? 'var(--ck-surface)' : 'transparent', color: viewMode === 'table' ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}>
+                  <Table2 size={13} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {entries.length === 0 ? (
+            <EmptyState title="No B2B entries for these dates" sub="Tap “Add B2B Entry” to log a client batch." />
+          ) : list.length === 0 ? (
+            <EmptyState title="No matches" sub="Try another filter or search term." />
+          ) : viewMode === 'table' ? (
+            <div className="ck-table-wrap">
+              <table className="ck-table" style={{ minWidth: 720 }}>
+                <thead>
+                  <tr>
+                    <th>Client &amp; Batch</th>
+                    <th>Date</th>
+                    <th style={{ textAlign: 'right' }}>Weight</th>
+                    <th style={{ textAlign: 'right' }}>Clothes</th>
+                    <th style={{ textAlign: 'right' }}>Amount</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.map((e) => {
+                    const countOnDate = isHostel99Client(e.client) ? (h99CountsByDate[e.date] || 1) : 1;
+                    const displayKg = num(e.kg) > 0 ? num(e.kg) : calculateBatchWeight(e.items);
+                    const displayAmount = calculateB2bBatchRevenue(e, countOnDate);
+                    const isManual = hasManualB2bAmount(e);
+                    return (
+                      <tr key={e.id}>
+                        <td>
+                          <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>{displayB2bClientName(e.client)}</div>
+                          <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
+                            Batch {e.batchNo}{e.students > 0 ? ` · ${e.students} students` : ''}{e.note ? ` · ${e.note}` : ''}
+                          </div>
+                        </td>
+                        <td className="tabular" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{fmtDay(e.date)}</td>
+                        <td className="tabular" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{displayKg > 0 ? fmtKg(displayKg) : '—'}</td>
+                        <td className="tabular" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>{e.clothes} pcs</td>
+                        <td className="tabular" style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700 }}>
+                          ₹{displayAmount.toLocaleString('en-IN')}
+                          <span style={{ marginLeft: 5, fontSize: 9.5, fontWeight: 700, padding: '1px 4px', borderRadius: 4, background: isManual ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)', color: isManual ? 'var(--ck-warn)' : 'var(--ck-accent-2)' }}>
+                            {isManual ? 'M' : 'A'}
+                          </span>
+                        </td>
+                        <td><StatusBadge status={e.status} locked={!!e.adminLockedAt} /></td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'inline-flex', gap: 4 }}>
+                            {e.photoUrl && (
+                              <button type="button" className="ck-icon-btn" style={{ width: 26, height: 26 }} title="View challan photo" onClick={() => setZoomPhoto({ url: e.photoUrl, title: `${displayB2bClientName(e.client)} (Batch ${e.batchNo})` })}>
+                                <Camera size={12} />
+                              </button>
+                            )}
+                            {!isViewer && !e.adminLockedAt && (
+                              <>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setEditingPayment(e)}>Amount</button>
+                                <button type="button" className="ck-btn-secondary" style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => setEditing(e)}>Edit</button>
+                                {e.status !== 'cancelled' && (
+                                  <button type="button" className="ck-btn-ghost" style={{ padding: '4px 7px', fontSize: 11, color: 'var(--ck-danger)' }} title="Cancel batch" onClick={() => setCancelling(e)}>
+                                    Cancel
+                                  </button>
+                                )}
+                                {allowDelete && (
+                                  <button type="button" className="ck-icon-btn" style={{ width: 26, height: 26, color: 'var(--ck-danger)' }} title="Delete batch" onClick={() => setDeleting(e)}>
+                                    <Trash2 size={12} />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {list.map((e) => (
+                <EntryRow
+                  key={e.id}
+                  entry={e}
+                  isViewer={isViewer}
+                  countOnDate={isHostel99Client(e.client) ? (h99CountsByDate[e.date] || 1) : 1}
+                  onEdit={setEditing}
+                  onEditPayment={setEditingPayment}
+                  onCancel={setCancelling}
+                  onDelete={allowDelete ? setDeleting : undefined}
+                  onZoomPhoto={(url, title) => setZoomPhoto({ url, title })}
+                />
+              ))}
+            </div>
+          )}
+
+          <StoreReference range={range} entries={entries} />
+        </div>
+
+        <BusinessTallySidebar range={range} items={businessTally.items} grandTotal={businessTally.grandTotal} />
+      </div>
+
+      {!isViewer && (adding || editing || pickedClient) && (
         <EntrySheet
           entry={editing}
           countOnDate={editing && isHostel99Client(editing.client) ? (h99CountsByDate[editing.date] || 1) : 1}
-          defaultDate={range.to}
-          defaultFrom={range.from}
-          defaultTo={range.to}
+          getCountOnDate={(clientName, dateKey) => (isHostel99Client(clientName) ? (h99CountsByDate[dateKey] || 1) : 1)}
+          defaultDate={quickPickDate || range.to}
+          defaultFrom={quickPickDate || range.from}
+          defaultTo={quickPickDate || range.to}
           defaultClient={pickedClient}
           clients={clientList}
           properties={properties}
-          onClose={() => { setEditing(null); setPickedClient(null); onAddClose(); }}
-          onDelete={canDelete ? setDeleting : undefined}
+          onClose={() => { setEditing(null); setPickedClient(null); setQuickPickDate(''); onAddClose(); }}
+          onDelete={allowDelete ? setDeleting : undefined}
         />
       )}
-      {editingPayment && (
+      {!isViewer && editingPayment && (
         <B2bPaymentSheet
           entry={editingPayment}
           countOnDate={isHostel99Client(editingPayment.client) ? (h99CountsByDate[editingPayment.date] || 1) : 1}
           onClose={() => setEditingPayment(null)}
         />
       )}
-      {cancelling && (
+      {!isViewer && cancelling && (
         <ReasonSheet title={`Cancel ${displayB2bClientName(cancelling.client)} batch ${cancelling.batchNo}`} confirmLabel="Cancel entry"
           onClose={() => setCancelling(null)}
           onConfirm={(reason) => updateB2bEntry(cancelling.id, 'cancel', { reason })} />
       )}
-      {deleting && (
-        <ConfirmDeleteSheet
-          title={`Delete ${displayB2bClientName(deleting.client)} Batch #${deleting.batchNo}`}
-          consequences={[
-            `Permanently removes this ${displayB2bClientName(deleting.client)} batch (${fmtDay(deleting.date)}) from managerB2bEntries.`,
-            'Daily B2B weight/revenue totals will exclude this batch immediately.',
-            'An audit record is logged in Deletion Reports.',
-          ]}
-          confirmLabel="Delete permanently"
-          requireKeyword="DELETE"
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            await deleteB2bEntry(deleting.id);
-          }}
-        />
-      )}
+      <ConfirmDeleteModal
+        open={Boolean(deleting && allowDelete)}
+        title={`Delete ${deleting ? displayB2bClientName(deleting.client) : ''} Batch #${deleting?.batchNo || ''}`}
+        itemLabel={deleting ? `${displayB2bClientName(deleting.client)} · ${fmtDay(deleting.date)}` : ''}
+        description="Permanently removes this B2B batch from managerB2bEntries and records a full restore snapshot in Deletion Reports."
+        onClose={() => setDeleting(null)}
+        onConfirm={async ({ reason }) => {
+          if (!allowDelete || !deleting) return;
+          await deleteB2bEntry(deleting.id, { skipReport: false, reason });
+          setDeleting(null);
+        }}
+      />
       {zoomPhoto && (
         <PhotoModal
           url={zoomPhoto.url}

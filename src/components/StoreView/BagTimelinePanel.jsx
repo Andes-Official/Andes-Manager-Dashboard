@@ -12,6 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import { db } from '../../firebase';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { bagDisplayCode, extractHistoryOrderId, formatHistoryOrderBadge, laneMeta, resolveBagHistoryOrderLabels, stageMeta } from '../../lib/darkStore';
 
 const orderMetaCache = new Map();
@@ -115,7 +116,12 @@ export default function BagTimelinePanel({
   linkedBags = [],
   slotCoOccupants = [],
   onSelectBag = null,
+  onOpenCustomer = null,
+  onOpenOrderEditor = null,
 }) {
+  const { openCustomer: navOpenCustomer, openOrderEditor: navOpenOrderEditor } = useOpsNavigation();
+  const handleOpenCustomer = onOpenCustomer || navOpenCustomer;
+  const handleOpenOrderEditor = onOpenOrderEditor || navOpenOrderEditor;
   const [events, setEvents] = useState([]);
   const [fetchedOrderMeta, setFetchedOrderMeta] = useState(() => new Map());
   const [loading, setLoading] = useState(false);
@@ -274,9 +280,10 @@ export default function BagTimelinePanel({
 
   return (
     <div
+      className="ck-bento"
       style={{
-        background: '#f8fafc',
-        border: '1px solid #bfdbfe',
+        background: 'var(--ck-surface-2)',
+        border: '1px solid var(--ck-border-strong)',
         borderRadius: 14,
         padding: 14,
         display: 'flex',
@@ -297,8 +304,8 @@ export default function BagTimelinePanel({
             background: 'none',
             padding: 0,
             cursor: 'pointer',
-            color: '#0b1329',
-            fontWeight: 900,
+            color: 'var(--ck-text)',
+            fontWeight: 800,
             fontSize: 12,
             textTransform: 'uppercase',
             letterSpacing: '0.03em',
@@ -309,8 +316,9 @@ export default function BagTimelinePanel({
               width: 24,
               height: 24,
               borderRadius: 7,
-              background: '#0b1329',
-              color: '#93c5fd',
+              background: 'var(--ck-accent-soft)',
+              border: '1px solid var(--ck-accent-border)',
+              color: 'var(--ck-accent-2)',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -325,16 +333,16 @@ export default function BagTimelinePanel({
             type="button"
             onClick={() => setRefreshTick((n) => n + 1)}
             disabled={loading}
-            className="jb-btn"
-            style={{ borderColor: '#bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontSize: 10.5 }}
+            className="ck-btn-secondary"
+            style={{ padding: '4px 9px', fontSize: 10.5 }}
           >
             <RefreshCw size={11} className={loading ? 'spin' : ''} /> Refresh
           </button>
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="jb-btn"
-            style={{ fontSize: 10.5 }}
+            className="ck-btn-ghost"
+            style={{ padding: '4px 9px', fontSize: 10.5 }}
           >
             {expanded ? 'Collapse' : 'Expand'}
           </button>
@@ -343,11 +351,61 @@ export default function BagTimelinePanel({
 
       {expanded && (
         <>
+          {(bag.current_customer_name || order?.userName || order?.customerName || bag.current_order_id || order?.id) && (
+            <div
+              className="ck-surface"
+              style={{
+                background: 'var(--ck-surface)',
+                border: '1px solid var(--ck-border)',
+                borderRadius: 10,
+                padding: '8px 10px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 11.5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <User size={12} style={{ color: 'var(--ck-accent-2)' }} />
+                {(bag.current_customer_name || order?.userName || order?.customerName) && (
+                  <button
+                    type="button"
+                    className="ck-link-btn"
+                    style={{ fontWeight: 700, color: 'var(--ck-text)' }}
+                    onClick={() => handleOpenCustomer({
+                      userId: order?.userId || order?.uid || bag.user_id || '',
+                      name: order?.userName || order?.customerName || bag.current_customer_name || 'Customer',
+                      phone: order?.userMobile || order?.customerNumber || order?.phoneNumber || bag.current_customer_phone || '',
+                      address: order?.address || bag.area_zone || '',
+                      orderId: order?.id || bag.current_order_id || '',
+                      order: order || null,
+                    })}
+                  >
+                    {order?.userName || order?.customerName || bag.current_customer_name}
+                  </button>
+                )}
+              </div>
+              {(order?.id || bag.current_order_id) && (
+                <button
+                  type="button"
+                  className="ck-link-btn tabular"
+                  style={{ fontFamily: 'monospace', fontWeight: 700, color: 'var(--ck-accent-2)' }}
+                  onClick={() => handleOpenOrderEditor(order?.id || bag.current_order_id)}
+                >
+                  Order #{order?.globalOrderNumber || bag.order_global_number || bag.order_number || String(order?.id || bag.current_order_id).slice(-6).toUpperCase()}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Contents, Services & Cloth Counts */}
           <div
+            className="ck-surface"
             style={{
-              background: '#ffffff',
-              border: '1px solid #dbeafe',
+              background: 'var(--ck-surface)',
+              border: '1px solid var(--ck-border)',
               borderRadius: 10,
               padding: 10,
               display: 'flex',
@@ -356,10 +414,10 @@ export default function BagTimelinePanel({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase' }}>
-                <Shirt size={12} color="#1d4ed8" /> Contents &amp; Services
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>
+                <Shirt size={12} /> Contents &amp; Services
               </span>
-              <span style={{ fontSize: 11, fontWeight: 800, color: '#1d4ed8' }}>
+              <span style={{ fontSize: 11, fontWeight: 800, color: 'var(--ck-text)' }}>
                 {bag.current_service || laneMeta(bag.service_lane).label}
                 {totalPieces != null ? ` · ${totalPieces} pcs` : ''}
                 {totalKg ? ` · ${totalKg} kg` : ''}
@@ -375,12 +433,12 @@ export default function BagTimelinePanel({
                     style={{
                       borderRadius: 7,
                       padding: '5px 7px',
-                      border: `1px solid ${active ? '#93c5fd' : '#e2e8f0'}`,
-                      background: active ? '#eff6ff' : '#f8fafc',
+                      border: `1px solid ${active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
+                      background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
                     }}
                   >
-                    <div style={{ fontSize: 9.5, fontWeight: 800, color: active ? '#1e40af' : '#64748b' }}>{bucket.label}</div>
-                    <div style={{ fontSize: 11, fontWeight: 900, color: active ? '#0b1329' : '#94a3b8' }}>
+                    <div style={{ fontSize: 9.5, fontWeight: 800, color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>{bucket.label}</div>
+                    <div className="tabular" style={{ fontSize: 11, fontWeight: 800, color: active ? 'var(--ck-text)' : 'var(--ck-text-muted)' }}>
                       {cell.qty || 0} pcs{cell.kg > 0 ? ` · ${cell.kg}kg` : ''}
                     </div>
                   </div>
@@ -388,14 +446,14 @@ export default function BagTimelinePanel({
               })}
             </div>
             {bag.order_items_summary && (
-              <div style={{ fontSize: 11, color: '#334155', lineHeight: 1.4 }}>{bag.order_items_summary}</div>
+              <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', lineHeight: 1.4 }}>{bag.order_items_summary}</div>
             )}
           </div>
 
           {/* Bag Milestones */}
           {milestones.length > 0 && (
-            <div style={{ background: '#ffffff', border: '1px solid #dbeafe', borderRadius: 10, padding: 10 }}>
-              <div style={{ fontSize: 10.5, fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase', marginBottom: 7 }}>
+            <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: 10 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase', marginBottom: 7 }}>
                 Stage Milestones
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 6 }}>
@@ -403,19 +461,19 @@ export default function BagTimelinePanel({
                   <div
                     key={m.key}
                     style={{
-                      background: '#eff6ff',
-                      border: '1px solid #bfdbfe',
+                      background: 'var(--ck-surface-2)',
+                      border: '1px solid var(--ck-border)',
                       borderRadius: 8,
                       padding: '6px 9px',
                     }}
                   >
-                    <div style={{ fontSize: 10, fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase' }}>{m.label}</div>
-                    <div style={{ fontSize: 11.5, fontWeight: 800, color: '#0f172a', fontFamily: 'monospace', marginTop: 2 }}>
+                    <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>{m.label}</div>
+                    <div className="tabular" style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--ck-text)', fontFamily: 'monospace', marginTop: 2 }}>
                       {fmtDateTime(m.ts)}
                     </div>
                     {m.by && (
-                      <div style={{ fontSize: 10.5, color: '#475569', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                        <User size={10} color="#1d4ed8" /> {m.by}
+                      <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                        <User size={10} style={{ color: 'var(--ck-accent-2)' }} /> {m.by}
                       </div>
                     )}
                   </div>
@@ -426,29 +484,18 @@ export default function BagTimelinePanel({
 
           {/* Order zoneTimes */}
           {zoneTimeline.length > 0 && (
-            <div style={{ background: '#ffffff', border: '1px solid #c7d2fe', borderRadius: 10, padding: 10 }}>
-              <div style={{ fontSize: 10.5, fontWeight: 900, color: '#3730a3', textTransform: 'uppercase', marginBottom: 7 }}>
+            <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: 10 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-violet)', textTransform: 'uppercase', marginBottom: 7 }}>
                 Order Zone Timestamps
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {zoneTimeline.map((zt) => (
                   <span
                     key={zt.key}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      background: '#eef2ff',
-                      border: '1px solid #c7d2fe',
-                      color: '#312e81',
-                      borderRadius: 999,
-                      padding: '3px 9px',
-                      fontSize: 10.5,
-                      fontWeight: 800,
-                    }}
+                    className="ck-pill ck-pill-xs ck-pill-violet"
                   >
                     <span>{zt.label}</span>
-                    <span style={{ fontFamily: 'monospace', color: '#4338ca' }}>{fmtDateTime(zt.ts)}</span>
+                    <span className="tabular" style={{ fontFamily: 'monospace', opacity: 0.9 }}>{fmtDateTime(zt.ts)}</span>
                   </span>
                 ))}
               </div>
@@ -459,8 +506,8 @@ export default function BagTimelinePanel({
           {(siblingBags.length > 0 || slotCoOccupants.length > 0) && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 }}>
               {siblingBags.length > 0 && (
-                <div style={{ background: '#ffffff', border: '1px solid #c7d2fe', borderRadius: 10, padding: 9 }}>
-                  <div style={{ fontSize: 10, fontWeight: 900, color: '#3730a3', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
+                <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-violet-border)', borderRadius: 10, padding: 9 }}>
+                  <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-violet)', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
                     <Layers size={11} /> Sibling Bags on Order ({siblingBags.length})
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
@@ -475,9 +522,9 @@ export default function BagTimelinePanel({
                           alignItems: 'center',
                           gap: 4,
                           borderRadius: 7,
-                          border: '1px solid #c7d2fe',
-                          background: '#eef2ff',
-                          color: '#312e81',
+                          border: '1px solid var(--ck-violet-border)',
+                          background: 'var(--ck-violet-soft)',
+                          color: 'var(--ck-violet)',
                           padding: '3px 8px',
                           fontSize: 10.5,
                           fontWeight: 800,
@@ -495,37 +542,63 @@ export default function BagTimelinePanel({
               )}
 
               {slotCoOccupants.length > 0 && (
-                <div style={{ background: '#ffffff', border: '1px solid #bae6fd', borderRadius: 10, padding: 9 }}>
-                  <div style={{ fontSize: 10, fontWeight: 900, color: '#0369a1', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
+                <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-accent-border)', borderRadius: 10, padding: 9 }}>
+                  <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
                     <MapPin size={11} /> Sharing Slot {bag.slot_id} ({slotCoOccupants.length})
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                     {slotCoOccupants.map((cb) => (
-                      <button
+                      <span
                         key={cb.id}
-                        type="button"
-                        disabled={!onSelectBag}
-                        onClick={() => onSelectBag?.(cb)}
                         style={{
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: 4,
                           borderRadius: 7,
-                          border: '1px solid #bae6fd',
-                          background: '#e0f2fe',
-                          color: '#075985',
+                          border: '1px solid var(--ck-accent-border)',
+                          background: 'var(--ck-accent-soft)',
+                          color: 'var(--ck-accent-2)',
                           padding: '3px 8px',
                           fontSize: 10.5,
                           fontWeight: 800,
-                          fontFamily: 'monospace',
-                          cursor: onSelectBag ? 'pointer' : 'default',
                         }}
                       >
-                        {bagDisplayCode(cb)}
+                        <button
+                          type="button"
+                          disabled={!onSelectBag}
+                          onClick={() => onSelectBag?.(cb)}
+                          style={{
+                            border: 'none',
+                            background: 'none',
+                            padding: 0,
+                            color: 'inherit',
+                            font: 'inherit',
+                            fontFamily: 'monospace',
+                            cursor: onSelectBag ? 'pointer' : 'default',
+                          }}
+                        >
+                          {bagDisplayCode(cb)}
+                        </button>
                         {cb.current_customer_name ? (
-                          <span style={{ fontFamily: 'sans-serif', fontWeight: 700, fontSize: 9.5 }}>· {cb.current_customer_name}</span>
+                          <button
+                            type="button"
+                            className="ck-link-btn"
+                            style={{ fontFamily: 'sans-serif', fontWeight: 700, fontSize: 9.5, color: 'var(--ck-text)' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenCustomer({
+                                userId: cb.user_id || '',
+                                name: cb.current_customer_name,
+                                phone: cb.current_customer_phone || '',
+                                address: cb.area_zone || '',
+                                orderId: cb.current_order_id || '',
+                              });
+                            }}
+                          >
+                            · {cb.current_customer_name}
+                          </button>
                         ) : null}
-                      </button>
+                      </span>
                     ))}
                   </div>
                 </div>
@@ -535,18 +608,18 @@ export default function BagTimelinePanel({
 
           {/* Bag Notes */}
           {sortedNotes.length > 0 && (
-            <div style={{ background: '#ffffff', border: '1px solid #dbeafe', borderRadius: 10, padding: 10 }}>
-              <div style={{ fontSize: 10.5, fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
-                <MessageSquare size={11} color="#1d4ed8" /> Bag Notes History ({sortedNotes.length})
+            <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: 10 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
+                <MessageSquare size={11} /> Bag Notes History ({sortedNotes.length})
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                 {sortedNotes.map((n, idx) => (
-                  <div key={n?.id || idx} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 7, padding: '5px 8px', fontSize: 11 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, color: '#475569' }}>
-                      <span><strong style={{ color: '#0b1329' }}>{n?.authorName || 'Staff'}</strong> ({n?.authorRole || 'staff'})</span>
-                      <span style={{ fontFamily: 'monospace', fontSize: 10 }}>{fmtDateTime(n?.createdAtMs)}</span>
+                  <div key={n?.id || idx} style={{ background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 7, padding: '5px 8px', fontSize: 11 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, color: 'var(--ck-text-dim)' }}>
+                      <span><strong style={{ color: 'var(--ck-text)' }}>{n?.authorName || 'Staff'}</strong> ({n?.authorRole || 'staff'})</span>
+                      <span className="tabular" style={{ fontFamily: 'monospace', fontSize: 10, color: 'var(--ck-text-muted)' }}>{fmtDateTime(n?.createdAtMs)}</span>
                     </div>
-                    <div style={{ color: '#1e293b', marginTop: 2 }}>{n?.text}</div>
+                    <div style={{ color: 'var(--ck-text)', marginTop: 2 }}>{n?.text}</div>
                   </div>
                 ))}
               </div>
@@ -554,21 +627,21 @@ export default function BagTimelinePanel({
           )}
 
           {/* Full Chronological bag_assignment_history */}
-          <div style={{ background: '#ffffff', border: '1px solid #bfdbfe', borderRadius: 10, padding: 10 }}>
-            <div style={{ fontSize: 10.5, fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Package size={11} color="#1d4ed8" /> Full History Log ({events.length})
+          <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 10, padding: 10 }}>
+            <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <Package size={11} /> Full History Log ({events.length})
             </div>
 
             {loading ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 4px', fontSize: 12, color: '#475569' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 4px', fontSize: 12, color: 'var(--ck-text-dim)' }}>
                 <Loader2 size={14} className="spin" /> Loading timeline events…
               </div>
             ) : error ? (
-              <div style={{ fontSize: 11.5, color: '#991b1b', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8, padding: '7px 10px' }}>
+              <div style={{ fontSize: 11.5, color: 'var(--ck-danger)', background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', borderRadius: 8, padding: '7px 10px' }}>
                 {error}
               </div>
             ) : events.length === 0 ? (
-              <div style={{ fontSize: 11.5, color: '#64748b', padding: '6px 2px' }}>
+              <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', padding: '6px 2px' }}>
                 No assignment history events recorded for this bag yet.
               </div>
             ) : (
@@ -583,10 +656,14 @@ export default function BagTimelinePanel({
                   const actorName = ev.actor_name || ev.worker_name || ev.by || ev.actor_id || 'System';
                   const appTag = ev.portal || ev.actor_app || '';
                   const isWarn = key.includes('conflict') || key.includes('rack_full') || key.includes('override');
+                  const evOrderId = extractHistoryOrderId(ev);
+                  const evMeta = evOrderId ? combinedOrderMeta.get(evOrderId) : null;
+                  const evOrderNumber = ev.order_number ?? ev.order_global_number ?? evMeta?.orderNumber ?? '';
+                  const evCustomerName = ev.customer_name ?? ev.current_customer_name ?? evMeta?.customerName ?? '';
                   const orderBadge = eventOrderLabels[idx] || formatHistoryOrderBadge({
-                    orderNumber: ev.order_number ?? ev.order_global_number,
-                    customerName: ev.customer_name ?? ev.current_customer_name,
-                    fallbackOrderId: extractHistoryOrderId(ev),
+                    orderNumber: evOrderNumber,
+                    customerName: evCustomerName,
+                    fallbackOrderId: evOrderId,
                   });
                   return (
                     <div
@@ -597,17 +674,18 @@ export default function BagTimelinePanel({
                         alignItems: 'flex-start',
                         padding: '7px 9px',
                         borderRadius: 9,
-                        background: isWarn ? '#fffbeb' : '#f8fafc',
-                        border: `1px solid ${isWarn ? '#fde68a' : '#e2e8f0'}`,
+                        background: isWarn ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)',
+                        border: `1px solid ${isWarn ? 'var(--ck-warn-border)' : 'var(--ck-border)'}`,
                       }}
                     >
                       <span
+                        className="tabular"
                         style={{
                           width: 20,
                           height: 20,
                           borderRadius: 999,
-                          background: isWarn ? '#d97706' : '#1d4ed8',
-                          color: '#ffffff',
+                          background: isWarn ? 'var(--ck-warn)' : 'var(--ck-accent)',
+                          color: isWarn ? '#0b0c0f' : '#fafafa',
                           fontSize: 9.5,
                           fontWeight: 900,
                           display: 'inline-flex',
@@ -621,35 +699,63 @@ export default function BagTimelinePanel({
                       </span>
                       <div style={{ flex: 1, minWidth: 0, fontSize: 11 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <strong style={{ color: '#0b1329' }}>{label}</strong>
-                          <span style={{ fontFamily: 'monospace', fontSize: 10, color: '#64748b' }}>
+                          <strong style={{ color: 'var(--ck-text)' }}>{label}</strong>
+                          <span className="tabular" style={{ fontFamily: 'monospace', fontSize: 10, color: 'var(--ck-text-muted)' }}>
                             {fmtDateTime(ev.timestamp || ev.at || ev.createdAt)}
                           </span>
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 3 }}>
                           {(fromSt || toSt) && fromSt !== toSt && (
-                            <span style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a', borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 700 }}>
+                            <span className="ck-pill ck-pill-xs ck-pill-blue">
                               {fromSt ? stageMeta(fromSt).label : 'none'} → {toSt ? stageMeta(toSt).label : 'cleared'}
                             </span>
                           )}
                           {(prevSlot || nextSlot) && prevSlot !== nextSlot && (
-                            <span style={{ background: '#eef2ff', border: '1px solid #c7d2fe', color: '#3730a3', borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 800, fontFamily: 'monospace' }}>
+                            <span className="ck-pill ck-pill-xs ck-pill-violet" style={{ fontFamily: 'monospace' }}>
                               Slot: {prevSlot || 'none'} → {nextSlot || 'none'}
                             </span>
                           )}
                           {prevSlot && prevSlot === nextSlot && (
-                            <span style={{ background: '#e0f2fe', border: '1px solid #bae6fd', color: '#0369a1', borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 800, fontFamily: 'monospace' }}>
+                            <span className="ck-pill ck-pill-xs ck-pill-sky" style={{ fontFamily: 'monospace' }}>
                               @{nextSlot}
                             </span>
                           )}
-                          {orderBadge && (
-                            <span style={{ background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e3a8a', borderRadius: 5, padding: '1px 6px', fontSize: 10, fontWeight: 800 }}>
+                          {orderBadge && (evOrderId || evCustomerName) ? (
+                            <span className="ck-pill ck-pill-xs ck-pill-blue" style={{ gap: 4 }}>
+                              {evOrderId ? (
+                                <button
+                                  type="button"
+                                  className="ck-link-btn tabular"
+                                  style={{ color: 'var(--ck-accent-2)', fontWeight: 700, fontSize: 10 }}
+                                  onClick={() => handleOpenOrderEditor(evOrderId)}
+                                >
+                                  {evOrderNumber ? `#${String(evOrderNumber).replace(/^#/, '')}` : `Order ${evOrderId.slice(-6).toUpperCase()}`}
+                                </button>
+                              ) : null}
+                              {evCustomerName ? (
+                                <button
+                                  type="button"
+                                  className="ck-link-btn"
+                                  style={{ color: 'var(--ck-text)', fontWeight: 600, fontSize: 10 }}
+                                  onClick={() => handleOpenCustomer({
+                                    userId: ev.user_id || '',
+                                    name: evCustomerName,
+                                    orderId: evOrderId || '',
+                                    order: evOrderId && order?.id === evOrderId ? order : null,
+                                  })}
+                                >
+                                  {evOrderId ? `· ${evCustomerName}` : evCustomerName}
+                                </button>
+                              ) : null}
+                            </span>
+                          ) : orderBadge ? (
+                            <span className="ck-pill ck-pill-xs ck-pill-blue">
                               {orderBadge}
                             </span>
-                          )}
+                          ) : null}
                         </div>
-                        <div style={{ fontSize: 10.5, color: '#475569', marginTop: 3 }}>
-                          By <strong>{actorName}</strong>
+                        <div style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', marginTop: 3 }}>
+                          By <strong style={{ color: 'var(--ck-text)' }}>{actorName}</strong>
                           {appTag ? ` (${appTag})` : ''}
                           {ev.reason ? ` · ${ev.reason}` : ''}
                         </div>

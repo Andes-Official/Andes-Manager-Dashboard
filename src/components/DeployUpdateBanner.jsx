@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 
-const CURRENT_BUILD_ID = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : '';
+const CURRENT_BUILD_ID = typeof __APP_BUILD_ID__ !== 'undefined' ? String(__APP_BUILD_ID__) : '';
 
 export default function DeployUpdateBanner() {
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [nextBuildId, setNextBuildId] = useState('');
   const [reloading, setReloading] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const lastCheckRef = useRef(0);
@@ -22,11 +23,12 @@ export default function DeployUpdateBanner() {
         const res = await fetch(`/version.json?t=${now}`, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
-        if (alive && data?.buildId && String(data.buildId) !== String(CURRENT_BUILD_ID)) {
+        if (alive && data?.buildId && String(data.buildId) !== CURRENT_BUILD_ID) {
+          setNextBuildId(String(data.buildId));
           setUpdateAvailable(true);
         }
       } catch {
-        // Ignore offline/deploy-in-flight network blips
+        // Ignore transient network hiccups during deploy
       }
     };
 
@@ -42,7 +44,6 @@ export default function DeployUpdateBanner() {
     window.addEventListener('andes:deploy-update', onDeployEvent);
     document.addEventListener('visibilitychange', onVisible);
 
-    // Light check after initial settle
     const initial = window.setTimeout(() => checkVersion(0), 4000);
 
     return () => {
@@ -56,77 +57,86 @@ export default function DeployUpdateBanner() {
 
   if (!updateAvailable || (dismissed && !reloading)) return null;
 
+  const buildTooltip =
+    CURRENT_BUILD_ID && nextBuildId
+      ? `Build ${CURRENT_BUILD_ID} -> ${nextBuildId}`
+      : CURRENT_BUILD_ID
+        ? `Current build ${CURRENT_BUILD_ID}`
+        : 'Reload to load latest build';
+
   return (
     <div
       role="status"
+      title={buildTooltip}
+      className="ck-fixed-bottom-center"
       style={{
         position: 'fixed',
-        top: 12,
         left: '50%',
         transform: 'translateX(-50%)',
         zIndex: 10000,
         width: 'min(94vw, 560px)',
-        background: '#0b1329',
-        color: '#f8fafc',
-        border: '1px solid #3b82f6',
-        borderRadius: 12,
-        padding: '10px 14px',
-        boxShadow: '0 14px 36px rgba(11, 19, 41, 0.38)',
+        background: 'var(--ck-surface)',
+        color: 'var(--ck-text)',
+        border: '1px solid var(--ck-border-strong)',
+        borderRadius: 14,
+        padding: '12px 14px',
+        boxShadow: 'var(--ck-shadow-lg)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        gap: 10,
+        gap: 12,
         flexWrap: 'wrap',
+        fontFamily: 'var(--ck-font)',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9, flex: '1 1 240px', minWidth: 0 }}>
-        <RefreshCw size={15} className={reloading ? 'spin' : ''} style={{ color: '#93c5fd', flexShrink: 0 }} />
-        <span style={{ fontSize: 12.5, fontWeight: 700, lineHeight: 1.35 }}>
-          {reloading
-            ? 'New update deployed, refreshing safely. Your login stays active.'
-            : 'A new version of Andes Manager Portal is live. Your login and work are safe.'}
-        </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 240px', minWidth: 0 }}>
+        <RefreshCw size={15} className={reloading ? 'spin' : ''} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
+        <div style={{ minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+            <span>{reloading ? 'Updating Andes Manager…' : 'New version available'}</span>
+            {nextBuildId && (
+              <span
+                style={{
+                  borderRadius: 5,
+                  border: '1px solid var(--ck-border)',
+                  background: 'var(--ck-surface-2)',
+                  padding: '1px 6px',
+                  fontFamily: 'ui-monospace, monospace',
+                  fontSize: 10,
+                  color: 'var(--ck-text-dim)',
+                }}
+              >
+                {CURRENT_BUILD_ID ? `${CURRENT_BUILD_ID} -> ` : ''}{nextBuildId}
+              </span>
+            )}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+            Your session stays signed in. Refresh when ready.
+          </div>
+        </div>
       </div>
       {!reloading && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             type="button"
+            title={buildTooltip}
             onClick={() => {
               setReloading(true);
               window.location.reload();
             }}
-            style={{
-              background: '#2563eb',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: 8,
-              padding: '6px 11px',
-              fontSize: 11.5,
-              fontWeight: 800,
-              cursor: 'pointer',
-            }}
+            className="ck-btn-primary"
+            style={{ padding: '7px 12px', fontSize: 12 }}
           >
-            Refresh Now
+            <RefreshCw size={12} /> Refresh now
           </button>
           <button
             type="button"
             onClick={() => setDismissed(true)}
-            aria-label="Later"
-            style={{
-              background: 'transparent',
-              color: '#93c5fd',
-              border: '1px solid rgba(147, 197, 253, 0.35)',
-              borderRadius: 8,
-              padding: '5px 8px',
-              fontSize: 11,
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
-            }}
+            aria-label="Dismiss update notice"
+            className="ck-btn-secondary"
+            style={{ padding: '6px 8px', fontSize: 11 }}
           >
-            <X size={12} /> Later
+            <X size={13} />
           </button>
         </div>
       )}

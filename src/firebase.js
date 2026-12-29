@@ -54,10 +54,11 @@ import {
   SERVICE_BUCKETS,
   washBucketFromHint,
 } from './lib/orderBagDetails';
+import { expandBagAliasSet } from './lib/darkStore';
 import { calculateB2cPrice, cleanName as cleanOrderServiceName, isPlaceholderPhone, resolveActiveLegAndRider } from './lib/orders';
 import { resolveActivatedArea } from './lib/puneAreas';
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyAZxbJBdvg25EI36UeoEYvRUVce6bctrjQ',
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'andesuser-792d4.firebaseapp.com',
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'andesuser-792d4',
@@ -291,9 +292,21 @@ export function isManagerUser(user) {
   return user && MANAGER_EMAILS.includes(user.email);
 }
 
+const HARD_LOCKED_ADMIN_KEYS = [
+  'canDelete',
+  'canResetWorkerPins',
+  'canGlobalAutoAssign',
+  'canMassReassign',
+  'canManageWallets',
+  'canManageStaff',
+  'canEditSecuritySettings',
+  'canViewRiderPasswords',
+];
+
 function buildDefaultPermissions(role, adminPermissions = false) {
-  const isFull = role === 'admin' || role === 'dashboardAdmin' || role === 'developer' || adminPermissions === true;
-  if (isFull) {
+  const isDeveloper = role === 'developer';
+  const isAdminRole = role === 'admin' || role === 'dashboardAdmin' || adminPermissions === true;
+  if (isAdminRole) {
     return {
       canDelete: true,
       canExportData: true,
@@ -307,6 +320,32 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canManageQueuePolicy: true,
       canManageRiders: true,
       canManageStaff: true,
+      canGlobalAutoAssign: true,
+      canMassReassign: true,
+      canViewRiderPasswords: true,
+      canEditSecuritySettings: true,
+      canEditApiKeys: isDeveloper,
+    };
+  }
+  if (isDeveloper) {
+    return {
+      canDelete: false,
+      canExportData: true,
+      canEditDarkStore: true,
+      canEditDarkStoreOrders: true,
+      canManageWallets: false,
+      canEditFloorLayout: true,
+      canManageBagQrs: true,
+      canEditWorkerPolicies: false,
+      canResetWorkerPins: false,
+      canManageQueuePolicy: false,
+      canManageRiders: true,
+      canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: true,
     };
   }
   if (role === 'manager') {
@@ -319,10 +358,15 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditFloorLayout: true,
       canManageBagQrs: true,
       canEditWorkerPolicies: false,
-      canResetWorkerPins: true,
+      canResetWorkerPins: false,
       canManageQueuePolicy: false,
       canManageRiders: true,
       canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: false,
     };
   }
   if (role === 'ops') {
@@ -335,10 +379,15 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canEditFloorLayout: false,
       canManageBagQrs: true,
       canEditWorkerPolicies: false,
-      canResetWorkerPins: true,
+      canResetWorkerPins: false,
       canManageQueuePolicy: false,
       canManageRiders: false,
       canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: false,
     };
   }
   if (role === 'finance') {
@@ -355,6 +404,11 @@ function buildDefaultPermissions(role, adminPermissions = false) {
       canManageQueuePolicy: false,
       canManageRiders: false,
       canManageStaff: false,
+      canGlobalAutoAssign: false,
+      canMassReassign: false,
+      canViewRiderPasswords: false,
+      canEditSecuritySettings: false,
+      canEditApiKeys: false,
     };
   }
   return {
@@ -370,12 +424,18 @@ function buildDefaultPermissions(role, adminPermissions = false) {
     canManageQueuePolicy: false,
     canManageRiders: false,
     canManageStaff: false,
+    canGlobalAutoAssign: false,
+    canMassReassign: false,
+    canViewRiderPasswords: false,
+    canEditSecuritySettings: false,
+    canEditApiKeys: false,
   };
 }
 
 function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
   const defaults = buildDefaultPermissions(role, adminPermissions);
-  if (role === 'admin' || role === 'dashboardAdmin' || adminPermissions) {
+  const isAdminRole = role === 'admin' || role === 'dashboardAdmin' || adminPermissions === true;
+  if (isAdminRole) {
     return defaults;
   }
   const src = rawPerms && typeof rawPerms === 'object' ? rawPerms : {};
@@ -390,20 +450,30 @@ function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
     if (typeof claims[key] === 'boolean') return claims[key];
     return Boolean(canEditDarkStore && defaults[key]);
   };
-  return {
-    canDelete: pick('canDelete'),
+  const merged = {
+    canDelete: false,
     canExportData: pick('canExportData'),
     canEditDarkStore,
     canEditDarkStoreOrders: pick('canEditDarkStoreOrders'),
-    canManageWallets: pick('canManageWallets'),
+    canManageWallets: false,
     canEditFloorLayout: darkStoreSubFallback('canEditFloorLayout'),
     canManageBagQrs: darkStoreSubFallback('canManageBagQrs'),
     canEditWorkerPolicies: darkStoreSubFallback('canEditWorkerPolicies'),
-    canResetWorkerPins: darkStoreSubFallback('canResetWorkerPins'),
+    canResetWorkerPins: false,
     canManageQueuePolicy: pick('canManageQueuePolicy'),
     canManageRiders: pick('canManageRiders'),
-    canManageStaff: pick('canManageStaff'),
+    canManageStaff: false,
+    canGlobalAutoAssign: false,
+    canMassReassign: false,
+    canViewRiderPasswords: false,
+    canEditSecuritySettings: false,
+    canEditApiKeys: role === 'developer',
   };
+  // Explicitly strip all hard-locked admin keys for non-admin accounts even if stale Firestore perms exist.
+  for (const k of HARD_LOCKED_ADMIN_KEYS) {
+    merged[k] = false;
+  }
+  return merged;
 }
 
 /**
@@ -416,6 +486,8 @@ export async function resolveManagerAccess(user) {
     isAdmin: false,
     isDeveloper: false,
     role,
+    storeId: 'kothrud-dark-store',
+    storeType: 'dark_store',
     portals: [],
     allowedTabs: [],
     permissions: buildDefaultPermissions('client', false),
@@ -429,6 +501,8 @@ export async function resolveManagerAccess(user) {
       isAdmin: true,
       isDeveloper: false,
       role: 'admin',
+      storeId: 'kothrud-dark-store',
+      storeType: 'dark_store',
       portals: ['b2b', 'manager'],
       allowedTabs: null,
       permissions: buildDefaultPermissions('admin', true),
@@ -441,6 +515,8 @@ export async function resolveManagerAccess(user) {
       isAdmin: false,
       isDeveloper: false,
       role: 'manager',
+      storeId: 'kothrud-dark-store',
+      storeType: 'dark_store',
       portals: ['manager'],
       allowedTabs: null,
       permissions: buildDefaultPermissions('manager', false),
@@ -495,6 +571,8 @@ export async function resolveManagerAccess(user) {
         isAdmin: adminPermissions,
         isDeveloper,
         role: role || 'manager',
+        storeId: d.storeId || claims.storeId || 'kothrud-dark-store',
+        storeType: d.storeType || claims.storeType || 'dark_store',
         portals,
         allowedTabs: Array.isArray(d.allowedTabs) ? d.allowedTabs : null,
         permissions: mergePermissions(role, adminPermissions, d.permissions, claims),
@@ -521,6 +599,8 @@ export async function resolveManagerAccess(user) {
       isAdmin: adminPerm,
       isDeveloper: staffRole === 'developer' || claimRole === 'developer',
       role: staffRole,
+      storeId: claims.storeId || 'kothrud-dark-store',
+      storeType: claims.storeType || 'dark_store',
       portals: claimPortals.length ? claimPortals : ['manager'],
       allowedTabs: null,
       permissions: mergePermissions(staffRole, adminPerm, null, claims),
@@ -693,8 +773,15 @@ export function subscribeB2cOrders(from, to, callback, onError) {
 const verCol = collection(db, 'managerVerifications');
 
 export function subscribeVerifications(from, to, callback, onError) {
-  const lookbackDay = dayAfter(from, -PICKUP_LOOKBACK_DAYS).toISOString().slice(0, 10);
-  const forwardDay = dayAfter(to, 14).toISOString().slice(0, 10);
+  const toIstDay = (d) => new Date(d.getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  const startDate = dayAfter(from, -PICKUP_LOOKBACK_DAYS);
+  const endDate = dayAfter(to, 14);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+    onError?.(new Error('Invalid date range for verifications subscription.'));
+    return () => {};
+  }
+  const lookbackDay = toIstDay(startDate);
+  const forwardDay = toIstDay(endDate);
   return onSnapshot(query(verCol, where('pickupDate', '>=', lookbackDay), where('pickupDate', '<=', forwardDay)), (snap) => {
     callback(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()])));
   }, onError);
@@ -784,7 +871,10 @@ export async function fetchVerificationsByIds(orderIds = []) {
  */
 export function subscribeSingleB2cOrder(orderId, { onOrder, onVerification, onError } = {}) {
   const oid = String(orderId || '').trim();
-  if (!oid) return () => {};
+  if (!oid || oid.includes('/') || oid === '.' || oid === '..') {
+    onError?.(new Error('Invalid order ID.'));
+    return () => {};
+  }
   const unsubOrder = onSnapshot(
     doc(db, 'cartdetails', oid),
     (snap) => onOrder?.(snap.exists() ? { id: snap.id, ...snap.data() } : null),
@@ -807,9 +897,16 @@ export function subscribeSingleB2cOrder(orderId, { onOrder, onVerification, onEr
  * measurements and recalculated price so customer/rider apps reflect it and
  * server triggers recalculate the official breakdown.
  */
-export async function saveB2cVerification(row, action, { lines, reason = '', changes = [], calculatedTotal = null, addServices = [], pricesCatalog = {} } = {}) {
+export async function saveB2cVerification(row, action, { lines, reason = '', changes = [], calculatedTotal = null, addServices = [], pricesCatalog = {}, preservePricing = false } = {}) {
   const ref = doc(verCol, row.id);
   const cartRef = doc(db, 'cartdetails', row.id);
+  const liveDeliveryPolicy = (action === 'edit' || action === 'verify')
+    ? await fetchDeliveryPolicy().catch(() => null)
+    : null;
+  const shouldPreservePricing = Boolean(
+    preservePricing ||
+    (action === 'verify' && (!pricesCatalog || Object.keys(pricesCatalog).length === 0) && calculatedTotal === null && (!Array.isArray(addServices) || addServices.length === 0)),
+  );
 
   let syncedCartData = null;
   let syncedVerData = null;
@@ -823,8 +920,20 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
     const cartSnap = (action === 'edit' || action === 'verify') ? await tx.get(cartRef) : null;
 
     const status = action === 'cancel' ? 'cancelled' : action === 'restore' ? 'pending' : 'verified';
-    const rawActiveLines = lines || cur.lines || row.rider || [];
-    const activeLines = reconcileExclusiveWashLines(rawActiveLines);
+    const hasExplicitLines = Array.isArray(lines) && lines.length > 0;
+    const rawBaseLines = hasExplicitLines ? lines : (cur.lines || row.rider || []);
+    const mergedAddLines = Array.isArray(addServices) && addServices.length > 0
+      ? addServices
+          .filter((s) => s && String(s.name || '').trim() && !rawBaseLines.some((l) => String(l?.name || '').trim().toLowerCase() === String(s.name).trim().toLowerCase()))
+          .map((s) => ({
+            name: String(s.name).trim(),
+            group: s.isKg ? 'wash_fold' : (s.group || 'other'),
+            kg: s.isKg ? (Number(s.kg) || 0) : 0,
+            qty: Number(s.qty) || (s.isKg ? 0 : 1),
+            rate: Number(s.rate) || 0,
+          }))
+      : [];
+    const activeLines = reconcileExclusiveWashLines([...rawBaseLines, ...mergedAddLines]);
     const totalKg = Math.round(activeLines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
     const totalClothes = activeLines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
     const activeWashSet = new Set();
@@ -864,7 +973,7 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
       ...(status === 'verified' ? { verifiedAt: cur.verifiedAt || serverTimestamp(), verifiedBy: cur.verifiedBy || actor() } : {}),
     };
 
-    if (calculatedTotal !== null && !isNaN(Number(calculatedTotal)) && Number(calculatedTotal) > 0) {
+    if (calculatedTotal !== null && calculatedTotal !== '' && Number.isFinite(Number(calculatedTotal)) && Number(calculatedTotal) >= 0) {
       verPayload.payment = {
         ...(cur.payment || {}),
         amount: Number(calculatedTotal),
@@ -983,7 +1092,6 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           }
         }
 
-        const liveDeliveryPolicy = await fetchDeliveryPolicy().catch(() => null);
         const calc = calculateB2cPrice(cartData, activeLines, pricesCatalog, liveDeliveryPolicy);
         const calcItems = Array.isArray(calc.items) ? calc.items : [];
         const isInstant = Boolean(cartData.ultraFastDelivery || cartData.isInstant);
@@ -1042,10 +1150,12 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
         });
 
         const hasManualTotal = calculatedTotal !== null && calculatedTotal !== '' && !isNaN(Number(calculatedTotal)) && Number(calculatedTotal) >= 0;
-        const resolvedFinalTotal = hasManualTotal ? Math.round(Number(calculatedTotal)) : calc.total;
+        const resolvedFinalTotal = shouldPreservePricing
+          ? Number(cartData.totalCost ?? cartData.totalAmount ?? cartData.total ?? calc.total ?? 0)
+          : (hasManualTotal ? Math.round(Number(calculatedTotal)) : calc.total);
         const existingBreakdown = cartData.breakdown && typeof cartData.breakdown === 'object' ? cartData.breakdown : {};
         const existingFees = existingBreakdown.fees && typeof existingBreakdown.fees === 'object' ? existingBreakdown.fees : {};
-        const updatedBreakdown = {
+        const updatedBreakdown = shouldPreservePricing ? existingBreakdown : {
           ...existingBreakdown,
           perKg: {
             items: calc.perKgItems || [],
@@ -1127,8 +1237,22 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           services: Array.isArray(cartData.services) ? nextServicesList : nextServicesMap,
           extraServices: [],
           serviceUnits: nextServiceUnits,
-          serviceRates: nextServiceRates,
-          serviceItemCosts: nextServiceItemCosts,
+          ...(shouldPreservePricing ? {} : {
+            serviceRates: nextServiceRates,
+            serviceItemCosts: nextServiceItemCosts,
+            breakdown: updatedBreakdown,
+            deliveryFee: Math.round(calc.deliveryFee || 0),
+            deliveryCharge: Math.round(calc.deliveryFee || 0),
+            freeDeliveryApplied: Number(calc.deliveryFee || 0) <= 0,
+            manualAmountOverride: Boolean(hasManualTotal && Math.abs(resolvedFinalTotal - Number(calc.total || 0)) >= 1),
+            total: resolvedFinalTotal,
+            totalCost: resolvedFinalTotal,
+            totalAmount: resolvedFinalTotal,
+            amount: resolvedFinalTotal,
+            finalAmount: resolvedFinalTotal,
+            calculatedAmount: resolvedFinalTotal,
+            originalTotalCost: Math.max(0, Math.round((calc.subtotal || 0) + (calc.deliveryFee || 0) + (calc.convenienceFee || 0))),
+          }),
           serviceClothesCount: nextServiceClothesCount,
           totalItems: totalClothes,
           clothesWeightKg: totalKg,
@@ -1140,18 +1264,6 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           totalPieces: totalClothes,
           perKgDetails: nextPerKg,
           service_breakdown: compactBreakdown,
-          breakdown: updatedBreakdown,
-          deliveryFee: Math.round(calc.deliveryFee || 0),
-          deliveryCharge: Math.round(calc.deliveryFee || 0),
-          freeDeliveryApplied: Number(calc.deliveryFee || 0) <= 0,
-          manualAmountOverride: Boolean(hasManualTotal && Math.abs(resolvedFinalTotal - Number(calc.total || 0)) >= 1),
-          total: resolvedFinalTotal,
-          totalCost: resolvedFinalTotal,
-          totalAmount: resolvedFinalTotal,
-          amount: resolvedFinalTotal,
-          finalAmount: resolvedFinalTotal,
-          calculatedAmount: resolvedFinalTotal,
-          originalTotalCost: Math.max(0, Math.round((calc.subtotal || 0) + (calc.deliveryFee || 0) + (calc.convenienceFee || 0))),
           servicesConfirmed: true,
           ...(updatedBagsArr ? { bags: updatedBagsArr } : {}),
           ...(updatedAcceptedCats ? { riderAcceptedCategories: updatedAcceptedCats } : {}),
@@ -1359,10 +1471,43 @@ export async function setOrderChannel(orderId, channel, previous = '') {
   logMgrStaffActivity('order_channel_changed', `Changed channel on ${orderId}${previous ? ` from ${previous}` : ''} to ${channel}`, '', { orderId, channel, previous });
 }
 
-/** Everyone who bought a subscription (managerSubscribers). light = revenue only, without orders or addresses. */
-export async function fetchSubscribers({ light = false } = {}) {
+const isPerksPassEntry = (entry) => {
+  const kind = String(entry?.planKind || entry?.kind || '').trim().toLowerCase();
+  const pid = String(entry?.planId || '').trim().toLowerCase();
+  const label = String(entry?.planLabel || '').trim().toLowerCase();
+  return kind === 'perks' || pid === 'andes_pass' || pid.startsWith('andes_pass') || label.includes('andes pass');
+};
+
+/** Everyone who bought a monthly subscription or Andes Pass (managerSubscribers), strictly separated. */
+export async function fetchSubscribersAndPasses({ light = false } = {}) {
   const res = await httpsCallable(functions, 'managerSubscribers')({ light });
-  return res.data?.subscribers || [];
+  const rawSubs = Array.isArray(res.data?.subscribers) ? res.data.subscribers : [];
+  const rawPasses = Array.isArray(res.data?.passHolders) ? res.data.passHolders : [];
+  const subscribers = rawSubs.filter((s) => !isPerksPassEntry(s));
+  const passByUid = new Map();
+  rawPasses.forEach((p) => {
+    if (p?.uid) passByUid.set(p.uid, p);
+  });
+  // Defensive migration fallback if backend hasn't separated a legacy perks row yet
+  rawSubs.filter(isPerksPassEntry).forEach((s) => {
+    if (s?.uid && !passByUid.has(s.uid)) {
+      passByUid.set(s.uid, {
+        ...s,
+        planLabel: s.planLabel || 'Andes Pass',
+        legacyFromSubscription: true,
+      });
+    }
+  });
+  return {
+    subscribers,
+    passHolders: Array.from(passByUid.values()).sort((a, b) => (b.startMs ?? 0) - (a.startMs ?? 0)),
+  };
+}
+
+/** Everyone who bought a monthly laundry subscription (excludes Andes Pass perks). */
+export async function fetchSubscribers({ light = false } = {}) {
+  const { subscribers } = await fetchSubscribersAndPasses({ light });
+  return subscribers;
 }
 
 /** Statuses a manager can set by hand (cancelling stays on the Cancel button). */
@@ -1437,31 +1582,78 @@ export async function unassignRiderFromOrder(orderId, reason = '', collectionNam
   return res?.data || {};
 }
 
-/** Cancels an order with audit trail, clearing rider assignment and releasing any linked bags/slots. */
-export async function cancelOrderAsManager(orderId, reason, collectionName = 'cartdetails') {
+/** Cancels an order with full actor attribution, clearing rider assignment and releasing any linked bags/slots. */
+export async function cancelOrderAsManager(orderId, reason, collectionName = 'cartdetails', meta = {}) {
+  const cleanOrderId = String(orderId || '').trim();
+  if (!cleanOrderId || cleanOrderId.includes('/') || cleanOrderId === '.' || cleanOrderId === '..') {
+    throw new Error('Invalid order ID.');
+  }
   const cleanReason = String(reason || '').trim();
   if (cleanReason.length < 3) {
     throw new Error('Please provide a cancellation reason (at least 3 characters).');
   }
+  const actorEmail = actor();
+  const actorName = String(auth.currentUser?.displayName || actorEmail.split('@')[0] || '').trim();
+  const actorRole = meta?.role
+    ? String(meta.role).trim().toLowerCase()
+    : (meta?.isDeveloper ? 'developer' : (meta?.isAdmin ? 'admin' : 'manager'));
+  const targetCol = collectionName || 'cartdetails';
   const res = await httpsCallable(functions, 'managerCancelOrder')({
-    orderId,
+    orderId: cleanOrderId,
     reason: cleanReason,
-    collection: collectionName || 'cartdetails',
+    collection: targetCol,
   });
-  if (collectionName === 'cartdetails') {
-    await setDoc(doc(verCol, orderId), {
-      history: arrayUnion(historyEntry('cancel_order', `Order cancelled — ${cleanReason}`)),
+  if (targetCol === 'cartdetails') {
+    await setDoc(doc(verCol, cleanOrderId), {
+      history: arrayUnion(historyEntry('cancel_order', `Order cancelled by ${actorRole} — ${cleanReason}`)),
       updatedAt: serverTimestamp(),
-      updatedBy: actor(),
+      updatedBy: actorEmail,
     }, { merge: true }).catch(() => {});
   }
-  setDoc(doc(db, collectionName || 'cartdetails', orderId), {
+  await setDoc(doc(db, targetCol, cleanOrderId), {
     zoneStatus: 'cancelled',
-    cancelledByEmail: actor(),
+    cancelledByEmail: actorEmail,
+    cancelledByName: actorName,
+    cancelledByRole: actorRole,
+    cancelledBySource: 'manager_dashboard',
+    cancellationReason: cleanReason,
+    cancelledAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  }, { merge: true }).catch(() => {});
-  logMgrStaffActivity('order_cancelled', `Cancelled order ${orderId} · Reason: ${cleanReason}`, '', { orderId, reason: cleanReason, collection: collectionName });
+  }, { merge: true });
+  logMgrStaffActivity('order_cancelled', `Cancelled order ${cleanOrderId} · Reason: ${cleanReason}`, '', { orderId: cleanOrderId, reason: cleanReason, collection: targetCol, role: actorRole });
   return res?.data || {};
+}
+
+/**
+ * Fetches live audit trail records for a single order using single-field equality queries
+ * (no composite Firestore indexes needed). Never throws if a collection query is blocked.
+ */
+export async function fetchOrderAuditEvents(orderId) {
+  const cleanId = String(orderId || '').trim();
+  if (!cleanId) return { bagEvents: [], staffEvents: [], errors: [] };
+  const errors = [];
+  const [bagSnap, prevBagSnap, staffSnap] = await Promise.all([
+    getDocs(query(collection(db, 'bag_assignment_history'), where('order_id', '==', cleanId), limit(60))).catch((err) => { errors.push(err?.message || 'bag_history'); return null; }),
+    getDocs(query(collection(db, 'bag_assignment_history'), where('previous_order_id', '==', cleanId), limit(40))).catch((err) => { errors.push(err?.message || 'prev_bag_history'); return null; }),
+    getDocs(query(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), where('metadata.orderId', '==', cleanId), limit(50))).catch((err) => { errors.push(err?.message || 'staff_activity'); return null; }),
+  ]);
+  const bagById = new Map();
+  for (const d of [...(bagSnap?.docs || []), ...(prevBagSnap?.docs || [])]) {
+    bagById.set(d.id, { id: d.id, ...(d.data() || {}) });
+  }
+  const evMs = (e) => {
+    const t = e?.timestamp || e?.at || e?.createdAt;
+    if (!t) return 0;
+    if (typeof t?.toMillis === 'function') return t.toMillis();
+    if (typeof t?.seconds === 'number' && Number.isFinite(t.seconds)) return t.seconds * 1000;
+    const p = Date.parse(String(t));
+    return Number.isNaN(p) ? 0 : p;
+  };
+  const bagEvents = [...bagById.values()].sort((a, b) => evMs(b) - evMs(a));
+  const staffEvents = (staffSnap?.docs || [])
+    .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+    .sort((a, b) => evMs(b) - evMs(a));
+  return { bagEvents, staffEvents, errors };
 }
 
 /** Re-runs area-based auto assignment across all open orders. */
@@ -1644,12 +1836,13 @@ export async function upgradeB2cOrder(orderId, op, { id, upgrade } = {}) {
  * Updates `cartdetails` and records audit history in `managerVerifications`.
  */
 export async function updateB2cPayment(orderId, { status, method, amount, notes = '' }) {
-  const isPaid = status === 'paid';
+  const isPaid = status === 'paid' || status === 'completed';
   const nextPayStatus = isPaid ? 'completed' : status;
   const cartRef = doc(db, 'cartdetails', orderId);
   const verRef = doc(verCol, orderId);
   const editId = makeEditId();
-  const cleanNotes = notes.trim() || `Payment updated to ${status} (${method})`;
+  const safeNotes = String(notes ?? '').trim();
+  const cleanNotes = safeNotes || `Payment updated to ${status} (${method})`;
   let diffChanges = [];
 
   await runTransaction(db, async (tx) => {
@@ -1671,6 +1864,7 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       diffChanges.push({ field: 'paymentMethod', label: 'Payment Method', from: prevMethod, to: method });
     }
 
+    const hasExplicitAmount = amount !== undefined && amount !== null && amount !== '' && Number.isFinite(Number(amount));
     const cartPatch = {
       paymentStatus: nextPayStatus,
       paymentMethod: method,
@@ -1681,14 +1875,29 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       ...auditStamp(cleanNotes, editId),
       updatedAt: serverTimestamp(),
     };
-    if (amount !== undefined && amount !== '' && !isNaN(Number(amount))) {
+    if (hasExplicitAmount) {
       const nextAmt = Math.max(0, Number(amount));
       const prevAmt = Number(cartCur.totalCost ?? cartCur.totalAmount ?? cartCur.total ?? 0);
       const existingBd = cartCur.breakdown && typeof cartCur.breakdown === 'object' ? cartCur.breakdown : {};
       const bdSub = Number(existingBd.subtotal ?? ((Number(existingBd.perKg?.subtotal) || 0) + (Number(existingBd.perPiece?.subtotal) || 0))) || 0;
       const bdFees = existingBd.fees && typeof existingBd.fees === 'object' ? existingBd.fees : {};
+      const subDiscount = Number(existingBd.subscription?.discount ?? cartCur.subscriptionDiscount) || 0;
+      const promoDiscount = Number(bdFees.promotionDiscount ?? cartCur.promotionDiscount) || 0;
+      const passDiscount = Number(bdFees.passSteamIroningDiscount ?? cartCur.passSteamIroningDiscount) || 0;
+      const riderTip = Number(cartCur.riderTip ?? bdFees.riderTip) || 0;
       const expectedTotal = bdSub > 0
-        ? bdSub + (Number(bdFees.chargesSubtotal) || 0) + (Number(bdFees.convenienceFee) || 0) - (Number(bdFees.walletAmountUsed) || 0) - (Number(bdFees.couponDiscount) || 0)
+        ? Math.max(
+            0,
+            bdSub
+              + (Number(bdFees.chargesSubtotal) || 0)
+              + (Number(bdFees.convenienceFee) || 0)
+              + riderTip
+              - (Number(bdFees.walletAmountUsed) || 0)
+              - (Number(bdFees.couponDiscount) || 0)
+              - promoDiscount
+              - passDiscount
+              - subDiscount,
+          )
         : nextAmt;
       cartPatch.total = nextAmt;
       cartPatch.totalCost = nextAmt;
@@ -1710,6 +1919,9 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
     }
     tx.update(cartRef, cartPatch);
 
+    const nextVerAmount = hasExplicitAmount
+      ? Math.max(0, Number(amount))
+      : (verCur.payment?.amount !== undefined ? verCur.payment.amount : Number(cartCur.totalCost ?? cartCur.totalAmount ?? cartCur.total ?? 0));
     tx.set(verRef, {
       ...verCur,
       source: 'b2c',
@@ -1717,8 +1929,8 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       payment: {
         status,
         method,
-        amount: Number(amount) || 0,
-        notes: notes.trim(),
+        amount: nextVerAmount,
+        notes: safeNotes,
         updatedAt: new Date().toISOString(),
         updatedBy: actor(),
       },
@@ -1730,7 +1942,7 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       updatedBy: actor(),
     }, { merge: true });
   });
-  logMgrStaffActivity('order_payment_updated', `Updated payment on ${orderId}: ${status} (${method})${amount !== undefined ? ` ₹${amount}` : ''}`, '', { orderId, status, method, amount, editId, changes: diffChanges });
+  logMgrStaffActivity('order_payment_updated', `Updated payment on ${orderId}: ${status} (${method})${amount !== undefined && amount !== '' ? ` ₹${amount}` : ''}`, '', { orderId, status, method, amount, editId, changes: diffChanges });
 }
 
 /**
@@ -1832,9 +2044,11 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
     if (!subscribersSearchCache.promise) {
       subscribersSearchCache.promise = (async () => {
         try {
+          let subOk = false;
+          let userOk = false;
           const [subList, userSnap] = await Promise.all([
-            fetchSubscribers({ light: false }).catch(() => []),
-            getDocs(query(collection(db, 'users'), limit(400))).catch(() => null),
+            fetchSubscribers({ light: false }).then((res) => { subOk = true; return res; }).catch(() => []),
+            getDocs(query(collection(db, 'users'), limit(400))).then((res) => { userOk = true; return res; }).catch(() => null),
           ]);
           const merged = new Map();
           const upsert = (uid, data) => {
@@ -1881,8 +2095,12 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
               subscriptionExpiryDate: s.subscriptionExpiryDate || s.expiryDate || null,
             });
           });
-          subscribersSearchCache.list = [...merged.values()];
-          subscribersSearchCache.ts = Date.now();
+          if (subOk || userOk) {
+            subscribersSearchCache.list = [...merged.values()];
+            subscribersSearchCache.ts = Date.now();
+          } else {
+            subscribersSearchCache.list = null;
+          }
         } finally {
           subscribersSearchCache.promise = null;
         }
@@ -1902,23 +2120,24 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
 
   (subscribersSearchCache.list || []).forEach((c) => addCandidate(c, 'user'));
   (recentRows || []).forEach((r) => {
-    const name = String(r.customer || r.userName || r.raw?.userName || r.raw?.customerName || '').trim();
-    const phone = String(r.phone || r.raw?.userMobile || r.raw?.phoneNumber || '').trim();
-    const addr = String(r.area || r.address || r.raw?.address || r.raw?.location?.address || '').trim();
-    const uid = String(r.userId || r.raw?.userId || '').trim();
+    const raw = r.order || r.raw || {};
+    const name = String(r.customer || r.userName || raw.userName || raw.customerName || '').trim();
+    const phone = String(r.phone || raw.userMobile || raw.phoneNumber || raw.phone || '').trim();
+    const addr = String(r.area || r.address || raw.address || raw.location?.address || '').trim();
+    const uid = String(r.userId || raw.userId || '').trim();
     if (!name && !phone) return;
     addCandidate({
       uid: uid || (!isPlaceholderPhone(phone) ? `order_${phone || name}` : `order_${r.id || `${name}_${addr}`}`),
       isRealUserId: Boolean(uid),
       name,
       phone,
-      email: String(r.raw?.userEmail || r.raw?.email || '').trim(),
+      email: String(raw.userEmail || raw.email || '').trim(),
       address: addr,
-      hasActiveSub: Boolean(r.isSubscription || r.raw?.subscriptionOrder || r.raw?.usesSubscription),
-      subscriptionId: String(r.raw?.subscriptionId || r.raw?.subscriptionPlanId || '').trim(),
-      subscriptionPlanId: String(r.raw?.subscriptionPlanId || '').trim(),
-      subscriptionPlanLabel: String(r.raw?.subscriptionPlanLabel || r.raw?.subscriptionPlan?.label || '').trim(),
-      subscriptionPlan: r.raw?.subscriptionPlan || null,
+      hasActiveSub: Boolean(r.isSubscription || raw.subscriptionOrder || raw.usesSubscription),
+      subscriptionId: String(raw.subscriptionId || raw.subscriptionPlanId || '').trim(),
+      subscriptionPlanId: String(raw.subscriptionPlanId || '').trim(),
+      subscriptionPlanLabel: String(raw.subscriptionPlanLabel || raw.subscriptionPlan?.label || '').trim(),
+      subscriptionPlan: raw.subscriptionPlan || null,
     }, 'order');
   });
 
@@ -2013,6 +2232,21 @@ export function validateCustomerName(raw) {
   return null;
 }
 
+export function validatePhoneNumber(raw, { required = false } = {}) {
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  if (!digits) {
+    return required ? 'Please enter a valid 10-digit phone number.' : null;
+  }
+  const ten = digits.length > 10 ? digits.slice(-10) : digits;
+  if (ten.length < 10) {
+    return 'Phone number should be 10 digits (or leave it blank if unknown).';
+  }
+  if (/^(\d)\1{9}$/.test(ten) || /^0{6,}/.test(digits)) {
+    return 'Enter a real phone number (placeholder numbers like 0000000000 are not allowed).';
+  }
+  return null;
+}
+
 /** Direct indexed lookup by 10-digit phone for Subscription & Andes Pass auto-detection (bypasses 400-doc cache). */
 export async function lookupCustomerByPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -2036,19 +2270,21 @@ export async function lookupCustomerByPhone(rawPhone) {
     const byUid = await getDoc(doc(db, 'andes_pass_memberships', uid)).catch(() => null);
     if (byUid?.exists()) passDoc = byUid.data() || null;
   }
+  const toMsVal = (v) => {
+    if (!v) return 0;
+    if (typeof v?.toMillis === 'function') return v.toMillis();
+    if (typeof v?.seconds === 'number' && Number.isFinite(v.seconds)) return v.seconds * 1000;
+    if (typeof v?._seconds === 'number' && Number.isFinite(v._seconds)) return v._seconds * 1000;
+    if (typeof v === 'number' && Number.isFinite(v)) return v < 1e12 ? v * 1000 : v;
+    const p = Date.parse(String(v));
+    return Number.isNaN(p) ? 0 : p;
+  };
   const latestOrder = cartSnap?.docs?.map((d) => ({ id: d.id, ...(d.data() || {}) }))
-    .sort((a, b) => (b.orderTimestamp || 0) - (a.orderTimestamp || 0))[0] || null;
+    .sort((a, b) => toMsVal(b.orderTimestamp || b.createdAt) - toMsVal(a.orderTimestamp || a.createdAt))[0] || null;
 
   if (!u && !passDoc && !latestOrder) return null;
 
   const nowMs = Date.now();
-  const toMsVal = (v) => {
-    if (!v) return 0;
-    if (typeof v?.toMillis === 'function') return v.toMillis();
-    if (typeof v?.seconds === 'number') return v.seconds * 1000;
-    const p = Date.parse(String(v));
-    return Number.isNaN(p) ? 0 : p;
-  };
   const subExpiryMs = toMsVal(u?.subscriptionExpiryDate || u?.subscriptionExpiry);
   const hasActiveSub = Boolean(u?.subscriptionActive === true && (!subExpiryMs || subExpiryMs > nowMs));
   const passExpiryMs = toMsVal(passDoc?.expiresAt || passDoc?.expiryDate || u?.passExpiryDate);
@@ -2368,11 +2604,60 @@ export async function updateOrderServicesAndItems(orderId, {
   }, { merge: true });
 
   const orderStatus = String(orderData.status || '').toLowerCase();
-  const bagStage = orderStatus.includes('ready') ? 'ready_for_dispatch' : 'at_store_intake';
-  addedBagEntries.forEach((lb) => {
+  const isStorePickupOrder = Boolean(orderData.isStorePickup === true || orderData.deliverySelected === false);
+  const bagStage = orderStatus.includes('ready')
+    ? (isStorePickupOrder ? 'awaiting_store_pickup' : 'ready_for_dispatch')
+    : 'at_store_intake';
+  const normAddedBags = addedBagEntries.map((lb) => ({
+    ...lb,
+    slotId: lb.slotId ? String(lb.slotId).trim().toUpperCase() : '',
+  }));
+  const addBagSnaps = normAddedBags.length
+    ? await Promise.all(normAddedBags.map((lb) => getDoc(doc(db, 'jute_bags', lb.bagId)).catch(() => null)))
+    : [];
+  const addPrevSlots = {};
+  addBagSnaps.forEach((snap, idx) => {
+    const lb = normAddedBags[idx];
+    if (!snap?.exists()) return;
+    const bData = snap.data() || {};
+    addPrevSlots[lb.bagId] = String(bData.slot_id || '').trim().toUpperCase();
+    const st = String(bData.status || '').toLowerCase().trim();
+    const freeSet = new Set(['unassigned', 'free', 'available', 'returned', 'retired', '']);
+    if (bData.current_order_id && bData.current_order_id !== orderId && !freeSet.has(st)) {
+      throw new Error(`Bag ${lb.bagCode || lb.bagId} is already active on Order #${bData.order_global_number || bData.current_order_id}.`);
+    }
+  });
+  const addSlotIds = [...new Set([...normAddedBags.map((b) => b.slotId), ...Object.values(addPrevSlots)].filter(Boolean))];
+  const addSlotData = {};
+  if (addSlotIds.length > 0) {
+    const snaps = await Promise.all(addSlotIds.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)));
+    snaps.forEach((s) => { if (s?.exists()) addSlotData[s.id.toUpperCase()] = s.data() || {}; });
+    const pending = {};
+    normAddedBags.forEach((lb) => { if (lb.slotId) pending[lb.slotId] = (pending[lb.slotId] || 0) + 1; });
+    for (const [sid, count] of Object.entries(pending)) {
+      if (sid === 'CR1' || sid === 'CR2') continue;
+      const curIds = Array.isArray(addSlotData[sid]?.bagIds) ? addSlotData[sid].bagIds : [];
+      if (curIds.length + count > 3) {
+        throw new Error(`Rack slot ${sid} cannot hold more than 3 bags (${curIds.length}/3, adding ${count}).`);
+      }
+    }
+  }
+  const addRmBySlot = {};
+  const addInsBySlot = {};
+  normAddedBags.forEach((lb) => {
+    const prevSlot = addPrevSlots[lb.bagId] || '';
+    if (prevSlot && prevSlot !== lb.slotId) {
+      if (!addRmBySlot[prevSlot]) addRmBySlot[prevSlot] = [];
+      addRmBySlot[prevSlot].push(lb.bagId);
+    }
+    if (lb.slotId) {
+      if (!addInsBySlot[lb.slotId]) addInsBySlot[lb.slotId] = [];
+      addInsBySlot[lb.slotId].push(lb.bagId);
+    }
     batch.set(doc(db, 'jute_bags', lb.bagId), {
       status: 'at_store',
       bag_stage: bagStage,
+      is_store_pickup: isStorePickupOrder,
       current_order_id: orderId,
       current_collection: 'cartdetails',
       order_global_number: orderData.globalOrderNumber || null,
@@ -2381,13 +2666,32 @@ export async function updateOrderServicesAndItems(orderId, {
       area_zone: patch.area || orderData.area || orderData.address || '',
       current_service: lb.service,
       service_lane: lb.lane,
-      slot_id: lb.slotId || '',
+      slot_id: lb.slotId || null,
       cloth_count: lb.clothCount,
       service_breakdown: compactBreakdown,
       order_total_pieces: totalClothes,
       order_total_kg: totalKg,
+      awaiting_crate_return: false,
+      conflict_flag: false,
+      conflict_status: null,
+      conflict_reason: null,
+      conflict_slot_id: null,
+      conflict_order_id: null,
       updated_at: serverTimestamp(),
       updated_by: actor(),
+    }, { merge: true });
+  });
+  [...new Set([...Object.keys(addRmBySlot), ...Object.keys(addInsBySlot)])].forEach((sid) => {
+    const isCrate = sid === 'CR1' || sid === 'CR2';
+    const curIds = Array.isArray(addSlotData[sid]?.bagIds) ? addSlotData[sid].bagIds : [];
+    const rmSet = new Set(addRmBySlot[sid] || []);
+    const nextIds = [...new Set([...curIds.filter((id) => !rmSet.has(id)), ...(addInsBySlot[sid] || [])])];
+    batch.set(doc(db, 'dark_store_slots', sid), {
+      slotId: sid,
+      ...(isCrate ? { rackCode: sid, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+      bagIds: nextIds,
+      usedUnits: nextIds.length,
+      updatedAt: serverTimestamp(),
     }, { merge: true });
   });
 
@@ -2430,6 +2734,7 @@ export async function createWalkInOrder({
   customerPhone = '',
   address = '',
   areaZone = '',
+  storeId = '',
   locationCoords = null,
   userId = '',
   autoCreateAccount = false,
@@ -2458,14 +2763,26 @@ export async function createWalkInOrder({
 }) {
   const ch = ORDER_CHANNEL_META[orderChannelType] || ORDER_CHANNEL_META.walk_in;
   const cleanPhone = String(customerPhone || '').replace(/\D/g, '');
+  const phoneErr = validatePhoneNumber(cleanPhone, { required: false });
+  if (phoneErr) {
+    throw new Error(phoneErr);
+  }
   const trimmedName = String(customerName || '').trim();
   const nameErr = validateCustomerName(trimmedName);
   if (nameErr) {
     throw new Error(nameErr);
   }
   const trimmedAddress = String(address || '').trim();
+  const cleanStoreId = String(storeId || '').trim();
+  const seenBagIds = new Set();
   const cleanBags = Array.isArray(linkedBags)
-    ? linkedBags.filter((b) => b && String(b.bagId || b.id || '').trim())
+    ? linkedBags.filter((b) => {
+        if (!b) return false;
+        const bid = String(b.bagId || b.id || '').trim();
+        if (!bid || seenBagIds.has(bid)) return false;
+        seenBagIds.add(bid);
+        return true;
+      })
     : [];
 
   const orderId = ch.isWalkIn
@@ -2475,20 +2792,26 @@ export async function createWalkInOrder({
   const verRef = doc(verCol, orderId);
 
   const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-  const orderNum = Math.floor(100000 + Math.random() * 900000);
 
   const resolvedOrderStatus = initialOrderStatus === 'reached store'
     ? 'reached laundry facility'
     : (initialOrderStatus || (cleanBags.length > 0 || ch.isWalkIn ? 'reached laundry facility' : 'pending'));
 
   const cleanLines = reconcileExclusiveWashLines(
-    (lines || []).map((l) => ({
-      name: l.name || 'Service',
-      group: l.group || 'other',
-      kg: Math.round((Number(l.kg) || 0) * 100) / 100,
-      qty: Number(l.qty) || 1,
-      rate: Number(l.rate) || 0,
-    })),
+    (lines || []).map((l) => {
+      const grp = l.group || 'other';
+      const isKg = grp === 'wash_fold' || grp === 'wash_iron';
+      const rawQty = Number(l.qty);
+      return {
+        name: l.name || 'Service',
+        group: grp,
+        kg: Math.round((Number(l.kg) || 0) * 100) / 100,
+        qty: isKg
+          ? Math.max(0, Number.isFinite(rawQty) ? Math.round(rawQty) : 0)
+          : Math.max(1, Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty) : 1),
+        rate: Number(l.rate) || 0,
+      };
+    }),
   );
 
   const totalKg = Math.round(cleanLines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
@@ -2538,15 +2861,17 @@ export async function createWalkInOrder({
 
   const perKgDetails = {};
   const serviceItems = cleanLines.map((l) => {
-    if (l.group === 'wash_fold' || l.group === 'wash_iron') {
+    const isKg = l.group === 'wash_fold' || l.group === 'wash_iron';
+    if (isKg) {
       perKgDetails[l.name] = { weight: Number(l.kg) || 0, count: Number(l.qty) || 0 };
     }
+    const qtyVal = isKg ? (Number(l.qty) || 0) : (Number(l.qty) || 1);
     return {
       service: l.name,
       serviceName: l.name,
       name: l.name,
-      quantity: Number(l.qty) || 1,
-      pieces: Number(l.qty) || 1,
+      quantity: qtyVal,
+      pieces: qtyVal,
       weight: Number(l.kg) || 0,
       price: Number(l.rate) || 0,
     };
@@ -2557,25 +2882,6 @@ export async function createWalkInOrder({
   const resolvedSubPlanId = String(subscriptionPlanId || subscriptionId || '').trim();
   const resolvedSubLabel = String(subscriptionPlanLabel || resolvedSubPlanId || '').trim();
   let cleanUid = String(userId || '').trim();
-
-  // Auto-create / link customer account when walk-in includes a 10-digit phone
-  if (ch.isWalkIn && autoCreateAccount && !cleanUid && cleanPhone.length >= 10) {
-    try {
-      const pinLatCheck = Number(locationCoords?.latitude);
-      const pinLngCheck = Number(locationCoords?.longitude);
-      const acc = await ensureCustomerAccount({
-        name: trimmedName,
-        phone: cleanPhone,
-        address: trimmedAddress,
-        area: String(areaZone || '').trim(),
-        latitude: Number.isFinite(pinLatCheck) ? pinLatCheck : null,
-        longitude: Number.isFinite(pinLngCheck) ? pinLngCheck : null,
-      });
-      if (acc?.uid) cleanUid = acc.uid;
-    } catch (err) {
-      console.warn('Auto-create customer account skipped:', err?.message || err);
-    }
-  }
 
   const linkedBagEntries = cleanBags.map((b) => {
     const bId = String(b.bagId || b.id).trim();
@@ -2615,9 +2921,10 @@ export async function createWalkInOrder({
   const nowIso = new Date().toISOString();
   const actorEmail = actor();
 
+  // Leave globalOrderNumber unset so AssignCartGlobalOrderNumber assigns the next sequential #37xx number.
   const cartPayload = {
     id: orderId,
-    globalOrderNumber: orderNum,
+    ...(cleanStoreId ? { storeId: cleanStoreId } : {}),
     ...(cleanUid ? { userId: cleanUid } : {}),
     userName: trimmedName,
     customerName: trimmedName,
@@ -2703,7 +3010,7 @@ export async function createWalkInOrder({
       bags: linkedBagEntries,
       bagFlow: 'per-order-v2',
     } : {}),
-    ...(deliverySelected ? {
+    ...((deliverySelected || dropDate || walkInRequestedTime) ? {
       dropDate: dropDate || today,
       dropDay: dropDate || today,
       dropSlot: dropSlot || '18:00 - 22:00',
@@ -2720,6 +3027,7 @@ export async function createWalkInOrder({
   const verPayload = {
     source: 'b2c',
     orderId,
+    ...(cleanStoreId ? { storeId: cleanStoreId } : {}),
     pickupDate: today,
     customer: trimmedName,
     status: 'verified',
@@ -2734,7 +3042,7 @@ export async function createWalkInOrder({
     verifiedAt: serverTimestamp(),
     verifiedBy: actorEmail,
     payment: {
-      status: payment.status || 'paid',
+      status: isPaid ? 'paid' : 'unpaid',
       method: payment.method || 'cod',
       amount: finalPrice,
       notes: String(payment.notes || '').trim() || ch.reasonLabel,
@@ -2752,44 +3060,110 @@ export async function createWalkInOrder({
     updatedBy: actorEmail,
   };
 
-  // Pre-read chosen slots so usedUnits & bagIds stay exact inside the atomic writeBatch
-  const uniqueSlots = [...new Set(linkedBagEntries.map((b) => b.slotId).filter(Boolean))];
+  // Pre-read chosen bags (prevent hijacking active bags) & slots (enforce 3/3 non-crate capacity)
+  const liveBagSlotById = {};
+  if (linkedBagEntries.length > 0) {
+    const bagSnaps = await Promise.all(
+      linkedBagEntries.map((lb) => getDoc(doc(db, 'jute_bags', lb.bagId)).catch(() => null)),
+    );
+    bagSnaps.forEach((snap, idx) => {
+      const lb = linkedBagEntries[idx];
+      if (!snap?.exists()) return;
+      const bData = { id: snap.id, ...snap.data() };
+      liveBagSlotById[lb.bagId] = String(bData.slot_id || '').trim().toUpperCase();
+      const st = String(bData.status || '').toLowerCase().trim();
+      const freeSet = new Set(['unassigned', 'free', 'available', 'returned', 'retired', '']);
+      if (bData.current_order_id && !freeSet.has(st)) {
+        throw new Error(`Bag ${lb.bagCode || lb.bagId} is already in use on Order #${bData.order_global_number || bData.current_order_id}. Free it first.`);
+      }
+    });
+  }
+
+  const normalizedLinkedBags = linkedBagEntries.map((lb) => ({
+    ...lb,
+    slotId: lb.slotId ? String(lb.slotId).trim().toUpperCase() : '',
+  }));
+  const uniqueTargetSlots = [...new Set(normalizedLinkedBags.map((b) => b.slotId).filter(Boolean))];
+  const uniqueOldSlots = [...new Set(Object.values(liveBagSlotById).filter(Boolean))];
+  const allSlotIdsToRead = [...new Set([...uniqueTargetSlots, ...uniqueOldSlots])];
   const slotDataById = {};
-  if (uniqueSlots.length > 0) {
+  if (allSlotIdsToRead.length > 0) {
     const slotSnaps = await Promise.all(
-      uniqueSlots.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      allSlotIdsToRead.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
     );
     slotSnaps.forEach((s) => {
-      if (s?.exists()) slotDataById[s.id] = s.data() || {};
+      if (s?.exists()) slotDataById[s.id.toUpperCase()] = s.data() || {};
     });
+    const pendingPerSlot = {};
+    normalizedLinkedBags.forEach((lb) => {
+      if (!lb.slotId) return;
+      pendingPerSlot[lb.slotId] = (pendingPerSlot[lb.slotId] || 0) + 1;
+    });
+    for (const [sid, addingCount] of Object.entries(pendingPerSlot)) {
+      if (sid === 'CR1' || sid === 'CR2') continue;
+      const curIds = Array.isArray(slotDataById[sid]?.bagIds) ? slotDataById[sid].bagIds : [];
+      const curSet = new Set(curIds.map((x) => String(x || '').trim()));
+      const newAdditions = normalizedLinkedBags.filter((lb) => lb.slotId === sid && !curSet.has(lb.bagId)).length;
+      if (curIds.length + newAdditions > 3) {
+        throw new Error(`Rack slot ${sid} cannot hold more than 3 bags (currently ${curIds.length}/3, adding ${newAdditions || addingCount}).`);
+      }
+    }
+  }
+
+  // Auto-create / link customer account only after bag/slot validation passes (prevents orphan user docs).
+  if (ch.isWalkIn && autoCreateAccount && !cleanUid && cleanPhone.length >= 10) {
+    try {
+      const pinLatCheck = Number(locationCoords?.latitude);
+      const pinLngCheck = Number(locationCoords?.longitude);
+      const acc = await ensureCustomerAccount({
+        name: trimmedName,
+        phone: cleanPhone,
+        address: trimmedAddress,
+        area: String(areaZone || '').trim(),
+        latitude: Number.isFinite(pinLatCheck) ? pinLatCheck : null,
+        longitude: Number.isFinite(pinLngCheck) ? pinLngCheck : null,
+      });
+      if (acc?.uid) {
+        cleanUid = acc.uid;
+        cartPayload.userId = cleanUid;
+      }
+    } catch (err) {
+      console.warn('Auto-create customer account skipped:', err?.message || err);
+    }
   }
 
   const batch = writeBatch(db);
   batch.set(cartRef, cartPayload);
   batch.set(verRef, verPayload);
 
+  // Prevent Rider App watchReadyBags from pulling counter self-pickup bags onto delivery routes.
+  const isStorePickupWalkIn = Boolean(cartPayload.isStorePickup === true || cartPayload.deliverySelected === false);
   const bagStageOnLink = resolvedOrderStatus === 'ready for delivery'
-    ? 'ready_for_dispatch'
+    ? (isStorePickupWalkIn ? 'awaiting_store_pickup' : 'ready_for_dispatch')
     : 'at_store_intake';
-  const isSingleBag = linkedBagEntries.length === 1;
+  const isSingleBag = normalizedLinkedBags.length === 1;
 
+  const slotRemovedBags = {};
   const slotAddedBags = {};
-  linkedBagEntries.forEach((lb) => {
+  normalizedLinkedBags.forEach((lb) => {
+    const prevSlot = liveBagSlotById[lb.bagId] || '';
+    const nextSlot = lb.slotId || '';
     const bagPatch = {
       status: 'at_store',
       bag_stage: bagStageOnLink,
+      is_store_pickup: isStorePickupWalkIn,
       assigned_at: serverTimestamp(),
       assigned_by: actorEmail,
       current_order_id: orderId,
       current_collection: 'cartdetails',
-      order_global_number: orderNum,
+      order_global_number: null,
       current_customer_name: trimmedName,
       current_customer_phone: cleanPhone || null,
       area_zone: resolvedArea || defaultAddrLabel || '',
       ...(hasCoords ? { area_lat: pinLat, area_lng: pinLng } : {}),
       current_service: lb.service,
       service_lane: lb.lane,
-      slot_id: lb.slotId || '',
+      slot_id: nextSlot || null,
       cloth_count: lb.clothCount,
       cloth_count_verified: lb.clothCount,
       verified_cloth_count: lb.clothCount,
@@ -2799,22 +3173,47 @@ export async function createWalkInOrder({
       service_breakdown: compactBreakdown,
       order_source: ch.source,
       subscription_order: isSubLinked,
+      awaiting_crate_return: false,
+      conflict_flag: false,
+      conflict_status: null,
+      conflict_reason: null,
+      conflict_slot_id: null,
+      conflict_order_id: null,
+      conflict_order_number: null,
+      conflict_customer_name: null,
+      conflict_previous_order_id: null,
+      conflict_detected_at: null,
+      delivery_rack_override: false,
+      delivery_rack_override_rack: null,
+      delivery_rack_override_reason: null,
       updated_at: serverTimestamp(),
       updated_by: actorEmail,
     };
     batch.set(doc(db, 'jute_bags', lb.bagId), bagPatch, { merge: true });
-    if (lb.slotId) {
-      if (!slotAddedBags[lb.slotId]) slotAddedBags[lb.slotId] = [];
-      slotAddedBags[lb.slotId].push(lb.bagId);
+    if (prevSlot && prevSlot !== nextSlot) {
+      if (!slotRemovedBags[prevSlot]) slotRemovedBags[prevSlot] = [];
+      for (const al of expandBagAliasSet([lb.bagId, lb.bagCode])) {
+        slotRemovedBags[prevSlot].push(al);
+      }
+    }
+    if (nextSlot) {
+      if (!slotAddedBags[nextSlot]) slotAddedBags[nextSlot] = [];
+      slotAddedBags[nextSlot].push(lb.bagId);
     }
   });
 
-  Object.entries(slotAddedBags).forEach(([sid, addedIds]) => {
+  const touchedSlotIds = [...new Set([...Object.keys(slotRemovedBags), ...Object.keys(slotAddedBags)])];
+  touchedSlotIds.forEach((sid) => {
+    const isCrate = sid === 'CR1' || sid === 'CR2';
     const curIds = Array.isArray(slotDataById[sid]?.bagIds) ? slotDataById[sid].bagIds : [];
-    const nextIds = [...new Set([...curIds, ...addedIds])];
+    const rmSet = new Set(slotRemovedBags[sid] || []);
+    const addArr = slotAddedBags[sid] || [];
+    const nextIds = [...new Set([...curIds.filter((id) => !rmSet.has(id)), ...addArr])];
     batch.set(
       doc(db, 'dark_store_slots', sid),
       {
+        slotId: sid,
+        ...(isCrate ? { rackCode: sid, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
         bagIds: nextIds,
         usedUnits: nextIds.length,
         updatedAt: serverTimestamp(),
@@ -2827,11 +3226,13 @@ export async function createWalkInOrder({
 
   // Assign rider via canonical Cloud Function so pickupRiderId vs deliveryRiderId, cap & push match.
   // Walk-in orders NEVER get assigned to a rider.
+  let riderAssignWarning = null;
   if (!ch.isWalkIn && assignedRider?.id) {
     try {
       await assignRiderToOrder(orderId, assignedRider.id, assignedRider.name || '', 'cartdetails');
     } catch (err) {
-      console.warn('Order created, rider assign warning:', err?.message || err);
+      riderAssignWarning = err?.message || 'Rider assignment failed after order creation.';
+      console.warn('Order created, rider assign warning:', riderAssignWarning);
     }
   }
 
@@ -2862,12 +3263,12 @@ export async function createWalkInOrder({
 
   logMgrStaffActivity(
     'order_created',
-    `Created ${ch.orderChannel} Order #${orderNum} (${trimmedName})${isSubLinked ? ` [Sub: ${resolvedSubId || resolvedSubPlanId}]` : ''}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
+    `Created ${ch.orderChannel} order (${trimmedName})${isSubLinked ? ` [Sub: ${resolvedSubId || resolvedSubPlanId}]` : ''}${linkedBagEntries.length ? ` · Linked bags: ${linkedBagEntries.map((b) => b.bagCode).join(', ')}` : ''}`,
     '',
-    { orderId, orderNumber: orderNum, channel: ch.source, customerName: trimmedName },
+    { orderId, channel: ch.source, customerName: trimmedName },
   );
 
-  return { id: orderId, globalOrderNumber: orderNum, linkedBags: linkedBagEntries };
+  return { id: orderId, globalOrderNumber: null, linkedBags: linkedBagEntries, ...(riderAssignWarning ? { riderAssignWarning } : {}) };
 }
 
 export const createManualOrder = createWalkInOrder;
@@ -2880,7 +3281,7 @@ const slug = (s) => String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, 
 export function subscribeB2bEntries(from, to, callback, onError) {
   return onSnapshot(query(b2bEntryCol, where('date', '>=', from), where('date', '<=', to)), (snap) => {
     callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      .sort((a, b) => b.date.localeCompare(a.date) || a.client.localeCompare(b.client) || String(a.batchNo).localeCompare(String(b.batchNo))));
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(a.client || '').localeCompare(String(b.client || '')) || String(a.batchNo || '').localeCompare(String(b.batchNo || ''))));
   }, onError);
 }
 
@@ -2939,6 +3340,9 @@ export async function updateB2bEntry(id, action, { patch = {}, reason = '', chan
 
     if (newId !== id) {
       const newRef = doc(b2bEntryCol, newId);
+      if ((await tx.get(newRef)).exists()) {
+        throw new Error(`${newClient} batch ${newBatchNo} already exists for ${newDate}.`);
+      }
       tx.set(newRef, updatedData);
       tx.delete(ref);
     } else {
@@ -2948,16 +3352,18 @@ export async function updateB2bEntry(id, action, { patch = {}, reason = '', chan
   logMgrStaffActivity('b2b_entry_updated', `B2B entry ${id} (${action})${reason ? ` · ${reason}` : ''}`, '', { id, action, reason });
 }
 
-/** Permanently deletes a B2B entry and archives a deletion report. */
-export async function deleteB2bEntry(id) {
+/** Permanently deletes a B2B entry and archives a deletion report (unless skipReport is true). */
+export async function deleteB2bEntry(id, { skipReport = false, reason = '' } = {}) {
   const ref = doc(b2bEntryCol, id);
   const snap = await getDoc(ref).catch(() => null);
   const data = snap?.exists() ? snap.data() : {};
   await deleteDoc(ref);
+  if (skipReport) return;
   const amt = Number(data.amount ?? data.totalAmount ?? data.price);
   await recordManagerDeletionReport(db, auth, {
     category: 'b2b_entry_delete',
     actionLabel: `Deleted B2B entry — ${data.client || data.hostelName || id}`,
+    reason: String(reason || '').trim(),
     totalAmount: Number.isFinite(amt) && amt > 0 ? amt : null,
     records: [{
       id,
@@ -2967,6 +3373,7 @@ export async function deleteB2bEntry(id) {
       amount: Number.isFinite(amt) ? amt : '',
       status: data.status || 'deleted',
       details: `${data.clothesCount ?? data.clothes ?? 0} clothes · ${data.kg ?? data.weight ?? 0} kg${data.notes ? ` · ${data.notes}` : ''}`,
+      restorePayload: { ...data },
     }],
   }).catch(() => {});
 }
@@ -3138,31 +3545,121 @@ export async function addJuteBag(rawId) {
     return bagId;
 }
 
-/** Frees a bag and removes it from the order it was on (same as a rider release). */
+/** Frees a bag, clears slot occupancy & conflict flags, and removes all alias references from its order. */
 export async function unassignJuteBag(bagId) {
-    const ref = doc(db, 'jute_bags', bagId);
+    const cleanBagId = String(bagId || '').trim();
+    if (!cleanBagId || cleanBagId.includes('/') || cleanBagId === '.' || cleanBagId === '..') {
+        throw new Error('Invalid bag ID.');
+    }
+    const ref = doc(db, 'jute_bags', cleanBagId);
     await runTransaction(db, async (tx) => {
+        // All reads must happen before any writes in Firestore transactions.
         const snap = await tx.get(ref);
-        if (!snap.exists()) throw new Error(`Bag "${bagId}" no longer exists.`);
-        const orderId = snap.data().current_order_id || null;
+        if (!snap.exists()) throw new Error(`Bag "${cleanBagId}" no longer exists.`);
+        const bData = snap.data() || {};
+        const orderId = bData.current_order_id || null;
+        const slotIds = Array.from(
+            new Set([bData.slot_id, bData.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
+        );
         const orders = [];
+        const preferredCols = bData.current_collection
+          ? [bData.current_collection]
+          : ['cartdetails', 'hostels_orders'];
         if (orderId) {
-            for (const c of ['cartdetails', 'hostels_orders']) {
+            for (const c of preferredCols) {
                 const oRef = doc(db, c, orderId);
                 const oSnap = await tx.get(oRef);
                 if (oSnap.exists()) orders.push([oRef, oSnap.data()]);
             }
+            if (orders.length === 0 && preferredCols.length === 1) {
+                const fallbackCol = preferredCols[0] === 'cartdetails' ? 'hostels_orders' : 'cartdetails';
+                const fRef = doc(db, fallbackCol, orderId);
+                const fSnap = await tx.get(fRef);
+                if (fSnap.exists()) orders.push([fRef, fSnap.data()]);
+            }
         }
+        const conflictOrderId = String(bData.conflict_order_id || '').trim();
+        if (conflictOrderId && conflictOrderId !== orderId) {
+            for (const c of ['cartdetails', 'hostels_orders']) {
+                const cRef = doc(db, c, conflictOrderId);
+                const cSnap = await tx.get(cRef);
+                if (cSnap.exists()) orders.push([cRef, cSnap.data()]);
+            }
+        }
+        const slotSnaps = [];
+        for (const sid of slotIds) {
+            const sRef = doc(db, 'dark_store_slots', sid);
+            const sSnap = await tx.get(sRef);
+            if (sSnap.exists()) slotSnaps.push([sRef, sSnap.data()]);
+        }
+
+        const aliases = Array.from(expandBagAliasSet([cleanBagId, bData.short_code, bData.pending_short_code, ...(Array.isArray(bData.legacy_ids) ? bData.legacy_ids : [])]));
+        const upperSet = new Set(aliases.map((a) => String(a).trim().toUpperCase()));
         for (const [oRef, data] of orders) {
-            const patch = { juteBagIds: arrayRemove(bagId), deliveryJuteBagIds: arrayRemove(bagId) };
-            if (Array.isArray(data.bags)) patch.bags = data.bags.filter((b) => String(b?.bagId ?? '') !== bagId);
+            const patch = {
+                juteBagIds: arrayRemove(...aliases),
+                deliveryJuteBagIds: arrayRemove(...aliases),
+                readyBagIds: arrayRemove(...aliases),
+                receivedJuteBagIds: arrayRemove(...aliases),
+                conflictBagIds: arrayRemove(...aliases),
+                updatedAt: serverTimestamp(),
+            };
+            if (Array.isArray(data.bags)) {
+                patch.bags = data.bags.filter((b) => {
+                    const id = String(b?.bagId ?? b?.bag_id ?? b?.id ?? '').trim().toUpperCase();
+                    return !id || !upperSet.has(id);
+                });
+            }
             tx.update(oRef, patch);
+        }
+        for (const [sRef, sData] of slotSnaps) {
+            const nextIds = (Array.isArray(sData.bagIds) ? sData.bagIds : []).filter((x) => !upperSet.has(String(x || '').trim().toUpperCase()));
+            tx.update(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() });
         }
         tx.update(ref, {
             status: 'unassigned',
+            bag_stage: null,
+            service_lane: null,
+            slot_id: null,
             current_order_id: null,
+            current_collection: null,
             current_customer_name: null,
+            current_customer_phone: null,
             current_service: null,
+            order_global_number: null,
+            area_zone: null,
+            cloth_count: null,
+            cloth_count_verified: null,
+            verified_cloth_count: null,
+            weight_kg: null,
+            order_total_kg: null,
+            order_total_pieces: null,
+            service_breakdown: null,
+            split_note: '',
+            is_store_pickup: false,
+            priority_pinned: false,
+            priority_pin_note: null,
+            assigned_worker_id: null,
+            assigned_worker_name: null,
+            assigned_worker_role: null,
+            assigned_worker_at: null,
+            delivery_rack_override: false,
+            delivery_rack_override_rack: null,
+            delivery_rack_override_reason: null,
+            bag_notes: [],
+            latest_bag_note: null,
+            latest_bag_note_at: null,
+            latest_bag_note_by: null,
+            conflict_flag: false,
+            conflict_status: null,
+            conflict_reason: null,
+            conflict_slot_id: null,
+            conflict_order_id: null,
+            conflict_order_number: null,
+            conflict_customer_name: null,
+            conflict_previous_order_id: null,
+            conflict_detected_at: null,
+            awaiting_crate_return: true,
             updated_at: serverTimestamp(),
         });
         bagHistory(tx, bagId, 'unassigned', orderId);
@@ -3172,15 +3669,34 @@ export async function unassignJuteBag(bagId) {
 
 /** Deletes a bag. Only unassigned bags can be deleted. */
 export async function deleteJuteBag(bagId) {
-    const ref = doc(db, 'jute_bags', bagId);
+    const cleanBagId = String(bagId || '').trim();
+    if (!cleanBagId || cleanBagId.includes('/') || cleanBagId === '.' || cleanBagId === '..') {
+        throw new Error('Invalid bag ID.');
+    }
+    const ref = doc(db, 'jute_bags', cleanBagId);
     let bagData = null;
     await runTransaction(db, async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists()) return;
-        bagData = snap.data();
-        if (bagInUse(bagData)) throw new Error(`Bag "${bagId}" is in use. Unassign it first.`);
+        bagData = snap.data() || {};
+        if (bagInUse(bagData)) throw new Error(`Bag "${cleanBagId}" is in use. Unassign it first.`);
+        const slotIds = Array.from(
+            new Set([bagData.slot_id, bagData.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
+        );
+        const slotSnaps = [];
+        for (const sid of slotIds) {
+            const sRef = doc(db, 'dark_store_slots', sid);
+            const sSnap = await tx.get(sRef);
+            if (sSnap.exists()) slotSnaps.push([sRef, sSnap.data()]);
+        }
+        const aliases = expandBagAliasSet([cleanBagId, bagData.short_code, bagData.pending_short_code, ...(Array.isArray(bagData.legacy_ids) ? bagData.legacy_ids : [])]);
+        const upperSet = new Set(Array.from(aliases).map((a) => String(a).trim().toUpperCase()));
+        for (const [sRef, sData] of slotSnaps) {
+            const nextIds = (Array.isArray(sData.bagIds) ? sData.bagIds : []).filter((x) => !upperSet.has(String(x || '').trim().toUpperCase()));
+            tx.update(sRef, { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() });
+        }
         tx.delete(ref);
-        bagHistory(tx, bagId, 'deleted');
+        bagHistory(tx, cleanBagId, 'deleted');
     });
     if (bagData) {
         await recordManagerDeletionReport(db, auth, {
@@ -3208,6 +3724,14 @@ const ISSUES_HIDDEN_BEFORE_MS = Date.parse('2026-11-30T09:27:00Z');
 
 /** Subscribe to live updates of manager issues */
 export function subscribeManagerIssues(callback, onError) {
+  const toDateSafe = (v) => {
+    if (!v) return new Date();
+    if (typeof v?.toDate === 'function') return v.toDate();
+    if (typeof v?.seconds === 'number' && Number.isFinite(v.seconds)) return new Date(v.seconds * 1000);
+    if (typeof v?._seconds === 'number' && Number.isFinite(v._seconds)) return new Date(v._seconds * 1000);
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? new Date() : d;
+  };
   const q = query(managerIssuesCol, orderBy('createdAt', 'desc'), limit(300));
   return onSnapshot(q, (snap) => {
     const list = snap.docs.map((d) => {
@@ -3215,12 +3739,40 @@ export function subscribeManagerIssues(callback, onError) {
       return {
         id: d.id,
         ...data,
-        createdAtDate: data.createdAt?.toDate ? data.createdAt.toDate() : (data.createdAt ? new Date(data.createdAt) : new Date()),
+        createdAtDate: toDateSafe(data.createdAt),
       };
     })
       // A just-saved issue has no server time yet and counts as new.
       .filter((i) => !i.createdAt || i.createdAtDate.getTime() >= ISSUES_HIDDEN_BEFORE_MS)
       .sort((a, b) => b.createdAtDate - a.createdAtDate);
+    callback(list);
+  }, onError);
+}
+
+/** Subscribe to live updates of customer complaints (`normal_complaint`) */
+export function subscribeCustomerComplaints(callback, onError, maxLimit = 200) {
+  const q = query(collection(db, 'normal_complaint'), limit(maxLimit));
+  const toMs = (v) => {
+    if (!v) return 0;
+    if (typeof v?.toMillis === 'function') return v.toMillis();
+    if (typeof v?.toDate === 'function') return v.toDate().getTime();
+    if (typeof v?.seconds === 'number') return v.seconds * 1000;
+    const p = Date.parse(v);
+    return Number.isNaN(p) ? 0 : p;
+  };
+  return onSnapshot(q, (snap) => {
+    const list = snap.docs
+      .map((d) => {
+        const data = d.data() || {};
+        const ms = toMs(data.createdAt) || toMs(data.updatedAt) || toMs(data.timestamp) || 0;
+        return {
+          id: d.id,
+          ...data,
+          createdAtDate: ms ? new Date(ms) : new Date(0),
+          createdAtMs: ms,
+        };
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
     callback(list);
   }, onError);
 }
@@ -3259,15 +3811,17 @@ export async function updateManagerIssue(id, patch = {}) {
   logMgrStaffActivity('issue_updated', `Updated ops issue ${id}${patch.status ? ` → ${patch.status}` : ''}`, '', { issueId: id, fields: Object.keys(patch || {}) });
 }
 
-/** Delete a manager issue and archive a deletion report */
-export async function deleteManagerIssue(id) {
+/** Delete a manager issue and archive a deletion report (unless skipReport is true) */
+export async function deleteManagerIssue(id, { skipReport = false, reason = '' } = {}) {
   const ref = doc(managerIssuesCol, id);
   const snap = await getDoc(ref).catch(() => null);
   const data = snap?.exists() ? snap.data() : {};
   await deleteDoc(ref);
+  if (skipReport) return;
   await recordManagerDeletionReport(db, auth, {
     category: 'manager_issue_delete',
     actionLabel: `Deleted Ops Issue — ${data.title || data.subject || id}`,
+    reason: String(reason || '').trim(),
     records: [{
       id,
       title: data.title || data.subject || id,
@@ -3275,6 +3829,7 @@ export async function deleteManagerIssue(id) {
       collection: 'manager_issues',
       status: data.status || 'deleted',
       details: `${data.scope || 'b2c'} · ${data.severity || 'normal'}${data.description ? ` · ${data.description}` : ''}`,
+      restorePayload: { ...data },
     }],
   }).catch(() => {});
 }
@@ -3337,7 +3892,7 @@ export async function fetchCustomerOrders({ userId = '', phone = '', max = 30 } 
 
 export async function fetchOrderById(orderId) {
   const id = String(orderId || '').trim();
-  if (!id) return null;
+  if (!id || id.includes('/') || id === '.' || id === '..') return null;
   const snap = await getDoc(doc(db, 'cartdetails', id));
   return snap.exists() ? { id: snap.id, ...snap.data() } : null;
 }
@@ -3774,4 +4329,249 @@ export async function fetchCustomerWalletTransactions(userId, max = 100) {
       };
     }
   }
+}
+
+/* ============================================================================
+   Multi-Store Facility Layer (`store_locations`, `store_transfers`, `outlet_shelf_slots`)
+   NOTE: Never use `stores` for physical facilities — that collection is used by
+   the Store Mobile App for login accounts & FCM tokens.
+   ============================================================================ */
+
+export const DEFAULT_STORES = [
+  {
+    id: 'kothrud-dark-store',
+    name: 'Kothrud',
+    label: 'Kothrud · Dark Store',
+    shortLabel: 'Kothrud',
+    storeType: 'dark_store',
+    area: 'Kothrud',
+    address: 'Kothrud, Pune',
+    active: true,
+  },
+  {
+    id: 'bhugaon-outlet',
+    name: 'Bhugaon',
+    label: 'Bhugaon · Outlet',
+    shortLabel: 'Bhugaon',
+    storeType: 'outlet',
+    area: 'Bhugaon',
+    address: 'Bhugaon, Pune',
+    shelfCount: 20,
+    status: 'coming_soon',
+    isComingSoon: true,
+    launchDateLabel: '15 Jan 2027',
+    active: true,
+  },
+];
+
+function mergeStoresList(docs = []) {
+  const byId = new Map();
+  DEFAULT_STORES.forEach((s) => byId.set(s.id, { ...s }));
+  docs.forEach((raw) => {
+    const id = String(raw?.id || '').trim();
+    if (!id) return;
+    const base = byId.get(id) || {};
+    const storeType = raw.storeType || base.storeType || 'dark_store';
+    const name = raw.name || base.name || id;
+    const typeLabel = storeType === 'outlet' ? 'Outlet' : 'Dark Store';
+    byId.set(id, {
+      ...base,
+      ...raw,
+      id,
+      name,
+      storeType,
+      shortLabel: raw.shortLabel || base.shortLabel || name,
+      label: raw.label || base.label || `${name} · ${typeLabel}`,
+      active: raw.active !== false,
+    });
+  });
+  return [...byId.values()].filter((s) => s.active !== false);
+}
+
+/** Subscribes to physical store facility documents in `store_locations`. */
+export function subscribeStores(cb) {
+  const safeCb = typeof cb === 'function' ? cb : () => {};
+  try {
+    return onSnapshot(
+      collection(db, 'store_locations'),
+      (snap) => {
+        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        safeCb(mergeStoresList(docs));
+      },
+      () => {
+        safeCb(DEFAULT_STORES.map((s) => ({ ...s })));
+      },
+    );
+  } catch {
+    safeCb(DEFAULT_STORES.map((s) => ({ ...s })));
+    return () => {};
+  }
+}
+
+function docMs(value) {
+  if (!value) return 0;
+  if (typeof value.toMillis === 'function') {
+    try { return value.toMillis(); } catch { return 0; }
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  const parsed = Date.parse(String(value));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/** Subscribes to inter-store transfer batches (`store_transfers`), sorted client-side (no composite index). */
+export function subscribeStoreTransfers(storeId, cb) {
+  const safeCb = typeof cb === 'function' ? cb : () => {};
+  const target = String(storeId || '').trim();
+  try {
+    return onSnapshot(
+      collection(db, 'store_transfers'),
+      (snap) => {
+        let rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (target && target !== 'all') {
+          rows = rows.filter((r) => (
+            r.fromStoreId === target
+            || r.toStoreId === target
+            || r.storeId === target
+          ));
+        }
+        rows.sort((a, b) => {
+          const bMs = Math.max(docMs(b.updatedAt), docMs(b.createdAt), Number(b.createdAtMs) || 0);
+          const aMs = Math.max(docMs(a.updatedAt), docMs(a.createdAt), Number(a.createdAtMs) || 0);
+          return bMs - aMs;
+        });
+        safeCb(rows);
+      },
+      () => {
+        safeCb([]);
+      },
+    );
+  } catch {
+    safeCb([]);
+    return () => {};
+  }
+}
+
+export async function createStoreTransferBatch(payload = {}) {
+  const nowMs = Date.now();
+  const data = {
+    fromStoreId: payload.fromStoreId || 'bhugaon-outlet',
+    toStoreId: payload.toStoreId || 'kothrud-dark-store',
+    direction: payload.direction || 'outbound_to_kothrud',
+    status: payload.status || 'draft',
+    bagCodes: Array.isArray(payload.bagCodes) ? payload.bagCodes : [],
+    orderIds: Array.isArray(payload.orderIds) ? payload.orderIds : [],
+    notes: String(payload.notes || '').trim(),
+    ...payload,
+    createdAt: serverTimestamp(),
+    createdAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+    createdBy: actor(),
+  };
+  const refDoc = await addDoc(collection(db, 'store_transfers'), data);
+  logMgrStaffActivity('store_transfer_created', `Created transfer batch ${refDoc.id}`, '', {
+    fromStoreId: data.fromStoreId,
+    toStoreId: data.toStoreId,
+    status: data.status,
+  });
+  return { id: refDoc.id, ...data };
+}
+
+export async function updateStoreTransferBatch(id, patch = {}) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) throw new Error('Transfer batch ID is required.');
+  await setDoc(
+    doc(db, 'store_transfers', cleanId),
+    {
+      ...patch,
+      updatedAt: serverTimestamp(),
+      updatedBy: actor(),
+    },
+    { merge: true },
+  );
+  logMgrStaffActivity('store_transfer_updated', `Updated transfer batch ${cleanId}`, '', {
+    status: patch.status,
+  });
+  return { id: cleanId, ...patch };
+}
+
+export const OUTLET_SHELF_SLOTS = Array.from({ length: 20 }, (_, i) => `S-${String(i + 1).padStart(2, '0')}`);
+
+function buildDefaultOutletShelf(storeId) {
+  return OUTLET_SHELF_SLOTS.map((slotId, idx) => ({
+    id: `${storeId}__${slotId}`,
+    storeId,
+    slotId,
+    index: idx + 1,
+    occupied: false,
+    orderId: '',
+    orderNumber: '',
+    bagCode: '',
+    customerName: '',
+    status: 'empty',
+  }));
+}
+
+/** Subscribes to `outlet_shelf_slots` for an outlet, always returning S-01..S-20 merged with live docs. */
+export function subscribeOutletShelf(storeId, cb) {
+  const safeCb = typeof cb === 'function' ? cb : () => {};
+  const target = String(storeId || 'bhugaon-outlet').trim() || 'bhugaon-outlet';
+  const mergeShelf = (docs = []) => {
+    const bySlot = new Map();
+    buildDefaultOutletShelf(target).forEach((s) => bySlot.set(s.slotId, s));
+    docs.forEach((raw) => {
+      if (raw.storeId && raw.storeId !== target) return;
+      const slotId = String(raw.slotId || raw.id?.split('__')[1] || '').trim().toUpperCase();
+      if (!slotId) return;
+      const base = bySlot.get(slotId) || { id: `${target}__${slotId}`, storeId: target, slotId };
+      bySlot.set(slotId, {
+        ...base,
+        ...raw,
+        storeId: target,
+        slotId,
+      });
+    });
+    return [...bySlot.values()].sort((a, b) => a.slotId.localeCompare(b.slotId, undefined, { numeric: true }));
+  };
+  try {
+    return onSnapshot(
+      collection(db, 'outlet_shelf_slots'),
+      (snap) => {
+        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        safeCb(mergeShelf(docs));
+      },
+      () => {
+        safeCb(buildDefaultOutletShelf(target));
+      },
+    );
+  } catch {
+    safeCb(buildDefaultOutletShelf(target));
+    return () => {};
+  }
+}
+
+export async function upsertOutletShelfSlot(storeId, slotId, patch = {}) {
+  const cleanStore = String(storeId || 'bhugaon-outlet').trim();
+  const cleanSlot = String(slotId || '').trim().toUpperCase();
+  if (!cleanSlot) throw new Error('Shelf slot ID is required.');
+  const docId = `${cleanStore}__${cleanSlot}`;
+  const payload = {
+    ...patch,
+    storeId: cleanStore,
+    slotId: cleanSlot,
+    updatedAt: serverTimestamp(),
+    updatedBy: actor(),
+  };
+  await setDoc(doc(db, 'outlet_shelf_slots', docId), payload, { merge: true });
+  return { id: docId, ...payload };
+}
+
+/** Masks personal phone numbers for non-admin staff (e.g. "+91 •••• ••1234"). */
+export function maskPhone(raw, showRaw = false) {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  if (showRaw) return str;
+  const digits = str.replace(/\D/g, '');
+  if (digits.length < 4) return '+91 •••• ••••';
+  const last4 = digits.slice(-4);
+  return `+91 •••• ••${last4}`;
 }

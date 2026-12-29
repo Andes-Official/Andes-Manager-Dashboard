@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -41,10 +44,17 @@ import {
   db,
   fetchActiveRiders,
   fetchDeliveryPolicy,
+  fetchPricesCatalog,
   unassignRiderFromOrder,
+  maskPhone,
 } from '../../firebase';
 import { resolveDeliveryFeeForOrder } from '../../lib/orders';
 import { HistoryList } from './shared';
+import { recordManagerDeletionReport } from '../../lib/deletionReports';
+import { ConfirmDeleteModal, MetricFormulaEye, StatusPill, formatStatusLabel } from '../ui';
+import { getExplainerItem } from '../../lib/managerExplainers';
+import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
+import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { ALL_AREA_NAMES, extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
 import {
@@ -122,12 +132,18 @@ const PAYMENT_STATUSES = [
   { id: 'failed', label: 'Failed' },
 ];
 
+const CANCEL_REASONS = [
+  'Outside Service Area',
+  'Duplicate Order',
+  'Customer Unavailable',
+  'SLA / Delay',
+  'Test / Internal',
+  'Other',
+];
+
 const PAYMENT_METHODS = [
-  { id: 'Doorstep Payment', label: 'Doorstep Payment' },
-  { id: 'Cash', label: 'Cash' },
+  { id: 'UPI', label: 'UPI (Default)' },
   { id: 'Online', label: 'Online' },
-  { id: 'UPI', label: 'UPI' },
-  { id: 'PhonePe', label: 'PhonePe' },
   { id: 'Wallet', label: 'Wallet' },
 ];
 
@@ -381,30 +397,30 @@ function extractLinesFromOrder(order, ver, catalogByKey) {
 }
 
 const cardStyle = {
-  background: '#ffffff',
-  border: '1px solid #cbd5e1',
-  borderRadius: 16,
-  padding: 18,
-  boxShadow: '0 2px 10px rgba(11, 19, 41, 0.04)',
+  background: 'var(--ck-surface-2)',
+  border: '1px solid var(--ck-border)',
+  borderRadius: 14,
+  padding: 16,
+  color: 'var(--ck-text)',
 };
 const lblStyle = {
   display: 'block',
-  fontSize: 10,
-  fontWeight: 800,
+  fontSize: 10.5,
+  fontWeight: 700,
   textTransform: 'uppercase',
   letterSpacing: '0.05em',
-  color: '#475569',
+  color: 'var(--ck-text-dim)',
   marginBottom: 4,
 };
 const inputStyle = {
   width: '100%',
-  border: '1px solid #cbd5e1',
+  border: '1px solid var(--ck-border-strong)',
   borderRadius: 10,
   padding: '8px 10px',
   fontSize: 12.5,
   fontWeight: 600,
-  color: '#0b1329',
-  background: '#ffffff',
+  color: 'var(--ck-text)',
+  background: 'var(--ck-surface)',
   boxSizing: 'border-box',
 };
 const navyBtn = {
@@ -412,13 +428,13 @@ const navyBtn = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  background: '#1e3a8a',
-  color: '#eff6ff',
-  border: 'none',
+  background: 'var(--ck-accent)',
+  color: '#ffffff',
+  border: '1px solid transparent',
   borderRadius: 10,
   padding: '8px 14px',
   fontSize: 12,
-  fontWeight: 800,
+  fontWeight: 700,
   cursor: 'pointer',
 };
 const blueBtn = {
@@ -426,13 +442,13 @@ const blueBtn = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  background: '#2563eb',
+  background: 'var(--ck-accent)',
   color: '#ffffff',
-  border: 'none',
+  border: '1px solid transparent',
   borderRadius: 10,
   padding: '8px 14px',
   fontSize: 12,
-  fontWeight: 800,
+  fontWeight: 700,
   cursor: 'pointer',
 };
 const outlineBtn = {
@@ -440,22 +456,36 @@ const outlineBtn = {
   alignItems: 'center',
   justifyContent: 'center',
   gap: 6,
-  background: '#eff6ff',
-  color: '#1d4ed8',
-  border: '1px solid #bfdbfe',
+  background: 'var(--ck-surface)',
+  color: 'var(--ck-accent-2)',
+  border: '1px solid var(--ck-accent-border)',
   borderRadius: 10,
   padding: '7px 12px',
   fontSize: 11.5,
-  fontWeight: 800,
+  fontWeight: 700,
   cursor: 'pointer',
 };
 
 export default function OrderWorkbenchTab({
   initialOrderId = '',
+  deepLinkOrderId = '',
   onOrderLoaded = null,
   isViewer = false,
   user = null,
+  permissions = {},
+  isAdmin = false,
+  isDeveloper = false,
 }) {
+  const { notify } = useConsoleNotice();
+  const { openCustomer, openBag, openRider } = useOpsNavigation();
+  const canDeleteOrder = Boolean(!isViewer && (isAdmin || permissions?.canDelete));
+  const [showCashFallback, setShowCashFallback] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [cancelReasonChoice, setCancelReasonChoice] = useState(CANCEL_REASONS[0]);
+  const [confirmModal, setConfirmModal] = useState(null); // { title, message, confirmLabel, danger, onConfirm }
+  const [unassignPrompt, setUnassignPrompt] = useState(null); // { reason }
+  const effectiveInitialOrderId = initialOrderId || deepLinkOrderId || '';
   const [lookupText, setLookupText] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupError, setLookupError] = useState('');
@@ -464,12 +494,13 @@ export default function OrderWorkbenchTab({
   const [showRecent, setShowRecent] = useState(true);
 
   const [activeOrderRef, setActiveOrderRef] = useState(() =>
-    initialOrderId ? { id: String(initialOrderId), col: 'cartdetails' } : null
+    effectiveInitialOrderId ? { id: String(effectiveInitialOrderId), col: 'cartdetails' } : null
   );
   const [orderDoc, setOrderDoc] = useState(null);
   const [verDoc, setVerDoc] = useState(null);
   const [linkedBagDocs, setLinkedBagDocs] = useState([]);
   const [freeBags, setFreeBags] = useState([]);
+  const [allJuteBags, setAllJuteBags] = useState([]);
   const [slots, setSlots] = useState([]);
   const [riders, setRiders] = useState([]);
   const [catalog, setCatalog] = useState({ list: [], byKey: {} });
@@ -477,6 +508,12 @@ export default function OrderWorkbenchTab({
 
   const initializedKeyRef = useRef('');
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const linkedBagDocsRef = useRef([]);
+  useEffect(() => { dirtyRef.current = dirty; }, [dirty]);
+  useEffect(() => { linkedBagDocsRef.current = linkedBagDocs; }, [linkedBagDocs]);
+  useOverlayEscape(Boolean(confirmModal), () => setConfirmModal(null));
+  useOverlayEscape(Boolean(unassignPrompt), () => setUnassignPrompt(null));
   const [orderForm, setOrderForm] = useState(null);
   const [serviceLines, setServiceLines] = useState([]);
   const [bagEdits, setBagEdits] = useState([]);
@@ -511,16 +548,23 @@ export default function OrderWorkbenchTab({
 
   const showToast = (msg) => {
     setToast(msg);
+    notify.success(msg);
     window.setTimeout(() => setToast((c) => (c === msg ? '' : c)), 4500);
   };
 
   useEffect(() => {
-    getDocs(collection(db, 'prices')).then((snap) => setCatalog(buildCatalogList(snap.docs))).catch(() => {});
+    fetchPricesCatalog().then((catMap) => {
+      if (!catMap) return;
+      const docsLike = Object.entries(catMap).map(([id, v]) => ({ id, data: () => v }));
+      setCatalog(buildCatalogList(docsLike));
+    }).catch(() => {});
     fetchActiveRiders().then(setRiders).catch(() => {});
     fetchDeliveryPolicy().then((p) => { if (p) setDeliveryPolicy(p); }).catch(() => {});
     const u1 = onSnapshot(query(collection(db, 'dark_store_slots'), limit(500)), (snap) => setSlots(snap.docs.map((d) => ({ slotId: d.id, ...d.data() }))), () => {});
     const u2 = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
-      const free = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => !b.retired_legacy_bag && !bagIsInCirculation(b));
+      const all = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setAllJuteBags(all);
+      const free = all.filter((b) => !b.retired_legacy_bag && !bagIsInCirculation(b));
       setFreeBags(free.sort((a, b) => bagDisplayCode(a).localeCompare(bagDisplayCode(b))));
     }, () => {});
     const u3 = onSnapshot(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(15)), (snap) => {
@@ -671,7 +715,6 @@ export default function OrderWorkbenchTab({
     let resolvedCol = activeOrderRef.col || 'cartdetails';
     let unsubOrder = () => {};
     let unsubVer = () => {};
-    let unsubBags = () => {};
     let alive = true;
 
     const maybeHydrate = () => {
@@ -690,8 +733,8 @@ export default function OrderWorkbenchTab({
         currentOrder = snap.exists() ? { id: snap.id, _collection: colName, ...snap.data() } : null;
         setOrderDoc(currentOrder);
         setLoadingOrder(false);
-        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty && currentOrder) {
-          setBagEdits(buildBagEditRows(currentOrder, currentBags, currentAllBagsByKey));
+        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirtyRef.current && currentOrder) {
+          setBagEdits(buildBagEditRows(currentOrder, linkedBagDocsRef.current, currentAllBagsByKey));
         }
         maybeHydrate();
       }, () => setLoadingOrder(false));
@@ -699,26 +742,8 @@ export default function OrderWorkbenchTab({
         if (!alive) return;
         currentVer = snap.exists() ? { id: snap.id, ...snap.data() } : null;
         setVerDoc(currentVer);
-        if (currentOrder && initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty) {
+        if (currentOrder && initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirtyRef.current) {
           setServiceLines(extractLinesFromOrder(currentOrder, currentVer, catalog.byKey));
-        }
-      }, () => {});
-      unsubBags = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
-        if (!alive) return;
-        const allDocs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        const byKey = new Map();
-        for (const d of allDocs) {
-          for (const k of [d.id, d.short_code, d.pending_short_code]) {
-            const norm = String(k || '').trim().toUpperCase();
-            if (norm) byKey.set(norm, d);
-          }
-        }
-        const matches = allDocs.filter((b) => String(b.current_order_id || '').trim() === targetId);
-        currentBags = matches;
-        currentAllBagsByKey = byKey;
-        setLinkedBagDocs(matches);
-        if (initializedKeyRef.current === `${resolvedCol}:${targetId}` && !dirty) {
-          setBagEdits(buildBagEditRows(currentOrder, matches, byKey));
         }
       }, () => {});
     };
@@ -743,9 +768,31 @@ export default function OrderWorkbenchTab({
       }
     })();
 
-    return () => { alive = false; unsubOrder(); unsubVer(); unsubBags(); };
+    return () => { alive = false; unsubOrder(); unsubVer(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeOrderRef?.id, activeOrderRef?.col]);
+
+  // Derive order-linked bags from the single shared allJuteBags listener (0 duplicate reads).
+  useEffect(() => {
+    const targetId = String(activeOrderRef?.id || '').trim();
+    if (!targetId) {
+      setLinkedBagDocs([]);
+      return;
+    }
+    const byKey = new Map();
+    for (const d of allJuteBags) {
+      for (const k of [d.id, d.short_code, d.pending_short_code]) {
+        const norm = String(k || '').trim().toUpperCase();
+        if (norm) byKey.set(norm, d);
+      }
+    }
+    const matches = allJuteBags.filter((b) => String(b.current_order_id || '').trim() === targetId);
+    setLinkedBagDocs(matches);
+    if (orderDoc && orderDoc.id === targetId && initializedKeyRef.current === `${orderForm?.collection || 'cartdetails'}:${targetId}` && !dirtyRef.current) {
+      setBagEdits(buildBagEditRows(orderDoc, matches, byKey));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allJuteBags, activeOrderRef?.id]);
 
   const openOrder = (ord) => {
     const id = String(ord?.id || '').trim();
@@ -847,7 +894,12 @@ export default function OrderWorkbenchTab({
       else { pieceSubtotal += Math.round(qty * rate); }
     });
     const itemSubtotal = kgSubtotal + pieceSubtotal;
-    const autoDel = resolveDeliveryFeeForOrder(orderDoc || {}, itemSubtotal, deliveryPolicy);
+    const autoDel = resolveDeliveryFeeForOrder({
+      ...(orderDoc || {}),
+      isStorePickup: Boolean(orderForm?.isStorePickup),
+      passApplied: Boolean(orderForm?.andesPassApplied),
+      passCovered: Boolean(orderForm?.isSubscriptionOrder),
+    }, itemSubtotal, deliveryPolicy);
     const deliveryFee = paymentForm?.deliveryFeeManualOverride
       ? Math.max(0, round0(paymentForm?.deliveryFee || 0))
       : autoDel.deliveryFee;
@@ -859,7 +911,7 @@ export default function OrderWorkbenchTab({
     const alreadyPaid = Math.max(0, round0(paymentForm?.alreadyPaid || 0));
     const remainingDue = round0(totalBill - walletUsed - alreadyPaid);
     return { kgSubtotal, pieceSubtotal, totalServiceKg: round1(totalServiceKg), totalServicePcs, deliveryFee, convenienceFee, discount, computedTotal, totalBill, walletUsed, alreadyPaid, remainingDue };
-  }, [serviceLines, paymentForm, orderDoc, deliveryPolicy]);
+  }, [serviceLines, paymentForm, orderDoc, orderForm?.isStorePickup, orderForm?.andesPassApplied, orderForm?.isSubscriptionOrder, deliveryPolicy]);
 
   const bagTotals = useMemo(() => {
     let kg = 0;
@@ -952,42 +1004,43 @@ export default function OrderWorkbenchTab({
     showToast('Copied service totals to bag.');
   };
 
-  const handleAttachFreeBag = async () => {
-    if (!orderDoc || isViewer || attachBusy) return;
-    setAttachErr('');
-    const code = parseBagCode(attachCodeInput).toUpperCase();
-    let targetBag = null;
-    if (attachSelectedBagId) targetBag = freeBags.find((b) => b.id === attachSelectedBagId) || null;
-    else if (code) {
-      targetBag = freeBags.find((b) => bagDisplayCode(b).toUpperCase() === code || b.id.toUpperCase() === code) || null;
-      if (!targetBag) {
-        const direct = await getDoc(doc(db, 'jute_bags', code)).catch(() => null);
-        if (direct?.exists()) {
-          const d = { id: direct.id, ...direct.data() };
-          if (bagIsInCirculation(d) && d.current_order_id !== orderDoc.id) {
-            setAttachErr(`Bag ${code} is already active on Order #${d.order_global_number || d.current_order_id}.`);
-            return;
-          }
-          targetBag = d;
-        }
-      }
-    }
-    if (!targetBag) { setAttachErr('Select a free bag or enter a valid 4-character free bag code.'); return; }
-    if (bagEdits.some((b) => b.id === targetBag.id)) { setAttachErr(`Bag ${bagDisplayCode(targetBag)} is already attached.`); return; }
-    const cleanSlot = attachSlotId.trim().toUpperCase();
-    if (cleanSlot && cleanSlot !== 'CR1' && cleanSlot !== 'CR2') {
-      const occ = slotOccupancyMap.get(cleanSlot) || 0;
-      if (occ >= 3) { setAttachErr(`Slot ${cleanSlot} is full (3/3 bags).`); return; }
-      if (occ > 0 && !window.confirm(`Slot ${cleanSlot} already holds ${occ}/3 bag(s). Share this slot?`)) return;
-    }
-
+  const executeAttachFreeBag = async (targetBag, cleanSlot) => {
     setAttachBusy(true);
     try {
       const col = orderForm?.collection || 'cartdetails';
+      // Fetch fresh bag, order, and slot state to prevent active-bag hijacks or stale slot overwrites.
+      const [freshBagSnap, freshOrderSnap, freshSlotSnap] = await Promise.all([
+        getDoc(doc(db, 'jute_bags', targetBag.id)).catch(() => null),
+        getDoc(doc(db, col, orderDoc.id)).catch(() => null),
+        cleanSlot ? getDoc(doc(db, 'dark_store_slots', cleanSlot)).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (freshBagSnap?.exists()) {
+        const liveBag = { id: freshBagSnap.id, ...freshBagSnap.data() };
+        if (bagIsInCirculation(liveBag) && String(liveBag.current_order_id || '').trim() !== orderDoc.id) {
+          setAttachErr(`Bag ${bagDisplayCode(liveBag)} is already active on Order #${liveBag.order_global_number || liveBag.current_order_id}.`);
+          setAttachBusy(false);
+          return;
+        }
+      }
+      if (cleanSlot && cleanSlot !== 'CR1' && cleanSlot !== 'CR2' && freshSlotSnap?.exists()) {
+        const curSlotIds = Array.isArray(freshSlotSnap.data()?.bagIds) ? freshSlotSnap.data().bagIds : [];
+        if (!curSlotIds.includes(targetBag.id) && curSlotIds.length >= 3) {
+          setAttachErr(`Rack slot ${cleanSlot} is full (3/3 bags). Choose another slot.`);
+          setAttachBusy(false);
+          return;
+        }
+      }
+      const liveBag = freshBagSnap?.exists() ? { id: freshBagSnap.id, ...freshBagSnap.data() } : null;
+      const prevBagSlot = String(liveBag?.slot_id || targetBag.slot_id || '').trim().toUpperCase();
+      const oldSlotSnap = prevBagSlot && prevBagSlot !== cleanSlot
+        ? await getDoc(doc(db, 'dark_store_slots', prevBagSlot)).catch(() => null)
+        : null;
+      const liveOrder = freshOrderSnap?.exists() ? freshOrderSnap.data() || {} : orderDoc;
       const wt = String(attachWeightKg).trim() !== '' ? Math.max(0, round1(attachWeightKg)) : null;
       const pcs = String(attachPieces).trim() !== '' ? Math.max(0, Math.round(toNum(attachPieces))) : null;
       const svcLabel = canonicalServiceDisplay(attachLane);
       const bagCode = bagDisplayCode(targetBag) || targetBag.id;
+      const isStorePickupOrder = Boolean(liveOrder.isStorePickup || orderForm?.isStorePickup || liveOrder.deliverySelected === false);
       const batch = writeBatch(db);
       batch.set(doc(db, 'jute_bags', targetBag.id), cleanObj({
         status: 'at_store',
@@ -996,27 +1049,50 @@ export default function OrderWorkbenchTab({
         current_service: svcLabel,
         current_order_id: orderDoc.id,
         current_collection: col,
-        current_customer_name: orderForm?.customerName || orderDoc.userName || '',
-        order_global_number: orderDoc.globalOrderNumber || null,
+        current_customer_name: orderForm?.customerName || liveOrder.userName || '',
+        order_global_number: liveOrder.globalOrderNumber || null,
         slot_id: cleanSlot || null,
         split_note: attachNote.trim(),
-        area_zone: orderForm?.area || orderDoc.area || '',
+        area_zone: orderForm?.area || liveOrder.area || '',
+        ...(isStorePickupOrder ? { is_store_pickup: true } : { is_store_pickup: false }),
         ...(wt !== null ? { weight_kg: wt } : {}),
         ...(pcs !== null ? { cloth_count: pcs, cloth_count_verified: pcs, verified_cloth_count: pcs } : {}),
         awaiting_crate_return: false,
+        conflict_flag: false,
+        conflict_status: null,
+        conflict_reason: null,
+        conflict_slot_id: null,
+        conflict_order_id: null,
+        conflict_order_number: null,
+        conflict_customer_name: null,
+        conflict_previous_order_id: null,
+        conflict_detected_at: null,
         assigned_at: serverTimestamp(),
         updated_at: serverTimestamp(),
       }), { merge: true });
-      if (cleanSlot) {
-        const sl = slots.find((s) => s.slotId === cleanSlot);
-        const nextIds = Array.from(new Set([...(sl?.bagIds || []), targetBag.id]));
-        batch.set(doc(db, 'dark_store_slots', cleanSlot), { slotId: cleanSlot, bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      if (prevBagSlot && prevBagSlot !== cleanSlot && oldSlotSnap?.exists()) {
+        const remIds = (Array.isArray(oldSlotSnap.data()?.bagIds) ? oldSlotSnap.data().bagIds : []).filter((x) => x !== targetBag.id);
+        batch.set(doc(db, 'dark_store_slots', prevBagSlot), { slotId: prevBagSlot, bagIds: remIds, usedUnits: remIds.length, updatedAt: serverTimestamp() }, { merge: true });
       }
-      const nextBags = Array.isArray(orderDoc.bags) ? [...orderDoc.bags] : [];
+      if (cleanSlot) {
+        const isCrate = cleanSlot === 'CR1' || cleanSlot === 'CR2';
+        const curIds = freshSlotSnap?.exists() && Array.isArray(freshSlotSnap.data()?.bagIds)
+          ? freshSlotSnap.data().bagIds
+          : [];
+        const nextIds = Array.from(new Set([...curIds, targetBag.id]));
+        batch.set(doc(db, 'dark_store_slots', cleanSlot), {
+          slotId: cleanSlot,
+          ...(isCrate ? { rackCode: cleanSlot, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+          bagIds: nextIds,
+          usedUnits: nextIds.length,
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
+      }
+      const nextBags = Array.isArray(liveOrder.bags) ? [...liveOrder.bags] : [];
       if (!nextBags.some((x) => (x?.bagId || x?.bag_id) === targetBag.id)) {
         nextBags.push({ bagId: targetBag.id, bagCode, service: svcLabel, lane: attachLane, ...(wt !== null ? { weightKg: wt } : {}), ...(pcs !== null ? { clothCount: pcs } : {}), ...(attachNote.trim() ? { splitNote: attachNote.trim() } : {}) });
       }
-      const nextJuteIds = Array.from(new Set([...(Array.isArray(orderDoc.juteBagIds) ? orderDoc.juteBagIds : []), targetBag.id]));
+      const nextJuteIds = Array.from(new Set([...(Array.isArray(liveOrder.juteBagIds) ? liveOrder.juteBagIds : []), targetBag.id]));
       batch.set(doc(db, col, orderDoc.id), { bags: nextBags, juteBagIds: nextJuteIds, bagFlow: 'per-order-v2', updatedAt: serverTimestamp() }, { merge: true });
       await batch.commit();
 
@@ -1046,32 +1122,84 @@ export default function OrderWorkbenchTab({
     }
   };
 
-  const handleReleaseBag = async (bagRow) => {
-    if (!orderDoc || isViewer) return;
-    if (!window.confirm(`${bagRow.is_orphan ? 'Remove stale bag reference' : 'Release bag'} ${bagRow.code} from Order #${orderDoc.globalOrderNumber || orderDoc.id}?`)) return;
+  const handleAttachFreeBag = async () => {
+    if (!orderDoc || isViewer || attachBusy) return;
+    setAttachErr('');
+    const code = parseBagCode(attachCodeInput).toUpperCase();
+    let targetBag = null;
+    if (attachSelectedBagId) targetBag = freeBags.find((b) => b.id === attachSelectedBagId) || null;
+    else if (code) {
+      targetBag = freeBags.find((b) => bagDisplayCode(b).toUpperCase() === code || b.id.toUpperCase() === code) || null;
+      if (!targetBag) {
+        const direct = await getDoc(doc(db, 'jute_bags', code)).catch(() => null);
+        if (direct?.exists()) {
+          const d = { id: direct.id, ...direct.data() };
+          if (bagIsInCirculation(d) && d.current_order_id !== orderDoc.id) {
+            setAttachErr(`Bag ${code} is already active on Order #${d.order_global_number || d.current_order_id}.`);
+            return;
+          }
+          targetBag = d;
+        }
+      }
+    }
+    if (!targetBag) { setAttachErr('Select a free bag or enter a valid 4-character free bag code.'); return; }
+    if (bagEdits.some((b) => b.id === targetBag.id)) { setAttachErr(`Bag ${bagDisplayCode(targetBag)} is already attached.`); return; }
+    const cleanSlot = attachSlotId.trim().toUpperCase();
+    if (cleanSlot && cleanSlot !== 'CR1' && cleanSlot !== 'CR2') {
+      const occ = slotOccupancyMap.get(cleanSlot) || 0;
+      if (occ >= 3) { setAttachErr(`Slot ${cleanSlot} is full (3/3 bags).`); return; }
+      if (occ > 0) {
+        setConfirmModal({
+          title: `Share rack slot ${cleanSlot}?`,
+          message: `Slot ${cleanSlot} already holds ${occ}/3 bag(s). Share this slot with bag ${bagDisplayCode(targetBag)}?`,
+          confirmLabel: 'Share Slot',
+          onConfirm: () => executeAttachFreeBag(targetBag, cleanSlot),
+        });
+        return;
+      }
+    }
+    await executeAttachFreeBag(targetBag, cleanSlot);
+  };
+
+  const executeReleaseBag = async (bagRow) => {
     try {
       const col = orderForm?.collection || 'cartdetails';
-      const batch = writeBatch(db);
-      const bagSnap = await getDoc(doc(db, 'jute_bags', bagRow.id)).catch(() => null);
+      const [bagSnap, freshOrderSnap] = await Promise.all([
+        getDoc(doc(db, 'jute_bags', bagRow.id)).catch(() => null),
+        getDoc(doc(db, col, orderDoc.id)).catch(() => null),
+      ]);
       const liveBag = bagSnap?.exists() ? bagSnap.data() || {} : null;
+      const liveOrder = freshOrderSnap?.exists() ? freshOrderSnap.data() || {} : orderDoc;
+      const slotsToClean = Array.from(
+        new Set([bagRow.orig_slot_id, liveBag?.slot_id, liveBag?.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
+      );
+      const slotSnaps = await Promise.all(
+        slotsToClean.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      );
+      const batch = writeBatch(db);
       const bagBelongsHere = liveBag && (!liveBag.current_order_id || String(liveBag.current_order_id).trim() === orderDoc.id);
       if (bagBelongsHere && !bagRow.is_orphan) {
         batch.set(doc(db, 'jute_bags', bagRow.id), {
-          status: 'unassigned', bag_stage: '', service_lane: null, slot_id: null, current_order_id: null, current_collection: null,
-          current_customer_name: null, current_service: null, order_global_number: null, cloth_count: null, cloth_count_verified: null,
-          verified_cloth_count: null, weight_kg: null, order_total_kg: null, order_total_pieces: null, service_breakdown: null,
-          split_note: '', conflict_flag: false, conflict_reason: null, conflict_slot_id: null, conflict_order_id: null,
+          status: 'unassigned', bag_stage: null, service_lane: null, slot_id: null, current_order_id: null, current_collection: null,
+          current_customer_name: null, current_customer_phone: null, current_service: null, order_global_number: null,
+          area_zone: null, cloth_count: null, cloth_count_verified: null, verified_cloth_count: null, weight_kg: null,
+          order_total_kg: null, order_total_pieces: null, service_breakdown: null, split_note: '', is_store_pickup: false,
+          priority_pinned: false, priority_pin_note: null,
+          assigned_worker_id: null, assigned_worker_name: null, assigned_worker_role: null, assigned_worker_at: null,
+          delivery_rack_override: false, delivery_rack_override_rack: null, delivery_rack_override_reason: null,
+          bag_notes: [], latest_bag_note: null, latest_bag_note_at: null, latest_bag_note_by: null,
+          conflict_flag: false, conflict_status: null, conflict_reason: null, conflict_slot_id: null, conflict_order_id: null,
+          conflict_order_number: null, conflict_customer_name: null, conflict_previous_order_id: null, conflict_detected_at: null,
           awaiting_crate_return: true, updated_at: serverTimestamp(),
         }, { merge: true });
       }
-      if (bagRow.orig_slot_id) {
-        const sl = slots.find((s) => s.slotId === bagRow.orig_slot_id);
-        if (sl) {
-          const nextIds = (sl.bagIds || []).filter((x) => x !== bagRow.id);
-          batch.set(doc(db, 'dark_store_slots', bagRow.orig_slot_id), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
-        }
-      }
-      const { patch: stripPatch } = stripBagAliasesFromOrderDoc(orderDoc, [bagRow.id, bagRow.code]);
+      slotSnaps.forEach((sSnap, idx) => {
+        const sid = slotsToClean[idx];
+        if (!sSnap?.exists()) return;
+        const nextIds = (Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : []).filter((x) => x !== bagRow.id);
+        batch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      });
+      const { patch: stripPatch } = stripBagAliasesFromOrderDoc(liveOrder, [bagRow.id, bagRow.code, liveBag?.short_code]);
       batch.set(doc(db, col, orderDoc.id), { ...stripPatch, updatedAt: serverTimestamp() }, { merge: true });
       await batch.commit();
       logManagerActivity(db, auth, { action: 'order_workbench_bag_released', details: `Released bag ${bagRow.code} from #${orderDoc.globalOrderNumber || orderDoc.id}`, metadata: { orderId: orderDoc.id, bagId: bagRow.id } });
@@ -1079,7 +1207,19 @@ export default function OrderWorkbenchTab({
       showToast(`Released bag ${bagRow.code}.`);
     } catch (err) {
       setSaveErr(err?.message || 'Could not release bag.');
+      notify.error(err, { title: 'Could not release bag', action: 'OrderWorkbenchTab.releaseBag' });
     }
+  };
+
+  const handleReleaseBag = (bagRow) => {
+    if (!orderDoc || isViewer) return;
+    setConfirmModal({
+      title: bagRow.is_orphan ? `Remove stale reference ${bagRow.code}?` : `Release bag ${bagRow.code}?`,
+      message: `${bagRow.is_orphan ? 'Remove stale bag reference' : 'Release bag'} ${bagRow.code} from Order #${orderDoc.globalOrderNumber || orderDoc.id}?`,
+      confirmLabel: bagRow.is_orphan ? 'Remove Reference' : 'Release Bag',
+      danger: true,
+      onConfirm: () => executeReleaseBag(bagRow),
+    });
   };
 
   const handleAssignRider = async () => {
@@ -1098,14 +1238,18 @@ export default function OrderWorkbenchTab({
     }
   };
 
-  const handleUnassignRider = async () => {
+  const handleUnassignRider = () => {
     if (!orderDoc || riderBusy) return;
-    const reason = window.prompt('Reason for unassigning rider (optional):', 'Unassigned from Order Editor');
-    if (reason === null) return;
+    setUnassignPrompt({ reason: 'Unassigned from Order Editor' });
+  };
+
+  const executeUnassignRider = async (reason) => {
+    if (!orderDoc || riderBusy) return;
+    setUnassignPrompt(null);
     setRiderBusy(true);
     setSaveErr('');
     try {
-      await unassignRiderFromOrder(orderDoc.id, reason, orderForm?.collection || 'cartdetails');
+      await unassignRiderFromOrder(orderDoc.id, reason || 'Unassigned from Order Editor', orderForm?.collection || 'cartdetails');
       showToast('Rider unassigned.');
     } catch (err) {
       setSaveErr(err?.message || 'Could not unassign rider.');
@@ -1127,11 +1271,16 @@ export default function OrderWorkbenchTab({
       setSaveErr('Enter a cancellation reason (at least 3 characters).');
       return;
     }
+    const pendingPerSlot = new Map();
     for (const b of bagEdits) {
       const nextSlot = String(b.slot_id || '').trim().toUpperCase();
-      if (nextSlot && nextSlot !== b.orig_slot_id && nextSlot !== 'CR1' && nextSlot !== 'CR2') {
-        if ((slotOccupancyMap.get(nextSlot) || 0) >= 3) {
-          setSaveErr(`Rack slot ${nextSlot} is full (3/3 bags). Move bag ${b.code} to another slot.`);
+      const prevSlot = String(b.orig_slot_id || '').trim().toUpperCase();
+      if (nextSlot && nextSlot !== prevSlot && nextSlot !== 'CR1' && nextSlot !== 'CR2') {
+        const adding = (pendingPerSlot.get(nextSlot) || 0) + 1;
+        pendingPerSlot.set(nextSlot, adding);
+        const curOcc = slotOccupancyMap.get(nextSlot) || 0;
+        if (curOcc + adding > 3) {
+          setSaveErr(`Rack slot ${nextSlot} cannot hold more than 3 bags (${curOcc}/3 occupied, adding ${adding}). Move bag ${b.code} to another slot.`);
           return;
         }
       }
@@ -1144,7 +1293,7 @@ export default function OrderWorkbenchTab({
 
       // Cancel cleanly via manager callable first when transitioning into cancelled
       if (nextCancelled && !prevCancelled) {
-        await cancelOrderAsManager(orderDoc.id, orderForm.cancelReason.trim(), col);
+        await cancelOrderAsManager(orderDoc.id, orderForm.cancelReason.trim(), col, { isAdmin, isDeveloper });
       }
 
       const reconciledLines = reconcileExclusiveWashLines(
@@ -1233,7 +1382,13 @@ export default function OrderWorkbenchTab({
           ? Timestamp.fromDate(new Date(`${chosenDeliveredDay}T18:00:00+05:30`))
           : Timestamp.now())
         : null;
-      const shouldReleaseBags = isDeliveredNow && orderForm.autoReleaseBagsOnDeliver !== false && bagEdits.length > 0;
+      const shouldReleaseBags = (isDeliveredNow && orderForm.autoReleaseBagsOnDeliver !== false || nextCancelled) && bagEdits.length > 0;
+      const wasDeliveredPrev = String(orderDoc.status || '').toLowerCase().includes('deliver');
+      const isReopeningFromDelivered = wasDeliveredPrev && !isDeliveredNow;
+      const readyBagIdsFromEdits = bagEdits
+        .filter((b) => !b.is_orphan && String(b.bag_stage || '').trim().toLowerCase() === 'ready_for_dispatch')
+        .map((b) => b.id);
+      const isReadyStatusNow = String(orderForm.status || '').trim().toLowerCase() === 'ready for delivery';
       const preservedDeliveredBagIds = Array.from(new Set([
         ...(Array.isArray(orderDoc.deliveredJuteBagIds) ? orderDoc.deliveredJuteBagIds : []),
         ...bagEdits.map((b) => b.id),
@@ -1338,13 +1493,20 @@ export default function OrderWorkbenchTab({
         },
         bags: shouldReleaseBags ? [] : orderBagsArr,
         juteBagIds: shouldReleaseBags ? [] : bagEdits.map((b) => b.id),
+        ...(isReadyStatusNow ? { readyOnRack: true, deliveryReady: true } : {}),
         ...(shouldReleaseBags ? {
-          deliveredJuteBagIds: preservedDeliveredBagIds,
+          ...(isDeliveredNow ? {
+            deliveredJuteBagIds: preservedDeliveredBagIds,
+            juteBagsDelivered: true,
+            juteBagsDeliveredAt: deliveredTs,
+          } : {}),
           deliveryJuteBagIds: [],
           readyBagIds: [],
-          juteBagsDelivered: true,
-          juteBagsDeliveredAt: deliveredTs,
-        } : {}),
+        } : {
+          readyBagIds: readyBagIdsFromEdits,
+          deliveryJuteBagIds: readyBagIdsFromEdits,
+          ...(isReopeningFromDelivered ? { juteBagsDelivered: false, deliveredJuteBagIds: [] } : {}),
+        }),
         updatedAt: serverTimestamp(),
         updatedBy: actorEmail,
         lastEditedBy: actorEmail,
@@ -1356,9 +1518,23 @@ export default function OrderWorkbenchTab({
         lastEditId: `edt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       };
 
-      const safeOrderPatch = col === 'cartdetails' ? sanitizeCartPatch(rawOrderPatch) : rawOrderPatch;
+      const safeOrderPatch = sanitizeCartPatch(rawOrderPatch);
       const batch = writeBatch(db);
       batch.set(doc(db, col, orderDoc.id), cleanObj(safeOrderPatch), { merge: true });
+
+      const touchedSlotIds = Array.from(new Set(
+        bagEdits.flatMap((b) => [b.orig_slot_id, b.slot_id])
+          .map((x) => String(x || '').trim().toUpperCase())
+          .filter(Boolean),
+      ));
+      const freshSlotSnaps = await Promise.all(
+        touchedSlotIds.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      );
+      const liveSlotIdsMap = new Map();
+      freshSlotSnaps.forEach((sSnap, idx) => {
+        const sid = touchedSlotIds[idx];
+        liveSlotIdsMap.set(sid, sSnap?.exists() && Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : []);
+      });
 
       const slotChanges = new Map();
       if (shouldReleaseBags) {
@@ -1366,14 +1542,16 @@ export default function OrderWorkbenchTab({
           if (!b.is_orphan) {
             batch.set(doc(db, 'jute_bags', b.id), {
               status: 'unassigned',
-              bag_stage: '',
+              bag_stage: null,
               service_lane: null,
               slot_id: null,
               current_order_id: null,
               current_collection: null,
               current_customer_name: null,
+              current_customer_phone: null,
               current_service: null,
               order_global_number: null,
+              area_zone: null,
               cloth_count: null,
               cloth_count_verified: null,
               verified_cloth_count: null,
@@ -1382,10 +1560,29 @@ export default function OrderWorkbenchTab({
               order_total_pieces: null,
               service_breakdown: null,
               split_note: '',
+              is_store_pickup: false,
+              priority_pinned: false,
+              priority_pin_note: null,
+              assigned_worker_id: null,
+              assigned_worker_name: null,
+              assigned_worker_role: null,
+              assigned_worker_at: null,
+              delivery_rack_override: false,
+              delivery_rack_override_rack: null,
+              delivery_rack_override_reason: null,
+              bag_notes: [],
+              latest_bag_note: null,
+              latest_bag_note_at: null,
+              latest_bag_note_by: null,
               conflict_flag: false,
+              conflict_status: null,
               conflict_reason: null,
               conflict_slot_id: null,
               conflict_order_id: null,
+              conflict_order_number: null,
+              conflict_customer_name: null,
+              conflict_previous_order_id: null,
+              conflict_detected_at: null,
               awaiting_crate_return: true,
               updated_at: serverTimestamp(),
               updated_by: actorEmail,
@@ -1393,7 +1590,7 @@ export default function OrderWorkbenchTab({
           }
           const prevSlot = String(b.orig_slot_id || b.slot_id || '').trim().toUpperCase();
           if (prevSlot) {
-            if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(slots.find((s) => s.slotId === prevSlot)?.bagIds || []));
+            if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(liveSlotIdsMap.get(prevSlot) || []));
             slotChanges.get(prevSlot).delete(b.id);
           }
         });
@@ -1404,11 +1601,15 @@ export default function OrderWorkbenchTab({
           const pcs = String(b.cloth_count).trim() !== '' ? Math.max(0, Math.round(toNum(b.cloth_count))) : null;
           const nextSlot = String(b.slot_id || '').trim().toUpperCase();
           const prevSlot = String(b.orig_slot_id || '').trim().toUpperCase();
+          const effectiveBagStage = orderForm.isStorePickup && b.bag_stage === 'ready_for_dispatch'
+            ? 'awaiting_store_pickup'
+            : b.bag_stage;
           batch.set(doc(db, 'jute_bags', b.id), cleanObj({
             service_lane: b.service_lane,
             current_service: canonicalServiceDisplay(b.service_lane),
             split_note: b.split_note.trim(),
-            bag_stage: b.bag_stage,
+            bag_stage: effectiveBagStage,
+            is_store_pickup: Boolean(orderForm.isStorePickup),
             slot_id: nextSlot || null,
             weight_kg: wt,
             cloth_count: pcs,
@@ -1424,19 +1625,26 @@ export default function OrderWorkbenchTab({
           }), { merge: true });
           if (nextSlot !== prevSlot) {
             if (prevSlot) {
-              if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(slots.find((s) => s.slotId === prevSlot)?.bagIds || []));
+              if (!slotChanges.has(prevSlot)) slotChanges.set(prevSlot, new Set(liveSlotIdsMap.get(prevSlot) || []));
               slotChanges.get(prevSlot).delete(b.id);
             }
             if (nextSlot) {
-              if (!slotChanges.has(nextSlot)) slotChanges.set(nextSlot, new Set(slots.find((s) => s.slotId === nextSlot)?.bagIds || []));
+              if (!slotChanges.has(nextSlot)) slotChanges.set(nextSlot, new Set(liveSlotIdsMap.get(nextSlot) || []));
               slotChanges.get(nextSlot).add(b.id);
             }
           }
         });
       }
       slotChanges.forEach((idSet, slotId) => {
+        const isCrate = slotId === 'CR1' || slotId === 'CR2';
         const arr = Array.from(idSet);
-        batch.set(doc(db, 'dark_store_slots', slotId), { slotId, bagIds: arr, usedUnits: arr.length, updatedAt: serverTimestamp() }, { merge: true });
+        batch.set(doc(db, 'dark_store_slots', slotId), {
+          slotId,
+          ...(isCrate ? { rackCode: slotId, shelf: '1', section: 1, kind: 'crate', purpose: 'unassigned_crate', capacity: 25 } : {}),
+          bagIds: arr,
+          usedUnits: arr.length,
+          updatedAt: serverTimestamp(),
+        }, { merge: true });
       });
 
       const prevHist = Array.isArray(verDoc?.history) ? verDoc.history : [];
@@ -1481,6 +1689,122 @@ export default function OrderWorkbenchTab({
     }
   };
 
+  const handlePermanentDeleteOrder = async ({ reason }) => {
+    if (!canDeleteOrder || !orderDoc?.id || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      const col = orderForm?.collection || 'cartdetails';
+      const restorePayload = { ...orderDoc };
+      // Atomically free every bag linked to this order and update their rack slot counts before deleting the order.
+      const linkedSnap = await getDocs(
+        query(collection(db, 'jute_bags'), where('current_order_id', '==', String(orderDoc.id)), limit(50)),
+      ).catch(() => null);
+      const bagsToFreeMap = new Map();
+      if (linkedSnap) {
+        linkedSnap.docs.forEach((d) => bagsToFreeMap.set(d.id, { id: d.id, ...d.data() }));
+      }
+      bagEdits.forEach((b) => {
+        if (!b.is_orphan && b.id && !bagsToFreeMap.has(b.id)) {
+          bagsToFreeMap.set(b.id, { id: b.id, slot_id: b.orig_slot_id || b.slot_id || '' });
+        }
+      });
+      const freedBagIds = Array.from(bagsToFreeMap.keys());
+      const slotIdsToClean = Array.from(
+        new Set(
+          Array.from(bagsToFreeMap.values())
+            .flatMap((b) => [b.slot_id, b.conflict_slot_id])
+            .map((x) => String(x || '').trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      );
+      const slotSnaps = await Promise.all(
+        slotIdsToClean.map((sid) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      );
+      const delBatch = writeBatch(db);
+      freedBagIds.forEach((bid) => {
+        delBatch.set(doc(db, 'jute_bags', bid), {
+          status: 'unassigned',
+          bag_stage: null,
+          service_lane: null,
+          slot_id: null,
+          current_order_id: null,
+          current_collection: null,
+          current_customer_name: null,
+          current_customer_phone: null,
+          current_service: null,
+          order_global_number: null,
+          area_zone: null,
+          cloth_count: null,
+          cloth_count_verified: null,
+          verified_cloth_count: null,
+          weight_kg: null,
+          order_total_kg: null,
+          order_total_pieces: null,
+          service_breakdown: null,
+          split_note: '',
+          is_store_pickup: false,
+          priority_pinned: false,
+          priority_pin_note: null,
+          assigned_worker_id: null,
+          assigned_worker_name: null,
+          assigned_worker_role: null,
+          assigned_worker_at: null,
+          delivery_rack_override: false,
+          delivery_rack_override_rack: null,
+          delivery_rack_override_reason: null,
+          bag_notes: [],
+          latest_bag_note: null,
+          latest_bag_note_at: null,
+          latest_bag_note_by: null,
+          conflict_flag: false,
+          conflict_status: null,
+          conflict_reason: null,
+          conflict_slot_id: null,
+          conflict_order_id: null,
+          conflict_order_number: null,
+          conflict_customer_name: null,
+          conflict_previous_order_id: null,
+          conflict_detected_at: null,
+          awaiting_crate_return: true,
+          updated_at: serverTimestamp(),
+        }, { merge: true });
+      });
+      const freedSet = new Set(freedBagIds);
+      slotSnaps.forEach((sSnap, idx) => {
+        if (!sSnap?.exists()) return;
+        const sid = slotIdsToClean[idx];
+        const nextIds = (Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : []).filter((id) => !freedSet.has(id));
+        delBatch.set(doc(db, 'dark_store_slots', sid), { bagIds: nextIds, usedUnits: nextIds.length, updatedAt: serverTimestamp() }, { merge: true });
+      });
+      delBatch.delete(doc(db, col, String(orderDoc.id)));
+      await delBatch.commit();
+      await recordManagerDeletionReport(db, auth, {
+        category: 'order_delete',
+        actionLabel: `Deleted Order #${orderDoc.globalOrderNumber || orderDoc.id} from Order Editor`,
+        reason,
+        totalAmount: Number(orderDoc.totalCost ?? orderDoc.totalAmount ?? 0) || null,
+        records: [{
+          id: orderDoc.id,
+          title: `Order #${orderDoc.globalOrderNumber || orderDoc.id.slice(-6)} · ${orderDoc.userName || orderDoc.customerName || 'Customer'}`,
+          collection: col,
+          amount: Number(orderDoc.totalCost ?? orderDoc.totalAmount ?? 0) || 0,
+          status: orderDoc.status || 'unknown',
+          reason,
+          freedBags: freedBagIds,
+          restorePayload,
+        }],
+      });
+      setDeleteModalOpen(false);
+      setOrderDoc(null);
+      setOrderForm(null);
+      setPaymentForm(null);
+      setActiveOrderRef(null);
+      setToast(`Order deleted and snapshot archived to Deletion Reports.`);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const isOrderCancelled = String(orderDoc?.status || orderForm?.status || '').toLowerCase().includes('cancel');
   const pickupRiderName = orderDoc?.pickupRiderName || orderDoc?.riderName || '';
   const deliveryRiderName = orderDoc?.deliveryRiderName || (orderDoc?.deliveryRiderId ? orderDoc?.riderName : '') || '';
@@ -1491,12 +1815,12 @@ export default function OrderWorkbenchTab({
       <div style={cardStyle}>
         <form onSubmit={handleLookup} style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <div style={{ position: 'relative', flex: '1 1 260px' }}>
-            <Search size={15} style={{ position: 'absolute', left: 12, top: 11, color: '#64748b' }} />
+            <Search size={15} style={{ position: 'absolute', left: 12, top: 11, color: 'var(--ck-text-muted)' }} />
             <input
               value={lookupText}
               onChange={(e) => setLookupText(e.target.value)}
               placeholder="Enter order # (e.g. 3574), doc ID, 10-digit phone, or 4-char bag code…"
-              style={{ ...inputStyle, paddingLeft: 36, paddingTop: 10, paddingBottom: 10, background: '#f8fafc', fontSize: 13 }}
+              style={{ ...inputStyle, paddingLeft: 36, paddingTop: 10, paddingBottom: 10, fontSize: 13 }}
             />
           </div>
           <button type="submit" disabled={lookupBusy} style={{ ...navyBtn, padding: '10px 18px' }}>
@@ -1506,20 +1830,20 @@ export default function OrderWorkbenchTab({
             {showRecent ? 'Hide Recent' : 'Recent Orders'}
           </button>
         </form>
-        {lookupError && <div style={{ marginTop: 8, background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', padding: '8px 12px', borderRadius: 10, fontSize: 12, fontWeight: 700 }}>{lookupError}</div>}
+        {lookupError && <div style={{ marginTop: 8, background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', color: 'var(--ck-danger)', padding: '8px 12px', borderRadius: 10, fontSize: 12, fontWeight: 700 }}>{lookupError}</div>}
 
         {lookupResults.length > 1 && (
-          <div style={{ marginTop: 10, border: '1px solid #cbd5e1', borderRadius: 12, overflow: 'hidden', background: '#f8fafc' }}>
+          <div style={{ marginTop: 10, border: '1px solid var(--ck-border-strong)', borderRadius: 12, overflow: 'hidden', background: 'var(--ck-surface)' }}>
             {lookupResults.map((ord) => (
-              <button key={`${ord._collection}:${ord.id}`} type="button" onClick={() => openOrder(ord)} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', border: 'none', borderBottom: '1px solid #e2e8f0', background: 'transparent', cursor: 'pointer', textAlign: 'left', fontSize: 12 }}>
+              <button key={`${ord._collection}:${ord.id}`} type="button" onClick={() => openOrder(ord)} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', border: 'none', borderBottom: '1px solid var(--ck-border)', background: 'transparent', cursor: 'pointer', textAlign: 'left', fontSize: 12 }}>
                 <span>
-                  <strong style={{ color: '#0b1329' }}>#{ord.globalOrderNumber || ord.id.slice(-6)}</strong>
-                  <span style={{ marginLeft: 8, fontWeight: 700, color: '#334155' }}>{ord.userName || ord.customerName || 'Customer'}</span>
-                  <span style={{ marginLeft: 8, color: '#64748b' }}>{ord.userMobile || ord.phone || ''}</span>
+                  <strong className="tabular" style={{ color: 'var(--ck-text)' }}>#{ord.globalOrderNumber || ord.id.slice(-6)}</strong>
+                  <span style={{ marginLeft: 8, fontWeight: 700, color: 'var(--ck-text-dim)' }}>{ord.userName || ord.customerName || 'Customer'}</span>
+                  <span className="tabular" style={{ marginLeft: 8, color: 'var(--ck-text-muted)' }}>{ord.userMobile || ord.phone || ''}</span>
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 8px', fontSize: 10, fontWeight: 800, textTransform: 'uppercase' }}>{ord.status || 'pending'}</span>
-                  <strong style={{ color: '#1d4ed8' }}>₹{round0(ord.totalCost ?? ord.amount ?? 0).toLocaleString('en-IN')}</strong>
+                  <span style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 99, padding: '2px 8px', fontSize: 10, fontWeight: 800, textTransform: 'uppercase' }}>{ord.status || 'pending'}</span>
+                  <strong className="tabular" style={{ color: 'var(--ck-accent-2)' }}>₹{round0(ord.totalCost ?? ord.amount ?? 0).toLocaleString('en-IN')}</strong>
                 </span>
               </button>
             ))}
@@ -1528,14 +1852,14 @@ export default function OrderWorkbenchTab({
 
         {showRecent && recentOrders.length > 0 && (
           <div style={{ marginTop: 10 }}>
-            <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#64748b', marginBottom: 6 }}>Recent Orders</div>
+            <div style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--ck-text-muted)', marginBottom: 6 }}>Recent Orders</div>
             <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
               {recentOrders.map((ord) => {
                 const active = orderDoc?.id === ord.id;
                 return (
-                  <button key={ord.id} type="button" onClick={() => openOrder(ord)} style={{ flexShrink: 0, borderRadius: 10, border: `1px solid ${active ? '#1e3a8a' : '#cbd5e1'}`, background: active ? '#1e3a8a' : '#f8fafc', color: active ? '#eff6ff' : '#0b1329', padding: '7px 11px', textAlign: 'left', cursor: 'pointer' }}>
-                    <div style={{ fontSize: 12, fontWeight: 900 }}>#{ord.globalOrderNumber || ord.id.slice(-5)}</div>
-                    <div style={{ fontSize: 10.5, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? '#bfdbfe' : '#64748b' }}>{ord.userName || ord.customerName || 'Customer'}</div>
+                  <button key={ord.id} type="button" onClick={() => openOrder(ord)} style={{ flexShrink: 0, borderRadius: 10, border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`, background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)', color: active ? 'var(--ck-accent-2)' : 'var(--ck-text)', padding: '7px 11px', textAlign: 'left', cursor: 'pointer' }}>
+                    <div className="tabular" style={{ fontSize: 12, fontWeight: 900 }}>#{ord.globalOrderNumber || ord.id.slice(-5)}</div>
+                    <div style={{ fontSize: 10.5, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-muted)' }}>{ord.userName || ord.customerName || 'Customer'}</div>
                   </button>
                 );
               })}
@@ -1545,33 +1869,33 @@ export default function OrderWorkbenchTab({
       </div>
 
       {toast && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e3a8a', borderRadius: 12, padding: '10px 14px', fontSize: 12.5, fontWeight: 700 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 12, padding: '10px 14px', fontSize: 12.5, fontWeight: 700 }}>
           <CheckCircle2 size={15} /> {toast}
         </div>
       )}
 
       {loadingOrder && (
-        <div style={{ ...cardStyle, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8, padding: 48, color: '#475569', fontSize: 13, fontWeight: 700 }}>
+        <div style={{ ...cardStyle, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8, padding: 48, color: 'var(--ck-text-dim)', fontSize: 13, fontWeight: 700 }}>
           <Loader2 size={18} className="spin" /> Loading order details…
         </div>
       )}
 
       {!loadingOrder && !orderDoc && (
-        <div style={{ ...cardStyle, textAlign: 'center', padding: 48, borderStyle: 'dashed' }}>
-          <Edit3 size={28} style={{ color: '#2563eb', margin: '0 auto 8px' }} />
-          <div style={{ fontSize: 14, fontWeight: 800, color: '#0b1329' }}>Enter an order number above to open the full editor</div>
-          <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>Edit services, bags (contents, weight in kg, pieces, slot), details, rider, and live billing &amp; payment balance together.</div>
+        <div style={{ ...cardStyle, textAlign: 'center', padding: 48, borderStyle: 'dashed', borderColor: 'var(--ck-border-strong)' }}>
+          <Edit3 size={28} style={{ color: 'var(--ck-accent)', margin: '0 auto 8px' }} />
+          <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--ck-text)' }}>Enter an order number above to open the full editor</div>
+          <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', marginTop: 4 }}>Edit services, bags (contents, weight in kg, pieces, slot), details, rider, and live billing &amp; payment balance together.</div>
         </div>
       )}
 
       {!loadingOrder && orderDoc && orderForm && paymentForm && (
         <>
           {isOrderCancelled && (
-            <div style={{ background: '#dc2626', border: '2px solid #991b1b', color: '#ffffff', borderRadius: 14, padding: '14px 18px' }}>
+            <div style={{ background: 'var(--ck-danger-solid)', border: '1px solid var(--ck-danger-border)', color: '#ffffff', borderRadius: 14, padding: '14px 18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, fontWeight: 900, textTransform: 'uppercase' }}>
                 <AlertTriangle size={18} /> STOP: This order is CANCELLED
               </div>
-              <div style={{ fontSize: 12, marginTop: 4, color: '#fee2e2', fontWeight: 600 }}>
+              <div style={{ fontSize: 12, marginTop: 4, opacity: 0.92, fontWeight: 600 }}>
                 {bagEdits.length > 0 ? `${bagEdits.length} jute bag(s) are still attached. Release them below before processing.` : 'Do not process or dispatch this order.'}
               </div>
             </div>
@@ -1580,24 +1904,50 @@ export default function OrderWorkbenchTab({
           {/* Header Summary */}
           <div style={{ ...cardStyle, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-              <span style={{ background: '#0b1329', color: '#dbeafe', borderRadius: 10, padding: '4px 12px', fontSize: 14, fontWeight: 900 }}>#{orderDoc.globalOrderNumber || orderDoc.id.slice(-6)}</span>
-              <button type="button" onClick={() => { navigator.clipboard?.writeText(orderDoc.id); setCopiedId(true); setTimeout(() => setCopiedId(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid #cbd5e1', background: '#f8fafc', borderRadius: 8, padding: '4px 9px', fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: '#334155', cursor: 'pointer' }}>
-                {copiedId ? <Check size={12} color="#1d4ed8" /> : <Copy size={12} />} {orderDoc.id}
+              <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 10, padding: '4px 12px', fontSize: 14, fontWeight: 900 }}>#{orderDoc.globalOrderNumber || orderDoc.id.slice(-6)}</span>
+              <button
+                type="button"
+                className="ck-link-btn"
+                style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}
+                title="Open customer dossier"
+                onClick={() => openCustomer({
+                  userId: orderDoc.userId || orderDoc.uid || '',
+                  name: orderForm.customerName || orderDoc.userName || orderDoc.customerName || 'Customer',
+                  phone: orderForm.customerPhone || orderDoc.userMobile || orderDoc.phone || '',
+                  address: orderForm.address || '',
+                  orderId: orderDoc.id,
+                  order: orderDoc,
+                })}
+              >
+                {orderForm.customerName || orderDoc.userName || orderDoc.customerName || 'Customer'}
               </button>
-              <span style={{ background: '#eff6ff', color: '#1d4ed8', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase' }}>{orderForm.collection}</span>
-              <span style={{ fontSize: 12, color: '#64748b', fontWeight: 600 }}>Placed: {formatIst24h(orderDoc.createdAt || orderDoc.orderTimestamp)}</span>
-              {dirty && <span style={{ background: '#fef3c7', color: '#92400e', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
+              <button type="button" onClick={() => { navigator.clipboard?.writeText(orderDoc.id); setCopiedId(true); setTimeout(() => setCopiedId(false), 1500); }} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, border: '1px solid var(--ck-border-strong)', background: 'var(--ck-surface)', borderRadius: 8, padding: '4px 9px', fontFamily: 'monospace', fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)', cursor: 'pointer' }}>
+                {copiedId ? <Check size={12} color="var(--ck-accent-2)" /> : <Copy size={12} />} {orderDoc.id}
+              </button>
+              <span style={{ background: 'var(--ck-surface)', color: 'var(--ck-text-dim)', border: '1px solid var(--ck-border-strong)', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase' }}>{orderForm.collection}</span>
+              <span className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Placed: {formatIst24h(orderDoc.createdAt || orderDoc.orderTimestamp)}</span>
+              {dirty && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
             </div>
             <button type="button" onClick={() => hydrateFormsFromDocs(orderDoc, verDoc, linkedBagDocs, orderForm.collection)} style={outlineBtn}>
               <RefreshCw size={12} /> Reload Live DB
             </button>
+            {canDeleteOrder && (
+              <button
+                type="button"
+                className="ck-btn-danger"
+                style={{ padding: '7px 12px', fontSize: 11.5 }}
+                onClick={() => setDeleteModalOpen(true)}
+              >
+                <Trash2 size={12} /> Delete Order
+              </button>
+            )}
           </div>
 
           {/* Section 1: Customer, Address, Schedule & Rider */}
           <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
-              <User size={16} color="#1d4ed8" />
-              <strong style={{ fontSize: 13.5, color: '#0b1329' }}>1. Order &amp; Customer Details</strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
+              <User size={16} color="var(--ck-accent-2)" />
+              <strong style={{ fontSize: 13.5, color: 'var(--ck-text)' }}>1. Order &amp; Customer Details</strong>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
               <div><label style={lblStyle}>Customer Name *</label><input disabled={isViewer} value={orderForm.customerName} onChange={(e) => { setOrderForm({ ...orderForm, customerName: e.target.value }); markDirty(); }} style={inputStyle} /></div>
@@ -1630,8 +1980,8 @@ export default function OrderWorkbenchTab({
                 </select>
               </div>
               {orderForm.status === 'delivered' && (
-                <div style={{ gridColumn: '1 / -1', background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 12, padding: '10px 14px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14, fontSize: 12 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#0b1329' }}>
+                <div style={{ gridColumn: '1 / -1', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 12, padding: '10px 14px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14, fontSize: 12 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: 'var(--ck-text)' }}>
                     Actual Delivery Date (IST):
                     <input
                       type="date"
@@ -1650,7 +2000,7 @@ export default function OrderWorkbenchTab({
                       style={{ ...inputStyle, width: 148, padding: '4px 8px' }}
                     />
                   </label>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#1e3a8a' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                     <input
                       type="checkbox"
                       disabled={isViewer}
@@ -1660,7 +2010,7 @@ export default function OrderWorkbenchTab({
                     Historical cleanup (don&apos;t count in Today&apos;s rider deliveries)
                   </label>
                   {bagEdits.length > 0 && (
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#1e3a8a' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-accent-2)' }}>
                       <input
                         type="checkbox"
                         disabled={isViewer}
@@ -1673,9 +2023,36 @@ export default function OrderWorkbenchTab({
                 </div>
               )}
               {orderForm.status === 'cancelled' && !String(orderDoc.status || '').toLowerCase().includes('cancel') && (
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <label style={{ ...lblStyle, color: '#dc2626' }}>Cancellation Reason (required) *</label>
-                  <input value={orderForm.cancelReason} onChange={(e) => { setOrderForm({ ...orderForm, cancelReason: e.target.value }); markDirty(); }} placeholder="At least 3 characters…" style={{ ...inputStyle, borderColor: '#f87171' }} />
+                <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 10, background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)' }}>
+                  <label style={{ ...lblStyle, color: 'var(--ck-danger)', marginBottom: 0 }}>Canonical Cancellation Reason (required) *</label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {CANCEL_REASONS.map((r) => {
+                      const active = cancelReasonChoice === r;
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          disabled={isViewer}
+                          onClick={() => {
+                            setCancelReasonChoice(r);
+                            setOrderForm({ ...orderForm, cancelReason: r === 'Other' ? '' : r });
+                            markDirty();
+                          }}
+                          className={active ? 'ck-btn-danger' : 'ck-btn-secondary'}
+                          style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 999 }}
+                        >
+                          {r}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    disabled={isViewer}
+                    value={orderForm.cancelReason}
+                    onChange={(e) => { setOrderForm({ ...orderForm, cancelReason: e.target.value }); markDirty(); }}
+                    placeholder={cancelReasonChoice === 'Other' ? 'Describe cancellation reason (min 3 chars)…' : `Selected: ${cancelReasonChoice} (edit or add context)`}
+                    style={{ ...inputStyle, borderColor: 'var(--ck-danger-border)' }}
+                  />
                 </div>
               )}
               <div>
@@ -1685,11 +2062,11 @@ export default function OrderWorkbenchTab({
                   {ALL_AREA_NAMES.map((a) => <option key={a} value={a}>{a}</option>)}
                 </select>
               </div>
-              <div style={{ gridColumn: 'span 2' }}>
+              <div style={{ gridColumn: '1 / -1' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                   <label style={{ ...lblStyle, marginBottom: 0 }}>Full Address</label>
                   {!isViewer && (
-                    <button type="button" onClick={() => setShowPinPicker((v) => !v)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: 'none', background: 'none', color: '#1d4ed8', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}>
+                    <button type="button" onClick={() => setShowPinPicker((v) => !v)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: 'none', background: 'none', color: 'var(--ck-accent-2)', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}>
                       <MapPin size={11} /> {showPinPicker ? 'Hide Map Pin' : 'Edit Map Pin'}
                     </button>
                   )}
@@ -1697,7 +2074,7 @@ export default function OrderWorkbenchTab({
                 <textarea rows={2} disabled={isViewer} value={orderForm.address} onChange={(e) => { setOrderForm({ ...orderForm, address: e.target.value }); markDirty(); }} style={inputStyle} />
               </div>
               {showPinPicker && (
-                <div style={{ gridColumn: '1 / -1', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 12, padding: 10 }}>
+                <div style={{ gridColumn: '1 / -1', background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 12, padding: 10 }}>
                   <OrderLocationPinPicker
                     latitude={orderForm.lat}
                     longitude={orderForm.lng}
@@ -1715,23 +2092,23 @@ export default function OrderWorkbenchTab({
               <div><label style={lblStyle}>Customer Note</label><input disabled={isViewer} value={orderForm.customerNote} onChange={(e) => { setOrderForm({ ...orderForm, customerNote: e.target.value }); markDirty(); }} style={inputStyle} /></div>
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: '10px 14px', fontSize: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '10px 14px', fontSize: 12 }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14 }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
                   <input type="checkbox" disabled={isViewer} checked={orderForm.isSubscriptionOrder} onChange={(e) => { setOrderForm({ ...orderForm, isSubscriptionOrder: e.target.checked }); markDirty(); }} /> Subscription Order
                 </label>
                 {orderForm.isSubscriptionOrder && (
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
                     Sub kg: <input type="number" step="0.1" min="0" disabled={isViewer} value={orderForm.subscriptionKgUsed} onChange={(e) => { setOrderForm({ ...orderForm, subscriptionKgUsed: e.target.value }); markDirty(); }} style={{ ...inputStyle, width: 68, padding: '4px 6px' }} />
                   </label>
                 )}
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
                   <input type="checkbox" disabled={isViewer} checked={orderForm.andesPassApplied} onChange={(e) => { setOrderForm({ ...orderForm, andesPassApplied: e.target.checked }); markDirty(); }} /> Andes Pass Applied
                 </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0b1329' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
                   <input type="checkbox" disabled={isViewer} checked={Boolean(orderForm.isStorePickup)} onChange={(e) => { setOrderForm({ ...orderForm, isStorePickup: e.target.checked }); markDirty(); }} /> Pure Store Walk-In (no rider)
                 </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#3730a3' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-violet)' }}>
                   <input type="checkbox" disabled={isViewer} checked={Boolean(orderForm.isEmployeeOrder)} onChange={(e) => { setOrderForm({ ...orderForm, isEmployeeOrder: e.target.checked }); markDirty(); }} /> Employee Order (Low Priority)
                 </label>
                 {orderForm.isEmployeeOrder && (
@@ -1745,14 +2122,41 @@ export default function OrderWorkbenchTab({
                 )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                {orderDoc.isWalkIn || String(orderDoc.source || orderDoc.orderSource || '').toLowerCase() === 'walk_in' || String(orderDoc.id || '').startsWith('walkin_') ? (
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: '#1e3a8a', background: '#dbeafe', border: '1px solid #93c5fd', borderRadius: 99, padding: '4px 10px', fontSize: 11.5 }}>
+                {Boolean(orderForm.isStorePickup) ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 800, color: 'var(--ck-accent-2)', background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 99, padding: '4px 10px', fontSize: 11.5 }}>
                     Walk-in · Store Only (No Rider)
                   </span>
                 ) : (
                   <>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#334155' }}>
-                      <Truck size={14} color="#2563eb" /> Pickup: <strong>{pickupRiderName || 'Unassigned'}</strong> · Delivery: <strong>{deliveryRiderName || 'Unassigned'}</strong>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontWeight: 700, color: 'var(--ck-text-dim)' }}>
+                      <Truck size={14} color="var(--ck-accent-2)" /> Pickup:{' '}
+                      {pickupRiderName ? (
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ color: 'var(--ck-text)', fontWeight: 700 }}
+                          title="Open pickup rider profile"
+                          onClick={() => openRider(orderDoc.pickupRiderId || orderDoc.riderId || pickupRiderName)}
+                        >
+                          {pickupRiderName}
+                        </button>
+                      ) : (
+                        <strong style={{ color: 'var(--ck-text)' }}>Unassigned</strong>
+                      )}
+                      <span>· Delivery:</span>
+                      {deliveryRiderName ? (
+                        <button
+                          type="button"
+                          className="ck-link-btn"
+                          style={{ color: 'var(--ck-text)', fontWeight: 700 }}
+                          title="Open delivery rider profile"
+                          onClick={() => openRider(orderDoc.deliveryRiderId || orderDoc.riderId || deliveryRiderName)}
+                        >
+                          {deliveryRiderName}
+                        </button>
+                      ) : (
+                        <strong style={{ color: 'var(--ck-text)' }}>Unassigned</strong>
+                      )}
                     </span>
                     {!isViewer && (() => {
                       const stNorm = String(orderDoc.status || '').toLowerCase().trim();
@@ -1769,7 +2173,7 @@ export default function OrderWorkbenchTab({
                             {orderDoc.riderId || orderDoc.deliveryRiderId ? 'Reassign' : 'Assign Rider'}
                           </button>
                           {(orderDoc.riderId || orderDoc.pickupRiderId || orderDoc.deliveryRiderId) && (
-                            <button type="button" disabled={riderBusy} onClick={handleUnassignRider} style={{ border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', borderRadius: 10, padding: '7px 11px', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}>Unassign</button>
+                            <button type="button" disabled={riderBusy} onClick={handleUnassignRider} style={{ border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', borderRadius: 10, padding: '7px 11px', fontSize: 11.5, fontWeight: 800, cursor: 'pointer' }}>Unassign</button>
                           )}
                         </>
                       );
@@ -1780,7 +2184,7 @@ export default function OrderWorkbenchTab({
             </div>
 
             {riderPickerOpen && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 12, padding: 10 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 12, padding: 10 }}>
                 <select value={selectedRiderId} onChange={(e) => setSelectedRiderId(e.target.value)} style={{ ...inputStyle, flex: '1 1 220px' }}>
                   <option value="">Select rider…</option>
                   {riders.map((r) => <option key={r.id} value={r.id}>{r.name} {r.onDuty ? '(On duty)' : '(Off duty)'}</option>)}
@@ -1793,15 +2197,15 @@ export default function OrderWorkbenchTab({
 
           {/* Section 2: Services Editor */}
           <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
-              <Repeat size={16} color="#1d4ed8" />
-              <strong style={{ fontSize: 13.5, color: '#0b1329' }}>2. Services Editor</strong>
-              <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{serviceLines.length} line(s) · {billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
+              <Repeat size={16} color="var(--ck-accent-2)" />
+              <strong style={{ fontSize: 13.5, color: 'var(--ck-text)' }}>2. Services Editor</strong>
+              <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{serviceLines.length} line(s) · {billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</span>
             </div>
 
             {!isViewer && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 10, fontWeight: 800, color: '#64748b', textTransform: 'uppercase' }}>Quick add:</span>
+                <span style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-text-muted)', textTransform: 'uppercase' }}>Quick add:</span>
                 {CORE_QUICK_SERVICES.map((svc) => {
                   const liveRate = lookupCatalogRate(svc.name, svc.isKg, catalog.byKey) || svc.fallbackRate;
                   return (
@@ -1816,7 +2220,7 @@ export default function OrderWorkbenchTab({
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', minWidth: 620, borderCollapse: 'collapse', fontSize: 12 }}>
                 <thead>
-                  <tr style={{ borderBottom: '1px solid #cbd5e1', textAlign: 'left', fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: '#64748b' }}>
+                  <tr style={{ borderBottom: '1px solid var(--ck-border-strong)', textAlign: 'left', fontSize: 10, fontWeight: 800, textTransform: 'uppercase', color: 'var(--ck-text-muted)' }}>
                     <th style={{ padding: '6px 8px 6px 0' }}>Service</th>
                     <th style={{ padding: '6px 8px' }}>Type</th>
                     <th style={{ padding: '6px 8px' }}>Weight (kg)</th>
@@ -1828,12 +2232,12 @@ export default function OrderWorkbenchTab({
                 </thead>
                 <tbody>
                   {serviceLines.length === 0 ? (
-                    <tr><td colSpan={7} style={{ padding: 20, textAlign: 'center', color: '#64748b' }}>No services yet. Add one above or search the live catalog below.</td></tr>
+                    <tr><td colSpan={7} style={{ padding: 20, textAlign: 'center', color: 'var(--ck-text-muted)' }}>No services yet. Add one above or search the live catalog below.</td></tr>
                   ) : serviceLines.map((line, idx) => {
                     const sub = line.isKg ? Math.round(Math.max(0, toNum(line.kg)) * Math.max(0, toNum(line.rate))) : Math.round(Math.max(0, Math.round(toNum(line.qty))) * Math.max(0, toNum(line.rate)));
                     const isWash = line.group === 'wash_fold' || line.group === 'wash_iron';
                     return (
-                      <tr key={line.uid} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <tr key={line.uid} style={{ borderBottom: '1px solid var(--ck-border)' }}>
                         <td style={{ padding: '8px 8px 8px 0' }}>
                           <div style={{ display: 'flex', gap: 4, alignItems: 'center', minWidth: 185 }}>
                             <input disabled={isViewer} value={line.name} onChange={(e) => { const nm = e.target.value; setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, name: nm, group: groupFromName(nm) } : x))); markDirty(); }} style={{ ...inputStyle, flex: 1, minWidth: 110 }} />
@@ -1868,11 +2272,11 @@ export default function OrderWorkbenchTab({
                         <td style={{ padding: '8px' }}><input type="number" step="0.1" min="0" disabled={isViewer} value={line.kg} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, kg: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
                         <td style={{ padding: '8px' }}><input type="number" min="0" disabled={isViewer} value={line.qty} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
                         <td style={{ padding: '8px' }}><input type="number" min="0" disabled={isViewer} value={line.rate} onChange={(e) => { setServiceLines((prev) => prev.map((x, i) => (i === idx ? { ...x, rate: e.target.value } : x))); markDirty(); }} style={{ ...inputStyle, width: 74, fontFamily: 'monospace' }} /></td>
-                        <td style={{ padding: '8px', textAlign: 'right', fontWeight: 900, color: '#0b1329' }}>₹{sub.toLocaleString('en-IN')}</td>
+                        <td className="tabular" style={{ padding: '8px', textAlign: 'right', fontWeight: 900, color: 'var(--ck-text)' }}>₹{sub.toLocaleString('en-IN')}</td>
                         {!isViewer && (
                           <td style={{ padding: '8px 0 8px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                             {isWash && <button type="button" onClick={() => switchWashLine(idx)} style={{ ...outlineBtn, padding: '4px 8px', fontSize: 10.5, marginRight: 4 }}>{line.group === 'wash_fold' ? '→ Iron' : '→ Fold'}</button>}
-                            <button type="button" onClick={() => { setServiceLines((prev) => prev.filter((_, i) => i !== idx)); markDirty(); }} style={{ border: 'none', background: 'transparent', color: '#dc2626', cursor: 'pointer', padding: 4 }}><Trash2 size={14} /></button>
+                            <button type="button" onClick={() => { setServiceLines((prev) => prev.filter((_, i) => i !== idx)); markDirty(); }} style={{ border: 'none', background: 'transparent', color: 'var(--ck-danger)', cursor: 'pointer', padding: 4 }}><Trash2 size={14} /></button>
                           </td>
                         )}
                       </tr>
@@ -1883,16 +2287,16 @@ export default function OrderWorkbenchTab({
             </div>
 
             {!isViewer && (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 12 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10, background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: 12 }}>
                 <div>
                   <label style={lblStyle}>Add from Live Price Catalog</label>
                   <input value={catalogQuery} onChange={(e) => setCatalogQuery(e.target.value)} placeholder="Search blazer, saree, blanket, sneaker…" style={inputStyle} />
                   {catalogQuery.trim().length > 0 && (
-                    <div style={{ marginTop: 6, maxHeight: 150, overflowY: 'auto', border: '1px solid #cbd5e1', borderRadius: 10, background: '#fff' }}>
-                      {filteredCatalog.length === 0 ? <div style={{ padding: 8, fontSize: 11, color: '#64748b' }}>No match.</div> : filteredCatalog.map((item) => (
-                        <button key={item.id} type="button" onClick={() => { addServiceLine(item); setCatalogQuery(''); }} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', padding: '7px 10px', border: 'none', borderBottom: '1px solid #f1f5f9', background: 'transparent', cursor: 'pointer', fontSize: 12 }}>
-                          <strong style={{ color: '#0b1329' }}>{item.name}</strong>
-                          <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#1d4ed8' }}>₹{item.rate}{item.isKg ? '/kg' : '/pc'}</span>
+                    <div style={{ marginTop: 6, maxHeight: 150, overflowY: 'auto', border: '1px solid var(--ck-border-strong)', borderRadius: 10, background: 'var(--ck-surface-2)' }}>
+                      {filteredCatalog.length === 0 ? <div style={{ padding: 8, fontSize: 11, color: 'var(--ck-text-muted)' }}>No match.</div> : filteredCatalog.map((item) => (
+                        <button key={item.id} type="button" onClick={() => { addServiceLine(item); setCatalogQuery(''); }} style={{ display: 'flex', width: '100%', justifyContent: 'space-between', padding: '7px 10px', border: 'none', borderBottom: '1px solid var(--ck-border)', background: 'transparent', cursor: 'pointer', fontSize: 12 }}>
+                          <strong style={{ color: 'var(--ck-text)' }}>{item.name}</strong>
+                          <span className="tabular" style={{ fontFamily: 'monospace', fontWeight: 800, color: 'var(--ck-accent-2)' }}>₹{item.rate}{item.isKg ? '/kg' : '/pc'}</span>
                         </button>
                       ))}
                     </div>
@@ -1913,11 +2317,12 @@ export default function OrderWorkbenchTab({
 
           {/* Section 3: Jute Bags & Per-Bag Weight (kg) */}
           <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <Package size={16} color="#1d4ed8" />
-                <strong style={{ fontSize: 13.5, color: '#0b1329' }}>3. Jute Bags, Contents &amp; Weight (kg)</strong>
-                <span style={{ background: '#dbeafe', color: '#1e3a8a', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{bagTotals.count} bag(s) · {bagTotals.kg} kg · {bagTotals.pcs} pcs</span>
+                <Package size={16} color="var(--ck-accent-2)" />
+                <strong style={{ fontSize: 13.5, color: 'var(--ck-text)' }}>3. Jute Bags, Contents &amp; Weight (kg)</strong>
+                <MetricFormulaEye {...(getExplainerItem('workbench', 'bagless_and_release') || {})} />
+                <span className="tabular" style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', borderRadius: 99, padding: '2px 9px', fontSize: 10.5, fontWeight: 800 }}>{bagTotals.count} bag(s) · {bagTotals.kg} kg · {bagTotals.pcs} pcs</span>
               </div>
               {!isViewer && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -1929,16 +2334,16 @@ export default function OrderWorkbenchTab({
             </div>
 
             {bagEdits.length > 0 && (bagTotals.kg !== billSummary.totalServiceKg || bagTotals.pcs !== billSummary.totalServicePcs) && (
-              <div style={{ background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 600 }}>
+              <div style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 10, padding: '8px 12px', fontSize: 12, fontWeight: 600 }}>
                 Bag totals (<strong>{bagTotals.kg} kg · {bagTotals.pcs} pcs</strong>) differ from services (<strong>{billSummary.totalServiceKg} kg · {billSummary.totalServicePcs} pcs</strong>).
               </div>
             )}
 
             {attachOpen && (
-              <div style={{ background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 12, color: '#0b1329' }}>Attach Free Bag</strong>
-                  <button type="button" onClick={() => setAttachOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#334155' }}><X size={15} /></button>
+                  <strong style={{ fontSize: 12, color: 'var(--ck-text)' }}>Attach Free Bag</strong>
+                  <button type="button" onClick={() => setAttachOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--ck-text-dim)' }}><X size={15} /></button>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
                   <input value={attachCodeInput} onChange={(e) => { setAttachCodeInput(e.target.value); setAttachSelectedBagId(''); }} placeholder="4-char code" style={{ ...inputStyle, fontFamily: 'monospace', textTransform: 'uppercase' }} />
@@ -1960,22 +2365,41 @@ export default function OrderWorkbenchTab({
                   <input value={attachNote} onChange={(e) => setAttachNote(e.target.value)} placeholder="What's inside this bag?" style={{ ...inputStyle, flex: '1 1 200px' }} />
                   <button type="button" disabled={attachBusy} onClick={handleAttachFreeBag} style={blueBtn}>{attachBusy ? 'Attaching…' : 'Attach Bag'}</button>
                 </div>
-                {attachErr && <div style={{ color: '#dc2626', fontSize: 12, fontWeight: 700 }}>{attachErr}</div>}
+                {attachErr && <div style={{ color: 'var(--ck-danger)', fontSize: 12, fontWeight: 700 }}>{attachErr}</div>}
               </div>
             )}
 
             {bagEdits.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: 18, color: '#64748b', fontSize: 12 }}>No jute bags attached to this order yet.</div>
+              <div style={{ textAlign: 'center', padding: 18, color: 'var(--ck-text-muted)', fontSize: 12 }}>
+                Proceeding without bags (0 attached). Orders can progress and complete without jute bags.
+              </div>
             ) : bagEdits.map((b, idx) => (
-              <div key={b.id} style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 12, padding: 12 }}>
+              <div key={b.id} style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border-strong)', borderRadius: 12, padding: 12 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ background: '#0b1329', color: '#bfdbfe', borderRadius: 8, padding: '3px 9px', fontFamily: 'monospace', fontSize: 12, fontWeight: 900 }}>{b.code}</span>
-                    {b.is_orphan && <span style={{ background: '#d97706', color: '#fff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>DETACHED / STALE</span>}
-                    {b.conflict_flag && <span style={{ background: '#dc2626', color: '#fff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>CONFLICT</span>}
+                    <button
+                      type="button"
+                      onClick={() => openBag(b.code || b.id)}
+                      title={`Open bag ${b.code || b.id} on Dark Store floor`}
+                      style={{
+                        background: 'var(--ck-surface-2)',
+                        border: '1px solid var(--ck-border-strong)',
+                        color: 'var(--ck-accent-2)',
+                        borderRadius: 8,
+                        padding: '3px 9px',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 12,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {b.code}
+                    </button>
+                    {b.is_orphan && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>DETACHED / STALE</span>}
+                    {b.conflict_flag && <span style={{ background: 'var(--ck-danger-solid)', color: '#ffffff', borderRadius: 6, padding: '2px 7px', fontSize: 10, fontWeight: 900 }}>CONFLICT</span>}
                   </div>
                   {!isViewer && (
-                    <button type="button" onClick={() => handleReleaseBag(b)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #fecaca', background: '#fff', color: '#dc2626', borderRadius: 8, padding: '4px 9px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>
+                    <button type="button" onClick={() => handleReleaseBag(b)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid var(--ck-danger-border)', background: 'var(--ck-danger-soft)', color: 'var(--ck-danger)', borderRadius: 8, padding: '4px 9px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>
                       <Trash2 size={11} /> Release
                     </button>
                   )}
@@ -2001,7 +2425,18 @@ export default function OrderWorkbenchTab({
                       const sid = e.target.value;
                       if (sid && sid !== b.orig_slot_id && sid !== 'CR1' && sid !== 'CR2') {
                         const occ = slotOccupancyMap.get(sid) || 0;
-                        if (occ > 0 && !window.confirm(`Slot ${sid} already has ${occ}/3 bag(s). Share this slot?`)) return;
+                        if (occ > 0) {
+                          setConfirmModal({
+                            title: `Share rack slot ${sid}?`,
+                            message: `Slot ${sid} already has ${occ}/3 bag(s). Share this slot with bag ${b.code}?`,
+                            confirmLabel: 'Share Slot',
+                            onConfirm: () => {
+                              setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, slot_id: sid } : x)));
+                              markDirty();
+                            },
+                          });
+                          return;
+                        }
                       }
                       setBagEdits((prev) => prev.map((x, i) => (i === idx ? { ...x, slot_id: sid } : x)));
                       markDirty();
@@ -2028,8 +2463,8 @@ export default function OrderWorkbenchTab({
           {/* Section 4: Billing & Payment Reconciliation */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 14 }}>
             <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 900, color: '#0b1329' }}><IndianRupee size={16} color="#1d4ed8" /> 4. Payment Editor</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 900, color: 'var(--ck-text)' }}><IndianRupee size={16} color="var(--ck-accent-2)" /> 4. Payment Editor</span>
                 {!isViewer && billSummary.remainingDue > 0 && (
                   <button type="button" onClick={() => { setPaymentForm((prev) => ({ ...prev, alreadyPaid: String(Math.max(0, billSummary.totalBill - billSummary.walletUsed)), status: 'completed' })); markDirty(); }} style={{ ...blueBtn, padding: '5px 10px', fontSize: 11 }}>
                     Mark Full Balance Paid
@@ -2038,13 +2473,58 @@ export default function OrderWorkbenchTab({
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div><label style={lblStyle}>Payment Status</label><select disabled={isViewer} value={paymentForm.status} onChange={(e) => { setPaymentForm({ ...paymentForm, status: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></div>
-                <div><label style={lblStyle}>Method</label><select disabled={isViewer} value={paymentForm.method} onChange={(e) => { setPaymentForm({ ...paymentForm, method: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select></div>
+                <div>
+                  <label style={lblStyle}>Method (UPI Default)</label>
+                  <select
+                    disabled={isViewer || paymentForm.method === 'Cash'}
+                    value={paymentForm.method === 'Cash' ? 'UPI' : paymentForm.method}
+                    onChange={(e) => { setPaymentForm({ ...paymentForm, method: e.target.value }); markDirty(); }}
+                    style={inputStyle}
+                  >
+                    {PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                    {paymentForm.method && paymentForm.method !== 'Cash' && !PAYMENT_METHODS.some((m) => m.id === paymentForm.method) && (
+                      <option value={paymentForm.method}>{paymentForm.method}</option>
+                    )}
+                  </select>
+                </div>
+                {!isViewer && (
+                  <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextMethod = paymentForm.method === 'Cash' ? 'UPI' : 'Cash';
+                          setPaymentForm({ ...paymentForm, method: nextMethod });
+                          setShowCashFallback(nextMethod === 'Cash');
+                          markDirty();
+                        }}
+                        style={{
+                          padding: '5px 10px',
+                          borderRadius: 8,
+                          border: `1px solid ${paymentForm.method === 'Cash' ? 'var(--ck-warn-border)' : 'var(--ck-border-strong)'}`,
+                          background: paymentForm.method === 'Cash' ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)',
+                          color: paymentForm.method === 'Cash' ? 'var(--ck-warn)' : 'var(--ck-text-dim)',
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {paymentForm.method === 'Cash' ? 'Cash (Fallback) Selected · Switch back to UPI' : 'Cash (Fallback)'}
+                      </button>
+                    </div>
+                    {(showCashFallback || paymentForm.method === 'Cash') && paymentForm.method === 'Cash' && (
+                      <div style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', fontSize: 11.5, fontWeight: 600 }}>
+                        Fallback option: use Cash only when UPI/Online isn&apos;t possible.
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div>
                   <label style={{ ...lblStyle, display: 'flex', justifyContent: 'space-between' }}>
                     <span>Delivery Fee (₹) {paymentForm.deliveryFeeManualOverride ? '(Manual)' : '(Auto)'}</span>
                     <input type="checkbox" disabled={isViewer} checked={Boolean(paymentForm.deliveryFeeManualOverride)} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFeeManualOverride: e.target.checked, deliveryFee: String(billSummary.deliveryFee) }); markDirty(); }} />
                   </label>
-                  <input type="number" min="0" disabled={isViewer || !paymentForm.deliveryFeeManualOverride} value={paymentForm.deliveryFeeManualOverride ? paymentForm.deliveryFee : billSummary.deliveryFee} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', opacity: paymentForm.deliveryFeeManualOverride ? 1 : 0.72 }} />
+                  <input type="number" min="0" disabled={isViewer || !paymentForm.deliveryFeeManualOverride} value={paymentForm.deliveryFeeManualOverride ? paymentForm.deliveryFee : billSummary.deliveryFee} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.deliveryFeeManualOverride ? 'var(--ck-surface)' : 'var(--ck-surface-2)', opacity: paymentForm.deliveryFeeManualOverride ? 1 : 0.72 }} />
                 </div>
                 <div><label style={lblStyle}>Convenience Fee (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.convenienceFee} onChange={(e) => { setPaymentForm({ ...paymentForm, convenienceFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div><label style={lblStyle}>Discount / Cover (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.discount} onChange={(e) => { setPaymentForm({ ...paymentForm, discount: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
@@ -2055,7 +2535,7 @@ export default function OrderWorkbenchTab({
                     <span>Total Override</span>
                     <input type="checkbox" disabled={isViewer} checked={paymentForm.manualTotalOverride} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotalOverride: e.target.checked, manualTotal: String(billSummary.computedTotal) }); markDirty(); }} />
                   </label>
-                  <input type="number" min="0" disabled={isViewer || !paymentForm.manualTotalOverride} value={paymentForm.manualTotalOverride ? paymentForm.manualTotal : billSummary.computedTotal} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotal: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? '#fff' : '#f1f5f9' }} />
+                  <input type="number" min="0" disabled={isViewer || !paymentForm.manualTotalOverride} value={paymentForm.manualTotalOverride ? paymentForm.manualTotal : billSummary.computedTotal} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotal: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? 'var(--ck-surface)' : 'var(--ck-surface-2)', opacity: paymentForm.manualTotalOverride ? 1 : 0.72 }} />
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Ref / Transaction ID</label><input disabled={isViewer} value={paymentForm.paymentId} onChange={(e) => { setPaymentForm({ ...paymentForm, paymentId: e.target.value }); markDirty(); }} placeholder="UPI / PhonePe / Cash receipt" style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Notes</label><input disabled={isViewer} value={paymentForm.notes} onChange={(e) => { setPaymentForm({ ...paymentForm, notes: e.target.value }); markDirty(); }} style={inputStyle} /></div>
@@ -2064,21 +2544,24 @@ export default function OrderWorkbenchTab({
 
             <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 14 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 13 }}>
-                <strong style={{ fontSize: 13.5, color: '#0b1329', borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>Live Bill &amp; Balance Summary</strong>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Per-Kg Services ({billSummary.totalServiceKg} kg)</span><strong style={{ fontFamily: 'monospace' }}>₹{billSummary.kgSubtotal.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Per-Piece Services ({billSummary.totalServicePcs} pcs)</span><strong style={{ fontFamily: 'monospace' }}>₹{billSummary.pieceSubtotal.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Delivery + Convenience Fees</span><strong style={{ fontFamily: 'monospace' }}>+ ₹{(billSummary.deliveryFee + billSummary.convenienceFee).toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Discounts / Coupon / Cover</span><strong style={{ fontFamily: 'monospace', color: '#1d4ed8' }}>- ₹{billSummary.discount.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #cbd5e1', paddingTop: 10, fontSize: 15.5, fontWeight: 900, color: '#0b1329' }}><span>Total Order Bill</span><span style={{ fontFamily: 'monospace' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</span></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Less Wallet Used</span><strong style={{ fontFamily: 'monospace' }}>- ₹{billSummary.walletUsed.toLocaleString('en-IN')}</strong></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}><span>Less Already Paid</span><strong style={{ fontFamily: 'monospace' }}>- ₹{billSummary.alreadyPaid.toLocaleString('en-IN')}</strong></div>
+                <strong style={{ fontSize: 13.5, color: 'var(--ck-text)', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span>Live Bill &amp; Balance Summary</span>
+                  <MetricFormulaEye {...(getExplainerItem('workbench', 'bill_formula') || {})} />
+                </strong>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Per-Kg Services ({billSummary.totalServiceKg} kg)</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>₹{billSummary.kgSubtotal.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Per-Piece Services ({billSummary.totalServicePcs} pcs)</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>₹{billSummary.pieceSubtotal.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Delivery + Convenience Fees</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>+ ₹{(billSummary.deliveryFee + billSummary.convenienceFee).toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Discounts / Coupon / Cover</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-accent-2)' }}>- ₹{billSummary.discount.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--ck-border-strong)', paddingTop: 10, fontSize: 15.5, fontWeight: 900, color: 'var(--ck-text)' }}><span>Total Order Bill</span><span className="tabular" style={{ fontFamily: 'monospace' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</span></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Less Wallet Used</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>- ₹{billSummary.walletUsed.toLocaleString('en-IN')}</strong></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ck-text-dim)' }}><span>Less Already Paid</span><strong className="tabular" style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>- ₹{billSummary.alreadyPaid.toLocaleString('en-IN')}</strong></div>
               </div>
               <div style={{
                 borderRadius: 12,
                 padding: '14px 16px',
-                border: `2px solid ${billSummary.remainingDue > 0 ? '#dc2626' : billSummary.remainingDue < 0 ? '#f59e0b' : '#2563eb'}`,
-                background: billSummary.remainingDue > 0 ? '#fef2f2' : billSummary.remainingDue < 0 ? '#fffbeb' : '#eff6ff',
-                color: billSummary.remainingDue > 0 ? '#991b1b' : billSummary.remainingDue < 0 ? '#92400e' : '#1e3a8a',
+                border: `1.5px solid ${billSummary.remainingDue > 0 ? 'var(--ck-danger-border)' : billSummary.remainingDue < 0 ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}`,
+                background: billSummary.remainingDue > 0 ? 'var(--ck-danger-soft)' : billSummary.remainingDue < 0 ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)',
+                color: billSummary.remainingDue > 0 ? 'var(--ck-danger)' : billSummary.remainingDue < 0 ? 'var(--ck-warn)' : 'var(--ck-accent-2)',
               }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontSize: 11.5, fontWeight: 900, textTransform: 'uppercase' }}>
@@ -2098,13 +2581,13 @@ export default function OrderWorkbenchTab({
 
       {/* Sticky Save Bar */}
       {orderDoc && orderForm && !isViewer && (
-        <div style={{ position: 'sticky', bottom: 10, zIndex: 30, background: 'rgba(255,255,255,0.96)', border: '1px solid #93c5fd', borderRadius: 14, padding: '12px 16px', boxShadow: '0 10px 28px rgba(11,19,41,0.14)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ position: 'sticky', bottom: 10, zIndex: 30, background: 'var(--ck-surface-frosted)', backdropFilter: 'blur(12px)', border: '1px solid var(--ck-accent-border)', borderRadius: 14, padding: '12px 16px', boxShadow: 'var(--ck-shadow-md)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ fontSize: 12.5 }}>
             {saveErr ? (
-              <span style={{ color: '#dc2626', fontWeight: 800 }}>{saveErr}</span>
+              <span style={{ color: 'var(--ck-danger)', fontWeight: 700 }}>{saveErr}</span>
             ) : (
-              <span style={{ fontWeight: 700, color: '#334155' }}>
-                Bill: <strong style={{ color: '#0b1329' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</strong> · Paid: <strong style={{ color: '#1d4ed8' }}>₹{(billSummary.walletUsed + billSummary.alreadyPaid).toLocaleString('en-IN')}</strong> · {billSummary.remainingDue >= 0 ? 'Remaining' : 'Refund'}: <strong style={{ color: billSummary.remainingDue > 0 ? '#dc2626' : '#1d4ed8' }}>₹{Math.abs(billSummary.remainingDue).toLocaleString('en-IN')}</strong>
+              <span className="tabular" style={{ fontWeight: 600, color: 'var(--ck-text-dim)' }}>
+                Bill: <strong style={{ color: 'var(--ck-text)' }}>₹{billSummary.totalBill.toLocaleString('en-IN')}</strong> · Paid: <strong style={{ color: 'var(--ck-accent-2)' }}>₹{(billSummary.walletUsed + billSummary.alreadyPaid).toLocaleString('en-IN')}</strong> · {billSummary.remainingDue >= 0 ? 'Remaining' : 'Refund'}: <strong style={{ color: billSummary.remainingDue > 0 ? 'var(--ck-danger)' : 'var(--ck-ok)' }}>₹{Math.abs(billSummary.remainingDue).toLocaleString('en-IN')}</strong>
               </span>
             )}
           </div>
@@ -2115,6 +2598,80 @@ export default function OrderWorkbenchTab({
             </button>
           </div>
         </div>
+      )}
+
+      {/* Admin-Only Permanent Delete Modal */}
+      <ConfirmDeleteModal
+        open={Boolean(deleteModalOpen && canDeleteOrder && orderDoc)}
+        title="Permanently Delete Order"
+        itemLabel={orderDoc ? `Order #${orderDoc.globalOrderNumber || orderDoc.id.slice(-6)} · ${orderDoc.userName || orderDoc.customerName || 'Customer'}` : ''}
+        description="Deletes this order document from Firestore and archives a full restorePayload snapshot in Deletion Reports. Cannot be undone."
+        busy={deleteBusy}
+        onClose={() => !deleteBusy && setDeleteModalOpen(false)}
+        onConfirm={handlePermanentDeleteOrder}
+      />
+
+      {/* In-App Confirmation Modal (Share slot / Release bag) */}
+      {confirmModal && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9720 }}>
+          <div className="ck-overlay" onClick={() => setConfirmModal(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              {confirmModal.title}
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>{confirmModal.message}</p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setConfirmModal(null)}>Cancel</button>
+                <button
+                  type="button"
+                  className={confirmModal.danger ? 'ck-btn-danger' : 'ck-btn-primary'}
+                  onClick={() => {
+                    const fn = confirmModal.onConfirm;
+                    setConfirmModal(null);
+                    fn?.();
+                  }}
+                >
+                  {confirmModal.confirmLabel || 'Confirm'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* In-App Unassign Rider Reason Prompt */}
+      {unassignPrompt && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9720 }}>
+          <div className="ck-overlay" onClick={() => setUnassignPrompt(null)} />
+          <div role="dialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 430 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Unassign Rider
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                executeUnassignRider(unassignPrompt.reason);
+              }}
+              style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}
+            >
+              <label style={{ fontSize: 12.5, color: 'var(--ck-text-dim)' }}>Reason for unassigning rider (optional):</label>
+              <input
+                className="ck-input"
+                autoFocus
+                value={unassignPrompt.reason}
+                onChange={(e) => setUnassignPrompt({ reason: e.target.value })}
+                placeholder="Unassigned from Order Editor"
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setUnassignPrompt(null)}>Cancel</button>
+                <button type="submit" className="ck-btn-danger">Unassign Rider</button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

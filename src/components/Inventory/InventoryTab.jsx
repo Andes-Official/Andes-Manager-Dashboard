@@ -1,11 +1,15 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronLeft, ChevronRight, Save, Loader2, AlertTriangle, Sparkles, Zap, Check, X, Plus, RotateCcw, Trash2,
 } from 'lucide-react';
 import { subscribeInventoryLogs, saveInventoryLog, deleteInventoryLog, clearAllInventoryLogs } from '../../firebase';
+import { useOverlayEscape } from '../../lib/overlayStack';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import JuteBagsSection from './JuteBagsSection';
 import { STOCK_SECTIONS, CLEANLINESS_AREAS } from '../../config/inventoryItems';
+import { MetricFormulaEye } from '../ui';
+import { getExplainerItem } from '../../lib/managerExplainers';
 
 /* ---------------- helpers ---------------- */
 
@@ -74,15 +78,19 @@ const stockStatus = (remaining, item) => {
 
 /* ---------------- small UI pieces ---------------- */
 
-function Widget({ tone, icon, label, value, sub }) {
+function Widget({ icon, label, value, sub, alert = false }) {
   return (
-    <div className={`widget-card widget-${tone}`}>
-      <div className="widget-header">
-        <span className="widget-label">{label}</span>
-        <div className={`widget-circle-icon icon-${tone}`}>{icon}</div>
+    <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <span style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--ck-text-muted)' }}>
+          {label}
+        </span>
+        <span style={{ color: alert ? 'var(--ck-rose)' : 'var(--ck-text-muted)', display: 'inline-flex' }}>{icon}</span>
       </div>
-      <div className="widget-value">{value}</div>
-      {sub && <div className="inv-widget-sub">{sub}</div>}
+      <div style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: alert ? 'var(--ck-rose)' : 'var(--ck-text)' }}>
+        {value}
+      </div>
+      {sub && <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>{sub}</div>}
     </div>
   );
 }
@@ -90,7 +98,7 @@ function Widget({ tone, icon, label, value, sub }) {
 function NumInput({ value, onChange, placeholder = '—', ...rest }) {
   return (
     <input
-      className="form-input inv-num" type="number" inputMode="decimal" min="0" step="any"
+      className="ck-input inv-num" type="number" inputMode="decimal" min="0" step="any"
       value={value} placeholder={placeholder}
       onChange={(e) => onChange(e.target.value)}
       onWheel={(e) => e.currentTarget.blur()}
@@ -103,7 +111,7 @@ function NumInput({ value, onChange, placeholder = '—', ...rest }) {
 // `added` is their total.
 const addsOf = (row) => (Array.isArray(row.adds) ? row.adds : []);
 
-function StockRow({ item, row, opening, date, onChange, inputRemainingMode = false }) {
+function StockRow({ item, row, opening, date, onChange, inputRemainingMode = false, disabled = false }) {
   const [open, setOpen] = useState(false);
   const [qty, setQty] = useState('');
   const [note, setNote] = useState('');
@@ -121,8 +129,8 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
 
   const calculatedUsed = inputRemainingMode
     ? (!isBlank(row.remaining) && hasInv
-        ? round(num(inventory) - num(row.remaining))
-        : (!isBlank(row.used) ? row.used : '—'))
+        ? Math.max(0, round(num(inventory) - num(row.remaining)))
+        : (!isBlank(row.used) ? Math.max(0, num(row.used)) : '—'))
     : row.used;
 
   const status = stockStatus(remaining, item);
@@ -170,25 +178,27 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
               {calculatedUsed}
             </span>
           ) : (
-            <NumInput value={row.used ?? ''} placeholder="—" onChange={(v) => onChange({ used: v })} />
+            <NumInput value={row.used ?? ''} placeholder="—" disabled={disabled} onChange={(v) => onChange({ used: v })} />
           )}
         </span>
         <span className="inv-cell col-rem" data-label="Remaining">
           {inputRemainingMode ? (
             <NumInput
               value={row.remaining ?? ''}
+              disabled={disabled}
               className="form-input inv-num"
               placeholder="—"
               title="Enter current physical count / remaining stock."
               onChange={(v) => {
                 const invVal = hasInv ? round(opening + num(row.added)) : 0;
-                const usedVal = !isBlank(v) ? round(invVal - num(v)) : '';
+                const usedVal = !isBlank(v) ? Math.max(0, round(invVal - num(v))) : '';
                 onChange({ remaining: v, used: usedVal, manual: true });
               }}
             />
           ) : (
             <NumInput
               value={row.manual ? (row.remaining ?? '') : (remaining !== '' ? remaining : '')}
+              disabled={disabled}
               className={`form-input inv-num ${row.manual ? 'inv-manual' : 'inv-auto'}`}
               placeholder="—"
               title="Auto-calculated. Type to override after a physical count."
@@ -197,10 +207,12 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
           )}
         </span>
         <span className="inv-cell inv-plus-cell col-act">
-          <button type="button" className={`inv-plus ${open ? 'open' : ''}`} onClick={() => setOpen((o) => !o)}
-            title={`Add ${item.label} stock`} aria-label={`Add ${item.label} stock`}>
-            <Plus size={16} />
-          </button>
+          {!disabled && (
+            <button type="button" className={`inv-plus ${open ? 'open' : ''}`} onClick={() => setOpen((o) => !o)}
+              title={`Add ${item.label} stock`} aria-label={`Add ${item.label} stock`}>
+              <Plus size={16} />
+            </button>
+          )}
         </span>
       </div>
       {(open || adds.length > 0) && (
@@ -208,16 +220,16 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
           {adds.map((e, i) => (
             <span key={i} className="inv-add-chip">
               +{e.qty} {item.unit}{e.note ? ` · ${e.note}` : ''}{e.at ? ` · ${e.at}` : ''}
-              <button type="button" aria-label="Remove entry" onClick={() => setAdds(adds.filter((_, j) => j !== i))}><X size={12} /></button>
+              {!disabled && <button type="button" aria-label="Remove entry" onClick={() => setAdds(adds.filter((_, j) => j !== i))}><X size={12} /></button>}
             </span>
           ))}
           {open && (
             <span className="inv-add-form">
               <NumInput value={qty} onChange={setQty} placeholder={`Qty (${item.unit})`} autoFocus
                 onKeyDown={(e) => e.key === 'Enter' && addEntry()} />
-              <input className="form-input" value={note} placeholder="Note (optional)" onChange={(e) => setNote(e.target.value)}
+              <input className="ck-input" value={note} placeholder="Note (optional)" onChange={(e) => setNote(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && addEntry()} />
-              <button type="button" className="btn-action-primary" onClick={addEntry} disabled={!(num(qty) > 0)}>Add</button>
+              <button type="button" className="ck-btn-primary" onClick={addEntry} disabled={!(num(qty) > 0)}>Add</button>
             </span>
           )}
         </div>
@@ -226,11 +238,14 @@ function StockRow({ item, row, opening, date, onChange, inputRemainingMode = fal
   );
 }
 
-function StockSection({ section, rows, openings, date, onChange, inputRemainingMode = false }) {
+function StockSection({ section, rows, openings, date, onChange, inputRemainingMode = false, disabled = false }) {
   return (
-    <section className="panel inv-section" id={`inv-${section.key}`}>
+    <section className="ck-bento inv-section" id={`inv-${section.key}`} style={{ padding: 16 }}>
       <div className="inv-section-head">
-        <div className="panel-title" style={{ marginBottom: 0 }}>{section.label}</div>
+        <div className="panel-title" style={{ marginBottom: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span>{section.label}</span>
+          <MetricFormulaEye {...(getExplainerItem('inventory', 'inventory_override') || {})} />
+        </div>
         <span className="inv-hint">
           {inputRemainingMode
             ? 'Tap + to log stock added · Enter remaining (Used = inventory − remaining)'
@@ -248,7 +263,7 @@ function StockSection({ section, rows, openings, date, onChange, inputRemainingM
         </div>
         {section.items.map((item) => (
           <StockRow key={item.key} item={item} row={rows[item.key]} opening={openings[item.key] ?? 0}
-            date={date} inputRemainingMode={inputRemainingMode}
+            date={date} inputRemainingMode={inputRemainingMode} disabled={disabled}
             onChange={(patch) => onChange(item.key, patch)} />
         ))}
       </div>
@@ -256,18 +271,19 @@ function StockSection({ section, rows, openings, date, onChange, inputRemainingM
   );
 }
 
-function Toggle({ value, yes, no, onChange }) {
+function Toggle({ value, yes, no, onChange, disabled = false }) {
   return (
     <div className="toggle-seg">
-      <button type="button" className={value === true ? 'on-yes' : ''} onClick={() => onChange(true)}><Check size={14} /> {yes}</button>
-      <button type="button" className={value === false ? 'on-no' : ''} onClick={() => onChange(false)}><X size={14} /> {no}</button>
+      <button type="button" disabled={disabled} className={value === true ? 'on-yes' : ''} onClick={() => onChange(true)}><Check size={14} /> {yes}</button>
+      <button type="button" disabled={disabled} className={value === false ? 'on-no' : ''} onClick={() => onChange(false)}><X size={14} /> {no}</button>
     </div>
   );
 }
 
 /* ---------------- main tab ---------------- */
 
-export default function InventoryTab() {
+export default function InventoryTab({ isViewer = false, isAdmin = false, isDeveloper = false, permissions = {} }) {
+  const canEdit = Boolean(!isViewer && (isAdmin || isDeveloper || permissions?.canEdit !== false));
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -277,6 +293,9 @@ export default function InventoryTab() {
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(null);
   const [confirmClearMode, setConfirmClearMode] = useState(null); // 'day' | 'all' | null
+  const [pendingDate, setPendingDate] = useState(null);
+
+  useOverlayEscape(Boolean(pendingDate), () => setPendingDate(null));
 
   useEffect(() => subscribeInventoryLogs(
     (list) => { setLogs(list); setLoading(false); },
@@ -300,25 +319,34 @@ export default function InventoryTab() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
-  // Opening stock = previous day's remaining (or latest previous logged remaining for weekly items).
+  // Opening stock = latest prior logged remaining PER ITEM (so weekly updates never wipe siblings to 0).
   const openings = useMemo(() => {
     const out = {};
     STOCK_SECTIONS.forEach((s) => {
       out[s.key] = {};
-      const lastLogWithSection = logs.find((l) => l.id < date && l[s.key] && Object.values(l[s.key]).some((it) => !isBlank(it?.remaining)));
       s.items.forEach((it) => {
-        out[s.key][it.key] = num(lastLogWithSection?.[s.key]?.[it.key]?.remaining ?? prevLog?.[s.key]?.[it.key]?.remaining);
+        const hitLog = logs.find((l) => l.id < date && !isBlank(l[s.key]?.[it.key]?.remaining));
+        out[s.key][it.key] = num(hitLog?.[s.key]?.[it.key]?.remaining ?? prevLog?.[s.key]?.[it.key]?.remaining);
       });
     });
     return out;
   }, [logs, prevLog, date]);
 
-  const edit = (fn) => { setLog((l) => fn(structuredClone(l))); setDirty(true); };
+  const edit = (fn) => {
+    if (!canEdit) return;
+    setLog((l) => fn(structuredClone(l)));
+    setDirty(true);
+  };
   const changeDate = (d) => {
     if (!d || d === date) return;
-    if (dirty && !window.confirm('You have unsaved changes for this day. Discard them?')) return;
+    const clamped = d > todayStr() ? todayStr() : d;
+    if (clamped === date) return;
+    if (dirty) {
+      setPendingDate(clamped);
+      return;
+    }
     setDirty(false);
-    setDate(d);
+    setDate(clamped);
   };
 
   // Stock sections shown: chemicals and stain removers.
@@ -340,9 +368,11 @@ export default function InventoryTab() {
   const cleanDone = CLEANLINESS_AREAS.filter((a) => log.cleanliness[a.key] === true).length;
   const elecStart = log.electricity.start;
   const elecEnd = log.electricity.end;
-  const units = !isBlank(elecStart) && !isBlank(elecEnd) ? round(num(elecEnd) - num(elecStart)) : null;
+  const unitsRaw = !isBlank(elecStart) && !isBlank(elecEnd) ? round(num(elecEnd) - num(elecStart)) : null;
+  const units = unitsRaw !== null ? Math.max(0, unitsRaw) : null;
 
   const handleSave = async () => {
+    if (!canEdit) return;
     setSaving(true);
     setError('');
     try {
@@ -355,7 +385,7 @@ export default function InventoryTab() {
         row.inventory = hasInv ? round(row.opening + num(row.added)) : '';
         if (s.key === 'chemicals' || s.key === 'stainRemovers') {
           if (!isBlank(row.remaining)) {
-            row.used = hasInv ? round(num(row.inventory) - num(row.remaining)) : '';
+            row.used = hasInv ? Math.max(0, round(num(row.inventory) - num(row.remaining))) : '';
           } else {
             row.remaining = !isBlank(row.used) && hasInv ? round(num(row.inventory) - num(row.used)) : '';
           }
@@ -363,7 +393,7 @@ export default function InventoryTab() {
           row.remaining = remainingOf(row, row.opening);
         }
       }));
-      data.electricity.units = units;
+      data.electricity.units = unitsRaw !== null && unitsRaw < 0 ? null : units;
       if (savedForDate?.createdAt) data.createdAt = savedForDate.createdAt;
       await saveInventoryLog(date, data);
       setDirty(false);
@@ -426,7 +456,7 @@ export default function InventoryTab() {
     return <div className="loading-state"><Loader2 size={22} className="spin" /><span>Loading inventory…</span></div>;
   }
 
-  const isToday = date === todayStr();
+  const isToday = date >= todayStr();
 
   // Jump chips matching the required order
   const chips = [
@@ -443,10 +473,10 @@ export default function InventoryTab() {
       {/* date bar */}
       <div className="inv-datebar">
         <div className="inv-date-nav" style={{ flexWrap: 'wrap', gap: 6 }}>
-          <button className="icon-btn" onClick={() => changeDate(shiftDate(date, -1))} title="Previous day"><ChevronLeft size={18} /></button>
-          <input className="form-input inv-date" type="date" value={date} max={todayStr()} onChange={(e) => changeDate(e.target.value)} />
-          <button className="icon-btn" onClick={() => changeDate(shiftDate(date, 1))} disabled={isToday} title="Next day"><ChevronRight size={18} /></button>
-          {!isToday && <button className="chip" onClick={() => changeDate(todayStr())}>Today</button>}
+          <button className="ck-btn-secondary" style={{ width: 34, height: 34, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => changeDate(shiftDate(date, -1))} title="Previous day"><ChevronLeft size={16} /></button>
+          <input className="ck-input inv-date" type="date" value={date} max={todayStr()} onChange={(e) => changeDate(e.target.value)} />
+          <button className="ck-btn-secondary" style={{ width: 34, height: 34, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => changeDate(shiftDate(date, 1))} disabled={isToday} title="Next day"><ChevronRight size={16} /></button>
+          {!isToday && <button className="ck-btn-secondary" onClick={() => changeDate(todayStr())}>Today</button>}
         </div>
         <div className="inv-save-wrap" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {dirty
@@ -454,85 +484,105 @@ export default function InventoryTab() {
             : savedAt
               ? <span className="badge badge-sky">Saved {savedAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
               : <span className="badge badge-gray">Not logged yet</span>}
-          <button className="btn-action-primary" onClick={handleSave} disabled={saving || !dirty}>
-            {saving ? <Loader2 size={16} className="spin" /> : <Save size={16} />}
+          <button className="ck-btn-primary" onClick={handleSave} disabled={!canEdit || saving || !dirty}>
+            {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
             <span>Save day</span>
           </button>
-          <button
-            type="button"
-            className="btn-ghost"
-            title="Reset all inputs for this day"
-            onClick={handleClearDay}
-            disabled={saving}
-          >
-            <RotateCcw size={14} />
-            <span>Reset day</span>
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              className="ck-btn-secondary"
+              title="Reset all inputs for this day"
+              onClick={handleClearDay}
+              disabled={saving}
+            >
+              <RotateCcw size={14} />
+              <span>Reset day</span>
+            </button>
+          )}
         </div>
       </div>
 
       {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
       {!prevLog && <div className="inv-note">No earlier log found, so inventory starts at 0. Use the <b>+</b> button on a row to log today's stock.</div>}
 
-      {/* summary: 3 widgets (Low stock, Cleanliness, Electricity) */}
-      <div className="overview-widgets-grid ops-grid-3">
-        <Widget tone="red" icon={<AlertTriangle size={18} />} label="Low stock" value={lowItems.length}
-          sub={lowItems.length ? lowItems.slice(0, 3).join(', ') + (lowItems.length > 3 ? ` +${lowItems.length - 3}` : '') : 'All stocked'} />
-        <Widget tone="sky" icon={<Sparkles size={18} />} label="Cleanliness" value={`${cleanDone}/${CLEANLINESS_AREAS.length}`} sub="areas cleaned" />
-        <Widget tone="blue" icon={<Zap size={18} />} label="Electricity" value={units === null ? '—' : `${units} units`} sub={units !== null ? 'Units consumed' : 'Readings pending'} />
+      {/* summary: unified 3-cell hairline KPI strip */}
+      <div
+        className="ck-bento"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: 1,
+          background: 'var(--ck-border)',
+          overflow: 'hidden',
+          marginBottom: 12,
+        }}
+      >
+        <div style={{ background: 'var(--ck-surface)' }}>
+          <Widget alert={lowItems.length > 0} icon={<AlertTriangle size={16} />} label="Low stock" value={lowItems.length}
+            sub={lowItems.length ? lowItems.slice(0, 3).join(', ') + (lowItems.length > 3 ? ` +${lowItems.length - 3}` : '') : 'All stocked'} />
+        </div>
+        <div style={{ background: 'var(--ck-surface)' }}>
+          <Widget icon={<Sparkles size={16} />} label="Cleanliness" value={`${cleanDone}/${CLEANLINESS_AREAS.length}`} sub="areas cleaned" />
+        </div>
+        <div style={{ background: 'var(--ck-surface)' }}>
+          <Widget icon={<Zap size={16} />} label="Electricity" value={units === null ? '—' : `${units} units`} sub={units !== null ? 'Units consumed' : 'Readings pending'} />
+        </div>
       </div>
 
       {/* section jump chips */}
       <div className="chip-row scroll inv-chips">
-        {chips.map(([k, l]) => <button key={k} className="chip" onClick={() => jump(k)}>{l}</button>)}
+        {chips.map(([k, l]) => <button key={k} className="ck-btn-secondary" style={{ fontSize: 12, padding: '6px 12px' }} onClick={() => jump(k)}>{l}</button>)}
       </div>
 
       {/* Chemicals & Stain removers (Manager enters remaining, used is auto-calculated) */}
       {STOCK_SECTIONS.filter((s) => s.key === 'chemicals' || s.key === 'stainRemovers').map((s) => (
         <StockSection key={s.key} section={s} rows={log[s.key]} openings={openings[s.key]} date={date}
-          inputRemainingMode={true}
+          inputRemainingMode={true} disabled={!canEdit}
           onChange={(item, patch) => edit((l) => { Object.assign(l[s.key][item], patch); return l; })} />
       ))}
 
       {/* 3. Electricity log */}
-      <section className="panel inv-section" id="inv-electricity">
+      <section className="ck-bento inv-section" id="inv-electricity" style={{ padding: 16 }}>
         <div className="panel-title"><Zap size={16} /> Electricity log</div>
         <div className="form-row three-col" style={{ marginBottom: 0 }}>
           <div>
             <label className="form-label">Start reading</label>
-            <NumInput value={log.electricity.start} onChange={(v) => edit((l) => { l.electricity.start = v; return l; })} />
+            <NumInput disabled={!canEdit} value={log.electricity.start} onChange={(v) => edit((l) => { l.electricity.start = v; return l; })} />
           </div>
           <div>
             <label className="form-label">End reading</label>
-            <NumInput value={log.electricity.end} onChange={(v) => edit((l) => { l.electricity.end = v; return l; })} />
+            <NumInput disabled={!canEdit} value={log.electricity.end} onChange={(v) => edit((l) => { l.electricity.end = v; return l; })} />
           </div>
           <div>
             <label className="form-label">Units used</label>
-            <div className={`inv-static inv-units ${units !== null && units < 0 ? 'inv-bad' : ''}`}>
-              {units === null ? '—' : units < 0 ? 'End < start' : units}
+            <div className={`inv-static inv-units ${unitsRaw !== null && unitsRaw < 0 ? 'inv-bad' : ''}`}>
+              {unitsRaw === null ? '—' : unitsRaw < 0 ? 'End < start' : units}
             </div>
           </div>
         </div>
       </section>
 
       {/* 4. Cleanliness log */}
-      <section className="panel inv-section" id="inv-cleanliness">
+      <section className="ck-bento inv-section" id="inv-cleanliness" style={{ padding: 16 }}>
         <div className="inv-section-head">
           <div className="panel-title" style={{ marginBottom: 0 }}>Cleanliness log</div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" className="chip" onClick={() => edit((l) => { CLEANLINESS_AREAS.forEach((a) => { l.cleanliness[a.key] = true; }); return l; })}>
-              Mark all cleaned
-            </button>
-            <button type="button" className="chip" onClick={() => edit((l) => { l.cleanliness = {}; return l; })}>
-              Reset all
-            </button>
-          </div>
+          {canEdit && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="ck-btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => edit((l) => { CLEANLINESS_AREAS.forEach((a) => { l.cleanliness[a.key] = true; }); return l; })}>
+                Mark all cleaned
+              </button>
+              <button type="button" className="ck-btn-secondary" style={{ fontSize: 12, padding: '6px 10px' }} onClick={() => edit((l) => { l.cleanliness = {}; return l; })}>
+                Reset all
+              </button>
+            </div>
+          )}
         </div>
         <div className="inv-check-grid">
           {CLEANLINESS_AREAS.map((a) => (
             <div key={a.key} className="check-tile">
               <span>{a.label}</span>
-              <Toggle value={log.cleanliness[a.key]} yes="Cleaned" no="Not cleaned"
+              <Toggle disabled={!canEdit} value={log.cleanliness[a.key]} yes="Cleaned" no="Not cleaned"
                 onChange={(v) => edit((l) => { l.cleanliness[a.key] = v; return l; })} />
             </div>
           ))}
@@ -541,21 +591,21 @@ export default function InventoryTab() {
 
       {/* 5. Jute bag */}
       <div id="inv-jutebags">
-        <JuteBagsSection />
+        <JuteBagsSection canEdit={canEdit} isViewer={isViewer} />
       </div>
 
-      <section className="panel inv-section">
+      <section className="ck-bento inv-section" style={{ padding: 16 }}>
         <label className="form-label">Notes for the day</label>
-        <textarea className="form-input" rows={2} placeholder="Anything else to report"
+        <textarea disabled={!canEdit} className="ck-input" rows={2} style={{ width: '100%' }} placeholder="Anything else to report"
           value={log.notes} onChange={(e) => { const v = e.target.value; edit((l) => { l.notes = v; return l; }); }} />
       </section>
 
       {/* history */}
-      <section className="panel inv-section" id="inv-history">
+      <section className="ck-bento inv-section" id="inv-history" style={{ padding: 16 }}>
         <div className="inv-section-head">
           <div className="panel-title" style={{ marginBottom: 0 }}>Recent days</div>
-          {logs.length > 0 && (
-            <button type="button" className="btn-ghost btn-ghost-red" onClick={handleClearAll} disabled={saving} style={{ fontSize: 12 }}>
+          {canEdit && logs.length > 0 && (
+            <button type="button" className="ck-btn-secondary" onClick={handleClearAll} disabled={saving} style={{ fontSize: 12, color: 'var(--ck-rose)' }}>
               <Trash2 size={13} />
               <span>Clear all saved logs</span>
             </button>
@@ -567,7 +617,7 @@ export default function InventoryTab() {
           <div className="inv-history">
             {logs.slice(0, 14).map((h) => {
               const clean = CLEANLINESS_AREAS.filter((a) => h.cleanliness?.[a.key] === true).length;
-              const low = STOCK_SECTIONS.reduce((n, s) => n + s.items.filter((it) => {
+              const low = visibleStockSections.reduce((n, s) => n + s.items.filter((it) => {
                 const r = h[s.key]?.[it.key]?.remaining;
                 return !isBlank(r) && stockStatus(num(r), it) !== 'ok';
               }).length, 0);
@@ -587,7 +637,7 @@ export default function InventoryTab() {
       {/* sticky mobile save */}
       {dirty && (
         <div className="inv-mobile-save">
-          <button className="btn-primary" onClick={handleSave} disabled={saving} style={{ width: '100%' }}>
+          <button className="ck-btn-primary" onClick={handleSave} disabled={saving} style={{ width: '100%' }}>
             {saving ? <><Loader2 size={16} className="spin" /> Saving…</> : <><Save size={16} /> Save {fmtDay(date)}</>}
           </button>
         </div>
@@ -613,6 +663,39 @@ export default function InventoryTab() {
           onConfirm={() => (confirmClearMode === 'all' ? executeClearAll() : executeClearDay())}
           onClose={() => setConfirmClearMode(null)}
         />
+      )}
+      {pendingDate && typeof document !== 'undefined' && createPortal(
+        <div className="ck-modal-wrap" style={{ zIndex: 9750 }}>
+          <div className="ck-overlay" onClick={() => setPendingDate(null)} />
+          <div role="alertdialog" aria-modal="true" className="ck-modal-card" style={{ maxWidth: 410 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', fontWeight: 700, fontSize: 15, color: 'var(--ck-text)' }}>
+              Discard unsaved changes?
+            </div>
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+                You have unsaved inventory changes for <strong style={{ color: 'var(--ck-text)' }}>{fmtDay(date)}</strong>. Switching to <strong style={{ color: 'var(--ck-text)' }}>{fmtDay(pendingDate)}</strong> will discard them.
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ck-btn-secondary" onClick={() => setPendingDate(null)}>
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  className="ck-btn-danger"
+                  onClick={() => {
+                    const next = pendingDate;
+                    setPendingDate(null);
+                    setDirty(false);
+                    setDate(next);
+                  }}
+                >
+                  Discard changes
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
