@@ -20,6 +20,7 @@ import {
 } from './puneAreas.js';
 import { isPureStoreWalkIn } from './walkIn.js';
 import { bagDisplayCode } from './darkStore.js';
+import { collectRiderPartialTrips, getOrderPartialMeta } from './partialDelivery.js';
 
 export const UNASSIGNED_RIDER_KEY = '__unassigned__';
 
@@ -82,6 +83,7 @@ export { isPureStoreWalkIn };
 function lifecycleRank(raw) {
   const s = String(raw || '').toLowerCase().trim();
   if (!s) return 0;
+  if (s.includes('partial')) return 46;
   if (TERMINAL_STATUS_VALUES.has(s) || s.includes('delivered')) return 60;
   if (s.includes('out for delivery') || s.includes('delivery partner')) return 50;
   if (s.includes('ready for delivery') || s.includes('ready for dispatch') || s === 'ready') return 45;
@@ -227,6 +229,7 @@ export function buildCanonicalRiderIndex(riders = []) {
       phone: String(r.phone || r.mobile || '').trim(),
       onDuty: r.onDuty === true,
       assignedAreas: Array.isArray(r.assignedAreas) ? r.assignedAreas : [],
+      partialHistory: r.partialHistory && typeof r.partialHistory === 'object' ? r.partialHistory : null,
     };
     list.push(entry);
 
@@ -325,11 +328,15 @@ function resolveDispatchPhase(order) {
   const raw = String(order?.rawStatus || order?.status || order?.zoneStatus || '')
     .toLowerCase()
     .trim();
-  if (isOrderDelivered(order?.status) || isOrderDelivered(order?.zoneStatus) || raw === 'delivered_at_next_door') {
+  if (!raw.includes('partial') && (isOrderDelivered(order?.status) || isOrderDelivered(order?.zoneStatus) || raw === 'delivered_at_next_door')) {
     return 'terminal';
   }
-  if (raw.includes('partial')) {
+  const meta = getOrderPartialMeta(order);
+  if (meta.isPartReady || order?.partialDeliveryReady === true) {
     return 'delivery';
+  }
+  if (raw.includes('partial')) {
+    return meta.isRestReady || order?.readyOnRack === true ? 'delivery' : 'processing';
   }
   return resolveOrderPhase(order);
 }
@@ -569,6 +576,7 @@ export function classifyOrderForDispatch(
 
   // Cross-check live jute_bags so delivered orders never show already-freed/reused bag pills.
   const boundBags = liveBagsByOrderId instanceof Map ? (liveBagsByOrderId.get(order.id) || []) : [];
+  const partialMeta = getOrderPartialMeta(order, { liveBags: boundBags });
   const boundBagCodes = boundBags.map((b) => String(bagDisplayCode(b) || b.id || '').trim().toUpperCase()).filter(Boolean);
   const bagCodes = isDelivered
     ? []
@@ -627,6 +635,14 @@ export function classifyOrderForDispatch(
     deliveryBucket,
     walkInBucket,
     hasRelevantBucket: Boolean(pickupBucket || deliveryBucket || walkInBucket || (!pureStoreWalkIn && delayInfo.isCustomerHold)),
+    partialMeta,
+    isPartReady: partialMeta.isPartReady,
+    isPartDelivered: partialMeta.isPartDelivered,
+    hadPartialDeliveries: partialMeta.hadPartialDeliveries,
+    readyBagCount: partialMeta.readyCount,
+    totalBagCount: partialMeta.totalActiveBagCount,
+    amountPaid: partialMeta.amountPaid,
+    amountDue: partialMeta.amountDue,
     isInStoreUnassignedDelivery:
       (deliveryBucket === 'delivery_today_in_store' || deliveryBucket === 'delivery_future_in_store' || deliveryBucket === 'delivery_in_store_delayed')
       && !deliveryRider.isAssigned,
@@ -667,6 +683,8 @@ function emptyRiderRow(id, name, onDuty = false, meta = {}) {
     deliveriesTodayDone: 0,
     deliveriesTodayInStore: 0,
     deliveriesTodayTotal: 0,
+    partialTripsToday: 0,
+    partialCollectedToday: 0,
     pickupsDelayed: 0,
     deliveriesDelayed: 0,
     processingDelayed: 0,
@@ -683,7 +701,7 @@ function emptyRiderRow(id, name, onDuty = false, meta = {}) {
   };
 }
 
-export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
+export function buildRiderBreakdownRows(classifiedOrders = [], riders = [], { referenceDay = null } = {}) {
   const index = buildCanonicalRiderIndex(riders);
   const rowsById = new Map();
 
@@ -735,6 +753,18 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
     }
   }
 
+  const refDay = referenceDay || classifiedOrders.find((c) => c?.delayInfo?.referenceDay)?.delayInfo?.referenceDay || todayIstDay();
+  const rawOrders = classifiedOrders.map((c) => c?.order).filter(Boolean);
+  for (const r of index.list) {
+    const partialRes = collectRiderPartialTrips(r, rawOrders, { dateFrom: refDay, dateTo: refDay });
+    if (partialRes.totalTrips > 0) {
+      const row = ensureRow(r.id, r.name);
+      row.partialTripsToday += partialRes.totalTrips;
+      row.partialCollectedToday += partialRes.totalCollected;
+      row.deliveriesTodayDone += partialRes.totalTrips;
+    }
+  }
+
   const totalRow = emptyRiderRow('__total__', 'Total', false);
   const allRows = [];
 
@@ -779,6 +809,8 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = []) {
     totalRow.pickupsTodayTotal += row.pickupsTodayTotal;
     totalRow.deliveriesTodayPending += row.deliveriesTodayPending;
     totalRow.deliveriesTodayDone += row.deliveriesTodayDone;
+    totalRow.partialTripsToday += row.partialTripsToday;
+    totalRow.partialCollectedToday += row.partialCollectedToday;
     totalRow.deliveriesTodayInStore += row.deliveriesTodayInStore;
     totalRow.deliveriesTodayTotal += row.deliveriesTodayTotal;
     totalRow.pickupsDelayed += row.pickupsDelayed;
@@ -983,6 +1015,7 @@ export function summarizeDispatch(
     areaFilter = 'all',
     search = '',
     includeDoneToday = true,
+    referenceDay = null,
   } = {},
 ) {
   const qLower = String(search || '').trim().toLowerCase();
@@ -998,7 +1031,7 @@ export function summarizeDispatch(
     return true;
   });
 
-  const breakdown = buildRiderBreakdownRows(baseFiltered, riders);
+  const breakdown = buildRiderBreakdownRows(baseFiltered, riders, { referenceDay });
 
   const pickupMatchesRider = (item) => !hasRiderFilter || item.pickupRiderKey === riderFilter;
   const deliveryMatchesRider = (item) => {

@@ -88,6 +88,7 @@ const STAGE_SUB_OPTIONS = [
   { id: 'at_store', label: 'At Store (Processing)' },
   { id: 'ready', label: 'Order Ready' },
   { id: 'out_for_delivery', label: 'Out for Delivery' },
+  { id: 'part_delivered', label: 'Part Delivered' },
   { id: 'completed', label: 'Delivered' },
   { id: 'cancelled', label: 'Cancelled' },
   { id: 'conflicts', label: 'Conflicts' },
@@ -298,6 +299,9 @@ function getPaymentPill(row) {
   const amt = Math.round(Number(row?.payment?.amount ?? 0));
   if (isSub && amt <= 0) {
     return { tone: 'violet', label: 'Plan Covered' };
+  }
+  if (row?.partialMeta?.hasExplicitSplitDue && row.partialMeta.amountDue > 0) {
+    return { tone: 'warn', label: row.partialMeta.moneySplitLabel };
   }
   const statusRaw = String(row?.payment?.status || '').toLowerCase();
   const methodRaw = String(row?.payment?.method || '').toLowerCase();
@@ -804,6 +808,8 @@ export default function AllOrdersTab({
         if (isCanc || pStage === 'delivered' || r._bucket === 'closed') return false;
       } else if (statusTab === 'overdue') {
         if (isCanc || pStage === 'delivered' || r._bucket === 'closed' || !r._delayInfo?.isOperationalDelay) return false;
+      } else if (statusTab === 'part_delivered') {
+        if (isCanc || !(r.hadPartialDeliveries || r.order?.partialDeliveries?.length > 0)) return false;
       } else if (['placed', 'picked_up', 'at_store', 'ready', 'out_for_delivery'].includes(statusTab)) {
         if (isCanc || pStage !== statusTab) return false;
       } else if (statusTab === 'unassigned') {
@@ -834,7 +840,13 @@ export default function AllOrdersTab({
       if (planFilter === 'subscription' && !isSubscriptionRow(r)) return false;
       if (planFilter === 'pass' && !r._hasPass) return false;
       if (paymentFilter === 'collected' && !isPaymentCollected(r)) return false;
-      if (paymentFilter === 'unpaid' && isPaymentCollected(r)) return false;
+      if (paymentFilter === 'part_paid' && !(r.amountDue > 0 && (r.isPartPaid || r.amountPaid > 0))) return false;
+      if (paymentFilter === 'unpaid') {
+        if (isCanc || r.weightPending || isPaymentCollected(r)) return false;
+        const isPlanCov = isSubscriptionRow(r) && Number(r.payment?.amount ?? 0) <= 0;
+        const dueAmt = r.partialMeta?.hasExplicitSplitDue ? Number(r.partialMeta.amountDue || 0) : Number(r.payment?.amount || 0);
+        if (isPlanCov || dueAmt <= 0) return false;
+      }
       if (hideTestOrders && isTestOrderLike(r)) return false;
 
       if (channelFilter === 'subscription') {
@@ -934,7 +946,7 @@ export default function AllOrdersTab({
 
   const activeFilterPills = useMemo(() => {
     const pills = [];
-    if (['placed', 'picked_up', 'at_store', 'ready', 'out_for_delivery'].includes(statusTab)) {
+    if (['placed', 'picked_up', 'at_store', 'ready', 'out_for_delivery', 'part_delivered'].includes(statusTab)) {
       const lbl = STAGE_SUB_OPTIONS.find((s) => s.id === statusTab)?.label || statusTab;
       pills.push({ id: 'stage', label: `Stage: ${lbl}`, onClear: () => setStatusTab('all') });
     }
@@ -959,7 +971,8 @@ export default function AllOrdersTab({
       pills.push({ id: 'plan', label: planFilter === 'pass' ? 'Andes Pass' : 'Monthly Plan', onClear: () => setPlanFilter('all') });
     }
     if (paymentFilter !== 'all') {
-      pills.push({ id: 'payment', label: paymentFilter === 'collected' ? 'Payment: Collected' : 'Payment: Not Collected', onClear: () => setPaymentFilter('all') });
+      const pLbl = paymentFilter === 'collected' ? 'Payment: Collected' : paymentFilter === 'part_paid' ? 'Payment: Part Paid' : 'Payment: Not Collected';
+      pills.push({ id: 'payment', label: pLbl, onClear: () => setPaymentFilter('all') });
     }
     if (riderFilter !== 'all') {
       pills.push({ id: 'rider', label: `Rider: ${riderFilter === 'unassigned' ? 'Unassigned' : riderFilter}`, onClear: () => setRiderFilter('all') });
@@ -1426,6 +1439,7 @@ export default function AllOrdersTab({
               >
                 <option value="all">All Payments</option>
                 <option value="collected">Collected Only</option>
+                <option value="part_paid">Part Paid (Due &gt; 0)</option>
                 <option value="unpaid">Not Collected / Pending</option>
               </select>
             </label>
@@ -1867,10 +1881,13 @@ export default function AllOrdersTab({
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', maxWidth: '100%' }}>
                               <StatusPill
                                 status={stageRaw}
-                                label={formatCompactStage(stageRaw)}
-                                tone={cancelAttr.isCancelled ? 'danger' : isOverdue ? 'danger' : undefined}
+                                label={row.partialMeta?.isPartReady ? row.partialMeta.partReadyLabel : formatCompactStage(stageRaw)}
+                                tone={cancelAttr.isCancelled ? 'danger' : isOverdue ? 'danger' : row.partialMeta?.isPartReady ? 'blue' : undefined}
                                 size="xs"
                               />
+                              {row.hadPartialDeliveries && !row.isDelivered && !cancelAttr.isCancelled && (
+                                <StatusPill tone="warn" size="xs" label={`Part deliv.${row.partialMeta?.trips?.length ? ` (${row.partialMeta.trips.length})` : ''}`} />
+                              )}
                               {cancelAttr.isCancelled && cancelAttr.actorType !== 'unknown' && (
                                 <StatusPill
                                   tone={cancelAttr.actorType === 'rider' ? 'danger' : cancelAttr.actorType === 'system' ? 'violet' : cancelAttr.actorType === 'customer' ? 'neutral' : 'warn'}

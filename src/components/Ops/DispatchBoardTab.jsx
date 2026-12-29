@@ -44,7 +44,10 @@ import {
   summarizeDispatch,
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
-import { cleanServiceName } from '../../lib/orders';
+import {
+  cleanServiceName,
+} from '../../lib/orders';
+import { getOrderPartialMeta, fmtInrPlain } from '../../lib/partialDelivery';
 import { formatShortIstDate, formatShortIstDateTime, todayIstDay } from '../../lib/delayClassification';
 import { ALL_AREA_NAMES } from '../../lib/puneAreas';
 import { formatSlot24h } from '../../lib/timeFormat';
@@ -290,8 +293,9 @@ export default function DispatchBoardTab({
         areaFilter,
         search,
         includeDoneToday,
+        referenceDay,
       }),
-    [classified, riders, riderFilter, areaFilter, search, includeDoneToday],
+    [classified, riders, riderFilter, areaFilter, search, includeDoneToday, referenceDay],
   );
 
   // Separate unfiltered breakdown for dropdown labels so rider totals always show accurately
@@ -303,8 +307,9 @@ export default function DispatchBoardTab({
         areaFilter,
         search: '',
         includeDoneToday,
+        referenceDay,
       }),
-    [classified, riders, areaFilter, includeDoneToday],
+    [classified, riders, areaFilter, includeDoneToday, referenceDay],
   );
 
   const visibleItems = useMemo(
@@ -421,6 +426,16 @@ export default function DispatchBoardTab({
           batch.set(doc(db, 'dark_store_slots', slotId), { bagIds: next, usedUnits: next.length, updatedAt: serverTimestamp() }, { merge: true });
         }
       }
+      const pm = getOrderPartialMeta(item.order, { liveBags: boundBags });
+      const settleTotal = pm.total > 0 ? pm.total : 0;
+      const shouldSettleDue = pm.amountDue > 0 || !pm.isFullyPaid;
+      const nextPartialBill = pm.partialBill
+        ? {
+            ...pm.partialBill,
+            laterAmount: 0,
+            ...(shouldSettleDue ? { laterPaidAt: serverTimestamp() } : {}),
+          }
+        : null;
       batch.set(doc(db, 'cartdetails', item.id), {
         status: 'delivered',
         zoneStatus: 'delivered',
@@ -433,9 +448,20 @@ export default function DispatchBoardTab({
         juteBagsDeliveredAt: serverTimestamp(),
         deliveredJuteBagIds: deliveredIds,
         juteBagIds: [],
+        pendingJuteBagIds: [],
         deliveryJuteBagIds: [],
         readyBagIds: [],
+        partialDeliveryReady: false,
         bags: [],
+        ...(shouldSettleDue ? {
+          paymentStatus: 'completed',
+          isPaid: true,
+          paymentDoneOnDelivery: true,
+          ...(settleTotal > 0 ? { amountPaid: settleTotal } : {}),
+          amountDue: 0,
+          remainingDueAmount: 0,
+        } : {}),
+        ...(nextPartialBill ? { partialBill: nextPartialBill } : {}),
         lastUpdatedByManager: actorEmail,
         updatedAt: serverTimestamp(),
         updatedBy: actorEmail,
@@ -443,12 +469,12 @@ export default function DispatchBoardTab({
       await batch.commit();
       logManagerActivity(db, auth, {
         action: 'walkin_marked_collected',
-        details: `Marked store walk-in ${item.orderNumber} (${item.customerName}) collected; freed ${boundBags.length} bag(s)`,
-        metadata: { orderId: item.id, freedBags: boundBags.map((b) => b.id) },
+        details: `Marked store walk-in ${item.orderNumber} (${item.customerName}) collected; freed ${boundBags.length} bag(s)${pm.amountDue > 0 ? `; settled remaining ₹${fmtInrPlain(pm.amountDue)}` : ''}`,
+        metadata: { orderId: item.id, freedBags: boundBags.map((b) => b.id), settledDue: pm.amountDue },
       });
       setConfirmAction(null);
       notify.success('Walk-in marked collected', {
-        message: `${item.orderNumber} collected${boundBags.length > 0 ? ` · freed ${boundBags.length} bag(s)` : ''}.`,
+        message: `${item.orderNumber} collected${boundBags.length > 0 ? ` · freed ${boundBags.length} bag(s)` : ''}${pm.amountDue > 0 ? ` · settled ₹${fmtInrPlain(pm.amountDue)}` : ''}.`,
       });
     } catch (err) {
       notify.error(err, {
@@ -2017,8 +2043,13 @@ export default function DispatchBoardTab({
                             )}
                           </div>
                           <div style={{ fontSize: 11, fontWeight: 500, color: meta.fg, marginTop: 2, paddingLeft: 12 }}>
-                            {meta.label}
+                            {item.partialMeta?.partReadyLabel || meta.label}
                           </div>
+                          {(item.partialMeta?.restAssignBanner || item.partialMeta?.moneySplitLabel) && (
+                            <div style={{ fontSize: 10.5, fontWeight: 600, color: item.partialMeta.amountDue > 0 ? 'var(--ck-warn)' : 'var(--ck-accent-2)', marginTop: 2, paddingLeft: 12 }}>
+                              {item.partialMeta.restAssignBanner || item.partialMeta.moneySplitLabel}
+                            </div>
+                          )}
                         </td>
 
                         {/* Customer & Area */}
@@ -2294,12 +2325,17 @@ export default function DispatchBoardTab({
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {meta.label}
+                          {item.partialMeta?.partReadyLabel || meta.label}
                         </span>
                       </div>
 
                       {/* Zone 2: Body */}
                       <div style={{ padding: '11px 13px', display: 'flex', flexDirection: 'column', gap: 9 }}>
+                        {(item.partialMeta?.restAssignBanner || item.partialMeta?.moneySplitLabel) && (
+                          <div style={{ fontSize: 11, fontWeight: 600, padding: '4px 8px', borderRadius: 6, background: item.partialMeta.amountDue > 0 ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)', color: item.partialMeta.amountDue > 0 ? 'var(--ck-warn)' : 'var(--ck-accent-2)', border: `1px solid ${item.partialMeta.amountDue > 0 ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}` }}>
+                            {item.partialMeta.restAssignBanner || item.partialMeta.moneySplitLabel}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                           <button
                             type="button"
@@ -2751,12 +2787,20 @@ export default function DispatchBoardTab({
                 lineHeight: 1.5,
               }}
             >
-              {confirmAction.kind === 'walkin_collect' ? (
-                <>
-                  Mark Store Walk-In <strong>{confirmAction.item.orderNumber}</strong> ({confirmAction.item.customerName}) as{' '}
-                  <strong>Collected</strong> and free any linked jute bags back to the crate return queue?
-                </>
-              ) : (
+              {confirmAction.kind === 'walkin_collect' ? (() => {
+                const pm = getOrderPartialMeta(confirmAction.item.order);
+                return (
+                  <>
+                    Mark Store Walk-In <strong>{confirmAction.item.orderNumber}</strong> ({confirmAction.item.customerName}) as{' '}
+                    <strong>Collected</strong> and free any linked jute bags back to the crate return queue?
+                    <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: pm.amountDue > 0 ? 'var(--ck-warn)' : 'var(--ck-ok)' }}>
+                      {pm.amountDue > 0
+                        ? `Collect ₹${fmtInrPlain(pm.amountDue)} remaining${pm.amountPaid > 0 ? ` (Paid ₹${fmtInrPlain(pm.amountPaid)} already)` : ''}.`
+                        : 'Paid in full.'}
+                    </div>
+                  </>
+                );
+              })() : (
                 <>
                   Free <strong>{confirmAction.item.stillBoundBags?.length || 0}</strong> still-bound bag(s) (
                   <strong style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>

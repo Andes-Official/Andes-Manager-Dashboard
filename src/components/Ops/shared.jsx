@@ -532,7 +532,15 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCance
   }
 
   if (filter === 'ready') {
-    return !isCancelled && isObject && classifyPipelineStage(rowOrStatus) === 'ready';
+    return !isCancelled && isObject && (classifyPipelineStage(rowOrStatus) === 'ready' || Boolean(rowOrStatus.isPartReady));
+  }
+
+  if (filter === 'part_paid') {
+    return !isCancelled && isObject && Boolean(rowOrStatus.amountDue > 0 && (rowOrStatus.isPartPaid || rowOrStatus.amountPaid > 0));
+  }
+
+  if (filter === 'part_delivered') {
+    return !isCancelled && isObject && Boolean(rowOrStatus.hadPartialDeliveries || rowOrStatus.order?.partialDeliveries?.length > 0);
   }
 
   if (filter === 'in_progress') {

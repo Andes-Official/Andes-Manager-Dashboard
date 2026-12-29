@@ -1,4 +1,5 @@
 import { extractOrderCoordinates, STORE_HQ } from './puneAreas';
+import { collectRiderPartialTrips, getOrderPartialMeta } from './partialDelivery';
 
 const CLOSED_STATUSES = new Set([
   'delivered',
@@ -68,7 +69,13 @@ export function getOrderActiveLeg(o) {
   if (!o || o.deleted === true || o.isDeleted === true || o.archived === true || o.isDelivered === true) return null;
   const rawSt = String(o?.zoneStatus || o?.status || o?.rawStatus || '').toLowerCase().trim();
   const st = rawSt.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (CLOSED_STATUSES.has(rawSt) || CLOSED_STATUSES.has(st) || IN_STORE_STATUSES.has(rawSt) || IN_STORE_STATUSES.has(st)) return null;
+  if (!st.includes('partial') && (CLOSED_STATUSES.has(rawSt) || CLOSED_STATUSES.has(st))) return null;
+  const meta = getOrderPartialMeta(o);
+  if (meta.isPartReady || o?.partialDeliveryReady === true) return 'delivery';
+  if (st.includes('partial')) {
+    return meta.isRestReady || o?.readyOnRack === true || meta.isOfd ? 'delivery' : null;
+  }
+  if (IN_STORE_STATUSES.has(rawSt) || IN_STORE_STATUSES.has(st)) return null;
   if (st.includes('ready for delivery') || st.includes('out for delivery') || st.includes('delivery partner')) {
     return 'delivery';
   }
@@ -169,6 +176,8 @@ export function buildRiderRouteChronology({
   gpsTrail = [],
   shiftDoc = null,
   orders = [],
+  riderId = '',
+  partialHistory = null,
   hq = STORE_HQ,
 } = {}) {
   const events = [];
@@ -287,6 +296,29 @@ export function buildRiderRouteChronology({
         subtitle: sub || 'Customer drop',
         lat: coords?.lat ?? null,
         lng: coords?.lng ?? null,
+        orderNumber: ordNo,
+      });
+    }
+  }
+
+  if (riderId || partialHistory) {
+    const partialRes = collectRiderPartialTrips(
+      { id: riderId, partialHistory },
+      orders,
+      dateStr ? { dateFrom: dateStr, dateTo: dateStr } : {},
+    );
+    for (const trip of partialRes.trips) {
+      const ordNo = trip.globalOrderNumber ? String(trip.globalOrderNumber) : String(trip.orderId || '').slice(0, 8);
+      const bagLabel = trip.bagIds.length ? `${trip.bagIds.length} bag${trip.bagIds.length === 1 ? '' : 's'}` : 'part bags';
+      const paidLabel = trip.amountPaid > 0 ? `₹${Math.round(trip.amountPaid).toLocaleString('en-IN')}` : '₹0';
+      events.push({
+        tsMs: trip.atMs,
+        kind: 'partial_delivery',
+        pinKind: 'delivery',
+        title: `Part Delivery #${ordNo}`,
+        subtitle: `${bagLabel} · ${paidLabel}${trip.userName ? ` · ${trip.userName}` : ''}`,
+        lat: null,
+        lng: null,
         orderNumber: ordNo,
       });
     }

@@ -75,6 +75,13 @@ import {
 import { formatIst24h, formatSlot24h } from '../../lib/timeFormat';
 import { todayIstDay } from '../../lib/delayClassification';
 import { isPureStoreWalkIn } from '../../lib/dispatchTracker';
+import {
+  canCancelOrDeleteOrder,
+  fmtInrPlain,
+  getOrderPartialMeta,
+  isTerminalOrderStatus as isTerminalOrderObj,
+  previewEditedTotalDue,
+} from '../../lib/partialDelivery';
 import OrderLocationPinPicker from './OrderLocationPinPicker';
 
 // Strictly mirror Firestore rules so direct client writes never touch assignment or server-only fields.
@@ -675,13 +682,26 @@ export default function OrderWorkbenchTab({
 
     const totalRaw = toNum(ord.totalCost ?? ord.totalAmount ?? ord.finalAmount ?? ord.amount ?? ver?.payment?.amount ?? 0);
     const walletRaw = toNum(ord.walletAmountUsed ?? ord.breakdown?.fees?.walletAmountUsed ?? ver?.payment?.walletUsed ?? 0);
+    const ordMeta = getOrderPartialMeta(ord, { liveBags: bags, verification: ver });
     const rawPayStatus = String(ord.paymentStatus || ver?.payment?.status || '').toLowerCase().trim();
-    const isPaidBool = rawPayStatus === 'paid' || rawPayStatus === 'completed' || ord.paymentDoneOnDelivery === true || ord.isPaid === true;
-    const explicitPaid = ord.paidAmount ?? ord.amountPaid ?? ord.manualPaidAmount ?? ver?.payment?.paidAmount;
-    const alreadyPaid = explicitPaid !== undefined && explicitPaid !== null && explicitPaid !== '' ? toNum(explicitPaid) : (isPaidBool ? Math.max(0, round0(totalRaw - walletRaw)) : 0);
+    const isPaidBool = !ordMeta.hasExplicitSplitDue && (ordMeta.isFullyPaid || rawPayStatus === 'paid' || rawPayStatus === 'completed' || ord.paymentDoneOnDelivery === true || ord.isPaid === true);
+    const explicitNonZeroPaid = ordMeta.amountPaid > 0
+      ? ordMeta.amountPaid
+      : (ord.paidAmount !== undefined && ord.paidAmount !== null && ord.paidAmount !== '' && toNum(ord.paidAmount) > 0
+        ? toNum(ord.paidAmount)
+        : (ord.manualPaidAmount !== undefined && ord.manualPaidAmount !== null && ord.manualPaidAmount !== '' && toNum(ord.manualPaidAmount) > 0
+          ? toNum(ord.manualPaidAmount)
+          : (ver?.payment?.paidAmount !== undefined && ver?.payment?.paidAmount !== null && ver?.payment?.paidAmount !== '' && toNum(ver.payment.paidAmount) > 0
+            ? toNum(ver.payment.paidAmount)
+            : null)));
+    const alreadyPaid = explicitNonZeroPaid !== null
+      ? explicitNonZeroPaid
+      : (isPaidBool ? Math.max(0, round0(totalRaw - walletRaw)) : 0);
 
     setPaymentForm({
-      status: rawPayStatus === 'paid' || rawPayStatus === 'completed' ? 'completed' : (rawPayStatus === 'partial' ? 'partial' : (rawPayStatus === 'failed' ? 'failed' : 'pending')),
+      status: ordMeta.hasExplicitSplitDue && ordMeta.amountDue > 0
+        ? 'partial'
+        : (isPaidBool ? 'completed' : (rawPayStatus === 'partial' ? 'partial' : (rawPayStatus === 'failed' ? 'failed' : 'pending'))),
       method: String(ord.paymentMethodOnDelivery || ord.paymentMethod || ver?.payment?.method || 'Doorstep Payment').trim() || 'Doorstep Payment',
       deliveryFee: String(ord.deliveryFee ?? ord.deliveryCharge ?? ord.breakdown?.fees?.chargesSubtotal ?? 0),
       deliveryFeeManualOverride: Boolean(ord.deliveryFeeManuallyOverridden),
@@ -912,6 +932,16 @@ export default function OrderWorkbenchTab({
     const remainingDue = round0(totalBill - walletUsed - alreadyPaid);
     return { kgSubtotal, pieceSubtotal, totalServiceKg: round1(totalServiceKg), totalServicePcs, deliveryFee, convenienceFee, discount, computedTotal, totalBill, walletUsed, alreadyPaid, remainingDue };
   }, [serviceLines, paymentForm, orderDoc, orderForm?.isStorePickup, orderForm?.andesPassApplied, orderForm?.isSubscriptionOrder, deliveryPolicy]);
+
+  const partialMeta = useMemo(
+    () => getOrderPartialMeta(orderDoc, { liveBags: linkedBagDocs, verification: verDoc }),
+    [orderDoc, linkedBagDocs, verDoc],
+  );
+  const cancelGuard = useMemo(() => canCancelOrDeleteOrder(orderDoc), [orderDoc]);
+  const editPreview = useMemo(
+    () => previewEditedTotalDue(orderDoc, billSummary.totalBill, verDoc),
+    [orderDoc, billSummary.totalBill, verDoc],
+  );
 
   const bagTotals = useMemo(() => {
     let kg = 0;
@@ -1267,6 +1297,10 @@ export default function OrderWorkbenchTab({
     }
     const prevCancelled = String(orderDoc.status || '').toLowerCase().includes('cancel');
     const nextCancelled = orderForm.status === 'cancelled';
+    if (nextCancelled && !prevCancelled && !cancelGuard.allowed) {
+      setSaveErr(cancelGuard.reason);
+      return;
+    }
     if (nextCancelled && !prevCancelled && String(orderForm.cancelReason || '').trim().length < 3) {
       setSaveErr('Enter a cancellation reason (at least 3 characters).');
       return;
@@ -1383,8 +1417,9 @@ export default function OrderWorkbenchTab({
           : Timestamp.now())
         : null;
       const shouldReleaseBags = (isDeliveredNow && orderForm.autoReleaseBagsOnDeliver !== false || nextCancelled) && bagEdits.length > 0;
-      const wasDeliveredPrev = String(orderDoc.status || '').toLowerCase().includes('deliver');
+      const wasDeliveredPrev = isTerminalOrderObj(orderDoc) && !prevCancelled;
       const isReopeningFromDelivered = wasDeliveredPrev && !isDeliveredNow;
+      const hasPartialTrips = Array.isArray(orderDoc.partialDeliveries) && orderDoc.partialDeliveries.length > 0;
       const readyBagIdsFromEdits = bagEdits
         .filter((b) => !b.is_orphan && String(b.bag_stage || '').trim().toLowerCase() === 'ready_for_dispatch')
         .map((b) => b.id);
@@ -1472,7 +1507,16 @@ export default function OrderWorkbenchTab({
         walletAmountUsed: billSummary.walletUsed,
         amountPaid: billSummary.alreadyPaid,
         manualPaidAmount: billSummary.alreadyPaid,
+        amountDue: isPaidNow ? 0 : Math.max(0, billSummary.remainingDue),
         remainingDueAmount: billSummary.remainingDue,
+        ...(orderDoc.partialBill && typeof orderDoc.partialBill === 'object' ? {
+          partialBill: {
+            ...orderDoc.partialBill,
+            total: billSummary.totalBill,
+            laterAmount: isPaidNow ? 0 : Math.max(0, billSummary.remainingDue),
+            ...(isPaidNow ? { laterPaidAt: serverTimestamp() } : {}),
+          },
+        } : {}),
         paymentStatus: paymentForm.status,
         paymentMethod: paymentForm.method,
         paymentMethodOnDelivery: paymentForm.method,
@@ -1494,6 +1538,7 @@ export default function OrderWorkbenchTab({
         bags: shouldReleaseBags ? [] : orderBagsArr,
         juteBagIds: shouldReleaseBags ? [] : bagEdits.map((b) => b.id),
         ...(isReadyStatusNow ? { readyOnRack: true, deliveryReady: true } : {}),
+        ...(isDeliveredNow ? { pendingJuteBagIds: [], partialDeliveryReady: false } : {}),
         ...(shouldReleaseBags ? {
           ...(isDeliveredNow ? {
             deliveredJuteBagIds: preservedDeliveredBagIds,
@@ -1505,7 +1550,7 @@ export default function OrderWorkbenchTab({
         } : {
           readyBagIds: readyBagIdsFromEdits,
           deliveryJuteBagIds: readyBagIdsFromEdits,
-          ...(isReopeningFromDelivered ? { juteBagsDelivered: false, deliveredJuteBagIds: [] } : {}),
+          ...(isReopeningFromDelivered && !hasPartialTrips ? { juteBagsDelivered: false, deliveredJuteBagIds: [] } : {}),
         }),
         updatedAt: serverTimestamp(),
         updatedBy: actorEmail,
@@ -1691,6 +1736,11 @@ export default function OrderWorkbenchTab({
 
   const handlePermanentDeleteOrder = async ({ reason }) => {
     if (!canDeleteOrder || !orderDoc?.id || deleteBusy) return;
+    if (!cancelGuard.allowed) {
+      setDeleteModalOpen(false);
+      setSaveErr(cancelGuard.reason);
+      return;
+    }
     setDeleteBusy(true);
     try {
       const col = orderForm?.collection || 'cartdetails';
@@ -1935,8 +1985,10 @@ export default function OrderWorkbenchTab({
               <button
                 type="button"
                 className="ck-btn-danger"
-                style={{ padding: '7px 12px', fontSize: 11.5 }}
-                onClick={() => setDeleteModalOpen(true)}
+                style={{ padding: '7px 12px', fontSize: 11.5, ...(!cancelGuard.allowed ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
+                disabled={!cancelGuard.allowed}
+                title={!cancelGuard.allowed ? cancelGuard.reason : 'Permanently delete order'}
+                onClick={() => { if (cancelGuard.allowed) setDeleteModalOpen(true); }}
               >
                 <Trash2 size={12} /> Delete Order
               </button>
@@ -1976,7 +2028,14 @@ export default function OrderWorkbenchTab({
                   }}
                   style={inputStyle}
                 >
-                  {CANONICAL_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
+                  {CANONICAL_STATUSES.map((st) => {
+                    const blockCancelOpt = st === 'cancelled' && !cancelGuard.allowed && orderForm.status !== 'cancelled';
+                    return (
+                      <option key={st} value={st} disabled={blockCancelOpt}>
+                        {blockCancelOpt ? `${st} (blocked: part delivered)` : st}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               {orderForm.status === 'delivered' && (
@@ -2160,9 +2219,15 @@ export default function OrderWorkbenchTab({
                     </span>
                     {!isViewer && (() => {
                       const stNorm = String(orderDoc.status || '').toLowerCase().trim();
-                      const blockedNotReady = ['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || orderDoc.readyOnRack === false;
+                      const partReadyOk = Boolean(partialMeta.isPartReady || partialMeta.isRestReady || orderDoc.partialDeliveryReady === true);
+                      const blockedNotReady = !partReadyOk && (['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || orderDoc.readyOnRack === false);
                       return (
                         <>
+                          {(partialMeta.restAssignBanner || partialMeta.partReadyLabel) && (
+                            <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 8px', borderRadius: 99, background: partialMeta.amountDue > 0 ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)', color: partialMeta.amountDue > 0 ? 'var(--ck-warn)' : 'var(--ck-accent-2)', border: `1px solid ${partialMeta.amountDue > 0 ? 'var(--ck-warn-border)' : 'var(--ck-accent-border)'}` }}>
+                              {partialMeta.restAssignBanner || partialMeta.partReadyLabel}
+                            </span>
+                          )}
                           <button
                             type="button"
                             disabled={blockedNotReady}
@@ -2460,17 +2525,83 @@ export default function OrderWorkbenchTab({
             ))}
           </section>
 
+          {/* Delivery Trips (Part Deliveries) */}
+          {(partialMeta.hadPartialDeliveries || partialMeta.trips.length > 0) && (
+            <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderBottom: '1px solid var(--ck-border)', paddingBottom: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 900, color: 'var(--ck-text)' }}>
+                  <Truck size={15} color="var(--ck-accent-2)" /> Delivery Trips ({partialMeta.trips.length})
+                </span>
+                <span className="tabular" style={{ fontSize: 11.5, fontWeight: 700, color: partialMeta.amountDue > 0 ? 'var(--ck-warn)' : 'var(--ck-ok)' }}>
+                  {partialMeta.moneySplitLabel || `Delivered ${partialMeta.deliveredCount} · Pending ${partialMeta.pendingCount}`}
+                </span>
+              </div>
+              {partialMeta.trips.length > 0 && (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                    <thead>
+                      <tr style={{ textAlign: 'left', color: 'var(--ck-text-muted)', borderBottom: '1px solid var(--ck-border)' }}>
+                        <th style={{ padding: '6px 8px' }}>Time (IST)</th>
+                        <th style={{ padding: '6px 8px' }}>Rider</th>
+                        <th style={{ padding: '6px 8px' }}>Bags</th>
+                        <th style={{ padding: '6px 8px' }}>Handed To / Reason</th>
+                        <th style={{ padding: '6px 8px', textAlign: 'right' }}>Paid / Left</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {partialMeta.trips.map((t) => {
+                        const rObj = riders.find((r) => r.id === t.riderId);
+                        return (
+                          <tr key={t.index} style={{ borderBottom: '1px solid var(--ck-border)' }}>
+                            <td className="tabular" style={{ padding: '7px 8px', whiteSpace: 'nowrap' }}>{t.atMs ? formatIst24h(t.atMs) : '—'}</td>
+                            <td style={{ padding: '7px 8px' }}>{rObj?.name || t.riderId || '—'}</td>
+                            <td style={{ padding: '7px 8px', fontFamily: 'monospace' }}>{t.bags.map((b) => (b.service ? `${b.bagId} (${b.service})` : b.bagId)).join(', ') || '—'}</td>
+                            <td style={{ padding: '7px 8px', color: 'var(--ck-text-dim)' }}>{[t.handedTo, t.reasonText, t.note].filter(Boolean).join(' · ') || '—'}</td>
+                            <td className="tabular" style={{ padding: '7px 8px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700 }}>
+                              Paid ₹{fmtInrPlain(t.amountPaid)}{t.amountLeft > 0 ? ` · Left ₹${fmtInrPlain(t.amountLeft)}` : ''}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {partialMeta.pendingBagIds.length > 0 && (
+                <div style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
+                  <strong style={{ color: 'var(--ck-text)' }}>Pending bags:</strong>{' '}
+                  <span style={{ fontFamily: 'monospace' }}>{partialMeta.pendingBagIds.join(', ')}</span>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Section 4: Billing & Payment Reconciliation */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))', gap: 14 }}>
             <section style={{ ...cardStyle, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--ck-border)', paddingBottom: 10 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 900, color: 'var(--ck-text)' }}><IndianRupee size={16} color="var(--ck-accent-2)" /> 4. Payment Editor</span>
                 {!isViewer && billSummary.remainingDue > 0 && (
                   <button type="button" onClick={() => { setPaymentForm((prev) => ({ ...prev, alreadyPaid: String(Math.max(0, billSummary.totalBill - billSummary.walletUsed)), status: 'completed' })); markDirty(); }} style={{ ...blueBtn, padding: '5px 10px', fontSize: 11 }}>
-                    Mark Full Balance Paid
+                    {billSummary.alreadyPaid > 0 ? `Mark remaining ₹${fmtInrPlain(billSummary.remainingDue)} paid` : 'Mark Full Balance Paid'}
                   </button>
                 )}
               </div>
+              {editPreview.hasPartialPayment && (
+                <div style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: `1px solid ${editPreview.needsRefund ? 'var(--ck-danger-border)' : 'var(--ck-warn-border)'}`,
+                  background: editPreview.needsRefund ? 'var(--ck-danger-soft)' : 'var(--ck-warn-soft)',
+                  color: editPreview.needsRefund ? 'var(--ck-danger)' : 'var(--ck-warn)',
+                }}>
+                  {editPreview.needsRefund
+                    ? `₹${fmtInrPlain(editPreview.alreadyPaid)} was already paid. New total ₹${fmtInrPlain(editPreview.newTotal)} is lower: refund ₹${fmtInrPlain(editPreview.overpaidBy)} required.`
+                    : `₹${fmtInrPlain(editPreview.alreadyPaid)} was already paid on an earlier delivery trip. Updated balance due will be ₹${fmtInrPlain(editPreview.newDue)}.`}
+                </div>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div><label style={lblStyle}>Payment Status</label><select disabled={isViewer} value={paymentForm.status} onChange={(e) => { setPaymentForm({ ...paymentForm, status: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></div>
                 <div>

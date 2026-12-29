@@ -16,6 +16,7 @@ import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { classifyOrderDelay } from '../../lib/delayClassification';
 import { formatActionableError } from '../../lib/errorGuidance';
+import { fmtInrPlain, getOrderPartialMeta, previewEditedTotalDue } from '../../lib/partialDelivery';
 
 function getOrderCanonicalArea(order) {
   if (!order) return '';
@@ -114,12 +115,32 @@ export function EditPaymentSheet({ row, onClose }) {
     }
     return 'upi';
   };
-  const [status, setStatus] = useState(row.payment?.status === 'paid' ? 'paid' : 'unpaid');
+  const pMeta = useMemo(() => getOrderPartialMeta(row.order, { verification: row.verification }), [row.order, row.verification]);
+  const [status, setStatus] = useState(row.payment?.status === 'paid' && !pMeta.hasExplicitSplitDue ? 'paid' : 'unpaid');
   const [method, setMethod] = useState(() => normalizeEditMethod(row.payment?.method));
   const [amount, setAmount] = useState(row.payment?.amount ?? 0);
   const [notes, setNotes] = useState(row.payment?.notes || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const editPreview = useMemo(() => previewEditedTotalDue(row.order, Number(amount), row.verification), [row.order, amount, row.verification]);
+
+  const handleSettleRemaining = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await updateB2cPayment(row.id, {
+        status: 'paid',
+        method,
+        settleDueOnly: true,
+        notes: String(notes || '').trim() || `Settled remaining ₹${fmtInrPlain(pMeta.amountDue)} (${method})`,
+      });
+      onClose();
+    } catch (err) {
+      console.error(err);
+      setError(formatActionableError(err, 'Settle remaining balance'));
+      setSaving(false);
+    }
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -131,10 +152,12 @@ export function EditPaymentSheet({ row, onClose }) {
     setSaving(true);
     setError('');
     try {
+      const settleOnly = status === 'paid' && pMeta.hasExplicitSplitDue && Math.abs(numericAmt - Number(row.payment?.amount ?? 0)) < 0.01;
       await updateB2cPayment(row.id, {
         status,
         method,
-        amount: numericAmt,
+        amount: settleOnly ? undefined : numericAmt,
+        settleDueOnly: settleOnly,
         notes: String(notes || '').trim(),
       });
       onClose();
@@ -157,6 +180,38 @@ export function EditPaymentSheet({ row, onClose }) {
       <form onSubmit={submit}>
         <div style={{ marginBottom: 14 }}>
           <div className="ops-muted">Order ID: #{row.id.slice(-6).toUpperCase()} · Current Status: {formatStatusLabel(row.orderStatus || 'pending')}</div>
+          {pMeta.hasExplicitSplitDue && (
+            <div
+              style={{
+                marginTop: 8,
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--ck-warn-border)',
+                background: 'var(--ck-warn-soft)',
+                color: 'var(--ck-warn)',
+                fontSize: 12.5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div>
+                <strong>Part paid:</strong> {pMeta.moneySplitLabel}
+                <div style={{ fontSize: 11.5, marginTop: 2, opacity: 0.9 }}>
+                  Use &quot;Mark remaining paid&quot; to record only ₹{fmtInrPlain(pMeta.amountDue)} without changing the order total.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ck-btn-primary"
+                disabled={saving}
+                onClick={handleSettleRemaining}
+                style={{ alignSelf: 'flex-start', padding: '6px 12px', fontSize: 12 }}
+              >
+                {saving ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={13} />} Mark remaining ₹{fmtInrPlain(pMeta.amountDue)} paid
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="form-row">
@@ -246,6 +301,25 @@ export function EditPaymentSheet({ row, onClose }) {
             onChange={(e) => setAmount(e.target.value)}
             placeholder="0.00"
           />
+          {editPreview.hasPartialPayment && Math.abs(editPreview.newTotal - pMeta.total) >= 0.01 && (
+            <div
+              style={{
+                marginTop: 6,
+                padding: '8px 10px',
+                borderRadius: 8,
+                fontSize: 11.5,
+                fontWeight: 600,
+                background: editPreview.needsRefund ? 'var(--ck-danger-soft)' : 'var(--ck-warn-soft)',
+                border: `1px solid ${editPreview.needsRefund ? 'var(--ck-danger-border)' : 'var(--ck-warn-border)'}`,
+                color: editPreview.needsRefund ? 'var(--ck-danger)' : 'var(--ck-warn)',
+              }}
+            >
+              Already paid ₹{fmtInrPlain(editPreview.alreadyPaid)} ·{' '}
+              {editPreview.needsRefund
+                ? `Overpaid by ₹${fmtInrPlain(editPreview.overpaidBy)} (manual refund required)`
+                : `New due will be ₹${fmtInrPlain(editPreview.newDue)}`}
+            </div>
+          )}
         </div>
 
         <div className="form-row">
@@ -286,6 +360,7 @@ export function AssignRiderSheet({ row, onClose }) {
     : (row.order?.pickupRiderId || row.order?.riderId || '');
   const orderArea = useMemo(() => getOrderCanonicalArea(row.order), [row.order]);
   const orderNum = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${row.id.slice(-6).toUpperCase()}`;
+  const assignPartialMeta = useMemo(() => getOrderPartialMeta(row.order, { verification: row.verification }), [row.order, row.verification]);
 
   useEffect(() => {
     let alive = true;
@@ -359,8 +434,18 @@ export function AssignRiderSheet({ row, onClose }) {
     <Sheet title={`${currentId ? 'Reassign' : 'Assign'} rider — ${row.customer}`} onClose={onClose}>
       <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
         <div className="ops-muted">
-          Order {orderNum} · Status: {row.orderStatus || '—'} · Cap: <strong>{cap}/rider</strong>
+          Order {orderNum} · Status: {assignPartialMeta.isPartReady ? assignPartialMeta.partReadyLabel : (row.orderStatus || '—')} · Cap: <strong>{cap}/rider</strong>
         </div>
+        {assignPartialMeta.restAssignBanner && (
+          <div style={{ padding: '8px 10px', borderRadius: 9, background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', fontSize: 12, fontWeight: 700 }}>
+            {assignPartialMeta.restAssignBanner}
+          </div>
+        )}
+        {!assignPartialMeta.hadPartialDeliveries && assignPartialMeta.isPartReady && (
+          <div style={{ padding: '8px 10px', borderRadius: 9, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', fontSize: 12, fontWeight: 700 }}>
+            Part delivery · {assignPartialMeta.partReadyLabel}
+          </div>
+        )}
         <div className="ops-muted" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <span>Now with: <strong>{typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'}</strong></span>
           {orderArea && (
@@ -489,14 +574,16 @@ export function StatusSheet({ row, onClose }) {
     try {
       await changeOrderStatus(row.id, status, reason.trim());
       if (status === 'delivered' && !row.payment?.isPaid) {
+        const pMeta = getOrderPartialMeta(row.order, { verification: row.verification });
         const safeMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
           ? row.payment.method
           : 'upi';
         await updateB2cPayment(row.id, {
           status: 'paid',
           method: safeMethod,
-          amount: row.payment?.amount ?? 0,
-          notes: row.payment?.notes || 'Auto-marked paid on delivery',
+          ...(pMeta.hasExplicitSplitDue
+            ? { settleDueOnly: true, notes: `Settled remaining ₹${fmtInrPlain(pMeta.amountDue)} on delivery` }
+            : { amount: row.payment?.amount ?? 0, notes: row.payment?.notes || 'Auto-marked paid on delivery' }),
         });
       }
       onClose();
@@ -1214,6 +1301,29 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
             onChange={(e) => setCustomTotal(e.target.value)}
             placeholder={`Auto: ₹${priceInfo.total}`}
           />
+          {(() => {
+            const pPrev = previewEditedTotalDue(row.order, finalPrice, row.verification);
+            if (!pPrev.hasPartialPayment) return null;
+            return (
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  background: pPrev.needsRefund ? 'var(--ck-danger-soft)' : 'var(--ck-warn-soft)',
+                  border: `1px solid ${pPrev.needsRefund ? 'var(--ck-danger-border)' : 'var(--ck-warn-border)'}`,
+                  color: pPrev.needsRefund ? 'var(--ck-danger)' : 'var(--ck-warn)',
+                }}
+              >
+                Already paid ₹{fmtInrPlain(pPrev.alreadyPaid)} on part delivery ·{' '}
+                {pPrev.needsRefund
+                  ? `Overpaid by ₹${fmtInrPlain(pPrev.overpaidBy)} (manual refund required)`
+                  : `New due will be ₹${fmtInrPlain(pPrev.newDue)}`}
+              </div>
+            );
+          })()}
         </div>
 
         <div className="form-row">
@@ -1664,21 +1774,26 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
   const isSubRow = isSubscriptionRow(row);
   const payAmt = Math.round(Number(row.payment?.amount || 0));
   const hasAndesPass = Boolean(row.order?.andesPassApplied || row.order?.passApplied || row.order?.passPlanId);
+  const rowPartial = row.partialMeta || getOrderPartialMeta(row.order, { verification: row.verification });
   const isPlanCovered = isSubRow && payAmt <= 0;
   const payDotClass = isPlanCovered
     ? 'ck-dot-violet'
-    : row.payment.status === 'paid'
-      ? 'ck-dot-ok'
-      : row.payment.status === 'failed'
-        ? 'ck-dot-rose'
-        : 'ck-dot-amber';
+    : rowPartial.hasExplicitSplitDue
+      ? 'ck-dot-amber'
+      : row.payment.status === 'paid'
+        ? 'ck-dot-ok'
+        : row.payment.status === 'failed'
+          ? 'ck-dot-rose'
+          : 'ck-dot-amber';
   const payLabel = isPlanCovered
     ? 'Plan Covered'
-    : row.payment.status === 'paid'
-      ? `${String(row.payment.method || '').toLowerCase().includes('cash') && !String(row.payment.method || '').toLowerCase().includes('upi') ? 'Cash' : 'UPI'} Paid`
-      : row.payment.status === 'failed'
-        ? 'Payment Failed'
-        : `UPI Due ₹${payAmt.toLocaleString('en-IN')}`;
+    : rowPartial.hasExplicitSplitDue
+      ? rowPartial.moneySplitLabel
+      : row.payment.status === 'paid'
+        ? `${String(row.payment.method || '').toLowerCase().includes('cash') && !String(row.payment.method || '').toLowerCase().includes('upi') ? 'Cash' : 'UPI'} Paid`
+        : row.payment.status === 'failed'
+          ? 'Payment Failed'
+          : `UPI Due ₹${payAmt.toLocaleString('en-IN')}`;
 
   const handleOpenCustomer = () => {
     const payload = {
@@ -1731,20 +1846,24 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       ? 'Plan covered'
       : bill.weightPending
         ? 'Weight pending'
-        : bill.isPaid
-          ? `₹${bill.total.toLocaleString('en-IN')} · ${methodLabel} paid`
-          : `₹${bill.due.toLocaleString('en-IN')} · ${methodLabel} due`;
+        : bill.hasExplicitSplitDue
+          ? bill.moneySplitLabel
+          : bill.isPaid
+            ? `₹${bill.total.toLocaleString('en-IN')} · ${methodLabel} paid`
+            : `₹${bill.due.toLocaleString('en-IN')} · ${methodLabel} due`;
     const cardStatusLabel = row.status === 'cancelled'
       ? 'Cancelled'
       : row.isDelivered
         ? 'Delivered'
-        : delayInfo.isCustomerHold
-          ? 'Customer delayed'
-          : delayInfo.isOperationalDelay
-            ? delayInfo.categoryLabel
-            : showVerifyBtn
-              ? 'To verify'
-              : formatStatusLabel(row.orderStatus || pStage || 'placed');
+        : rowPartial.isPartReady
+          ? rowPartial.partReadyLabel
+          : delayInfo.isCustomerHold
+            ? 'Customer delayed'
+            : delayInfo.isOperationalDelay
+              ? delayInfo.categoryLabel
+              : showVerifyBtn
+                ? 'To verify'
+                : formatStatusLabel(row.orderStatus || pStage || 'placed');
     const cardStatusTone = row.status === 'cancelled'
       ? 'danger'
       : row.isDelivered
@@ -2208,8 +2327,8 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12, color: 'var(--ck-text-dim)' }}>
             {row.phone && (
-              <a href={`tel:${row.phone}`} className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ck-text-dim)', textDecoration: 'none' }} title="Call customer">
-                <Phone size={11} /> <Highlight text={row.phone} tokens={searchTokens} />
+              <a href={showRawPhone ? `tel:${row.phone}` : undefined} className="tabular" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--ck-text-dim)', textDecoration: 'none' }} title={showRawPhone ? 'Call customer' : 'Customer phone masked'}>
+                <Phone size={11} /> <Highlight text={maskPhone(row.phone, showRawPhone)} tokens={searchTokens} />
               </a>
             )}
             {canonicalArea && (
@@ -2234,8 +2353,6 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             minWidth: 0,
             fontSize: 12,
             color: 'var(--ck-text-dim)',
-            borderLeft: '1px solid var(--ck-border)',
-            paddingLeft: 12,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -2274,7 +2391,8 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                 )}
                 {!isClosedOrder(row.orderStatus) && (() => {
                   const stNorm = String(row.order?.status || row.orderStatus || '').toLowerCase().trim();
-                  const blockedNotReady = ['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || row.order?.readyOnRack === false;
+                  const isReadyPart = rowPartial.isPartReady || row.order?.partialDeliveryReady === true || rowPartial.isRestReady;
+                  const blockedNotReady = !isReadyPart && (['reached laundry facility', 'reached store', 'processing', 'washing', 'drying', 'ironing', 'folding'].includes(stNorm) || row.order?.readyOnRack === false);
                   return (
                     <button
                       type="button"
@@ -2282,7 +2400,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                       disabled={blockedNotReady}
                       style={{ padding: '2px 7px', fontSize: 11, border: '1px solid var(--ck-border)', borderRadius: 6, ...(blockedNotReady ? { opacity: 0.45, cursor: 'not-allowed' } : {}) }}
                       onClick={() => onAssign(row)}
-                      title={blockedNotReady ? 'Bags must be Ready on Rack before assigning a delivery rider' : 'Assign or reassign the rider'}
+                      title={blockedNotReady ? 'Bags must be Ready on Rack before assigning a delivery rider' : (rowPartial.restAssignBanner || 'Assign or reassign the rider')}
                     >
                       {row.order?.riderId ? 'Reassign' : 'Assign'}
                     </button>
@@ -2443,7 +2561,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
             const convFee = num(row.order?.convenienceFee);
             const wallet = num(row.payment?.walletUsed ?? row.order?.walletAmountUsed);
             const disc = num(row.order?.couponDiscount) + num(row.order?.promotionDiscount) + num(row.order?.passSteamIroningDiscount);
-            const canonicalTotal = num(row.order?.totalCost ?? row.order?.breakdown?.total ?? row.amount ?? 0);
+            const canonicalTotal = num(row.order?.totalCost ?? row.order?.breakdown?.total ?? row.payment?.amount ?? 0);
             if (!itemsSub && !delFee && !disc && !wallet) return null;
             return (
               <tr style={{ borderTop: '1px solid var(--ck-border)' }}>
@@ -2692,7 +2810,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
         _fromFullDb: true,
       }))
       .filter((r) => {
-        if (isCollectedView && !r.payment?.isPaid) return false;
+        if (isCollectedView && !(r.collectedAmountInRange > 0 || r.payment?.isPaid)) return false;
         if (isWalkInView && !isWalkInOrder(r.order || r)) return false;
         return true;
       });

@@ -799,6 +799,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       gpsTrail: focusedItem.trail || [],
       shiftDoc: focusedItem.shiftDoc || null,
       orders: riderOrdersCache[focusedItem.id] || [],
+      riderId: focusedItem.id,
+      partialHistory: focusedItem.partialHistory || null,
       hq: STORE_HQ,
     });
   }, [focusedItem, selectedDate, riderOrdersCache]);

@@ -240,11 +240,25 @@ export default function GlobalOrderDetailsHost({
         }, { merge: true });
       }
       for (const [sid, aliasSet] of slotRmMap.entries()) {
-        batch.set(doc(db, 'dark_store_slots', sid), {
-          bagIds: arrayRemove(...aliasSet),
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
+        const sRef = doc(db, 'dark_store_slots', sid);
+        const sSnap = await getDoc(sRef).catch(() => null);
+        if (sSnap?.exists()) {
+          const cur = Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : [];
+          const next = cur.filter((id) => !aliasSet.has(String(id || '').trim()));
+          batch.set(sRef, {
+            bagIds: next,
+            usedUnits: next.length,
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+        } else {
+          batch.set(sRef, {
+            bagIds: arrayRemove(...aliasSet),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+        }
       }
+      const walkInDue = Number(r.order?.amountDue || r.amountDue || 0);
+      const walkInTotal = Number(r.order?.totalCost ?? r.order?.totalAmount ?? r.payment?.amount ?? 0);
       batch.set(doc(db, 'cartdetails', r.id), {
         status: 'delivered',
         zoneStatus: 'delivered',
@@ -254,8 +268,18 @@ export default function GlobalOrderDetailsHost({
         juteBagIds: [],
         deliveryJuteBagIds: [],
         readyBagIds: [],
+        pendingJuteBagIds: [],
+        partialDeliveryReady: false,
         bags: [],
         ...(deliveredIds.length > 0 ? { deliveredJuteBagIds: deliveredIds } : {}),
+        ...(walkInDue > 0 ? {
+          paymentStatus: 'completed',
+          paymentDoneOnDelivery: true,
+          isPaid: true,
+          amountPaid: Math.round(walkInTotal * 100) / 100,
+          amountDue: 0,
+          ...(r.order?.partialBill && typeof r.order.partialBill === 'object' ? { 'partialBill.laterPaidAt': serverTimestamp() } : {}),
+        } : {}),
       }, { merge: true });
       await batch.commit();
       logManagerActivity(db, auth, {

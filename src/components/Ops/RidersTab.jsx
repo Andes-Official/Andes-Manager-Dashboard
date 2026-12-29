@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { collection, deleteDoc, doc, getDocs, limit, onSnapshot, query, runTransaction, serverTimestamp, setDoc, Timestamp, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
+import { canCancelOrDeleteOrder, collectRiderPartialTrips, fmtInrPlain } from '../../lib/partialDelivery';
 import {
   adminMassReassignRider,
   adminReAutoAssignAll,
@@ -871,6 +872,11 @@ export default function RidersTab({
 
   const handleConfirmCancelOrder = async () => {
     if (!cancelTarget?.order?.id || cancelBusy) return;
+    const guard = canCancelOrDeleteOrder(cancelTarget.order);
+    if (!guard.allowed) {
+      setError(guard.reason);
+      return;
+    }
     const reason = (cancelTarget.reason || '').trim();
     if (reason.length < 3) {
       setError('Enter a cancellation reason (at least 3 characters).');
@@ -896,6 +902,11 @@ export default function RidersTab({
 
   const handleConfirmDeleteOrder = async () => {
     if (!canDeleteOrders || !deleteTarget?.order?.id || deleteBusy) return;
+    const guard = canCancelOrDeleteOrder(deleteTarget.order);
+    if (!guard.allowed) {
+      setError(guard.reason);
+      return;
+    }
     const reason = (deleteTarget.reason || '').trim();
     if (reason.length < 3) {
       setError('Enter a deletion reason (at least 3 characters).');
@@ -2317,6 +2328,9 @@ export default function RidersTab({
           }
         });
         const dHistory = [...dHistoryMap.values()];
+        const dPartialRes = collectRiderPartialTrips(drawerRider, [...openOrders, ...drawerDbOrders]);
+        const dPartialToday = collectRiderPartialTrips(drawerRider, [...openOrders, ...drawerDbOrders], { dateFrom: today, dateTo: today });
+        dTodayDeliveriesDone += dPartialToday.totalTrips;
         const dQ = drawerOrderSearch.trim().toLowerCase().replace(/^#/, '');
         const matchDrawerQ = (x) => {
           if (!dQ) return true;
@@ -2869,6 +2883,25 @@ export default function RidersTab({
 
                 {drawerTab === 'history' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {dPartialRes.totalTrips > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 4 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-warn)' }}>
+                          Part Delivery Trips ({dPartialRes.totalTrips} · ₹{fmtInrPlain(dPartialRes.totalCollected)} collected)
+                        </div>
+                        {dPartialRes.trips.map((trip) => (
+                          <div key={`${trip.orderId}_${trip.tripIndex ?? trip.dayIst}`} className="ck-bento" style={{ padding: '9px 11px', fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                              <strong>#{trip.globalOrderNumber || trip.orderId.slice(-6)} · {trip.userName || 'Customer'}</strong>
+                              <span className="tabular" style={{ color: 'var(--ck-text-dim)' }}>{trip.dayIst}</span>
+                            </div>
+                            <div style={{ color: 'var(--ck-text-dim)' }}>
+                              {trip.bagIds.length} bag(s) · Paid ₹{fmtInrPlain(trip.amountPaid)} · Left ₹{fmtInrPlain(trip.amountLeft)}
+                              {trip.reasonText ? ` · ${trip.reasonText}` : ''}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ck-text-dim)' }}>
                       History / All Linked Orders ({dHistoryFiltered.length})
                     </div>
