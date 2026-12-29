@@ -41,9 +41,12 @@ import {
   cancelOrderAsManager,
   db,
   fetchActiveRiders,
+  fetchDeliveryPolicy,
   unassignRiderFromOrder,
   maskPhone,
 } from '../../firebase';
+import { resolveDeliveryFeeForOrder } from '../../lib/orders';
+import { HistoryList } from './shared';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ConfirmDeleteModal, StatusPill, formatStatusLabel } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
@@ -532,6 +535,7 @@ export default function OrderWorkbenchTab({
   const [saveErr, setSaveErr] = useState('');
   const [toast, setToast] = useState('');
   const [copiedId, setCopiedId] = useState(false);
+  const [deliveryPolicy, setDeliveryPolicy] = useState(null);
 
   const showToast = (msg) => {
     setToast(msg);
@@ -542,6 +546,7 @@ export default function OrderWorkbenchTab({
   useEffect(() => {
     getDocs(collection(db, 'prices')).then((snap) => setCatalog(buildCatalogList(snap.docs))).catch(() => {});
     fetchActiveRiders().then(setRiders).catch(() => {});
+    fetchDeliveryPolicy().then((p) => { if (p) setDeliveryPolicy(p); }).catch(() => {});
     const u1 = onSnapshot(query(collection(db, 'dark_store_slots'), limit(500)), (snap) => setSlots(snap.docs.map((d) => ({ slotId: d.id, ...d.data() }))), () => {});
     const u2 = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
       const free = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => !b.retired_legacy_bag && !bagIsInCirculation(b));
@@ -664,6 +669,7 @@ export default function OrderWorkbenchTab({
       status: rawPayStatus === 'paid' || rawPayStatus === 'completed' ? 'completed' : (rawPayStatus === 'partial' ? 'partial' : (rawPayStatus === 'failed' ? 'failed' : 'pending')),
       method: String(ord.paymentMethodOnDelivery || ord.paymentMethod || ver?.payment?.method || 'Doorstep Payment').trim() || 'Doorstep Payment',
       deliveryFee: String(ord.deliveryFee ?? ord.deliveryCharge ?? ord.breakdown?.fees?.chargesSubtotal ?? 0),
+      deliveryFeeManualOverride: Boolean(ord.deliveryFeeManuallyOverridden),
       convenienceFee: String(ord.convenienceFee ?? ord.breakdown?.fees?.convenienceFee ?? 0),
       discount: String(toNum(ord.couponDiscount ?? ord.breakdown?.couponDiscount ?? 0) + toNum(ord.promotionDiscount ?? ord.promoDiscount ?? ord.breakdown?.promotionDiscount ?? 0)),
       walletUsed: String(walletRaw),
@@ -869,16 +875,20 @@ export default function OrderWorkbenchTab({
       if (l.isKg) { totalServiceKg += kg; kgSubtotal += Math.round(kg * rate); }
       else { pieceSubtotal += Math.round(qty * rate); }
     });
-    const deliveryFee = Math.max(0, round0(paymentForm?.deliveryFee || 0));
+    const itemSubtotal = kgSubtotal + pieceSubtotal;
+    const autoDel = resolveDeliveryFeeForOrder(orderDoc || {}, itemSubtotal, deliveryPolicy);
+    const deliveryFee = paymentForm?.deliveryFeeManualOverride
+      ? Math.max(0, round0(paymentForm?.deliveryFee || 0))
+      : autoDel.deliveryFee;
     const convenienceFee = Math.max(0, round0(paymentForm?.convenienceFee || 0));
     const discount = Math.max(0, round0(paymentForm?.discount || 0));
-    const computedTotal = Math.max(0, kgSubtotal + pieceSubtotal + deliveryFee + convenienceFee - discount);
+    const computedTotal = Math.max(0, itemSubtotal + deliveryFee + convenienceFee - discount);
     const totalBill = paymentForm?.manualTotalOverride ? Math.max(0, round0(paymentForm?.manualTotal || 0)) : computedTotal;
     const walletUsed = Math.max(0, round0(paymentForm?.walletUsed || 0));
     const alreadyPaid = Math.max(0, round0(paymentForm?.alreadyPaid || 0));
     const remainingDue = round0(totalBill - walletUsed - alreadyPaid);
     return { kgSubtotal, pieceSubtotal, totalServiceKg: round1(totalServiceKg), totalServicePcs, deliveryFee, convenienceFee, discount, computedTotal, totalBill, walletUsed, alreadyPaid, remainingDue };
-  }, [serviceLines, paymentForm]);
+  }, [serviceLines, paymentForm, orderDoc, deliveryPolicy]);
 
   const bagTotals = useMemo(() => {
     let kg = 0;
@@ -1325,13 +1335,13 @@ export default function OrderWorkbenchTab({
         ...(String(orderForm.subscriptionKgUsed).trim() !== '' ? { subscriptionKgUsed: Math.max(0, round1(orderForm.subscriptionKgUsed)) } : {}),
         andesPassApplied: Boolean(orderForm.andesPassApplied),
         service: reconciledLines[0]?.name || orderDoc.service || 'Laundry',
-        services: reconciledLines.map((l) => ({ service: l.name, serviceName: l.name, name: l.name, quantity: l.qty, pieces: l.qty, weight: l.kg, rate: l.rate, amount: l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate) })),
+        services: reconciledLines.map((l) => ({ service: l.name, serviceName: l.name, name: l.name, quantity: l.qty, pieces: l.qty, weight: l.isKg ? l.kg : 0, price: l.rate, rate: l.rate, totalCost: l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate), totalPrice: l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate), amount: l.isKg ? Math.round(l.kg * l.rate) : Math.round(l.qty * l.rate), unit: l.isKg ? 'kg' : 'piece' })),
         serviceRates,
         serviceItemCosts,
         serviceUnits,
         serviceClothesCount,
         totalItems: billSummary.totalServicePcs,
-        extraServices: cleanedExtraServices,
+        extraServices: [],
         perKgDetails,
         serviceBreakdown: serviceBreakdownArr,
         service_breakdown: compactBreakdown,
@@ -1352,6 +1362,10 @@ export default function OrderWorkbenchTab({
         calculatedAmount: billSummary.totalBill,
         originalTotalCost: billSummary.totalBill,
         deliveryFee: billSummary.deliveryFee,
+        deliveryCharge: billSummary.deliveryFee,
+        freeDeliveryApplied: billSummary.deliveryFee <= 0,
+        deliveryFeeManuallyOverridden: Boolean(paymentForm.deliveryFeeManualOverride),
+        manualAmountOverride: Boolean(paymentForm.manualTotalOverride),
         convenienceFee: billSummary.convenienceFee,
         couponDiscount: billSummary.discount,
         walletAmountUsed: billSummary.walletUsed,
@@ -1387,6 +1401,13 @@ export default function OrderWorkbenchTab({
         } : {}),
         updatedAt: serverTimestamp(),
         updatedBy: actorEmail,
+        lastEditedBy: actorEmail,
+        lastEditedByName: auth.currentUser?.displayName || String(actorEmail).split('@')[0] || actorEmail,
+        lastEditedByUid: auth.currentUser?.uid || '',
+        lastEditedByRole: 'manager',
+        lastEditedVia: 'manager_dashboard',
+        lastEditReason: paymentForm.notes.trim() || 'Saved via Manager Order Editor',
+        lastEditId: `edt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       };
 
       const safeOrderPatch = col === 'cartdetails' ? sanitizeCartPatch(rawOrderPatch) : rawOrderPatch;
@@ -2254,7 +2275,13 @@ export default function OrderWorkbenchTab({
                     )}
                   </div>
                 )}
-                <div><label style={lblStyle}>Delivery Fee (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.deliveryFee} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div>
+                  <label style={{ ...lblStyle, display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Delivery Fee (₹) {paymentForm.deliveryFeeManualOverride ? '(Manual)' : '(Auto)'}</span>
+                    <input type="checkbox" disabled={isViewer} checked={Boolean(paymentForm.deliveryFeeManualOverride)} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFeeManualOverride: e.target.checked, deliveryFee: String(billSummary.deliveryFee) }); markDirty(); }} />
+                  </label>
+                  <input type="number" min="0" disabled={isViewer || !paymentForm.deliveryFeeManualOverride} value={paymentForm.deliveryFeeManualOverride ? paymentForm.deliveryFee : billSummary.deliveryFee} onChange={(e) => { setPaymentForm({ ...paymentForm, deliveryFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.deliveryFeeManualOverride ? 'var(--ck-surface)' : 'var(--ck-surface-2)', opacity: paymentForm.deliveryFeeManualOverride ? 1 : 0.72 }} />
+                </div>
                 <div><label style={lblStyle}>Convenience Fee (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.convenienceFee} onChange={(e) => { setPaymentForm({ ...paymentForm, convenienceFee: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div><label style={lblStyle}>Discount / Cover (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.discount} onChange={(e) => { setPaymentForm({ ...paymentForm, discount: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div><label style={lblStyle}>Wallet Used (₹)</label><input type="number" min="0" disabled={isViewer} value={paymentForm.walletUsed} onChange={(e) => { setPaymentForm({ ...paymentForm, walletUsed: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
@@ -2299,6 +2326,7 @@ export default function OrderWorkbenchTab({
                   {billSummary.remainingDue === 0 ? 'Settled (₹0 due).' : billSummary.remainingDue > 0 ? `Collect via ${paymentForm.method}.` : 'Verify refund or wallet credit.'}
                 </div>
               </div>
+              {orderDoc?.id && <HistoryList history={verDoc?.history} orderId={orderDoc.id} />}
             </section>
           </div>
         </>

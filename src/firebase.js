@@ -708,9 +708,51 @@ const tsRange = (field, from, to) => [
 ];
 
 const actor = () => auth.currentUser?.email || '';
-const historyEntry = (action, reason = '', changes = []) => ({
-  at: new Date().toISOString(), by: actor(), action, reason, changes,
+const makeEditId = () => `edt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+const auditStamp = (reason = '', editId = '') => {
+  const email = actor();
+  const u = auth.currentUser;
+  return {
+    lastEditedBy: email,
+    lastEditedByName: u?.displayName || (email ? email.split('@')[0] : 'manager'),
+    lastEditedByUid: u?.uid || '',
+    lastEditedByRole: 'manager',
+    lastEditedVia: 'manager_dashboard',
+    lastEditReason: String(reason || '').trim(),
+    lastEditId: editId || makeEditId(),
+    lastEditedAt: serverTimestamp(),
+  };
+};
+const historyEntry = (action, reason = '', changes = [], editId = '') => ({
+  at: new Date().toISOString(),
+  by: actor(),
+  portal: 'manager_dashboard',
+  action,
+  reason,
+  changes,
+  ...(editId ? { editId } : {}),
 });
+
+let _deliveryPolicyCache = null;
+let _deliveryPolicyFetchedAt = 0;
+export async function fetchDeliveryPolicy(forceRefresh = false) {
+  if (!forceRefresh && _deliveryPolicyCache && Date.now() - _deliveryPolicyFetchedAt < 5 * 60 * 1000) {
+    return _deliveryPolicyCache;
+  }
+  try {
+    const snap = await getDoc(doc(db, 'store_settings', 'config'));
+    const data = snap.exists() ? snap.data() : {};
+    const pol = data?.delivery_fee_policy && typeof data.delivery_fee_policy === 'object'
+      ? data.delivery_fee_policy
+      : null;
+    if (pol) {
+      _deliveryPolicyCache = pol;
+      _deliveryPolicyFetchedAt = Date.now();
+      return pol;
+    }
+  } catch { /* fallback below */ }
+  return _deliveryPolicyCache;
+}
 
 /* ---- B2C: rider orders (`cartdetails`) ---- */
 
@@ -1020,7 +1062,8 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           }
         }
 
-        const calc = calculateB2cPrice(cartData, activeLines, pricesCatalog);
+        const liveDeliveryPolicy = await fetchDeliveryPolicy().catch(() => null);
+        const calc = calculateB2cPrice(cartData, activeLines, pricesCatalog, liveDeliveryPolicy);
         const calcItems = Array.isArray(calc.items) ? calc.items : [];
         const isInstant = Boolean(cartData.ultraFastDelivery || cartData.isInstant);
         const suffix = isInstant ? 'instant' : 'regular';
@@ -1148,6 +1191,17 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
         }
 
         const existingTopSvc = String(cartData.service || '').trim();
+        const verEditId = makeEditId();
+        const verReason = String(reason || '').trim() || `Verified/edited via Manager Dashboard (${action})`;
+        const prevTot = Number(cartData.totalCost ?? cartData.totalAmount ?? cartData.total ?? 0);
+        const prevDel = Number(cartData.deliveryFee ?? cartData.deliveryCharge ?? 0);
+        const verDiff = Array.isArray(changes) && changes.length > 0 ? [...changes] : [];
+        if (Math.abs(prevTot - resolvedFinalTotal) >= 0.01 && !verDiff.some((c) => c.field === 'totalCost')) {
+          verDiff.push({ field: 'totalCost', label: 'Total Cost', from: prevTot, to: resolvedFinalTotal });
+        }
+        if (Math.abs(prevDel - Number(calc.deliveryFee || 0)) >= 0.01 && !verDiff.some((c) => c.field === 'deliveryFee')) {
+          verDiff.push({ field: 'deliveryFee', label: 'Delivery Fee', from: prevDel, to: Number(calc.deliveryFee || 0) });
+        }
         const cartPatch = {
           services: Array.isArray(cartData.services) ? nextServicesList : nextServicesMap,
           extraServices: [],
@@ -1166,6 +1220,10 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
           perKgDetails: nextPerKg,
           service_breakdown: compactBreakdown,
           breakdown: updatedBreakdown,
+          deliveryFee: Math.round(calc.deliveryFee || 0),
+          deliveryCharge: Math.round(calc.deliveryFee || 0),
+          freeDeliveryApplied: Number(calc.deliveryFee || 0) <= 0,
+          manualAmountOverride: Boolean(hasManualTotal && Math.abs(resolvedFinalTotal - Number(calc.total || 0)) >= 1),
           total: resolvedFinalTotal,
           totalCost: resolvedFinalTotal,
           totalAmount: resolvedFinalTotal,
@@ -1183,6 +1241,7 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
                 : {})),
           weightUpdatedAt: serverTimestamp(),
           weightUpdatedBy: actor(),
+          ...auditStamp(verReason, verEditId),
           updatedAt: serverTimestamp(),
         };
 
@@ -1362,14 +1421,16 @@ export async function rescheduleB2cOrder(orderId, { leg, date, time = '', reason
  */
 export async function setOrderChannel(orderId, channel, previous = '') {
   const batch = writeBatch(db);
+  const editId = makeEditId();
   batch.update(doc(db, 'cartdetails', orderId), {
     leadSource: channel,
     leadSourceBefore: previous || deleteField(),
     leadSourceChangedBy: actor(),
     leadSourceChangedAt: serverTimestamp(),
+    ...auditStamp(`Channel changed${previous ? ` from ${previous}` : ''} to ${channel}`, editId),
   });
   batch.set(doc(verCol, orderId), {
-    history: arrayUnion(historyEntry('channel_change', `Channel changed${previous ? ` from ${previous}` : ''} to ${channel}`)),
+    history: arrayUnion(historyEntry('channel_change', `Channel changed${previous ? ` from ${previous}` : ''} to ${channel}`, [{ field: 'leadSource', label: 'Channel', from: previous || null, to: channel }], editId)),
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
@@ -1663,28 +1724,68 @@ export async function upgradeB2cOrder(orderId, op, { id, upgrade } = {}) {
  */
 export async function updateB2cPayment(orderId, { status, method, amount, notes = '' }) {
   const isPaid = status === 'paid';
+  const nextPayStatus = isPaid ? 'completed' : status;
   const cartRef = doc(db, 'cartdetails', orderId);
   const verRef = doc(verCol, orderId);
+  const editId = makeEditId();
+  const cleanNotes = notes.trim() || `Payment updated to ${status} (${method})`;
+  let diffChanges = [];
 
   await runTransaction(db, async (tx) => {
     const cartSnap = await tx.get(cartRef);
     if (!cartSnap.exists()) {
       throw new Error(`Order ${orderId} does not exist in cartdetails.`);
     }
+    const cartCur = cartSnap.data() || {};
     const verSnap = await tx.get(verRef);
     const verCur = verSnap.exists() ? verSnap.data() : {};
 
+    diffChanges = [];
+    const prevPayStatus = String(cartCur.paymentStatus || '');
+    if (prevPayStatus !== nextPayStatus) {
+      diffChanges.push({ field: 'paymentStatus', label: 'Payment Status', from: prevPayStatus, to: nextPayStatus });
+    }
+    const prevMethod = String(cartCur.paymentMethod || '');
+    if (prevMethod !== method) {
+      diffChanges.push({ field: 'paymentMethod', label: 'Payment Method', from: prevMethod, to: method });
+    }
+
     const cartPatch = {
-      paymentStatus: isPaid ? 'completed' : status,
+      paymentStatus: nextPayStatus,
       paymentMethod: method,
       paymentMethodOnDelivery: method,
       paymentDoneOnDelivery: isPaid,
       paymentUpdatedAt: serverTimestamp(),
       paymentUpdatedBy: actor(),
+      ...auditStamp(cleanNotes, editId),
+      updatedAt: serverTimestamp(),
     };
-    if (amount !== undefined && !isNaN(Number(amount))) {
-      cartPatch.totalCost = Number(amount);
-      cartPatch.totalAmount = Number(amount);
+    if (amount !== undefined && amount !== '' && !isNaN(Number(amount))) {
+      const nextAmt = Math.max(0, Number(amount));
+      const prevAmt = Number(cartCur.totalCost ?? cartCur.totalAmount ?? cartCur.total ?? 0);
+      const existingBd = cartCur.breakdown && typeof cartCur.breakdown === 'object' ? cartCur.breakdown : {};
+      const bdSub = Number(existingBd.subtotal ?? ((Number(existingBd.perKg?.subtotal) || 0) + (Number(existingBd.perPiece?.subtotal) || 0))) || 0;
+      const bdFees = existingBd.fees && typeof existingBd.fees === 'object' ? existingBd.fees : {};
+      const expectedTotal = bdSub > 0
+        ? bdSub + (Number(bdFees.chargesSubtotal) || 0) + (Number(bdFees.convenienceFee) || 0) - (Number(bdFees.walletAmountUsed) || 0) - (Number(bdFees.couponDiscount) || 0)
+        : nextAmt;
+      cartPatch.total = nextAmt;
+      cartPatch.totalCost = nextAmt;
+      cartPatch.totalAmount = nextAmt;
+      cartPatch.amount = nextAmt;
+      cartPatch.finalAmount = nextAmt;
+      cartPatch.calculatedAmount = nextAmt;
+      cartPatch.manualAmountOverride = bdSub > 0 && Math.abs(nextAmt - expectedTotal) >= 1;
+      if (Object.keys(existingBd).length > 0) {
+        cartPatch.breakdown = {
+          ...existingBd,
+          total: Math.round(nextAmt),
+          totalCost: Math.round(nextAmt),
+        };
+      }
+      if (Math.abs(prevAmt - nextAmt) >= 0.01) {
+        diffChanges.push({ field: 'totalCost', label: 'Total Cost', from: prevAmt, to: nextAmt });
+      }
     }
     tx.update(cartRef, cartPatch);
 
@@ -1702,13 +1803,13 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       },
       history: [
         ...(verCur.history || []),
-        historyEntry('update_payment', notes.trim() || `Payment updated to ${status} (${method})`),
+        historyEntry('update_payment', cleanNotes, diffChanges, editId),
       ],
       updatedAt: serverTimestamp(),
       updatedBy: actor(),
     }, { merge: true });
   });
-  logMgrStaffActivity('order_payment_updated', `Updated payment on ${orderId}: ${status} (${method})${amount !== undefined ? ` ₹${amount}` : ''}`, '', { orderId, status, method, amount });
+  logMgrStaffActivity('order_payment_updated', `Updated payment on ${orderId}: ${status} (${method})${amount !== undefined ? ` ₹${amount}` : ''}`, '', { orderId, status, method, amount, editId, changes: diffChanges });
 }
 
 /**
@@ -2660,6 +2761,7 @@ export async function createWalkInOrder({
     zoneStatus: resolvedOrderStatus,
     createdManuallyAt: nowIso,
     createdManuallyBy: actorEmail,
+    ...auditStamp(ch.reasonLabel || 'Walk-in / manual order created'),
     ...(isSubLinked ? {
       subscriptionOrder: true,
       usesSubscription: true,

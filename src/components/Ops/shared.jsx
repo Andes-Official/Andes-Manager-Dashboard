@@ -1,5 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '../../firebase';
 import {
   X,
   CheckCircle2,
@@ -892,11 +894,98 @@ const ACTION_LABEL = {
   cancel: 'Cancelled',
   restore: 'Restored',
   update_payment: 'Payment updated',
+  order_edited: 'Order edited',
+  order_created: 'Order created',
+  workbench_edit: 'Order edited',
+  assign_rider: 'Rider assigned',
+  unassign_rider: 'Rider unassigned',
+  status_change: 'Status changed',
+  reschedule: 'Rescheduled',
+  cancel_order: 'Cancelled',
+  edit_details: 'Details edited',
+  channel_change: 'Channel changed',
 };
 
-export function HistoryList({ history }) {
+const PORTAL_CHIP = {
+  manager_dashboard: 'Manager Web',
+  manager_site: 'Manager Web',
+  manager: 'Manager Web',
+  store_app: 'Store App',
+  admin_portal: 'Admin Portal',
+  b2b: 'Admin Portal',
+  rider_app: 'Rider App',
+  user_app: 'User App',
+  website: 'Website',
+  system: 'System',
+  server: 'System',
+  billing_fix: 'System',
+};
+
+function parseHistMs(v) {
+  if (!v) return 0;
+  if (typeof v === 'number') return v;
+  if (typeof v?.toMillis === 'function') return v.toMillis();
+  if (typeof v?.toDate === 'function') return v.toDate().getTime();
+  if (typeof v === 'object' && Number.isFinite(v.seconds)) return v.seconds * 1000;
+  const p = Date.parse(String(v));
+  return Number.isNaN(p) ? 0 : p;
+}
+
+export function HistoryList({ history, orderId = '' }) {
   const [open, setOpen] = useState(false);
-  if (!history?.length) return null;
+  const [editLogs, setEditLogs] = useState([]);
+
+  useEffect(() => {
+    const oid = String(orderId || '').trim();
+    if (!oid) {
+      setEditLogs([]);
+      return undefined;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'order_edit_logs'), where('orderId', '==', oid), limit(50)),
+      (snap) => setEditLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      () => {},
+    );
+    return () => unsub();
+  }, [orderId]);
+
+  const merged = React.useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const d of editLogs) {
+      const eid = String(d.editId || d.id || '').trim();
+      if (eid) seen.add(eid);
+      out.push({
+        key: `log_${d.id}`,
+        atMs: parseHistMs(d.atMs || d.at),
+        at: parseHistMs(d.atMs || d.at),
+        action: d.action || 'order_edited',
+        by: d.byName || d.by || 'system',
+        portal: PORTAL_CHIP[String(d.via || '').toLowerCase()] || d.via || '',
+        reason: d.reason || d.summary || '',
+        changes: Array.isArray(d.changes) ? d.changes : [],
+      });
+    }
+    for (let i = 0; i < (history || []).length; i++) {
+      const h = history[i];
+      if (!h) continue;
+      const eid = String(h.editId || '').trim();
+      if (eid && seen.has(eid)) continue;
+      out.push({
+        key: `ver_${i}`,
+        atMs: parseHistMs(h.at),
+        at: parseHistMs(h.at),
+        action: h.action || 'update',
+        by: h.by || '',
+        portal: PORTAL_CHIP[String(h.portal || '').toLowerCase()] || h.portal || '',
+        reason: h.reason || '',
+        changes: Array.isArray(h.changes) ? h.changes : [],
+      });
+    }
+    return out.sort((a, b) => b.atMs - a.atMs);
+  }, [editLogs, history]);
+
+  if (!merged.length) return null;
   return (
     <div style={{ marginTop: 10 }}>
       <button
@@ -916,7 +1005,7 @@ export function HistoryList({ history }) {
           fontFamily: 'var(--ck-font)',
         }}
       >
-        <History size={12.5} /> {open ? 'Hide' : 'Show'} history ({history.length})
+        <History size={12.5} /> {open ? 'Hide' : 'Show'} history ({merged.length})
       </button>
       {open && (
         <ul
@@ -934,30 +1023,35 @@ export function HistoryList({ history }) {
             color: 'var(--ck-text-dim)',
           }}
         >
-          {[...history].reverse().map((h, i, arr) => (
+          {merged.map((h, i, arr) => (
             <li
-              key={i}
+              key={h.key}
               style={{
                 paddingBottom: i === arr.length - 1 ? 0 : 8,
                 borderBottom: i === arr.length - 1 ? 'none' : '1px solid var(--ck-border)',
               }}
             >
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                <strong style={{ color: 'var(--ck-text)' }}>{ACTION_LABEL[h.action] || h.action}</strong>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                <strong style={{ color: 'var(--ck-text)' }}>{ACTION_LABEL[h.action] || String(h.action).replace(/_/g, ' ')}</strong>
+                {h.portal && (
+                  <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: 'var(--ck-accent-soft)', color: 'var(--ck-accent-2)', border: '1px solid var(--ck-accent-border)' }}>
+                    {h.portal}
+                  </span>
+                )}
                 <span>·</span>
                 <span className="tabular">
-                  {new Date(h.at).toLocaleString('en-IN', {
+                  {h.at ? new Date(h.at).toLocaleString('en-IN', {
                     day: 'numeric',
                     month: 'short',
                     hour: '2-digit',
                     minute: '2-digit',
                     hour12: false,
-                  })}
+                  }) : '—'}
                 </span>
                 {h.by && (
                   <>
                     <span>·</span>
-                    <span style={{ color: 'var(--ck-text-muted)' }}>{h.by.split('@')[0]}</span>
+                    <span style={{ color: 'var(--ck-text-muted)' }}>{String(h.by).split('@')[0]}</span>
                   </>
                 )}
               </div>
@@ -972,7 +1066,7 @@ export function HistoryList({ history }) {
                   className="tabular"
                   style={{ marginTop: 2, fontSize: 11.5, color: 'var(--ck-warn)', fontWeight: 500 }}
                 >
-                  {c.field}: {c.from} → {c.to}
+                  {c.label || c.field}: {c.from === null || c.from === undefined || c.from === '' ? '—' : (typeof c.from === 'object' ? JSON.stringify(c.from) : String(c.from))} → {c.to === null || c.to === undefined || c.to === '' ? '—' : (typeof c.to === 'object' ? JSON.stringify(c.to) : String(c.to))}
                 </div>
               ))}
             </li>
