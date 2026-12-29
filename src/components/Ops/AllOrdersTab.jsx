@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
 import {
   Search, Loader2, Radio, Bike, MapPin, Package, Phone, Clock,
-  User, SlidersHorizontal, X, ChevronDown, Star, ArrowRight, MoreHorizontal, Edit3, EyeOff,
+  User, SlidersHorizontal, X, ChevronDown, Star, ArrowRight, MoreHorizontal, Edit3, EyeOff, LayoutGrid, Table2,
 } from 'lucide-react';
 import {
   subscribeRecentB2cOrders,
@@ -18,17 +18,20 @@ import {
   maskPhone,
 } from '../../firebase';
 import { MetricFormulaEye, RollingNumber, SlideOverDrawer, StatusPill, formatStatusLabel } from '../ui';
+import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
   buildB2cRow,
   classifyPipelineStage,
   cleanServiceName,
+  formatCompactStage,
   formatPieces,
   isRowInDateRange,
   isSubscriptionRow,
   isTestOrderLike,
   isPaymentCollected,
   isWalkInOrder,
+  resolveCancellationAttribution,
   stageOf,
   isOrderClosed,
   isCancelledOrder,
@@ -36,7 +39,6 @@ import {
   SERVICE_GROUPS,
   resolveOrderRiderDisplay,
 } from '../../lib/orders';
-import OrderDetailsDrawer from './OrderDetailsDrawer';
 import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
 import {
   buildCanonicalRiderIndex,
@@ -81,8 +83,8 @@ const PRIMARY_LIFECYCLE_TABS = [
 const STAGE_SUB_OPTIONS = [
   { id: 'all', label: 'All Stages' },
   { id: 'placed', label: 'Placed' },
-  { id: 'picked_up', label: 'Picked Up' },
-  { id: 'at_store', label: 'At Store' },
+  { id: 'picked_up', label: 'Picked Up (Transit)' },
+  { id: 'at_store', label: 'At Store (Processing)' },
   { id: 'ready', label: 'Order Ready' },
   { id: 'out_for_delivery', label: 'Out for Delivery' },
   { id: 'completed', label: 'Delivered' },
@@ -288,6 +290,9 @@ function channelStyle(leadSource) {
 }
 
 function getPaymentPill(row) {
+  if (row?.weightPending) {
+    return { tone: 'warn', label: 'Weight pending' };
+  }
   const isSub = isSubscriptionRow(row);
   const amt = Math.round(Number(row?.payment?.amount ?? 0));
   if (isSub && amt <= 0) {
@@ -313,6 +318,7 @@ export default function AllOrdersTab({
 }) {
   const {
     openCustomer,
+    openOrderDetails,
     openOrderEditor: navOpenOrderEditor,
     openBag,
     openRider,
@@ -361,6 +367,7 @@ export default function AllOrdersTab({
   const [hideCancelled, setHideCancelled] = useState(true);
   const [hideTestOrders, setHideTestOrders] = useState(true);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
+  const [viewMode, setViewMode] = useState(() => (typeof window !== 'undefined' && window.innerWidth < 960 ? 'cards' : 'table'));
   const [openMenuRowId, setOpenMenuRowId] = useState(null);
   const [groupByRider, setGroupByRider] = useState(false);
   const [dbLookup, setDbLookup] = useState({ loading: false, query: '', error: '', count: 0 });
@@ -547,7 +554,9 @@ export default function AllOrdersTab({
 
   const mergedOrders = useMemo(() => {
     const byId = new Map();
-    // Oldest/extra layers first, live recent snapshot overrides, open single-order snapshot wins
+    // Base layer: live dispatch feed guarantees every active/delayed/scheduled order is present immediately
+    (dispatchFeed.orders || []).forEach((o) => { if (o?.id) byId.set(o.id, o); });
+    // Oldest/extra layers, then live recent snapshot overrides, open single-order snapshot wins
     dbExtraOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
     olderOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
     recentOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
@@ -557,7 +566,7 @@ export default function AllOrdersTab({
       if (diff !== 0) return diff;
       return String(b.id).localeCompare(String(a.id));
     });
-  }, [dbExtraOrders, olderOrders, recentOrders, activeLiveOrder]);
+  }, [dispatchFeed.orders, dbExtraOrders, olderOrders, recentOrders, activeLiveOrder]);
 
   const enrichedRows = useMemo(
     () => mergedOrders.map((order) => {
@@ -801,7 +810,9 @@ export default function AllOrdersTab({
         if (scheduleFilter === 'pickup_today' && d.pickupBucket !== 'pickup_today_pending' && d.pickupBucket !== 'pickup_today_done') return false;
         if (scheduleFilter === 'delivery_today' && d.deliveryBucket !== 'delivery_today_pending' && d.deliveryBucket !== 'delivery_today_done' && d.deliveryBucket !== 'delivery_today_in_store') return false;
         if (scheduleFilter === 'pickup_delayed' && d.pickupBucket !== 'pickup_delayed') return false;
-        if (scheduleFilter === 'delivery_delayed' && d.deliveryBucket !== 'delivery_delayed' && d.deliveryBucket !== 'delivery_in_store_delayed') return false;
+        if (scheduleFilter === 'delivery_delayed' && d.deliveryBucket !== 'delivery_delayed') return false;
+        if (scheduleFilter === 'delivery_in_store_delayed' && d.deliveryBucket !== 'delivery_in_store_delayed') return false;
+        if (scheduleFilter === 'delivery_delayed_all' && d.deliveryBucket !== 'delivery_delayed' && d.deliveryBucket !== 'delivery_in_store_delayed') return false;
         if (scheduleFilter === 'pickup_future' && d.pickupBucket !== 'pickup_future') return false;
         if (scheduleFilter === 'delivery_future' && d.deliveryBucket !== 'delivery_future' && d.deliveryBucket !== 'delivery_future_in_store') return false;
       }
@@ -910,7 +921,9 @@ export default function AllOrdersTab({
         pickup_today: 'Pickups Today',
         delivery_today: 'Deliveries Today',
         pickup_delayed: 'Pickups Delayed',
-        delivery_delayed: 'Deliveries Delayed',
+        delivery_delayed: 'Deliveries Delayed (Delivery leg)',
+        delivery_in_store_delayed: 'In Store Delayed',
+        delivery_delayed_all: 'All Overdue Deliveries',
         pickup_future: 'Upcoming Pickups',
         delivery_future: 'Upcoming Deliveries',
       };
@@ -1161,6 +1174,9 @@ export default function AllOrdersTab({
                 }}
               />
               <div className="b2c-search-right">
+                <VoiceSearchButton
+                  onResult={(spoken) => setSearch(spoken)}
+                />
                 {dbLookup.loading ? (
                   <span className="b2c-search-pill">
                     <Loader2 size={12} className="spin" /> Searching DB…
@@ -1282,6 +1298,50 @@ export default function AllOrdersTab({
               </span>
             )}
           </button>
+
+          <div
+            role="group"
+            aria-label="Orders view mode"
+            style={{
+              display: 'inline-flex',
+              padding: 3,
+              borderRadius: 10,
+              border: '1px solid var(--ck-border)',
+              background: 'var(--ck-surface)',
+              height: 40,
+              boxSizing: 'border-box',
+              alignItems: 'center',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              title="Table view"
+              style={{
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5,
+                height: 32, padding: '0 9px', borderRadius: 7, border: 'none', cursor: 'pointer',
+                fontSize: 12, fontWeight: 600,
+                background: viewMode === 'table' ? 'var(--ck-surface-2)' : 'transparent',
+                color: viewMode === 'table' ? 'var(--ck-text)' : 'var(--ck-text-muted)',
+              }}
+            >
+              <Table2 size={14} /> Table
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              title="Cards view"
+              style={{
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5,
+                height: 32, padding: '0 9px', borderRadius: 7, border: 'none', cursor: 'pointer',
+                fontSize: 12, fontWeight: 600,
+                background: viewMode === 'cards' ? 'var(--ck-surface-2)' : 'transparent',
+                color: viewMode === 'cards' ? 'var(--ck-text)' : 'var(--ck-text-muted)',
+              }}
+            >
+              <LayoutGrid size={14} /> Cards
+            </button>
+          </div>
         </div>
 
         {/* 3. Collapsible Secondary Filters Tray */}
@@ -1434,8 +1494,8 @@ export default function AllOrdersTab({
           </div>
         )}
 
-        {/* 4. Removable Active Filter Pills */}
-        {activeFilterPills.length > 0 && (
+        {/* 4. Removable Active Filter Pills + Option B Delivery Delay Sub-Filters */}
+        {(activeFilterPills.length > 0 || ['delivery_delayed', 'delivery_in_store_delayed', 'delivery_delayed_all'].includes(scheduleFilter)) && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
             {activeFilterPills.map((p) => (
               <button
@@ -1460,6 +1520,46 @@ export default function AllOrdersTab({
                 <X size={11} />
               </button>
             ))}
+            {['delivery_delayed', 'delivery_in_store_delayed', 'delivery_delayed_all'].includes(scheduleFilter) && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  flexWrap: 'wrap',
+                  gap: 4,
+                  padding: 2,
+                  borderRadius: 8,
+                  background: 'var(--ck-surface-2)',
+                  border: '1px solid var(--ck-border)',
+                }}
+              >
+                {[
+                  { id: 'delivery_delayed', label: `Delivery leg (${dispatchKpis.deliveryDelayed})` },
+                  { id: 'delivery_in_store_delayed', label: `In store delayed (${dispatchKpis.processingDelayed})` },
+                  { id: 'delivery_delayed_all', label: `All overdue (${dispatchKpis.deliveryDelayed + dispatchKpis.processingDelayed})` },
+                ].map((opt) => {
+                  const active = scheduleFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setScheduleFilter(opt.id)}
+                      style={{
+                        border: `1px solid ${active ? 'var(--ck-warn-border)' : 'transparent'}`,
+                        background: active ? 'var(--ck-warn-soft)' : 'transparent',
+                        color: active ? 'var(--ck-warn)' : 'var(--ck-text-dim)',
+                        borderRadius: 6,
+                        padding: '3px 8px',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {activeFilterPills.length > 1 && (
               <button
                 type="button"
@@ -1523,30 +1623,45 @@ export default function AllOrdersTab({
                 </div>
               )}
 
+              {viewMode === 'cards' ? (
+                <div className="ops-cards">
+                  {groupItems.map((row) => (
+                    <OrderRow
+                      key={row.id}
+                      row={row}
+                      showRawPhone={showRawPhone}
+                      highlight={row.id === focusId}
+                      isJustEdited={row.id === lastEditedId}
+                      onOpenCustomer={openCustomer}
+                      onOpenDetails={(r) => openOrderDetails(r)}
+                      onEdit={isViewer ? undefined : setEditing}
+                      onCancel={isViewer ? undefined : setCancelling}
+                      onEditPayment={isViewer ? undefined : setEditingPayment}
+                      onUpgrade={isViewer ? undefined : (r, upgrade) => setUpgrading({ id: r.id, upgrade })}
+                      onReschedule={isViewer ? undefined : setRescheduling}
+                      onDelay={isViewer ? undefined : setDelaying}
+                      onAssign={isViewer ? undefined : setAssigning}
+                      onEditDetails={isViewer ? undefined : setEditingDetails}
+                      onChangeStatus={isViewer ? undefined : setChangingStatus}
+                      onManageBags={onManageBags}
+                      onOpenOrderEditor={triggerOrderEditor}
+                    />
+                  ))}
+                </div>
+              ) : (
               <div className="ck-table-wrap">
-                <table className="ck-table" style={{ minWidth: 960, tableLayout: 'fixed', width: '100%' }}>
-                  <colgroup>
-                    <col style={{ width: '13%' }} />
-                    <col style={{ width: '22%' }} />
-                    <col style={{ width: '8%' }} />
-                    <col style={{ width: '6%' }} />
-                    <col style={{ width: '9%' }} />
-                    <col style={{ width: '11%' }} />
-                    <col style={{ width: '11%' }} />
-                    <col style={{ width: '11%' }} />
-                    <col style={{ width: '9%' }} />
-                  </colgroup>
+                <table className="ck-table" style={{ minWidth: 1080, width: '100%' }}>
                   <thead>
                     <tr>
-                      <th>Order #</th>
-                      <th>Customer &amp; Area</th>
-                      <th style={{ textAlign: 'right' }}>Weight (kg)</th>
-                      <th style={{ textAlign: 'right' }}>Pieces</th>
-                      <th style={{ textAlign: 'right' }}>Amount (₹)</th>
-                      <th>UPI Status</th>
-                      <th>Stage</th>
-                      <th>Rider</th>
-                      <th style={{ textAlign: 'right' }}>Actions</th>
+                      <th style={{ minWidth: 140 }}>Order #</th>
+                      <th style={{ minWidth: 210 }}>Customer &amp; Area</th>
+                      <th style={{ textAlign: 'right', minWidth: 84 }}>Weight</th>
+                      <th style={{ textAlign: 'right', minWidth: 58 }}>Pcs</th>
+                      <th style={{ textAlign: 'right', minWidth: 88 }}>Amount</th>
+                      <th style={{ minWidth: 132 }}>Payment</th>
+                      <th style={{ minWidth: 140 }}>Stage</th>
+                      <th style={{ minWidth: 155 }}>Rider</th>
+                      <th style={{ textAlign: 'right', minWidth: 145 }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1562,21 +1677,32 @@ export default function AllOrdersTab({
                       const stageRaw = row._dispatch?.isDelivered
                         ? 'delivered'
                         : (row._dispatch?.statusLabel || row.orderStatus || 'pending');
+                      const cancelAttr = resolveCancellationAttribution(row.order, row.verification);
+                      const amtVal = Math.round(Number(row.payment?.amount ?? 0));
                       const menuOpen = openMenuRowId === row.id;
+                      const riderLine = isWalkInOrder(row.order)
+                        ? { primary: 'Store Counter', secondary: '' }
+                        : row._riderInfo?.phase === 'in_store'
+                          ? { primary: 'At Store', secondary: row._riderInfo.pickupName ? `P: ${row._riderInfo.pickupName}` : '' }
+                          : row._riderInfo?.phase === 'delivery'
+                            ? { primary: row._riderInfo.deliveryName ? `D: ${row._riderInfo.deliveryName}` : 'Unassigned', secondary: row._riderInfo.phone ? maskPhone(row._riderInfo.phone, showRawPhone) : '' }
+                            : row._riderInfo?.pickupName
+                              ? { primary: `P: ${row._riderInfo.pickupName}`, secondary: row._riderInfo.phone ? maskPhone(row._riderInfo.phone, showRawPhone) : '' }
+                              : { primary: 'Unassigned', secondary: '' };
 
                       return (
                         <tr
                           key={row.id}
                           onClick={() => {
                             setOpenMenuRowId(null);
-                            setSelectedOrderId(row.id);
+                            openOrderDetails(row);
                           }}
                           style={{
                             cursor: 'pointer',
                             background: isSelected ? 'var(--ck-accent-soft)' : undefined,
                           }}
                         >
-                          <td style={{ whiteSpace: 'nowrap' }}>
+                          <td style={{ whiteSpace: 'nowrap', maxWidth: 165, overflow: 'hidden' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                               <button
                                 type="button"
@@ -1596,7 +1722,7 @@ export default function AllOrdersTab({
                             </div>
                             <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                               <span>{row._createdLabel || fmtDay(row.pickupDay) || '—'}</span>
-                              {row._bagTags.slice(0, 3).map((code) => (
+                              {row._bagTags.slice(0, 2).map((code) => (
                                 <button
                                   key={code}
                                   type="button"
@@ -1621,13 +1747,13 @@ export default function AllOrdersTab({
                                   {code}
                                 </button>
                               ))}
-                              {row._bagTags.length > 3 && (
-                                <span style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>+{row._bagTags.length - 3}</span>
+                              {row._bagTags.length > 2 && (
+                                <span style={{ fontSize: 10, color: 'var(--ck-text-muted)' }}>+{row._bagTags.length - 2}</span>
                               )}
                             </div>
                           </td>
 
-                          <td style={{ maxWidth: 260 }}>
+                          <td style={{ maxWidth: 250, overflow: 'hidden' }}>
                             <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               <button
                                 type="button"
@@ -1651,7 +1777,7 @@ export default function AllOrdersTab({
                                 </span>
                               </button>
                             </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+                            <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)', display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
                               {row._area && (
                                 <span style={{ color: 'var(--ck-accent-2)', fontWeight: 600 }}>{row._area}</span>
                               )}
@@ -1671,54 +1797,71 @@ export default function AllOrdersTab({
                             {row.clothes > 0 ? `${row.clothes}` : '—'}
                           </td>
 
-                          <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ck-text)', whiteSpace: 'nowrap' }}>
-                            ₹{Math.round(Number(row.payment?.amount ?? 0)).toLocaleString('en-IN')}
+                          <td
+                            className="tabular"
+                            title={row.weightPending ? 'Laundry cost updates once weighed at store' : undefined}
+                            style={{ textAlign: 'right', fontWeight: 700, color: row.weightPending && amtVal <= 0 ? 'var(--ck-text-muted)' : 'var(--ck-text)', whiteSpace: 'nowrap' }}
+                          >
+                            {row.weightPending && amtVal <= 0
+                              ? '—'
+                              : row.weightPending
+                                ? `₹${amtVal.toLocaleString('en-IN')}*`
+                                : `₹${amtVal.toLocaleString('en-IN')}`}
                           </td>
 
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                          <td style={{ whiteSpace: 'nowrap', overflow: 'hidden' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                               <StatusPill tone={payPill.tone} size="xs" label={payPill.label} />
-                              {row._hasPass && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
-                              {isSubscriptionRow(row) && Math.round(Number(row?.payment?.amount ?? 0)) > 0 && (
+                              {row._hasPass && <StatusPill tone="blue" size="xs" label="Pass" />}
+                              {isSubscriptionRow(row) && amtVal > 0 && (
                                 <StatusPill tone="violet" size="xs" label="Plan" />
                               )}
                             </div>
                           </td>
 
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <td style={{ whiteSpace: 'nowrap', overflow: 'hidden' }} title={cancelAttr.isCancelled ? `${cancelAttr.badgeLabel}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}` : formatStatusLabel(stageRaw)}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                               <StatusPill
                                 status={stageRaw}
-                                label={formatStatusLabel(stageRaw)}
-                                tone={isOverdue ? 'danger' : undefined}
+                                label={formatCompactStage(stageRaw)}
+                                tone={cancelAttr.isCancelled ? 'danger' : isOverdue ? 'danger' : undefined}
                                 size="xs"
                               />
+                              {cancelAttr.isCancelled && cancelAttr.actorType !== 'unknown' && (
+                                <StatusPill
+                                  tone={cancelAttr.actorType === 'rider' ? 'danger' : cancelAttr.actorType === 'system' ? 'violet' : cancelAttr.actorType === 'customer' ? 'neutral' : 'warn'}
+                                  size="xs"
+                                  label={cancelAttr.badgeLabel}
+                                />
+                              )}
                             </div>
                           </td>
 
-                          <td style={{ whiteSpace: 'nowrap' }}>
+                          <td style={{ maxWidth: 165, overflow: 'hidden' }}>
                             {row._riderInfo?.isAssigned ? (
-                              <div>
+                              <div style={{ overflow: 'hidden' }}>
                                 <button
                                   type="button"
                                   className="ck-link-btn"
-                                  style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}
-                                  title="Open rider profile"
+                                  style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)', maxWidth: '100%' }}
+                                  title={row._riderInfo.label || 'Open rider profile'}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     openRider(row._riderInfo.riderId || row._riderInfo.name);
                                   }}
                                 >
-                                  {row._riderInfo.label || row._riderInfo.name || 'Assigned'}
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'block' }}>
+                                    {riderLine.primary}
+                                  </span>
                                 </button>
-                                {row._riderInfo.phone && (
-                                  <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
-                                    {maskPhone(row._riderInfo.phone, showRawPhone)}
+                                {riderLine.secondary && (
+                                  <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {riderLine.secondary}
                                   </div>
                                 )}
                               </div>
                             ) : (
-                              <span style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>Unassigned</span>
+                              <span style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>{riderLine.primary}</span>
                             )}
                           </td>
 
@@ -1726,21 +1869,21 @@ export default function AllOrdersTab({
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                               <button
                                 type="button"
-                                className="ck-btn-secondary"
-                                style={{ padding: '5px 9px', fontSize: 11.5 }}
-                                onClick={() => triggerOrderEditor(row.id)}
-                                title="Open Order Editor slide-over"
+                                className="ck-btn-ghost"
+                                style={{ padding: '5px 8px', fontSize: 11.5, color: 'var(--ck-accent-2)' }}
+                                onClick={() => openOrderDetails(row)}
+                                title="Open order details"
                               >
-                                <Edit3 size={12} /> Edit
+                                Details
                               </button>
                               <button
                                 type="button"
-                                className="ck-btn-ghost"
-                                style={{ padding: '5px 9px', fontSize: 11.5, color: 'var(--ck-accent-2)' }}
-                                onClick={() => setSelectedOrderId(row.id)}
-                                title="Open full controls"
+                                className="ck-btn-secondary"
+                                style={{ padding: '5px 9px', fontSize: 11.5 }}
+                                onClick={() => triggerOrderEditor(row.id)}
+                                title="Open Full Order Editor"
                               >
-                                <SlidersHorizontal size={12} />
+                                <Edit3 size={12} /> Edit
                               </button>
                               <button
                                 type="button"
@@ -1818,6 +1961,7 @@ export default function AllOrdersTab({
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
           ))}
         </div>
@@ -1858,27 +2002,6 @@ export default function AllOrdersTab({
           </span>
         )}
       </div>
-
-      {/* Structured 7-Section Order Details Drawer */}
-      {selectedRow && !hasChildOverlayOpen && (
-        <OrderDetailsDrawer
-          row={selectedRow}
-          showRawPhone={showRawPhone}
-          onClose={() => setSelectedOrderId(null)}
-          onEdit={isViewer ? undefined : (row) => setEditing(row)}
-          onEditPayment={isViewer ? undefined : (row) => setEditingPayment(row)}
-          onEditDetails={isViewer ? undefined : (row) => setEditingDetails(row)}
-          onAssign={isViewer ? undefined : (row) => setAssigning(row)}
-          onManageBags={isViewer ? undefined : (row) => { setSelectedOrderId(null); onManageBags?.(row); }}
-          onReschedule={isViewer ? undefined : (row) => setRescheduling(row)}
-          onChangeStatus={isViewer ? undefined : (row) => setChangingStatus(row)}
-          onDelay={isViewer ? undefined : (row) => setDelaying(row)}
-          onUpgrade={isViewer ? undefined : (row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-          onCancel={isViewer ? undefined : (row) => setCancelling(row)}
-          onOpenCustomer={openCustomer}
-          onOpenOrderEditor={(row) => { setSelectedOrderId(null); triggerOrderEditor(row?.id || row); }}
-        />
-      )}
 
       {/* Reused B2C Control Sheets */}
       {liveEditing && (

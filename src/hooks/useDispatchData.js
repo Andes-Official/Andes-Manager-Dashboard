@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   limit,
@@ -36,34 +36,24 @@ function istDayRangeTimestamps(dayStr) {
 }
 
 /**
- * Live dispatch data feed covering:
- *  1. All non-closed orders (active, delayed, in-store, upcoming)
- *  2. All orders updated during `referenceDay` IST (captures same-day pickups & edits of older orders)
- *  3. All orders delivered during `referenceDay` IST (reliable historical Yesterday/past-date lookups)
- *  4. All orders created during `referenceDay` IST (fallback when updatedAt is missing)
- *  5. Active riders list
- *  6. Live jute bags index (for verifying whether any bag is still genuinely bound to an order)
- *
- * Uses strictly single-field Firestore queries so no extra composite indexes are required.
+ * Live dispatch data feed split into:
+ *  Effect 1 (persistent): non-closed activeOrders, riders, jute_bags — NEVER torn down on date switch.
+ *  Effect 2 (day-scoped): updatedAt/deliveredAt/createdAt for `referenceDay`, backed by an in-memory cache
+ *    so Yesterday / Today / Tomorrow switches feel instant without blanking the screen.
  */
 export default function useDispatchData({ referenceDay = todayIstDay(), enabled = true } = {}) {
   const [activeOrders, setActiveOrders] = useState(null);
-  const [updatedOrders, setUpdatedOrders] = useState(null);
-  const [deliveredOrders, setDeliveredOrders] = useState(null);
-  const [createdOrders, setCreatedOrders] = useState(null);
   const [riders, setRiders] = useState([]);
   const [juteBags, setJuteBags] = useState([]);
+  const [daySlice, setDaySlice] = useState({ day: referenceDay, updated: null, delivered: null, created: null });
+  const [syncingDay, setSyncingDay] = useState(false);
   const [error, setError] = useState('');
+  const dayCacheRef = useRef(new Map());
 
+  // Effect 1: Long-lived fleet, bags & non-closed orders (stays warm across date changes)
   useEffect(() => {
     if (!enabled) return undefined;
-    setActiveOrders(null);
-    setUpdatedOrders(null);
-    setDeliveredOrders(null);
-    setCreatedOrders(null);
     setError('');
-
-    const { startTs, endTs } = istDayRangeTimestamps(referenceDay);
     const onErr = (err) => {
       console.error('useDispatchData listener error:', err);
       setError(err?.message || 'Could not load dispatch orders.');
@@ -76,33 +66,6 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
         onErr,
       ),
       onSnapshot(
-        query(
-          collection(db, 'cartdetails'),
-          where('updatedAt', '>=', startTs),
-          where('updatedAt', '<', endTs),
-        ),
-        (snap) => setUpdatedOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        () => setUpdatedOrders([]),
-      ),
-      onSnapshot(
-        query(
-          collection(db, 'cartdetails'),
-          where('deliveredAt', '>=', startTs),
-          where('deliveredAt', '<', endTs),
-        ),
-        (snap) => setDeliveredOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        () => setDeliveredOrders([]),
-      ),
-      onSnapshot(
-        query(
-          collection(db, 'cartdetails'),
-          where('createdAt', '>=', startTs),
-          where('createdAt', '<', endTs),
-        ),
-        (snap) => setCreatedOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
-        () => setCreatedOrders([]),
-      ),
-      onSnapshot(
         query(collection(db, 'riders'), limit(300)),
         (snap) => setRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
         () => {},
@@ -111,6 +74,58 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
         query(collection(db, 'jute_bags'), limit(600)),
         (snap) => setJuteBags(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
         () => setJuteBags([]),
+      ),
+    ];
+
+    return () => unsubs.forEach((u) => {
+      try { u(); } catch { /* ignore */ }
+    });
+  }, [enabled]);
+
+  // Effect 2: Day-scoped delta queries with instant stale-while-revalidate caching
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const cached = dayCacheRef.current.get(referenceDay);
+    if (cached) {
+      setDaySlice({
+        day: referenceDay,
+        updated: cached.updated,
+        delivered: cached.delivered,
+        created: cached.created,
+      });
+    } else {
+      setSyncingDay(true);
+    }
+
+    const { startTs, endTs } = istDayRangeTimestamps(referenceDay);
+    let updatedRef = cached?.updated ?? null;
+    let deliveredRef = cached?.delivered ?? null;
+    let createdRef = cached?.created ?? null;
+
+    const commit = () => {
+      const next = { updated: updatedRef, delivered: deliveredRef, created: createdRef };
+      if (updatedRef !== null && deliveredRef !== null && createdRef !== null) {
+        dayCacheRef.current.set(referenceDay, next);
+        setSyncingDay(false);
+      }
+      setDaySlice({ day: referenceDay, ...next });
+    };
+
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'cartdetails'), where('updatedAt', '>=', startTs), where('updatedAt', '<', endTs)),
+        (snap) => { updatedRef = snap.docs.map((d) => ({ id: d.id, ...d.data() })); commit(); },
+        () => { updatedRef = []; commit(); },
+      ),
+      onSnapshot(
+        query(collection(db, 'cartdetails'), where('deliveredAt', '>=', startTs), where('deliveredAt', '<', endTs)),
+        (snap) => { deliveredRef = snap.docs.map((d) => ({ id: d.id, ...d.data() })); commit(); },
+        () => { deliveredRef = []; commit(); },
+      ),
+      onSnapshot(
+        query(collection(db, 'cartdetails'), where('createdAt', '>=', startTs), where('createdAt', '<', endTs)),
+        (snap) => { createdRef = snap.docs.map((d) => ({ id: d.id, ...d.data() })); commit(); },
+        () => { createdRef = []; commit(); },
       ),
     ];
 
@@ -131,23 +146,24 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
     return map;
   }, [juteBags]);
 
-  const byId = new Map();
-  if (createdOrders) createdOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
-  if (deliveredOrders) deliveredOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
-  if (updatedOrders) updatedOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
-  if (activeOrders) activeOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+  const orders = useMemo(() => {
+    const byId = new Map();
+    if (daySlice.created) daySlice.created.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+    if (daySlice.delivered) daySlice.delivered.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+    if (daySlice.updated) daySlice.updated.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+    if (activeOrders) activeOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+    return [...byId.values()];
+  }, [activeOrders, daySlice.created, daySlice.delivered, daySlice.updated]);
 
-  const orders = [...byId.values()];
-  const loading =
-    enabled
-    && !error
-    && (activeOrders === null || updatedOrders === null || deliveredOrders === null || createdOrders === null);
+  // Only show full loading spinner on initial boot (never when switching Yesterday/Today/Tomorrow)
+  const loading = enabled && !error && activeOrders === null;
 
   return {
     orders,
     riders,
     liveBagsByOrderId,
     loading,
+    syncingDay,
     error,
   };
 }

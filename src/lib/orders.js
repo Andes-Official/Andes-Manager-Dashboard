@@ -2092,3 +2092,366 @@ export function diffLines(before, after) {
   });
   return changes;
 }
+
+/** Compact table-safe stage label (full label kept for tooltip/drawer). */
+export function formatCompactStage(rawStage) {
+  const raw = String(rawStage || '').trim();
+  if (!raw) return 'Pending';
+  const low = raw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (low.includes('cancel')) return 'Cancelled';
+  if (low.includes('delivered at next door') || low === 'delivered' || low === 'completed') return 'Delivered';
+  if (low.includes('out for delivery') || low.includes('delivery partner')) return 'Out for Deliv.';
+  if (low.includes('ready for delivery') || low.includes('ready for dispatch') || low.includes('order ready') || low === 'ready') return 'Ready';
+  if (low.includes('reached laundry') || low.includes('reached store') || low === 'at store' || low === 'in store') return 'At Store';
+  if (low.includes('pickup partner') || low.includes('out for pickup')) return 'Pickup · On way';
+  if (low.includes('picked up') || low.includes('order picked')) return 'Picked Up';
+  if (low.includes('washing')) return 'Washing';
+  if (low.includes('drying')) return 'Drying';
+  if (low.includes('ironing')) return 'Ironing';
+  if (low.includes('folding')) return 'Folding';
+  if (low.includes('processing')) return 'Processing';
+  if (low.includes('rescheduled')) return 'Rescheduled';
+  if (low.includes('placed')) return 'Placed';
+  if (low.includes('pending')) return 'Pending';
+  return raw.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function anyTsToMs(raw) {
+  if (!raw) return 0;
+  if (typeof raw?.toMillis === 'function') {
+    try { return raw.toMillis(); } catch { return 0; }
+  }
+  if (typeof raw?.toDate === 'function') {
+    try { return raw.toDate().getTime(); } catch { return 0; }
+  }
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? 0 : raw.getTime();
+  if (typeof raw?.seconds === 'number') return raw.seconds * 1000;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw < 1e12 ? raw * 1000 : raw;
+  const p = Date.parse(String(raw));
+  return Number.isFinite(p) ? p : 0;
+}
+
+/**
+ * Resolves who cancelled an order from live Customer, Rider, System, and Manager/Admin schemas.
+ */
+export function resolveCancellationAttribution(order = null, verification = null) {
+  const o = order || {};
+  const v = verification || {};
+  const isCancelled = isCancelledOrder(o) || String(o.zoneStatus || '').toLowerCase().includes('cancel');
+  if (!isCancelled) {
+    return {
+      isCancelled: false,
+      actorType: 'none',
+      badgeLabel: '',
+      actorDisplay: '',
+      reason: '',
+      note: '',
+      atMs: 0,
+    };
+  }
+
+  const cancelHist = Array.isArray(v.history)
+    ? [...v.history].reverse().find((h) => /cancel/i.test(String(h?.action || '')))
+    : null;
+
+  const cancelledBy = String(o.cancelledBy || '').trim();
+  const cancelledByLow = cancelledBy.toLowerCase();
+  const cancelledByRole = String(o.cancelledByRole || '').trim().toLowerCase();
+  const cancelledByEmail = String(o.cancelledByEmail || cancelHist?.by || '').trim();
+  const cancelledByName = String(o.cancelledByName || '').trim();
+  const cancelledBySource = String(o.cancelledBySource || '').trim().toLowerCase();
+  const riderCancelledBy = String(o.riderCancelledBy || '').trim();
+  const reason = String(
+    o.riderCancelReason
+    || o.cancellationReason
+    || o.cancelReason
+    || cancelHist?.reason
+    || o.cancellationReasonCode
+    || '',
+  ).trim().replace(/^Order cancelled\s*[-—–]\s*/i, '');
+  const note = String(o.cancellationNote || '').trim();
+  const atMs = anyTsToMs(o.cancelledAt || o.riderCancelledAt || cancelHist?.at || o.updatedAt);
+
+  if (cancelledByLow === 'system' || o.highDemandArea?.cancelled === true || cancelledByRole === 'system') {
+    return {
+      isCancelled: true,
+      actorType: 'system',
+      badgeLabel: 'By System',
+      actorDisplay: 'Automated system rule',
+      reason: reason || (o.highDemandArea?.title ? String(o.highDemandArea.title) : ''),
+      note,
+      atMs,
+    };
+  }
+
+  if (riderCancelledBy || o.riderCancelReason || cancelledByRole === 'rider') {
+    return {
+      isCancelled: true,
+      actorType: 'rider',
+      badgeLabel: 'By Rider',
+      actorDisplay: String(o.riderName || o.pickupRiderName || o.deliveryRiderName || (riderCancelledBy.length > 18 ? 'Delivery Rider' : riderCancelledBy) || 'Delivery Rider'),
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (
+    cancelledByLow === 'customer'
+    || cancelledByRole === 'customer'
+    || (o.userId && cancelledBy && cancelledBy === String(o.userId).trim())
+    || (o.uid && cancelledBy && cancelledBy === String(o.uid).trim())
+  ) {
+    return {
+      isCancelled: true,
+      actorType: 'customer',
+      badgeLabel: 'By Customer',
+      actorDisplay: String(o.userName || o.customerName || 'Customer'),
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (cancelledByRole === 'admin') {
+    return {
+      isCancelled: true,
+      actorType: 'admin',
+      badgeLabel: 'By Admin',
+      actorDisplay: cancelledByName || cancelledByEmail || 'Admin',
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  if (
+    cancelledByEmail
+    || cancelledByName
+    || cancelledByRole === 'manager'
+    || cancelledBySource === 'manager_dashboard'
+    || cancelHist
+    || (cancelledBy && cancelledByLow !== 'unknown')
+  ) {
+    return {
+      isCancelled: true,
+      actorType: 'manager',
+      badgeLabel: 'By Manager',
+      actorDisplay: cancelledByName || cancelledByEmail || (cancelledBy.length > 20 ? 'Manager' : cancelledBy) || 'Manager',
+      reason,
+      note,
+      atMs,
+    };
+  }
+
+  return {
+    isCancelled: true,
+    actorType: 'unknown',
+    badgeLabel: 'Cancelled',
+    actorDisplay: 'Not recorded',
+    reason,
+    note,
+    atMs,
+  };
+}
+
+/**
+ * Merges order lifecycle milestones, verification/edit history, contact attempts,
+ * bag_assignment_history events, staff activity entries, and cancellation attribution
+ * into a single chronological audit trail (newest first).
+ */
+export function buildOrderActivityTimeline(row, { bagEvents = [], staffEvents = [] } = {}) {
+  const o = row?.order || {};
+  const v = row?.verification || {};
+  const events = [];
+  const seen = new Set();
+
+  const pushEvent = ({ id, atMs, title, detail = '', actorRole = 'System', actorLabel = '', tone = 'neutral' }) => {
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) return;
+    const bucketKey = `${Math.floor((Number(atMs) || 0) / 5000)}|${cleanTitle.toLowerCase()}|${String(detail).slice(0, 40).toLowerCase()}`;
+    if (seen.has(bucketKey)) return;
+    seen.add(bucketKey);
+    events.push({
+      id: id || `${events.length}_${bucketKey}`,
+      atMs: Number(atMs) || 0,
+      title: cleanTitle,
+      detail: String(detail || '').trim(),
+      actorRole,
+      actorLabel: String(actorLabel || '').trim(),
+      tone,
+    });
+  };
+
+  // 1. Order placed
+  const createdMs = anyTsToMs(o.createdAt || o.orderTimestamp || row?.createdAt);
+  const walkIn = isWalkInOrder(o);
+  if (createdMs > 0 || row?.pickupDay) {
+    pushEvent({
+      id: 'milestone_created',
+      atMs: createdMs,
+      title: walkIn ? 'Walk-in order created at store' : 'Order placed',
+      detail: o.leadSource ? `Source: ${cleanServiceName(o.leadSource)}` : '',
+      actorRole: walkIn ? 'Manager' : 'Customer',
+      actorLabel: walkIn
+        ? String(o.createdByEmail || o.createdBy || 'Store counter')
+        : String(row?.customer || o.userName || 'Customer'),
+      tone: 'blue',
+    });
+  }
+
+  // 2. Picked up
+  const pickedMs = anyTsToMs(o.pickedUpAt || o.actualPickedUpAt);
+  if (pickedMs > 0) {
+    pushEvent({
+      id: 'milestone_picked',
+      atMs: pickedMs,
+      title: 'Order picked up',
+      detail: o.pickupRiderName ? `Rider: ${o.pickupRiderName}` : '',
+      actorRole: 'Rider',
+      actorLabel: String(o.pickupRiderName || o.riderName || 'Pickup rider'),
+      tone: 'blue',
+    });
+  }
+
+  // 3. Reached store & receipt
+  const storeMs = anyTsToMs(o.reachedStoreAt || o.reachedLaundryAt || v.storeReceipt?.at);
+  if (storeMs > 0) {
+    const bagTxt = v.storeReceipt?.bags != null ? `${v.storeReceipt.bags} bag(s) received` : '';
+    pushEvent({
+      id: 'milestone_store',
+      atMs: storeMs,
+      title: 'Received at dark store',
+      detail: bagTxt,
+      actorRole: 'Staff',
+      actorLabel: String(v.storeReceipt?.by || 'Store team'),
+      tone: 'neutral',
+    });
+  }
+
+  // 4. Verification & edit history
+  const rawHist = [
+    ...(Array.isArray(v.history) ? v.history : []),
+    ...(Array.isArray(o.editHistory) ? o.editHistory : []),
+  ];
+  rawHist.forEach((h, idx) => {
+    if (!h || typeof h !== 'object') return;
+    const atMs = anyTsToMs(h.at || h.timestamp || h.createdAt);
+    const act = String(h.action || h.field || 'updated').trim();
+    if (/cancel/i.test(act)) return; // Handled authoritatively by cancellation block below
+    const changeTxt = Array.isArray(h.changes) && h.changes.length > 0
+      ? h.changes.map((c) => `${c.field}: ${c.from} → ${c.to}`).join(', ')
+      : '';
+    const detail = [h.reason || h.note || '', changeTxt].filter(Boolean).join(' · ');
+    const who = String(h.by || h.updatedBy || h.actorEmail || h.actor || '').trim();
+    pushEvent({
+      id: `hist_${idx}_${atMs}`,
+      atMs,
+      title: cleanServiceName(act),
+      detail,
+      actorRole: /admin/i.test(who) ? 'Admin' : who ? 'Manager' : 'Staff',
+      actorLabel: who || 'Manager',
+      tone: /verify|paid|payment/i.test(act) ? 'ok' : 'neutral',
+    });
+  });
+
+  // 5. Contact attempt logs
+  if (Array.isArray(o.contactAttemptLogs)) {
+    o.contactAttemptLogs.forEach((log, idx) => {
+      pushEvent({
+        id: `contact_${idx}`,
+        atMs: anyTsToMs(log?.at || log?.timestamp),
+        title: `Contact attempt: ${cleanServiceName(log?.outcome || log?.channel || 'Attempt')}`,
+        detail: String(log?.note || log?.reason || ''),
+        actorRole: 'Staff',
+        actorLabel: String(log?.by || log?.actor || 'Team'),
+        tone: 'warn',
+      });
+    });
+  }
+
+  // 6. Bag assignment history
+  (bagEvents || []).forEach((ev, idx) => {
+    const evName = String(ev?.event || ev?.action || 'bag_update').trim();
+    const move = ev?.previous_slot_id && ev?.slot_id
+      ? `${ev.previous_slot_id} → ${ev.slot_id}`
+      : (ev?.slot_id ? `Rack ${ev.slot_id}` : '');
+    const code = String(ev?.bag_code || ev?.bag_id || '').trim();
+    const who = String(ev?.worker_name || ev?.actor_id || ev?.by || '').trim();
+    pushEvent({
+      id: `bag_${ev?.id || idx}`,
+      atMs: anyTsToMs(ev?.timestamp || ev?.at),
+      title: `${cleanServiceName(evName)}${code ? ` · ${code}` : ''}`,
+      detail: [move, ev?.cloth_count ? `${ev.cloth_count} pcs` : ''].filter(Boolean).join(' · '),
+      actorRole: ev?.rider_id ? 'Rider' : 'Staff',
+      actorLabel: who && who.length <= 24 ? who : 'Store floor',
+      tone: 'neutral',
+    });
+  });
+
+  // 7. Staff activity entries
+  (staffEvents || []).forEach((ev, idx) => {
+    const roleRaw = String(ev?.byRole || '').toLowerCase();
+    const actorRole = roleRaw === 'admin' || roleRaw === 'developer' ? 'Admin' : roleRaw === 'rider' ? 'Rider' : 'Manager';
+    pushEvent({
+      id: `staff_${ev?.id || idx}`,
+      atMs: anyTsToMs(ev?.atMs || ev?.timestamp || ev?.createdAt),
+      title: cleanServiceName(ev?.action || 'Activity'),
+      detail: String(ev?.details || ''),
+      actorRole,
+      actorLabel: String(ev?.byName || ev?.by || actorRole),
+      tone: /cancel/i.test(String(ev?.action || '')) ? 'danger' : 'neutral',
+    });
+  });
+
+  // 8. Payment recorded
+  const paidMs = anyTsToMs(o.paidAt || o.paymentUpdatedAt || v.payment?.at);
+  if (paidMs > 0 && row?.payment?.isPaid) {
+    pushEvent({
+      id: 'milestone_paid',
+      atMs: paidMs,
+      title: `Payment recorded · ₹${Math.round(num(row.payment.amount)).toLocaleString('en-IN')}`,
+      detail: `${row.payment.methodLabel || 'UPI'}${row.payment.paymentId ? ` · ${row.payment.paymentId}` : ''}`,
+      actorRole: o.paymentUpdatedBy ? 'Manager' : 'System',
+      actorLabel: String(o.paymentUpdatedBy || 'Payment gateway'),
+      tone: 'ok',
+    });
+  }
+
+  // 9. Delivered OR Cancelled
+  const deliveredMs = anyTsToMs(o.deliveredAt || o.completedAt || o.actualDeliveredAt);
+  if (row?.isDelivered || deliveredMs > 0) {
+    pushEvent({
+      id: 'milestone_delivered',
+      atMs: deliveredMs,
+      title: 'Order delivered',
+      detail: o.deliveryRiderName ? `Delivered by ${o.deliveryRiderName}` : (walkIn ? 'Collected at store' : ''),
+      actorRole: walkIn ? 'Staff' : 'Rider',
+      actorLabel: walkIn ? 'Store counter' : String(o.deliveryRiderName || o.riderName || 'Delivery rider'),
+      tone: 'ok',
+    });
+  }
+
+  const cancelAttr = resolveCancellationAttribution(o, v);
+  if (cancelAttr.isCancelled) {
+    const roleMap = {
+      customer: 'Customer',
+      manager: 'Manager',
+      admin: 'Admin',
+      rider: 'Rider',
+      system: 'System',
+      unknown: 'System',
+    };
+    pushEvent({
+      id: 'milestone_cancelled',
+      atMs: cancelAttr.atMs,
+      title: `Order cancelled (${cancelAttr.badgeLabel})`,
+      detail: [cancelAttr.reason, cancelAttr.note].filter(Boolean).join(' · '),
+      actorRole: roleMap[cancelAttr.actorType] || 'System',
+      actorLabel: cancelAttr.actorDisplay,
+      tone: 'danger',
+    });
+  }
+
+  return events.sort((a, b) => (b.atMs || 0) - (a.atMs || 0));
+}

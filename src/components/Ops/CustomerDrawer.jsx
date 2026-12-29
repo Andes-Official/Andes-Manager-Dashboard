@@ -134,7 +134,7 @@ function normalizeWaPhone(raw) {
 }
 
 function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
-  const { openOrderEditor, openBag, openRider, openOrderInAllOrders } = useOpsNavigation();
+  const { openOrderDetails, openOrderEditor, openBag, openRider, openOrderInAllOrders } = useOpsNavigation();
   const [open, setOpen] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
   const row = useMemo(() => buildB2cRow(order, null, categories || {}), [order, categories]);
@@ -371,6 +371,14 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
               type="button"
               className="ck-link-btn"
               style={{ fontSize: 11.5, color: 'var(--ck-accent-2)' }}
+              onClick={() => openOrderDetails(row)}
+            >
+              Open details
+            </button>
+            <button
+              type="button"
+              className="ck-link-btn"
+              style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}
               onClick={() => openOrderInAllOrders(row.id)}
             >
               View in All Orders

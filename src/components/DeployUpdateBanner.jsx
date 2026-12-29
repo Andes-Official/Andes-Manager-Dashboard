@@ -93,7 +93,7 @@ export default function DeployUpdateBanner() {
         <RefreshCw size={15} className={reloading ? 'spin' : ''} style={{ color: 'var(--ck-accent-2)', flexShrink: 0 }} />
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 600, color: 'var(--ck-text)' }}>
-            <span>{reloading ? 'Updating Manager Cockpit…' : 'New version available'}</span>
+            <span>{reloading ? 'Updating Andes Manager…' : 'New version available'}</span>
             {nextBuildId && (
               <span
                 style={{

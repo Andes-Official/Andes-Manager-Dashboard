@@ -21,6 +21,7 @@ import DeletionReportsModal from './components/Ops/DeletionReportsModal';
 import ManagerSettingsModal from './components/ManagerSettingsModal';
 import ManagerLogicGuideDrawer from './components/Ops/ManagerLogicGuideDrawer';
 import DeployUpdateBanner from './components/DeployUpdateBanner';
+import VoiceSearchButton from './components/ui/VoiceSearchButton';
 import PreviewEnvBadge from './components/PreviewEnvBadge';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -67,6 +68,7 @@ const RidersTab = lazyWithRetry(() => import('./components/Ops/RidersTab'));
 const LiveTeamMapTab = lazyWithRetry(() => import('./components/Ops/LiveTeamMapTab'));
 const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 const GlobalSearchModal = lazyWithRetry(() => import('./components/Ops/GlobalSearchModal'));
+const GlobalOrderDetailsHost = lazyWithRetry(() => import('./components/Ops/GlobalOrderDetailsHost'));
 const CustomerDrawer = lazyWithRetry(() => import('./components/Ops/CustomerDrawer'));
 
 // Outlet modules (Wave 2 Subagent B3 replaces stubs with full screens)
@@ -430,6 +432,12 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
           }}
         />
         <div className="b2c-search-right">
+          <VoiceSearchButton
+            onResult={(spoken) => {
+              onChange(spoken);
+              inputRef.current?.focus();
+            }}
+          />
           {loading ? (
             <span className="b2c-search-pill">
               <Loader2 size={12} className="spin" /> Loading…
@@ -785,6 +793,8 @@ export default function App() {
   const [deletionToast, setDeletionToast] = useState(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [logicGuideOpen, setLogicGuideOpen] = useState(false);
+  const [logicGuideMode, setLogicGuideMode] = useState('guide');
+  const [globalOrderDetails, setGlobalOrderDetails] = useState(null);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchSeed, setGlobalSearchSeed] = useState('');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
@@ -934,7 +944,7 @@ export default function App() {
   const needsRangeData = canUseApp && !isOutlet && (
     tab === 'overview'
     || tab === 'b2b'
-    || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers')
+    || (tab === 'orders' && ordersSub !== 'subscribers')
   );
   const data = useRangeData(range, needsRangeData);
   const liveDelays = useLiveDelayData(canUseApp && !isOutlet);
@@ -1285,6 +1295,15 @@ export default function App() {
     setPendingRiderId(id);
   }, [isOutlet]);
 
+  const openGlobalOrderDetails = useCallback((target) => {
+    if (!target) return;
+    const id = typeof target === 'string' ? target.trim() : String(target.id || target.order?.id || '').trim();
+    if (!id) return;
+    setGlobalCustomer(null);
+    setOrderEditorOpen(false);
+    setGlobalOrderDetails({ id, row: typeof target === 'object' && target.order ? target : null });
+  }, []);
+
   const openGlobalOrderInAllOrders = useCallback((orderId) => {
     const id = String(orderId?.id || orderId || '').trim();
     if (!id) return;
@@ -1468,7 +1487,7 @@ export default function App() {
       <div className="ck-auth-screen">
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, color: 'var(--ck-text-dim)', fontSize: 13 }}>
           <Loader2 size={22} className="spin" style={{ color: 'var(--ck-accent-2)' }} />
-          <span>Initializing Cockpit…</span>
+          <span>Loading Andes Manager…</span>
         </div>
       </div>
     );
@@ -1486,7 +1505,7 @@ export default function App() {
               <AndesLogo size={38} stopPropagation />
               <div>
                 <div style={{ fontSize: 17.5, fontWeight: 700, color: 'var(--ck-text)', letterSpacing: '-0.025em', lineHeight: 1.15 }}>Andes Manager</div>
-                <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)', marginTop: 2 }}>Operations Cockpit</div>
+                <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)', marginTop: 2 }}>Store Operations</div>
               </div>
             </div>
 
@@ -1672,6 +1691,7 @@ export default function App() {
         <ScreenLockProvider user={user} isDeveloper={isDeveloper} firebaseConfig={firebaseConfig}>
           <OpsNavigationProvider
             openCustomer={openGlobalCustomer}
+            openOrderDetails={openGlobalOrderDetails}
             openOrderEditor={openOrderEditor}
             openBag={openGlobalBag}
             openRider={openGlobalRider}
@@ -1691,7 +1711,7 @@ export default function App() {
             <AndesLogo size={32} />
             <div className="ck-brand-text">
               <div className="ck-brand-title">Andes Ops</div>
-              <div className="ck-brand-sub">Manager Cockpit</div>
+              <div className="ck-brand-sub">Store Operations</div>
             </div>
           </div>
           <button
@@ -1896,7 +1916,7 @@ export default function App() {
             <TopbarUtilityControls
               onOpenSearch={() => setGlobalSearchOpen(true)}
               onOpenScanner={openQrScanner}
-              onOpenGuide={() => setLogicGuideOpen(true)}
+              onOpenGuide={() => { setLogicGuideMode('guide'); setLogicGuideOpen(true); }}
               onToggleTheme={toggleTheme}
               theme={theme}
             />
@@ -1955,9 +1975,9 @@ export default function App() {
             <button
               type="button"
               className="ck-icon-btn"
-              onClick={() => setLogicGuideOpen(true)}
-              aria-label="Logic & Algorithms Guide"
-              title="Logic & Algorithms Guide"
+              onClick={() => { setLogicGuideMode('guide'); setLogicGuideOpen(true); }}
+              aria-label="Help, Shortcuts & Logic Guide"
+              title="Help, Shortcuts & Logic Guide"
             >
               <HelpCircle size={15} />
             </button>
@@ -2563,9 +2583,9 @@ export default function App() {
                   type="button"
                   className="ck-btn-secondary"
                   style={{ flex: '1 1 100%' }}
-                  onClick={() => { setMobileMoreOpen(false); setLogicGuideOpen(true); }}
+                  onClick={() => { setMobileMoreOpen(false); setLogicGuideMode('guide'); setLogicGuideOpen(true); }}
                 >
-                  <HelpCircle size={14} /> Logic &amp; Algorithms Guide
+                  <HelpCircle size={14} /> Help &amp; Logic Guide
                 </button>
                 <MobileMoreUtilityButtons onClose={() => setMobileMoreOpen(false)} />
                 {canSeeDeletionReports && (
@@ -2852,12 +2872,32 @@ export default function App() {
           }}
         />
       )}
-      {/* Logic & Algorithms Guide Drawer */}
+      {/* Help, Shortcuts & Logic Guide Drawer */}
       <ManagerLogicGuideDrawer
         open={logicGuideOpen}
         onClose={() => setLogicGuideOpen(false)}
         initialGroup={tab === 'inventory' ? 'inventory' : tab}
+        initialMode={logicGuideMode}
+        isDeveloper={isDeveloper}
       />
+
+      {/* Global Uniform Order Details Drawer (portaled at z-index 9400) */}
+      {globalOrderDetails && (
+        <Suspense fallback={null}>
+          <GlobalOrderDetailsHost
+            target={globalOrderDetails}
+            onClose={() => setGlobalOrderDetails(null)}
+            onManageBags={openOrderBagsModal}
+            onOpenCustomer={openGlobalCustomer}
+            onOpenRider={openGlobalRider}
+            onOpenBag={openGlobalBag}
+            onOpenOrderEditor={openOrderEditor}
+            showRawPhone={Boolean(isAdmin || isDeveloper)}
+            isAdmin={isAdmin}
+            isViewer={isViewer}
+          />
+        </Suspense>
+      )}
 
       {/* Global Interconnected Customer Dossier Drawer (portaled at z-index 9250) */}
       {globalCustomer && (

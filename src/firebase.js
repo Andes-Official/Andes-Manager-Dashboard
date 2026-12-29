@@ -1549,12 +1549,15 @@ export async function unassignRiderFromOrder(orderId, reason = '', collectionNam
   return res?.data || {};
 }
 
-/** Cancels an order with audit trail, clearing rider assignment and releasing any linked bags/slots. */
-export async function cancelOrderAsManager(orderId, reason, collectionName = 'cartdetails') {
+/** Cancels an order with full actor attribution, clearing rider assignment and releasing any linked bags/slots. */
+export async function cancelOrderAsManager(orderId, reason, collectionName = 'cartdetails', meta = {}) {
   const cleanReason = String(reason || '').trim();
   if (cleanReason.length < 3) {
     throw new Error('Please provide a cancellation reason (at least 3 characters).');
   }
+  const actorEmail = actor();
+  const actorName = String(auth.currentUser?.displayName || actorEmail.split('@')[0] || '').trim();
+  const actorRole = meta?.isAdmin ? 'admin' : 'manager';
   const res = await httpsCallable(functions, 'managerCancelOrder')({
     orderId,
     reason: cleanReason,
@@ -1562,18 +1565,40 @@ export async function cancelOrderAsManager(orderId, reason, collectionName = 'ca
   });
   if (collectionName === 'cartdetails') {
     await setDoc(doc(verCol, orderId), {
-      history: arrayUnion(historyEntry('cancel_order', `Order cancelled — ${cleanReason}`)),
+      history: arrayUnion(historyEntry('cancel_order', `Order cancelled by ${actorRole} — ${cleanReason}`)),
       updatedAt: serverTimestamp(),
-      updatedBy: actor(),
+      updatedBy: actorEmail,
     }, { merge: true }).catch(() => {});
   }
   setDoc(doc(db, collectionName || 'cartdetails', orderId), {
     zoneStatus: 'cancelled',
-    cancelledByEmail: actor(),
+    cancelledByEmail: actorEmail,
+    cancelledByName: actorName,
+    cancelledByRole: actorRole,
+    cancelledBySource: 'manager_dashboard',
+    cancellationReason: cleanReason,
+    cancelledAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   }, { merge: true }).catch(() => {});
-  logMgrStaffActivity('order_cancelled', `Cancelled order ${orderId} · Reason: ${cleanReason}`, '', { orderId, reason: cleanReason, collection: collectionName });
+  logMgrStaffActivity('order_cancelled', `Cancelled order ${orderId} · Reason: ${cleanReason}`, '', { orderId, reason: cleanReason, collection: collectionName, role: actorRole });
   return res?.data || {};
+}
+
+/**
+ * Fetches live audit trail records for a single order using single-field equality queries
+ * (no composite Firestore indexes needed). Never throws if a collection query is blocked.
+ */
+export async function fetchOrderAuditEvents(orderId) {
+  const cleanId = String(orderId || '').trim();
+  if (!cleanId) return { bagEvents: [], staffEvents: [] };
+  const [bagSnap, staffSnap] = await Promise.all([
+    getDocs(query(collection(db, 'bag_assignment_history'), where('order_id', '==', cleanId), limit(40))).catch(() => null),
+    getDocs(query(collection(db, 'b2b_admin_edits', '__staff_activity', 'entries'), where('metadata.orderId', '==', cleanId), limit(30))).catch(() => null),
+  ]);
+  return {
+    bagEvents: bagSnap ? bagSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) })) : [],
+    staffEvents: staffSnap ? staffSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) })) : [],
+  };
 }
 
 /** Re-runs area-based auto assignment across all open orders. */

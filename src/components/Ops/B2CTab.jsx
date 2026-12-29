@@ -11,7 +11,6 @@ import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { resolveOrderRiderDisplay, cleanServiceName, computeCanonicalOrderBill, formatPieces, isPlaceholderPhone, resolveOrderNumberDisplay, classifyPipelineStage } from '../../lib/orders';
 import { formatDispatchSchedule } from '../../lib/dispatchTracker';
-import OrderDetailsDrawer from './OrderDetailsDrawer';
 import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { classifyOrderDelay } from '../../lib/delayClassification';
@@ -2584,7 +2583,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
 }
 
 export default function B2CTab({ rows, allRows = rows, search = '', onClearSearch, focusId, range, initialFilter = 'all', stage = 'placed', onStageChange, onManageBags, onOpenOrderEditor, isAdmin = false, isDeveloper = false, isCollectedView = false }) {
-  const { openCustomer } = useOpsNavigation();
+  const { openCustomer, openOrderDetails } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const [filter, setFilter] = useState(initialFilter || 'all');
   const [leadFilter, setLeadFilter] = useState('all');
@@ -2597,7 +2596,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [expandedRowId, setExpandedRowId] = useState(null);
-  const [detailOrderId, setDetailOrderId] = useState(null);
   const [editing, setEditing] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
   const [upgrading, setUpgrading] = useState(null); // { row, upgrade|null }
@@ -3230,7 +3228,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 const expanded = expandedRowId === r.id;
                 return (
                   <React.Fragment key={r.id}>
-                    <tr onClick={() => setDetailOrderId(r.id)} style={{ cursor: 'pointer', background: detailOrderId === r.id ? 'var(--ck-accent-soft)' : undefined }}>
+                    <tr onClick={() => openOrderDetails(r)} style={{ cursor: 'pointer' }}>
                       <td className="tabular" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{orderNum}</td>
                       <td>
                         <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>{r.customer || '—'}</div>
@@ -3255,7 +3253,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                       <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>{riderDisp.label || riderDisp.name || 'Unassigned'}</td>
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 5 }}>
-                          <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => setDetailOrderId(r.id)}>Details</button>
+                          <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => openOrderDetails(r)}>Details</button>
                         </div>
                       </td>
                     </tr>
@@ -3325,7 +3323,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                     searchMatch={isSearching ? matchMap.get(r.id) : null}
                     searchTokens={isSearching ? searchTokens : null}
                     onOpenCustomer={openCustomer}
-                    onOpenDetails={(row) => setDetailOrderId(row.id)}
+                    onOpenDetails={(row) => openOrderDetails(row)}
                     onEdit={setEditing}
                     onCancel={setCancelling}
                     onEditPayment={setEditingPayment}
@@ -3355,6 +3353,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               searchMatch={isSearching ? matchMap.get(r.id) : null}
               searchTokens={isSearching ? searchTokens : null}
               onOpenCustomer={openCustomer}
+              onOpenDetails={(row) => openOrderDetails(row)}
               onEdit={setEditing}
               onCancel={setCancelling}
               onEditPayment={setEditingPayment}
@@ -3409,26 +3408,6 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
           confirmLabel="Cancel order"
           onClose={() => setCancelling(null)}
           onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails')}
-        />
-      )}
-      {detailOrderId && modalRows.find((r) => r.id === detailOrderId) && (
-        <OrderDetailsDrawer
-          row={modalRows.find((r) => r.id === detailOrderId)}
-          showRawPhone={showRawPhone}
-          onClose={() => setDetailOrderId(null)}
-          onVerify={(row) => saveB2cVerification(row, 'verify', { lines: row.lines })}
-          onEdit={(row) => setEditing(row)}
-          onEditPayment={(row) => setEditingPayment(row)}
-          onEditDetails={(row) => setEditingDetails(row)}
-          onAssign={(row) => setAssigning(row)}
-          onManageBags={onManageBags}
-          onReschedule={(row) => setRescheduling(row)}
-          onChangeStatus={(row) => setChangingStatus(row)}
-          onDelay={(row) => setDelaying(row)}
-          onUpgrade={(row, upgrade) => setUpgrading({ id: row.id, upgrade })}
-          onCancel={(row) => setCancelling(row)}
-          onOpenCustomer={openCustomer}
-          onOpenOrderEditor={onOpenOrderEditor}
         />
       )}
     </div>

@@ -150,7 +150,7 @@ export default function DelayedOnHoldTab({
   liveDelays = null,
   initialIntent = null,
 }) {
-  const { openCustomer, openOrderEditor, openBag, openRider } = useOpsNavigation();
+  const { openCustomer, openOrderDetails, openOrderEditor, openBag, openRider } = useOpsNavigation();
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const internalDelays = useLiveDelayData(!liveDelays);
   const activeDelays = liveDelays || internalDelays;
@@ -759,8 +759,8 @@ export default function DelayedOnHoldTab({
                       : 'warn';
                 const dispOpen = openDispMenuId === `tbl_${o.id}`;
                 return (
-                  <tr key={o.id}>
-                    <td style={{ whiteSpace: 'nowrap' }}>
+                  <tr key={o.id} onClick={() => openOrderDetails(o.id)} style={{ cursor: 'pointer' }}>
+                    <td style={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                       <button type="button" className="ck-link-btn tabular" style={{ fontWeight: 700 }} onClick={() => openOrderEditor(o.id)}>
                         {label}
                       </button>
@@ -790,7 +790,7 @@ export default function DelayedOnHoldTab({
                       {bagCodes.length > 0 && <div style={{ fontSize: 10.5, fontFamily: 'ui-monospace, monospace', color: 'var(--ck-text-muted)' }}>{bagCodes.join(', ')}</div>}
                     </td>
                     <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>{attempts}</td>
-                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }}>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
                       <div style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
                         {!isPinned && delayInfo.isOperationalDelay && (
                           <button type="button" className="ck-btn-primary" disabled={busyId === o.id} style={{ padding: '4px 8px', fontSize: 11 }} onClick={() => escalatePriority(o, bags, delayInfo)}>
@@ -858,15 +858,17 @@ export default function DelayedOnHoldTab({
               <div
                 key={o.id}
                 className="ck-card"
+                onClick={() => openOrderDetails(o.id)}
                 style={{
                   padding: 14,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 10,
+                  cursor: 'pointer',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} onClick={(e) => e.stopPropagation()}>
                     <button
                       type="button"
                       className="ck-link-btn tabular"
@@ -972,7 +974,7 @@ export default function DelayedOnHoldTab({
                   {nextCheck && <span className="tabular">Check: {fmtDay(nextCheck)}</span>}
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2, paddingTop: 10, borderTop: '1px solid var(--ck-border)', position: 'relative' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2, paddingTop: 10, borderTop: '1px solid var(--ck-border)', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
                   {!isPinned && delayInfo.isOperationalDelay && (
                     <button
                       type="button"

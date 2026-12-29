@@ -13,9 +13,11 @@ import {
 } from '../dispatchTracker.js';
 import {
   buildB2cRow,
+  buildOrderActivityTimeline,
   classifyPipelineStage,
   cleanServiceName,
   computeCanonicalOrderBill,
+  formatCompactStage,
   formatPieces,
   getCollectedPaymentRows,
   groupOf,
@@ -26,8 +28,10 @@ import {
   isWalkInOrder,
   partitionRangeOrders,
   receiptTotals,
+  resolveCancellationAttribution,
   stageOf,
 } from '../orders.js';
+import { normalizeVoiceSearchText } from '../voiceSearch.js';
 import {
   mergeDeletionReports,
   normalizeDeletionCategory,
@@ -487,4 +491,78 @@ test('formatDispatchSchedule avoids duplicate day strings inside slot labels', (
   const formatted = formatDispatchSchedule('2026-12-29', 'Tue, 29 Dec · 18:00 - 22:00');
   assert.equal(formatted.includes('Tue, 29 Dec · Tue, 29 Dec'), false);
   assert.equal(formatted.includes('18:00 - 22:00'), true);
+});
+
+test('formatCompactStage shortens verbose stage names cleanly', () => {
+  assert.equal(formatCompactStage('Pickup Partner On The Way'), 'Pickup · On way');
+  assert.equal(formatCompactStage('Reached Laundry Facility'), 'At Store');
+  assert.equal(formatCompactStage('Ready for Delivery'), 'Ready');
+  assert.equal(formatCompactStage('Out for Delivery'), 'Out for Deliv.');
+  assert.equal(formatCompactStage('delivered_at_next_door'), 'Delivered');
+  assert.equal(formatCompactStage('cancelled'), 'Cancelled');
+});
+
+test('resolveCancellationAttribution distinguishes customer, manager, admin, rider, system, and unknown', () => {
+  assert.equal(
+    resolveCancellationAttribution({ status: 'cancelled', cancelledBy: 'customer', cancellationReason: 'Changed mind' }).actorType,
+    'customer',
+  );
+  assert.equal(
+    resolveCancellationAttribution({ status: 'cancelled', userId: 'u_9', cancelledBy: 'u_9' }).badgeLabel,
+    'By Customer',
+  );
+  assert.equal(
+    resolveCancellationAttribution({ status: 'cancelled', cancelledBy: 'system', highDemandArea: { cancelled: true, title: 'High Demand' } }).badgeLabel,
+    'By System',
+  );
+  assert.equal(
+    resolveCancellationAttribution({ status: 'cancelled', riderCancelledBy: 'r_1', riderCancelReason: 'Customer unreachable' }).badgeLabel,
+    'By Rider',
+  );
+  assert.equal(
+    resolveCancellationAttribution({ status: 'cancelled', cancelledByRole: 'admin', cancelledByEmail: 'satya@andes.co.in', cancellationReason: 'Duplicate' }).badgeLabel,
+    'By Admin',
+  );
+  assert.equal(
+    resolveCancellationAttribution({ status: 'cancelled', cancelledByEmail: 'mgr@andes.co.in', cancellationReason: 'Slot full' }).badgeLabel,
+    'By Manager',
+  );
+  assert.equal(
+    resolveCancellationAttribution({ status: 'cancelled' }).actorType,
+    'unknown',
+  );
+});
+
+test('buildOrderActivityTimeline merges milestones, bag events, staff events, and cancellation attribution', () => {
+  const row = rowOf(
+    {
+      id: 'ord_tl_1',
+      userName: 'Asha',
+      status: 'cancelled',
+      createdAt: '2026-12-28T10:00:00+05:30',
+      pickedUpAt: '2026-12-28T18:00:00+05:30',
+      cancelledAt: '2026-12-29T09:00:00+05:30',
+      cancelledByRole: 'manager',
+      cancelledByEmail: 'mgr@andes.co.in',
+      cancellationReason: 'Customer asked on call',
+    },
+    { history: [{ action: 'verify', by: 'mgr@andes.co.in', at: '2026-12-28T11:00:00+05:30' }] },
+  );
+  const events = buildOrderActivityTimeline(row, {
+    bagEvents: [{ id: 'b1', event: 'slot_override_rack_full', bag_code: 'DN9S', previous_slot_id: 'A1', slot_id: 'C2', worker_name: 'Raju', timestamp: '2026-12-28T20:00:00+05:30' }],
+    staffEvents: [{ id: 's1', action: 'edit_weight', details: '2kg -> 3.5kg', byName: 'Satya', byRole: 'admin', atMs: Date.parse('2026-12-28T21:00:00+05:30') }],
+  });
+  assert.ok(events.length >= 6);
+  assert.equal(events[0].actorRole, 'Manager');
+  assert.ok(events[0].title.includes('By Manager'));
+  assert.ok(events.some((e) => e.title.includes('DN9S')));
+  assert.ok(events.some((e) => e.actorRole === 'Admin' && e.actorLabel === 'Satya'));
+});
+
+test('normalizeVoiceSearchText normalizes spoken order numbers, hashes, phones, and areas', () => {
+  assert.equal(normalizeVoiceSearchText('order number 3757.'), '3757');
+  assert.equal(normalizeVoiceSearchText('Find order #3630!'), '3630');
+  assert.equal(normalizeVoiceSearchText('hash 3776'), '3776');
+  assert.equal(normalizeVoiceSearchText('9 8 2 2 1 1 0 0 1 1'), '9822110011');
+  assert.equal(normalizeVoiceSearchText('Kothrud.'), 'Kothrud');
 });

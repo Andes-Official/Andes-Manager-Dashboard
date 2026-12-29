@@ -805,13 +805,17 @@ export default function StoreViewHub({
     }
     const laneColors = { wash_fold: '#2563eb', wash_iron: '#4f46e5', iron_only: '#0284c7', dry_clean: '#d97706', shoes: '#ea580c' };
     const laneData = WORKFLOW_LANES.map((wl) => ({
+      id: wl.id,
       name: wl.label,
       value: laneCounts[wl.id] || 0,
-      itemStyle: { color: laneColors[wl.id] || wl.color },
+      color: laneColors[wl.id] || wl.color,
     })).filter((x) => x.value > 0);
+    const laneTotal = laneData.reduce((s, x) => s + x.value, 0);
     return {
       rackEmpty: !rackBars.length,
       laneEmpty: !laneData.length,
+      laneData,
+      laneTotal,
       rackOption: {
         grid: { left: 10, right: 14, top: 12, bottom: 26, containLabel: true },
         tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
@@ -822,19 +826,6 @@ export default function StoreViewHub({
           { name: 'Used', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.used), itemStyle: { color: '#2589f5' } },
           { name: 'Free', type: 'bar', stack: 'cap', barMaxWidth: 20, data: rackBars.map((r) => r.free), itemStyle: { color: 'rgba(148,163,184,0.28)', borderRadius: [3, 3, 0, 0] } },
         ],
-      },
-      laneOption: {
-        tooltip: { trigger: 'item', formatter: (p) => `<b>${p.name}</b>: ${p.value} bags (${p.percent}%)` },
-        legend: { bottom: 0, itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 10 } },
-        series: [{
-          type: 'pie',
-          roseType: 'area',
-          radius: ['22%', '68%'],
-          center: ['50%', '40%'],
-          itemStyle: { borderRadius: 4 },
-          label: { show: false },
-          data: laneData,
-        }],
       },
     };
   }, [racks, slotsByRack, bagsBySlot, bags]);
@@ -3021,20 +3012,108 @@ export default function StoreViewHub({
               empty={floorRackChartData.rackEmpty}
               option={floorRackChartData.rackOption}
             />
-            <CockpitChart
-              title="5-Lane Active Bag Mix"
-              subtitle="Bags currently in circulation by lane"
-              explainer={{
-                title: 'Clarity Q Priority & 24h Stale Rules',
-                formula: 'Pinned(+10k) + AutoSLA(+10k) + OverdueStart(+6k) + Delayed(+5k) + Express(+3k) + StartToday(+2.5k) + ageHours',
-                algorithm: 'Ranks active bags for floor staff; flags non-exempt bags sitting >24h on racks.',
-                source: 'darkStore.js · computeBagPriorityMeta()',
+            <div
+              className="ck-bento"
+              style={{
+                padding: '14px 16px',
+                borderRadius: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                minWidth: 0,
               }}
-              height={165}
-              empty={floorRackChartData.laneEmpty}
-              emptyText="No active bags in circulation."
-              option={floorRackChartData.laneOption}
-            />
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13.5, fontWeight: 600, color: 'var(--ck-text)' }}>
+                    <span>5-Lane Active Bag Mix</span>
+                    <MetricFormulaEye
+                      title="Clarity Q Priority & 24h Stale Rules"
+                      formula="Pinned(+10k) + AutoSLA(+10k) + OverdueStart(+6k) + Delayed(+5k) + Express(+3k) + StartToday(+2.5k) + ageHours"
+                      algorithm="Ranks active bags for floor staff; flags non-exempt bags sitting >24h on racks."
+                      source="darkStore.js · computeBagPriorityMeta()"
+                    />
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
+                    Bags currently in circulation by lane
+                  </div>
+                </div>
+                <span className="tabular" style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text-dim)', flexShrink: 0 }}>
+                  {floorRackChartData.laneTotal} active
+                </span>
+              </div>
+
+              {floorRackChartData.laneEmpty ? (
+                <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', padding: '24px 0', textAlign: 'center' }}>
+                  No active bags in circulation.
+                </div>
+              ) : (
+                <>
+                  {/* Proportional segmented bar */}
+                  <div
+                    role="img"
+                    aria-label="Proportional bar of active bags across service lanes"
+                    style={{
+                      display: 'flex',
+                      gap: 2,
+                      height: 12,
+                      width: '100%',
+                      borderRadius: 999,
+                      overflow: 'hidden',
+                      background: 'var(--ck-surface-2)',
+                    }}
+                  >
+                    {floorRackChartData.laneData.map((lane) => {
+                      const pct = floorRackChartData.laneTotal > 0 ? (lane.value / floorRackChartData.laneTotal) * 100 : 0;
+                      return (
+                        <div
+                          key={lane.id}
+                          title={`${lane.name}: ${lane.value} bags (${Math.round(pct)}%)`}
+                          style={{
+                            width: `${pct}%`,
+                            minWidth: 4,
+                            height: '100%',
+                            background: lane.color,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  {/* Crisp tabular lane breakdown */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {floorRackChartData.laneData.map((lane) => {
+                      const pct = floorRackChartData.laneTotal > 0 ? Math.round((lane.value / floorRackChartData.laneTotal) * 100) : 0;
+                      return (
+                        <div
+                          key={lane.id}
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'auto minmax(0, 1fr) auto auto',
+                            alignItems: 'center',
+                            gap: 10,
+                            padding: '5px 0',
+                            borderBottom: '1px solid var(--ck-border)',
+                            fontSize: 12,
+                          }}
+                        >
+                          <span style={{ width: 8, height: 8, borderRadius: 999, background: lane.color }} />
+                          <span style={{ color: 'var(--ck-text)', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {lane.name}
+                          </span>
+                          <span className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 700 }}>
+                            {lane.value} bag{lane.value === 1 ? '' : 's'}
+                          </span>
+                          <span className="tabular" style={{ color: 'var(--ck-text-muted)', minWidth: 34, textAlign: 'right' }}>
+                            {pct}%
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
           {conflictBags.length > 0 && (
             <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 12 }}>

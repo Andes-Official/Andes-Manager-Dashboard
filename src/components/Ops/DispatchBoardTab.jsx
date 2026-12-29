@@ -30,7 +30,8 @@ import {
 import { auth, db, maskPhone } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
-import { CockpitChart, MetricFormulaEye, RollingNumber } from '../ui';
+import { MetricFormulaEye, RollingNumber } from '../ui';
+import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import useDispatchData from '../../hooks/useDispatchData';
 import {
@@ -186,6 +187,7 @@ export default function DispatchBoardTab({
   const { notify } = useConsoleNotice();
   const {
     openCustomer,
+    openOrderDetails,
     openOrderEditor,
     openBag,
     openRider,
@@ -206,7 +208,7 @@ export default function DispatchBoardTab({
   const [search, setSearch] = useState('');
   const [includeDoneToday, setIncludeDoneToday] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
-  const [showRiderTable, setShowRiderTable] = useState(true);
+  const [showRiderTable, setShowRiderTable] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 1024));
   const [showAreaChips, setShowAreaChips] = useState(false);
   const [assigningItem, setAssigningItem] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null);
@@ -246,7 +248,7 @@ export default function DispatchBoardTab({
     }
   }, [initialBucket, initialRiderId, onInitialHandled]);
 
-  const { orders, riders, liveBagsByOrderId, loading, error } = useDispatchData({
+  const { orders, riders, liveBagsByOrderId, loading, syncingDay, error } = useDispatchData({
     referenceDay,
     enabled: true,
   });
@@ -739,7 +741,7 @@ export default function DispatchBoardTab({
         <button
           type="button"
           className="ck-link-btn"
-          onClick={() => openRider(riderKey || riderName)}
+          onClick={(e) => { e.stopPropagation(); openRider(riderKey || riderName); }}
           title={`Open ${riderName} in Riders`}
           style={{ fontSize: 12, fontWeight: 500, color: 'var(--ck-text)' }}
         >
@@ -852,6 +854,24 @@ export default function DispatchBoardTab({
                 }}
               />
             </label>
+            {syncingDay && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: 'var(--ck-accent-2)',
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: 'var(--ck-accent-soft)',
+                  border: '1px solid var(--ck-accent-border)',
+                }}
+              >
+                <Loader2 size={11} className="spin" /> Syncing…
+              </span>
+            )}
           </div>
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
@@ -942,7 +962,11 @@ export default function DispatchBoardTab({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search #order, customer, phone, area, bag, rider..."
-              style={{ padding: '7px 11px 7px 32px', borderRadius: 8, fontSize: 12.5, margin: 0, width: '100%' }}
+              style={{ padding: '7px 38px 7px 32px', borderRadius: 8, fontSize: 12.5, margin: 0, width: '100%' }}
+            />
+            <VoiceSearchButton
+              onResult={(spoken) => setSearch(spoken)}
+              style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)' }}
             />
           </div>
 
@@ -1190,23 +1214,7 @@ export default function DispatchBoardTab({
         })}
       </div>
 
-      {/* 3. Rider Dispatch Load Stacked Bar Chart */}
-      {riderLoadChartOption && (
-        <CockpitChart
-          title="Rider Dispatch Load"
-          subtitle="Stacked pickups, deliveries & delayed legs per rider (active-leg assignment)"
-          explainer={{
-            title: 'Dispatch Bucket & Active-Leg Rule',
-            formula: 'Pickup buckets -> pickupDay · Delivery buckets -> dropDay',
-            algorithm: 'Counts only active-leg ownership so completed pickups stop inflating load. Future stops never count as delayed.',
-            source: 'dispatchTracker.js · summarizeDispatch()',
-          }}
-          height={175}
-          option={riderLoadChartOption}
-        />
-      )}
-
-      {/* 3. Sub-Filters + Count + Table/Cards Switcher */}
+      {/* 3. Sub-Filters (Cards/Table switcher sits directly inside Orders Panel header below!) */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
           <button
@@ -1258,54 +1266,10 @@ export default function DispatchBoardTab({
           )}
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <span className="tabular" style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ck-text-muted)' }}>
-            {visibleItems.length} order{visibleItems.length === 1 ? '' : 's'} · IST {fmtDay(referenceDay)}
+            IST {fmtDay(referenceDay)} · {visibleItems.length} order{visibleItems.length === 1 ? '' : 's'}
           </span>
-          <div
-            role="group"
-            aria-label="Dispatch view mode"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 2,
-              padding: 2,
-              borderRadius: 8,
-              background: 'var(--ck-surface-2)',
-              border: '1px solid var(--ck-border)',
-            }}
-          >
-            {[
-              { id: 'table', label: 'Table', Icon: List },
-              { id: 'cards', label: 'Cards', Icon: LayoutGrid },
-            ].map((m) => {
-              const active = viewMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setUserViewMode(m.id)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    border: `1px solid ${active ? 'var(--ck-border-strong)' : 'transparent'}`,
-                    background: active ? 'var(--ck-surface)' : 'transparent',
-                    color: active ? 'var(--ck-text)' : 'var(--ck-text-dim)',
-                    borderRadius: 6,
-                    padding: '4px 9px',
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    fontFamily: 'var(--ck-font)',
-                    boxShadow: active ? 'var(--ck-sheen)' : 'none',
-                  }}
-                >
-                  <m.Icon size={12.5} /> {m.label}
-                </button>
-              );
-            })}
-          </div>
         </div>
       </div>
 
@@ -1635,7 +1599,74 @@ export default function DispatchBoardTab({
         </div>
       )}
 
-      {/* 5. Filtered Order List (Table default on desktop >=900px, Cards on mobile <900px) */}
+      {/* 5. Filtered Order List with Anchored Table/Cards Switcher */}
+      <div
+        className="ck-surface"
+        style={{
+          padding: '10px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 10,
+          borderRadius: 12,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Package size={14} style={{ color: 'var(--ck-accent-2)' }} />
+          <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ck-text)' }}>
+            Orders List ({visibleItems.length})
+          </span>
+          <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
+            IST {fmtDay(referenceDay)} · click any row or card for full details
+          </span>
+        </div>
+        <div
+          role="group"
+          aria-label="Dispatch orders view mode"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+            padding: 2,
+            borderRadius: 8,
+            background: 'var(--ck-surface-2)',
+            border: '1px solid var(--ck-border)',
+          }}
+        >
+          {[
+            { id: 'table', label: 'Table', Icon: List },
+            { id: 'cards', label: 'Cards', Icon: LayoutGrid },
+          ].map((m) => {
+            const active = viewMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setUserViewMode(m.id)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  border: `1px solid ${active ? 'var(--ck-border-strong)' : 'transparent'}`,
+                  background: active ? 'var(--ck-surface)' : 'transparent',
+                  color: active ? 'var(--ck-text)' : 'var(--ck-text-dim)',
+                  borderRadius: 6,
+                  padding: '4px 10px',
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontFamily: 'var(--ck-font)',
+                  boxShadow: active ? 'var(--ck-sheen)' : 'none',
+                }}
+              >
+                <m.Icon size={12.5} /> {m.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {loading ? (
         <div
           style={{
@@ -1706,7 +1737,7 @@ export default function DispatchBoardTab({
                     const displayPhone = item.phone ? (showRawPhone ? item.phone : maskPhone(item.phone)) : '';
 
                     return (
-                      <tr key={item.id}>
+                      <tr key={item.id} onClick={() => openOrderDetails(item.id)} style={{ cursor: 'pointer' }}>
                         {/* Order */}
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1714,7 +1745,7 @@ export default function DispatchBoardTab({
                             <button
                               type="button"
                               className="ck-link-btn tabular"
-                              onClick={() => handleEditOrder(item.id)}
+                              onClick={(e) => { e.stopPropagation(); handleEditOrder(item.id); }}
                               title="Open order editor"
                               style={{
                                 fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -1752,7 +1783,7 @@ export default function DispatchBoardTab({
                             <button
                               type="button"
                               className="ck-link-btn"
-                              onClick={() => handleOpenCustomer(item)}
+                              onClick={(e) => { e.stopPropagation(); handleOpenCustomer(item); }}
                               style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--ck-text)' }}
                             >
                               {item.customerName}
@@ -1831,7 +1862,7 @@ export default function DispatchBoardTab({
                                   key={code}
                                   type="button"
                                   style={bagChipStyle}
-                                  onClick={() => openBag(code)}
+                                  onClick={(e) => { e.stopPropagation(); openBag(code); }}
                                   title={`Open bag ${code} on Floor Map`}
                                 >
                                   {code}
@@ -1864,14 +1895,14 @@ export default function DispatchBoardTab({
                         </td>
 
                         {/* Actions */}
-                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                           <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
                             {renderPrimaryCta(item, true)}
                             <button
                               type="button"
                               className="ck-btn-ghost"
                               style={{ fontSize: 11, padding: '4px 7px', borderRadius: 6 }}
-                              onClick={() => handleEditOrder(item.id)}
+                              onClick={(e) => { e.stopPropagation(); handleEditOrder(item.id); }}
                             >
                               Edit
                             </button>
@@ -1957,12 +1988,14 @@ export default function DispatchBoardTab({
                     <div
                       key={item.id}
                       className="ck-bento ck-bento-interactive"
+                      onClick={() => openOrderDetails(item.id)}
                       style={{
                         borderRadius: 12,
                         display: 'flex',
                         flexDirection: 'column',
                         overflow: 'hidden',
                         minWidth: 0,
+                        cursor: 'pointer',
                       }}
                     >
                       {/* Zone 1: Header */}
@@ -1981,7 +2014,7 @@ export default function DispatchBoardTab({
                           <button
                             type="button"
                             className="ck-link-btn tabular"
-                            onClick={() => handleEditOrder(item.id)}
+                            onClick={(e) => { e.stopPropagation(); handleEditOrder(item.id); }}
                             style={{
                               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                               fontSize: 13.5,
@@ -2116,7 +2149,7 @@ export default function DispatchBoardTab({
                                 key={code}
                                 type="button"
                                 style={bagChipStyle}
-                                onClick={() => openBag(code)}
+                                onClick={(e) => { e.stopPropagation(); openBag(code); }}
                                 title={`Open bag ${code} on Floor Map`}
                               >
                                 {code}

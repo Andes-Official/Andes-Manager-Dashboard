@@ -7,6 +7,7 @@ import {
   QrCode, Plus, LogOut, Star, Footprints, Columns3, Store,
 } from 'lucide-react';
 import { searchEverythingInManager } from '../../firebase';
+import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { getShortcutLabels } from '../../lib/platformShortcuts';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useConsolePreferences } from '../../context/ConsolePreferencesContext';
@@ -538,6 +539,12 @@ export default function GlobalSearchModal({
               fontWeight: 500,
               color: 'var(--ck-text)',
               background: 'transparent',
+            }}
+          />
+          <VoiceSearchButton
+            onResult={(spoken) => {
+              setQuery(spoken);
+              inputRef.current?.focus();
             }}
           />
           {query && (

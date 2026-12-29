@@ -1527,3 +1527,42 @@ html.ck-theme-switching *::after {
     display: none;
   }
 }
+
+
+/* ---- Order Details Asymmetric Grid (Mobile-first Context Rail) ---- */
+.ck-order-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.ck-order-detail-main {
+  order: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.ck-order-detail-rail {
+  order: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+@media (max-width: 767px) {
+  .ck-order-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ck-order-detail-rail {
+    order: 1;
+  }
+  .ck-order-detail-main {
+    order: 2;
+  }
+}
+
+@keyframes ckPulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}

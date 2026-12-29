@@ -1,5 +1,5 @@
 /**
- * OS-aware keyboard shortcut labels for Andes Manager Cockpit.
+ * OS-aware keyboard shortcut labels for Andes Manager.
  * Shows Command glyphs on macOS/iOS and Ctrl/Shift keycaps on Windows/Linux.
  */
 
