@@ -3019,7 +3019,7 @@ export default function RidersTab({
                   disabled={unassignBusy}
                   onClick={handleConfirmUnassignOrder}
                   className="ck-btn-primary"
-                  style={{ background: 'var(--ck-warn)', color: '#0b0c0f' }}
+                  style={{ background: 'var(--ck-warn)', color: 'var(--ck-on-warn)' }}
                 >
                   {unassignBusy ? 'Unassigning…' : 'Confirm Unassign'}
                 </button>
@@ -3484,7 +3484,7 @@ export default function RidersTab({
                     fn?.();
                   }}
                   className="ck-btn-primary"
-                  style={pendingConfirm.tone === 'amber' ? { background: 'var(--ck-warn)', color: '#0b0c0f' } : undefined}
+                  style={pendingConfirm.tone === 'amber' ? { background: 'var(--ck-warn)', color: 'var(--ck-on-warn)' } : undefined}
                 >
                   {pendingConfirm.confirmLabel || 'Confirm'}
                 </button>

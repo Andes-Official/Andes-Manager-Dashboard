@@ -3322,7 +3322,7 @@ export default function StoreViewHub({
                       {isCrate ? (r.code === 'CR2' ? 'Crate 2' : r.code === 'CR1' ? 'Crate 1' : r.code) : r.code}
                       {r.excluded ? ' · OFF' : ''}
                       {!r.excluded && conflictCount > 0 && (
-                        <span style={{ background: 'var(--ck-violet)', color: '#101115', fontSize: 8, padding: '1px 4px', borderRadius: 4 }}>
+                        <span style={{ background: 'var(--ck-violet)', color: 'var(--ck-on-violet)', fontSize: 8, fontWeight: 800, lineHeight: 1.2, padding: '1px 4px', borderRadius: 4 }}>
                           {conflictCount}
                         </span>
                       )}
@@ -3688,7 +3688,7 @@ export default function StoreViewHub({
                               >
                                 {bagOrderTag(b) || 'Order'}
                                 {(orderBagCounts.get(String(b.current_order_id).trim()) || 0) > 1 && (
-                                  <span style={{ background: 'var(--ck-violet)', color: '#fafafa', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
+                                  <span style={{ background: 'var(--ck-violet)', color: 'var(--ck-on-violet)', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
                                     {orderBagCounts.get(String(b.current_order_id).trim())} bags
                                   </span>
                                 )}
@@ -3796,7 +3796,7 @@ export default function StoreViewHub({
                     padding: '5px 10px',
                     fontSize: 11,
                     ...(queuePolicy.transitionQuietMode
-                      ? { borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn)', color: '#09090b' }
+                      ? { borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn)', color: 'var(--ck-on-warn)' }
                       : {}),
                   }}
                 >
@@ -5290,7 +5290,7 @@ export default function StoreViewHub({
                               >
                                 {bagOrderTag(b) || 'Order'}
                                 {(orderBagCounts.get(bOrdId) || 0) > 1 && (
-                                  <span style={{ background: 'var(--ck-violet)', color: '#fafafa', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
+                                  <span style={{ background: 'var(--ck-violet)', color: 'var(--ck-on-violet)', borderRadius: 4, padding: '0 4px', fontSize: 9.5 }}>
                                     {orderBagCounts.get(bOrdId)} bags
                                   </span>
                                 )}
