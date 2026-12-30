@@ -44,6 +44,7 @@ import { classifyOrderDelay } from '../../lib/delayClassification';
 import { formatDispatchSchedule } from '../../lib/dispatchTracker';
 import { formatSlot24h } from '../../lib/timeFormat';
 import { extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
+import { canCancelOrDeleteOrder, fmtInrPlain, getOrderPartialMeta } from '../../lib/partialDelivery';
 import { bagDisplayCode } from '../../lib/darkStore';
 import { fmtDay, fmtKg } from './shared';
 import { StatusPill, formatStatusLabel, ActionMenu } from '../ui';
@@ -267,6 +268,8 @@ export default function OrderDetailsDrawer({
   const closed = row.isDelivered || isClosedOrder(row.orderStatus) || row.status === 'cancelled' || cancelAttr.isCancelled;
   const delayInfo = classifyOrderDelay(order);
   const bill = computeCanonicalOrderBill(row);
+  const partialMeta = row.partialMeta || getOrderPartialMeta(order, { verification: row.verification });
+  const cancelGuard = canCancelOrDeleteOrder(order);
   const riderDisplay = resolveOrderRiderDisplay(order);
   const stage = classifyPipelineStage(row);
   const curStep = stepIndexOf(row);
@@ -324,9 +327,11 @@ export default function OrderDetailsDrawer({
     ? `Cancelled · ${cancelAttr.badgeLabel}`
     : row.isDelivered
       ? 'Delivered'
-      : delayInfo.isCustomerHold
-        ? delayInfo.delayText
-        : `${formatStatusLabel(row.orderStatus || stage || 'placed')}${row.status === 'pending' ? ' · To verify' : ''}`;
+      : partialMeta.isPartReady
+        ? partialMeta.partReadyLabel
+        : delayInfo.isCustomerHold
+          ? delayInfo.delayText
+          : `${formatStatusLabel(row.orderStatus || stage || 'placed')}${row.status === 'pending' ? ' · To verify' : ''}`;
 
   const primaryAction = (() => {
     if (isViewer || cancelAttr.isCancelled) return null;
@@ -581,8 +586,16 @@ export default function OrderDetailsDrawer({
                       </button>
                     )}
                     {!isViewer && onCancel && !closed && (
-                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onCancel(row); }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-danger)' }}><XCircle size={13} /> Cancel order</span>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="ck-store-opt"
+                        disabled={!cancelGuard.allowed}
+                        title={!cancelGuard.allowed ? cancelGuard.reason : 'Cancel order'}
+                        style={!cancelGuard.allowed ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+                        onClick={() => { if (!cancelGuard.allowed) return; setMoreOpen(false); onCancel(row); }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-danger)' }}><XCircle size={13} /> {cancelGuard.allowed ? 'Cancel order' : 'Cancel blocked (part delivered)'}</span>
                       </button>
                     )}
                   </ActionMenu>
@@ -775,11 +788,54 @@ export default function OrderDetailsDrawer({
                   {bill.walletUsed > 0 && <KvRow k="Wallet used" v={formatInrSigned(-bill.walletUsed)} />}
                   <KvRow k="Total" v={<strong style={{ fontSize: 13.5 }}>{bill.isPlanCovered ? 'Plan covered' : (bill.weightPending && bill.total <= 0 ? 'Pending' : `₹${bill.total.toLocaleString('en-IN')}`)}</strong>} />
                   <KvRow k="Paid" v={`₹${bill.paid.toLocaleString('en-IN')}`} />
+                  {partialMeta.hasExplicitSplitDue && (
+                    <KvRow k="Balance due" v={<strong style={{ color: 'var(--ck-warn)' }}>₹{fmtInrPlain(partialMeta.amountDue)}</strong>} />
+                  )}
                   <KvRow
                     k="Status"
                     last={!row.payment?.paymentId && !bill.hasSubtotalMismatch}
-                    v={<StatusPill tone={bill.isPaid || bill.isPlanCovered ? 'ok' : 'warn'} size="xs" label={paymentBadgeLabel} />}
+                    v={<StatusPill tone={bill.isPaid || bill.isPlanCovered ? 'ok' : 'warn'} size="xs" label={partialMeta.hasExplicitSplitDue ? partialMeta.moneySplitLabel : paymentBadgeLabel} />}
                   />
+                  {partialMeta.hadPartialDeliveries && (
+                    <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--ck-border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+                        Delivery Trips ({partialMeta.trips.length + (row.isDelivered ? 1 : 0)})
+                      </div>
+                      {!cancelGuard.allowed && (
+                        <div style={{ fontSize: 11, color: 'var(--ck-danger)', background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', borderRadius: 7, padding: '6px 8px' }}>
+                          {cancelGuard.reason}
+                        </div>
+                      )}
+                      {partialMeta.trips.map((trip) => (
+                        <div key={trip.index} style={{ fontSize: 11.5, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                            <strong style={{ color: 'var(--ck-text)' }}>Trip {trip.index + 1} · {trip.bagIds.join(', ') || `${trip.bags.length} bag(s)`}</strong>
+                            <span className="tabular" style={{ color: 'var(--ck-text-dim)' }}>{trip.atMs ? fmtTs(trip.atMs) : '—'}</span>
+                          </div>
+                          <div style={{ color: 'var(--ck-text-dim)' }}>
+                            Paid ₹{fmtInrPlain(trip.amountPaid)} · Left ₹{fmtInrPlain(trip.amountLeft)}
+                            {trip.reasonText ? ` · ${trip.reasonText}` : ''}
+                            {trip.riderId ? ` · Rider: ${trip.riderId.slice(0, 12)}` : ''}
+                          </div>
+                        </div>
+                      ))}
+                      {row.isDelivered && (
+                        <div style={{ fontSize: 11.5, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-ok-border, rgba(16,185,129,0.3))', borderRadius: 8, padding: '7px 9px' }}>
+                          <strong>Final trip · Delivered</strong>
+                          <div style={{ color: 'var(--ck-text-dim)' }}>
+                            {partialMeta.amountPaid > 0 ? `Total settled ₹${fmtInrPlain(bill.total)}` : 'Completed'}
+                            {order.deliveryRiderName ? ` · Rider: ${order.deliveryRiderName}` : ''}
+                          </div>
+                        </div>
+                      )}
+                      {!row.isDelivered && partialMeta.pendingBagIds.length > 0 && (
+                        <div style={{ fontSize: 11.5, background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', borderRadius: 8, padding: '7px 9px', color: 'var(--ck-warn)' }}>
+                          <strong>Pending bags:</strong> {partialMeta.pendingBagIds.join(', ')}
+                          {partialMeta.amountDue > 0 ? ` · ₹${fmtInrPlain(partialMeta.amountDue)} due on delivery` : ''}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {bill.hasSubtotalMismatch && (
                     <div style={{ fontSize: 11.5, color: 'var(--ck-warn)', paddingTop: 4 }}>
                       Itemized subtotal differs from stored total. Verify weights and rates before closing.

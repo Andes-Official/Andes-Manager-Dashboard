@@ -7,6 +7,12 @@ import { effectiveOrderStatus } from './darkStore';
 import { formatSlot24h } from './timeFormat';
 import { isWalkInOrder, isPureStoreWalkIn, isTestOrderLike } from './walkIn.js';
 import { classifyOrderDelay } from './delayClassification.js';
+import {
+  fmtInrPlain,
+  getOrderPartialMeta,
+  getOrderPaymentEvents,
+  getOrderRevenueEvents,
+} from './partialDelivery.js';
 
 export { isWalkInOrder, isPureStoreWalkIn, isTestOrderLike };
 
@@ -650,18 +656,27 @@ export function resolveActiveLegAndRider(order) {
   const st = String(effectiveOrderStatus(order) || order.rawStatus || order.status || order.zoneStatus || '')
     .toLowerCase()
     .trim();
-  if (!st || CLOSED_STATUSES.has(st) || isCancelledOrder(order) || IN_STORE_STATUSES.has(st)) {
+  if (!st || (!st.includes('partial') && CLOSED_STATUSES.has(st)) || isCancelledOrder(order)) {
     return { leg: null, riderId: '', riderName: '' };
   }
   if (order.isStorePickup === true || isPureStoreWalkIn(order)) {
     return { leg: null, riderId: '', riderName: '' };
   }
+  const meta = getOrderPartialMeta(order);
+  const isPartReady = meta.isPartReady || order.partialDeliveryReady === true;
+  if (!isPartReady && IN_STORE_STATUSES.has(st)) {
+    return { leg: null, riderId: '', riderName: '' };
+  }
   const isDelivery =
+    isPartReady ||
     st.includes('ready for delivery') ||
     st.includes('out for delivery') ||
     st.includes('delivery partner') ||
     st === 'out_for_delivery' ||
-    st.includes('partial');
+    (st.includes('partial') && (meta.isRestReady || order.readyOnRack === true || meta.isOfd));
+  if (st.includes('partial') && !isDelivery) {
+    return { leg: null, riderId: '', riderName: '' };
+  }
   if (isDelivery) {
     const rid = String(order.deliveryRiderId || order.riderId || '').trim();
     const rname = String(order.deliveryRiderName || order.riderName || '').trim();
@@ -692,7 +707,7 @@ export function resolveOrderRiderDisplay(order, ridersByKey = null) {
     order?.riderName || lookup(order?.riderId) || (typeof order?.rider === 'string' ? order.rider : order?.rider?.name) || ''
   ).trim();
 
-  if (CLOSED_STATUSES.has(st) || st.includes('cancel')) {
+  if (!st.includes('partial') && (CLOSED_STATUSES.has(st) || st.includes('cancel'))) {
     const p = pickupName || genericName;
     const d = deliveryName;
     return {
@@ -705,7 +720,9 @@ export function resolveOrderRiderDisplay(order, ridersByKey = null) {
       deliveryName: d,
     };
   }
-  if (IN_STORE_STATUSES.has(st)) {
+  const riderMeta = getOrderPartialMeta(order);
+  const riderIsPartReady = riderMeta.isPartReady || order?.partialDeliveryReady === true;
+  if (!riderIsPartReady && (IN_STORE_STATUSES.has(st) || (st.includes('partial') && !riderMeta.isRestReady && !order?.readyOnRack && !riderMeta.isOfd))) {
     const p = pickupName || genericName;
     return {
       leg: null,
@@ -722,6 +739,7 @@ export function resolveOrderRiderDisplay(order, ridersByKey = null) {
     };
   }
   const isDelivery =
+    riderIsPartReady ||
     st.includes('ready for delivery') ||
     st.includes('out for delivery') ||
     st.includes('delivery partner') ||
@@ -902,8 +920,20 @@ export function getPaymentInfo(order, verification) {
   const paymentId = extractPaymentId(order, verification);
   const rawGateway = String(order?.paymentGateway || pd.gateway || '').toLowerCase().trim();
 
-  const isPaid = rawStatus === 'paid' || rawStatus === 'completed' || rawStatus === 'success' || rawStatus === 'captured' || order?.paymentDoneOnDelivery === true;
-  const status = isPaid ? 'paid' : (rawStatus === 'failed' ? 'failed' : 'unpaid');
+  const hasExplicitTotal = hasVPayAmt || hasOrderCost || hasOrderTotalAmt || order?.manualAmountOverride === true;
+  const partialMeta = getOrderPartialMeta(order, {
+    totalOverride: hasExplicitTotal ? amount : null,
+    verification,
+  });
+  const rawPaidFlag = rawStatus === 'paid' || rawStatus === 'completed' || rawStatus === 'success' || rawStatus === 'captured' || order?.paymentDoneOnDelivery === true;
+  const isPaid = partialMeta.amountDue > 0 && partialMeta.hasExplicitSplitDue
+    ? false
+    : (partialMeta.isFullyPaid || rawPaidFlag);
+  const status = isPaid
+    ? 'paid'
+    : (partialMeta.isPartPaid && partialMeta.amountPaid > 0
+      ? 'part_paid'
+      : (rawStatus === 'failed' ? 'failed' : 'unpaid'));
 
   // Identify exact gateway / payment method
   let gateway = '';
@@ -945,6 +975,13 @@ export function getPaymentInfo(order, verification) {
     paymentId,
     walletUsed,
     amount,
+    amountPaid: partialMeta.amountPaid,
+    amountDue: partialMeta.amountDue,
+    isPartPaid: partialMeta.isPartPaid,
+    hasExplicitSplitDue: partialMeta.hasExplicitSplitDue,
+    moneySplitLabel: partialMeta.moneySplitLabel,
+    partialBill: partialMeta.partialBill,
+    partialDeliveries: partialMeta.trips,
     isPaid,
     notes: vPay?.notes || '',
     updatedAt: vPay?.updatedAt || order?.paymentUpdatedAt || order?.paymentRecordedAt || null,
@@ -970,6 +1007,7 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
   const isDelayed = delayedDays > 0;
   const effStatus = effectiveOrderStatus(order);
   const isDelivered = isOrderDelivered(effStatus);
+  const partialMeta = getOrderPartialMeta(order, { verification: v });
   const payment = getPaymentInfo(order, verification);
   const riderInfo = resolveOrderRiderDisplay(order);
   const pickupRider = safeString(riderInfo.pickupName || riderInfo.name || null);
@@ -1061,6 +1099,13 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
     bagDiff,
     receiptState,
     payment,
+    partialMeta,
+    isPartReady: partialMeta.isPartReady,
+    isPartDelivered: partialMeta.isPartDelivered,
+    hadPartialDeliveries: partialMeta.hadPartialDeliveries,
+    isPartPaid: partialMeta.isPartPaid,
+    amountPaid: partialMeta.amountPaid,
+    amountDue: partialMeta.amountDue,
     customer: String(order.customerName || order.userName || order.name || 'Customer').trim(),
     phone: String(order.userMobile || order.customerNumber || order.phoneNumber || ''),
     address: rowAddress,
@@ -1725,6 +1770,7 @@ export function classifyPipelineStage(r) {
     .replace(/\s+/g, ' ')
     .trim();
   if (/out for delivery|delivery partner|dispatched for delivery/.test(st)) return 'out_for_delivery';
+  if (r.isPartReady || r.order?.partialDeliveryReady === true) return 'ready';
   if (/ready for delivery|ready for dispatch|ready for pickup|\border ready\b|^ready$|rescheduled return/.test(st)) return 'ready';
   if (/reached laundry|reached store|at store|in store|washing|drying|ironing|folding|processing|tagging|sorting|packing|quality check|\bqc\b|partial/.test(st)) return 'at_store';
   if (r.pickedUp || /picked up|order picked/.test(st)) {
@@ -1968,10 +2014,18 @@ export function computeCanonicalOrderBill(row) {
   const total = hasManualZero
     ? 0
     : (rawCanonical > 0 ? rawCanonical : (isPlanCovered ? 0 : computedGross));
-  const isPaid = Boolean(row?.payment?.isPaid);
-  const explicitPartialPaid = num(o?.manualPaidAmount ?? o?.amountPaid);
-  const paid = isPaid ? total : Math.max(0, Math.min(total, Math.round(explicitPartialPaid)));
-  const due = isPaid ? 0 : Math.max(0, total - paid);
+  const isPaid = Boolean(row?.payment?.isPaid && num(row?.amountDue ?? row?.payment?.amountDue) <= 0);
+  const partialMeta = getOrderPartialMeta(o, { totalOverride: total, verification: row?.verification });
+  const paid = isPaid
+    ? total
+    : (partialMeta.hasExplicitSplitDue
+      ? Math.max(0, Math.round(partialMeta.amountPaid))
+      : Math.max(0, Math.min(total, Math.round(num(o?.manualPaidAmount) > 0 ? num(o.manualPaidAmount) : num(o?.amountPaid)))));
+  const due = isPaid
+    ? 0
+    : (partialMeta.hasExplicitSplitDue
+      ? Math.max(0, Math.round(partialMeta.amountDue))
+      : Math.max(0, total - paid));
   const hasSubtotalMismatch = !weightPending && itemsSubtotal > 0 && rawCanonical > 0 && Math.abs(computedGross - rawCanonical) > 2;
   return {
     itemsSubtotal,
@@ -1983,6 +2037,11 @@ export function computeCanonicalOrderBill(row) {
     paid,
     due,
     isPaid,
+    isPartPaid: Boolean(!isPaid && partialMeta.hasExplicitSplitDue),
+    hasExplicitSplitDue: partialMeta.hasExplicitSplitDue,
+    moneySplitLabel: partialMeta.moneySplitLabel,
+    partialBill: partialMeta.partialBill,
+    partialDeliveries: partialMeta.trips,
     weightPending,
     hasUnweighedKg,
     isPlanCovered,
@@ -1990,7 +2049,7 @@ export function computeCanonicalOrderBill(row) {
   };
 }
 
-/** True only for weighed, non-cancelled Ready/Out-for-Delivery/Delivered orders with unpaid amount > 0. */
+/** True only for weighed, non-cancelled Ready/Out-for-Delivery/Delivered OR part-paid orders with unpaid amount > 0. */
 export function isConfirmedUnpaidDue(row) {
   if (!row) return false;
   if (
@@ -2001,16 +2060,53 @@ export function isConfirmedUnpaidDue(row) {
   ) {
     return false;
   }
+  const meta = row.partialMeta || getOrderPartialMeta(row.order || {}, { verification: row.verification });
+  if (meta.hasExplicitSplitDue && meta.amountDue > 0) return true;
   if (row.payment?.isPaid === true || num(row.payment?.amount) <= 0) return false;
   if (row.weightPending === true) return false;
   const pStage = classifyPipelineStage(row);
   return pStage === 'ready' || pStage === 'out_for_delivery' || pStage === 'delivered';
 }
 
-/** Settled collected-payment rows whose collection date falls inside range. */
+/** Settled or partial collected-payment rows whose collection event date falls inside range. */
 export function getCollectedPaymentRows(rows = [], range = null) {
   const inRange = (d) => !range?.from || !range?.to || (Boolean(d) && d >= range.from && d <= range.to);
-  return (rows || []).filter((r) => isPaymentCollected(r) && inRange(paymentCollectedDayOf(r)));
+  const out = [];
+  for (const r of rows || []) {
+    if (!r || r.status === 'cancelled' || isCancelledOrder(r.order || {}) || r.rewash?.isRewash || isTestOrderLike(r)) {
+      continue;
+    }
+    const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
+    if (meta.trips.length > 0 && !meta.prepaid) {
+      const evs = getOrderPaymentEvents(r.order || {}, {
+        total: r.payment?.amount ?? meta.total,
+        isPaid: r.payment?.isPaid,
+        defaultPaidDay: paymentCollectedDayOf(r),
+        method: r.payment?.method || '',
+        isCash: isCashPaymentRow(r),
+        verification: r.verification,
+      }).filter((e) => inRange(e.day));
+      if (evs.length > 0) {
+        const collectedAmountInRange = Math.round(evs.reduce((s, e) => s + num(e.amount), 0));
+        if (collectedAmountInRange > 0) {
+          out.push({
+            ...r,
+            collectedAmountInRange,
+            collectedKindsInRange: [...new Set(evs.map((e) => e.kind))],
+          });
+        }
+      }
+      continue;
+    }
+    if (isPaymentCollected(r) && inRange(paymentCollectedDayOf(r))) {
+      out.push({
+        ...r,
+        collectedAmountInRange: Math.round(num(r.payment?.amount)),
+        collectedKindsInRange: ['full'],
+      });
+    }
+  }
+  return out;
 }
 
 function isCashPaymentRow(r) {
@@ -2040,21 +2136,42 @@ export function b2cTotals(rows, range = null) {
     g.clothes += num(l.qty);
   }));
 
-  // Revenue = non-cancelled, non-rewash, non-test, non-subscription orders that are
-  // Ready for delivery, Out for delivery, or Delivered in range.
-  const revEligible = allLive.filter((r) => {
-    if (!isRevenueEligibleOrder(r)) return false;
-    if (!hasRange) return true;
-    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
-    return inRange(r.dropDay) || inRange(r.pickupDay);
-  });
-  const totalRevenue = Math.round(
-    revEligible.reduce((s, r) => s + (
-      r.payment?.amount !== undefined && r.payment?.amount !== null
-        ? num(r.payment.amount)
-        : num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0)
-    ), 0)
-  );
+  // Revenue = non-cancelled, non-rewash, non-test, non-subscription orders;
+  // part-delivered orders count each trip's collected portion on its trip day.
+  let totalRevenueRaw = 0;
+  const revEligible = [];
+  for (const r of allLive) {
+    if (isSubscriptionRow(r)) continue;
+    const amt = r.payment?.amount !== undefined && r.payment?.amount !== null
+      ? num(r.payment.amount)
+      : num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0);
+    const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
+    const pStage = classifyPipelineStage(r);
+    const isFinalReadyOrOfd = pStage === 'ready' || pStage === 'out_for_delivery';
+    const defDay = r.isDelivered ? actualDeliveredDayOf(r) : (r.dropDay || r.pickupDay);
+    if (meta.trips.length > 0 && !meta.prepaid) {
+      const evs = getOrderRevenueEvents(r.order || {}, {
+        total: amt,
+        isEligible: isRevenueEligibleOrder(r),
+        defaultRevDay: defDay,
+        isDelivered: Boolean(r.isDelivered),
+        isFinalReadyOrOfd: Boolean(isFinalReadyOrOfd && !meta.isPartDelivered),
+        isFullyPaid: Boolean(r.payment?.isPaid),
+        verification: r.verification,
+      }).filter((e) => !hasRange || inRange(e.day));
+      const sumEv = evs.reduce((s, e) => s + num(e.amount), 0);
+      if (sumEv > 0) {
+        totalRevenueRaw += sumEv;
+        revEligible.push(r);
+      }
+      continue;
+    }
+    if (!isRevenueEligibleOrder(r)) continue;
+    if (hasRange && !inRange(defDay)) continue;
+    totalRevenueRaw += amt;
+    revEligible.push(r);
+  }
+  const totalRevenue = Math.round(totalRevenueRaw);
   const walkInLive = live.filter((r) => isWalkInOrder(r.order || r));
   const walkInRevenue = Math.round(
     walkInLive.filter((r) => {
@@ -2149,25 +2266,54 @@ export function receiptTotals(rows, range) {
   const walkInsInRange = walkInLive.filter((r) => isRowInDateRange(r, range));
   const walkInsDelivered = walkInLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
   const paidRows = getCollectedPaymentRows(rows, range);
-  const collectedCash = Math.round(paidRows.filter(isCashPaymentRow).reduce((t, r) => t + (r.payment.amount || 0), 0));
-  const collectedUpi = Math.round(paidRows.filter((r) => !isCashPaymentRow(r)).reduce((t, r) => t + (r.payment.amount || 0), 0));
+  const collectedCash = Math.round(paidRows.filter(isCashPaymentRow).reduce((t, r) => t + (num(r.collectedAmountInRange ?? r.payment.amount)), 0));
+  const collectedUpi = Math.round(paidRows.filter((r) => !isCashPaymentRow(r)).reduce((t, r) => t + (num(r.collectedAmountInRange ?? r.payment.amount)), 0));
   const collected = collectedUpi + collectedCash;
   const dueRows = live.filter((r) => {
     if (!isConfirmedUnpaidDue(r)) return false;
+    const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
+    if (meta.hasExplicitSplitDue && meta.amountDue > 0) return true;
     if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
     return inRange(r.dropDay) || inRange(r.pickupDay);
   });
-  const due = Math.round(dueRows.reduce((t, r) => t + (r.payment.amount || 0), 0));
-  const revenueRows = live.filter((r) => {
-    if (!isRevenueEligibleOrder(r)) return false;
-    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
-    return inRange(r.dropDay) || inRange(r.pickupDay);
-  });
-  const revenue = Math.round(revenueRows.reduce((t, r) => t + (
-    r.payment?.amount !== undefined && r.payment?.amount !== null
+  const due = Math.round(dueRows.reduce((t, r) => {
+    const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
+    const dAmt = meta.hasExplicitSplitDue ? meta.amountDue : num(r.payment?.amount);
+    return t + Math.max(0, dAmt);
+  }, 0));
+  let revenueRaw = 0;
+  const revenueRows = [];
+  for (const r of live) {
+    if (isSubscriptionRow(r)) continue;
+    const amt = r.payment?.amount !== undefined && r.payment?.amount !== null
       ? num(r.payment.amount)
-      : num(r.order?.totalCost ?? r.order?.amount ?? 0)
-  ), 0));
+      : num(r.order?.totalCost ?? r.order?.amount ?? 0);
+    const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
+    const pStage = classifyPipelineStage(r);
+    const defDay = r.isDelivered ? actualDeliveredDayOf(r) : (r.dropDay || r.pickupDay);
+    if (meta.trips.length > 0 && !meta.prepaid) {
+      const evs = getOrderRevenueEvents(r.order || {}, {
+        total: amt,
+        isEligible: isRevenueEligibleOrder(r),
+        defaultRevDay: defDay,
+        isDelivered: Boolean(r.isDelivered),
+        isFinalReadyOrOfd: Boolean((pStage === 'ready' || pStage === 'out_for_delivery') && !meta.isPartDelivered),
+        isFullyPaid: Boolean(r.payment?.isPaid),
+        verification: r.verification,
+      }).filter((e) => inRange(e.day));
+      const sumEv = evs.reduce((s, e) => s + num(e.amount), 0);
+      if (sumEv > 0) {
+        revenueRaw += sumEv;
+        revenueRows.push(r);
+      }
+      continue;
+    }
+    if (!isRevenueEligibleOrder(r)) continue;
+    if (!inRange(defDay)) continue;
+    revenueRaw += amt;
+    revenueRows.push(r);
+  }
+  const revenue = Math.round(revenueRaw);
   return {
     pickedUp: picked.length,
     received: received.length,
@@ -2543,6 +2689,24 @@ export function buildOrderActivityTimeline(row, extra = {}) {
       actorRole,
       actorLabel: String(ev?.byName || ev?.by || actorRole),
       tone: /cancel/i.test(String(ev?.action || '')) ? 'danger' : 'neutral',
+    });
+  });
+
+  // 7b. Part delivery trips
+  const partialMeta = getOrderPartialMeta(o, { verification: v });
+  partialMeta.trips.forEach((trip) => {
+    const bagTxt = trip.bagIds.length ? trip.bagIds.join(', ') : `${trip.bags.length} bag(s)`;
+    const payTxt = trip.amountPaid > 0 || trip.amountLeft > 0
+      ? `Paid ₹${fmtInrPlain(trip.amountPaid)} · Left ₹${fmtInrPlain(trip.amountLeft)}`
+      : '';
+    pushEvent({
+      id: `partial_trip_${trip.index}`,
+      atMs: trip.atMs,
+      title: `Part delivery trip ${trip.index + 1}${bagTxt ? ` · ${bagTxt}` : ''}`,
+      detail: [trip.reasonText, trip.note, payTxt, trip.handedTo ? `To: ${trip.handedTo}` : ''].filter(Boolean).join(' · '),
+      actorRole: 'Rider',
+      actorLabel: trip.riderId && trip.riderId.length <= 20 ? trip.riderId : 'Delivery rider',
+      tone: 'warn',
     });
   });
 

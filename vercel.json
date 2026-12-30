@@ -1,7 +1,7 @@
 {
   "rewrites": [
     {
-      "source": "/((?!assets/|version\\.json).*)",
+      "source": "/((?!assets/|version\\.json|manifest\\.webmanifest|sw\\.js|offline\\.html|favicon.*\\.svg|andes-logo\\.(?:png|svg)|pwa-.*\\.png|apple-touch-icon\\.png|robots\\.txt).*)",
       "destination": "/index.html"
     }
   ],
@@ -20,6 +20,26 @@
     },
     {
       "source": "/version.json",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" }
+      ]
+    },
+    {
+      "source": "/offline.html",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]

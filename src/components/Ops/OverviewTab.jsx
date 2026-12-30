@@ -484,7 +484,8 @@ export default function OverviewTab({
             const onFloor = snap.docs.filter((d) => {
               const s = d.data() || {};
               const st = String(s.status || '').toLowerCase();
-              return st === 'checked_in' || st === 'active' || st === 'on_break' || (!s.check_out_at && s.check_in_at);
+              if (st === 'on_break' || st === 'between_blocks' || st === 'checked_out' || st === 'completed') return false;
+              return st === 'checked_in' || st === 'active' || st === 'working' || (!s.check_out_at && Boolean(s.check_in_at));
             }).length;
             setPulse((p) => ({ ...p, workersActive: onFloor }));
           },

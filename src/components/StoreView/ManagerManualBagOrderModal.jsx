@@ -7,6 +7,7 @@ import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, expandBagAliasSet, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, stripBagAliasesFromOrderDoc, WORKFLOW_LANES } from '../../lib/darkStore';
+import { canCancelOrDeleteOrder, getOrderPartialMeta } from '../../lib/partialDelivery';
 import BagTimelinePanel from './BagTimelinePanel';
 import CustomerAvatar from '../Ops/CustomerAvatar';
 import {
@@ -1718,6 +1719,13 @@ export default function ManagerManualBagOrderModal({
           });
 
         if (form.orderStatus && form.orderStatus !== orderDoc.status) {
+          if (String(form.orderStatus).toLowerCase().includes('cancel')) {
+            const cCheck = canCancelOrDeleteOrder(orderDoc);
+            if (!cCheck.allowed) {
+              throw new Error(cCheck.reason);
+            }
+            throw new Error('Cancel orders from Order Details or Orders list so a cancellation reason and full cleanup are recorded.');
+          }
           orderChanges.status = form.orderStatus;
         } else if (bagStageChanged && previewStatus !== 'unassigned' && previewMatchesOrder) {
           const curOrderSt = effectiveOrderStatus(orderDoc);
@@ -1733,8 +1741,16 @@ export default function ManagerManualBagOrderModal({
             }
           }
         }
-        if (bagStageChanged || orderChanges.status || orderChanges.zoneStatus || orderDoc.partialDeliveryReady !== false) {
-          orderChanges.partialDeliveryReady = false;
+        const nextReadyCount = effectiveBagList.filter((lb) => {
+          if (activeBag?.id && lb.id === activeBag.id) {
+            return nextBagIsReady || previewStage === 'out_for_delivery';
+          }
+          if (lb.bagObj) return isBagReadyForDelivery(lb.bagObj);
+          return Array.isArray(orderDoc.readyBagIds) && orderDoc.readyBagIds.includes(lb.id);
+        }).length;
+        const nextPartialReady = !allActiveBagsReady && nextReadyCount > 0;
+        if (bagStageChanged || orderChanges.status || orderChanges.zoneStatus) {
+          orderChanges.partialDeliveryReady = nextPartialReady;
         }
         if ((form.orderZoneStatus || '') !== (orderDoc.zoneStatus || '') && !orderChanges.zoneStatus) {
           orderChanges.zoneStatus = form.orderZoneStatus || null;
@@ -1752,7 +1768,7 @@ export default function ManagerManualBagOrderModal({
             ? Array.from(new Set([...prevDel, activeBag.id]))
             : allActiveBagsReady
               ? prevDel.filter((x) => x !== activeBag.id)
-              : [];
+              : nextReady;
           const sameArray = (a, b) => a.length === b.length && a.every((v, idx) => v === b[idx]);
           if (!sameArray(prevReady, nextReady)) orderChanges.readyBagIds = nextReady;
           if (!sameArray(prevDel, nextDel)) orderChanges.deliveryJuteBagIds = nextDel;
@@ -3757,33 +3773,40 @@ export default function ManagerManualBagOrderModal({
           </div>
         )}
 
-        {fullDeliveryStatus && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              flexWrap: 'wrap',
-              padding: '9px 12px',
-              borderRadius: 10,
-              border: `1px solid ${fullDeliveryStatus.allReady ? 'var(--ck-accent-border)' : 'var(--ck-violet-border)'}`,
-              background: fullDeliveryStatus.allReady ? 'var(--ck-accent-soft)' : 'var(--ck-violet-soft)',
-              fontSize: 11.5,
-              fontWeight: 800,
-              color: fullDeliveryStatus.allReady ? 'var(--ck-accent-2)' : 'var(--ck-violet)',
-            }}
-          >
-            <span>
-              FULL DELIVERY ONLY · {fullDeliveryStatus.readyCount} / {fullDeliveryStatus.totalCount} bag{fullDeliveryStatus.totalCount === 1 ? '' : 's'} ready
-            </span>
-            <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-dim)' }}>
-              {fullDeliveryStatus.allReady
-                ? 'All bags ready — order can move to Ready for Delivery.'
-                : 'Order stays in store until ALL bags are ready (no partial delivery).'}
-            </span>
-          </div>
-        )}
+        {fullDeliveryStatus && (() => {
+          const pMeta = orderDoc ? getOrderPartialMeta(orderDoc) : null;
+          return (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+                padding: '9px 12px',
+                borderRadius: 10,
+                border: `1px solid ${fullDeliveryStatus.allReady ? 'var(--ck-accent-border)' : 'var(--ck-violet-border)'}`,
+                background: fullDeliveryStatus.allReady ? 'var(--ck-accent-soft)' : 'var(--ck-violet-soft)',
+                fontSize: 11.5,
+                fontWeight: 800,
+                color: fullDeliveryStatus.allReady ? 'var(--ck-accent-2)' : 'var(--ck-violet)',
+              }}
+            >
+              <span>
+                {pMeta?.hadPartialDeliveries
+                  ? `REST OF A PART DELIVERY · ${fullDeliveryStatus.readyCount} / ${fullDeliveryStatus.totalCount} bag${fullDeliveryStatus.totalCount === 1 ? '' : 's'} ready${pMeta.amountDue > 0 ? ` · ₹${Math.round(pMeta.amountDue).toLocaleString('en-IN')} due` : ''}`
+                  : fullDeliveryStatus.readyCount > 0 && !fullDeliveryStatus.allReady
+                    ? `PART READY · ${fullDeliveryStatus.readyCount} / ${fullDeliveryStatus.totalCount} bag${fullDeliveryStatus.totalCount === 1 ? '' : 's'} ready`
+                    : `${fullDeliveryStatus.readyCount} / ${fullDeliveryStatus.totalCount} bag${fullDeliveryStatus.totalCount === 1 ? '' : 's'} ready`}
+              </span>
+              <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-dim)' }}>
+                {fullDeliveryStatus.allReady
+                  ? 'All active bags ready for delivery.'
+                  : 'Ready bags can go out in part delivery or wait for the remaining bags.'}
+              </span>
+            </div>
+          );
+        })()}
 
         {activeBag && (
           <BagTimelinePanel

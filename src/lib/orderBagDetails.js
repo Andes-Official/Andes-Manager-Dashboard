@@ -992,6 +992,12 @@ export function resolveOrderLinkedBags(orderId, orderDoc, allBags = []) {
   const readySet = new Set((Array.isArray(orderDoc?.readyBagIds) ? orderDoc.readyBagIds : []).map((x) => parseBagCode(x).toUpperCase()));
   const releasedSet = new Set((Array.isArray(orderDoc?.receivedJuteBagIds) ? orderDoc.receivedJuteBagIds : []).map((x) => parseBagCode(x).toUpperCase()));
   const deliverySet = new Set((Array.isArray(orderDoc?.deliveryJuteBagIds) ? orderDoc.deliveryJuteBagIds : []).map((x) => parseBagCode(x).toUpperCase()));
+  const deliveredSet = new Set([
+    ...(Array.isArray(orderDoc?.deliveredJuteBagIds) ? orderDoc.deliveredJuteBagIds : []).map((x) => parseBagCode(x).toUpperCase()),
+    ...((Array.isArray(orderDoc?.partialDeliveries) ? orderDoc.partialDeliveries : [])
+      .flatMap((t) => (Array.isArray(t?.bags) ? t.bags.map((b) => parseBagCode(b?.bagId ?? b?.bag_id ?? b).toUpperCase()) : []))),
+  ].filter(Boolean));
+  const pendingSet = new Set((Array.isArray(orderDoc?.pendingJuteBagIds) ? orderDoc.pendingJuteBagIds : []).map((x) => parseBagCode(x).toUpperCase()));
 
   const merged = new Map();
 
@@ -1057,6 +1063,8 @@ export function resolveOrderLinkedBags(orderId, orderDoc, allBags = []) {
       latestBagNote,
       isReady,
       isReleased,
+      isDeliveredBag: Boolean(prev.isDeliveredBag) || deliveredSet.has(upper) || deliveredSet.has(String(id).toUpperCase()) || (shortCode ? deliveredSet.has(String(shortCode).toUpperCase()) : false),
+      isPendingBag: Boolean(prev.isPendingBag) || pendingSet.has(upper) || pendingSet.has(String(id).toUpperCase()),
       isDeliveryBag: Boolean(prev.isDeliveryBag) || deliverySet.has(upper) || deliverySet.has(String(id).toUpperCase()),
       isLiveLinked: Boolean(prev.isLiveLinked || extra.isLiveLinked || (matched?.current_order_id && matched.current_order_id === cleanOrderId)),
       bagObj: matched || prev.bagObj || null,
@@ -1076,7 +1084,7 @@ export function resolveOrderLinkedBags(orderId, orderDoc, allBags = []) {
       }
     }
   }
-  for (const arr of [orderDoc?.juteBagIds, orderDoc?.deliveryJuteBagIds, orderDoc?.receivedJuteBagIds, orderDoc?.readyBagIds]) {
+  for (const arr of [orderDoc?.juteBagIds, orderDoc?.deliveryJuteBagIds, orderDoc?.receivedJuteBagIds, orderDoc?.readyBagIds, orderDoc?.deliveredJuteBagIds, orderDoc?.pendingJuteBagIds]) {
     if (Array.isArray(arr)) {
       for (const bid of arr) {
         if (bid) upsert(bid);

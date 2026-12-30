@@ -110,6 +110,7 @@ function playScanChime(kind = 'ok') {
   } catch { /* ignore audio errors */ }
 }
 import { normalizeAreaKey } from '../../lib/puneAreas';
+import { getOrderPartialMeta } from '../../lib/partialDelivery';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
@@ -1075,11 +1076,17 @@ export default function StoreViewHub({
   }, [orders]);
 
   const unprocessedOrders = useMemo(
-    () => inFlightOrders.filter((o) => effectiveOrderStatus(o) !== 'ready for delivery'),
+    () => inFlightOrders.filter((o) => {
+      const pm = getOrderPartialMeta(o);
+      return effectiveOrderStatus(o) !== 'ready for delivery' && !pm.isPartReady && o.partialDeliveryReady !== true;
+    }),
     [inFlightOrders],
   );
   const readyOrders = useMemo(
-    () => inFlightOrders.filter((o) => effectiveOrderStatus(o) === 'ready for delivery'),
+    () => inFlightOrders.filter((o) => {
+      const pm = getOrderPartialMeta(o);
+      return effectiveOrderStatus(o) === 'ready for delivery' || pm.isPartReady || o.partialDeliveryReady === true;
+    }),
     [inFlightOrders],
   );
 
@@ -4455,15 +4462,22 @@ export default function StoreViewHub({
               <div className="sv-dossier-grid">
                 <div style={{ background: 'var(--ck-surface)', border: '1px solid var(--ck-border)', borderRadius: 12, padding: '12px 14px' }}>
                   <div style={{ fontSize: 10, fontWeight: 800, color: 'var(--ck-accent-2)', textTransform: 'uppercase' }}>Order &amp; Schedule</div>
-                  {lookedUpOrder ? (
-                    <div style={{ fontSize: 12, color: 'var(--ck-text)', marginTop: 6, lineHeight: 1.55 }}>
-                      <div>Status: <strong>{lookedUpOrder.status || '—'}</strong></div>
-                      {lookedUpOrder.zoneStatus && <div>Zone: <strong>{lookedUpOrder.zoneStatus}</strong></div>}
-                      <div>Pickup / Date: <strong>{fmtDate(lookedUpOrder.pickupDate || lookedUpOrder.createdAt)}</strong></div>
-                      <div>Amount: <strong>₹{Number(lookedUpOrder.totalCost || lookedUpOrder.totalAmount || 0).toLocaleString('en-IN')}</strong> · {lookedUpOrder.paymentStatus || lookedUpOrder.paymentMethod || '—'}</div>
+                  {lookedUpOrder ? (() => {
+                    const pm = getOrderPartialMeta(lookedUpOrder);
+                    return (
+                      <div style={{ fontSize: 12, color: 'var(--ck-text)', marginTop: 6, lineHeight: 1.55 }}>
+                        <div>Status: <strong>{pm.partReadyLabel || lookedUpOrder.status || '—'}</strong></div>
+                        {lookedUpOrder.zoneStatus && <div>Zone: <strong>{lookedUpOrder.zoneStatus}</strong></div>}
+                        <div>Pickup / Date: <strong>{fmtDate(lookedUpOrder.pickupDate || lookedUpOrder.createdAt)}</strong></div>
+                        <div>Amount: <strong>₹{Number(lookedUpOrder.totalCost || lookedUpOrder.totalAmount || 0).toLocaleString('en-IN')}</strong> · {pm.moneySplitLabel || lookedUpOrder.paymentStatus || lookedUpOrder.paymentMethod || '—'}</div>
+                      </div>
+                    );
+                  })() : (
+                    <div style={{ fontSize: 12, color: lookedUpBag.awaiting_crate_return ? 'var(--ck-warn)' : 'var(--ck-text-muted)', fontWeight: lookedUpBag.awaiting_crate_return ? 700 : 400, marginTop: 6 }}>
+                      {lookedUpBag.awaiting_crate_return
+                        ? `Delivered on #${lookedUpBag.last_delivered_order_number || lookedUpBag.last_delivered_order_id || 'order'} · put in a crate (CR1 / CR2).`
+                        : 'No active order linked — keep empty bag in Crate 1 (CR1) or Crate 2 (CR2).'}
                     </div>
-                  ) : (
-                    <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', marginTop: 6 }}>No active order linked — keep empty bag in Crate 1 (CR1) or Crate 2 (CR2).</div>
                   )}
                 </div>
 
@@ -4939,7 +4953,9 @@ export default function StoreViewHub({
                             ) : <span>Unlinked Order</span>}
                           </>
                         );
-                      })() : 'Free / Unassigned Bag — Keep in Crate 1 (CR1) or Crate 2 (CR2)'}
+                      })() : (scannedBag.awaiting_crate_return
+                        ? `Delivered on #${scannedBag.last_delivered_order_number || scannedBag.last_delivered_order_id || 'order'} · put in a crate (CR1 / CR2)`
+                        : 'Free / Unassigned Bag — Keep in Crate 1 (CR1) or Crate 2 (CR2)')}
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', marginTop: 2 }}>
                       {scannedBag.slot_id

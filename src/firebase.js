@@ -1,5 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { logManagerActivity, setManagerActivityContext } from './lib/staffActivityLog';
+import { canCancelOrDeleteOrder, getOrderPartialMeta, round2 } from './lib/partialDelivery';
 import {
   initializeFirestore,
   persistentLocalCache,
@@ -974,7 +975,6 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
       ...(status === 'verified' ? { verifiedAt: cur.verifiedAt || serverTimestamp(), verifiedBy: cur.verifiedBy || actor() } : {}),
     };
 
-    const round2Local = (v) => Math.round((Number(v) || 0) * 100) / 100;
     const cartDataPre = cartSnap?.exists() ? cartSnap.data() : null;
     const prevPaidAt = cur.payment?.paidAt
       || (cartDataPre?.paidAt && typeof cartDataPre.paidAt?.toDate === 'function' ? cartDataPre.paidAt.toDate().toISOString() : (typeof cartDataPre?.paidAt === 'string' ? cartDataPre.paidAt : undefined))
@@ -983,7 +983,8 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
     const wasPaidAlready = ['paid', 'completed', 'success', 'captured'].includes(String(cur.payment?.status || cartDataPre?.paymentStatus || '').toLowerCase())
       || cartDataPre?.paymentDoneOnDelivery === true
       || cartDataPre?.isPaid === true;
-    const shouldSyncPaidToTotal = !shouldPreservePricing && wasPaidAlready;
+    const isPartDeliveredPre = Array.isArray(cartDataPre?.partialDeliveries) && cartDataPre.partialDeliveries.length > 0;
+    const shouldSyncPaidToTotal = !shouldPreservePricing && wasPaidAlready && !isPartDeliveredPre;
 
     if (calculatedTotal !== null && calculatedTotal !== '' && Number.isFinite(Number(calculatedTotal)) && Number(calculatedTotal) >= 0) {
       const nextCalcAmt = Number(calculatedTotal);
@@ -992,7 +993,7 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
         amount: nextCalcAmt,
         ...(nextCalcAmt === 0
           ? { paidAmount: 0 }
-          : (shouldSyncPaidToTotal ? { paidAmount: round2Local(nextCalcAmt) } : {})),
+          : (shouldSyncPaidToTotal ? { paidAmount: round2(nextCalcAmt) } : {})),
         ...(wasPaidAlready && prevPaidAt ? { paidAt: prevPaidAt } : {}),
         updatedAt: new Date().toISOString(),
         updatedBy: actor(),
@@ -1271,10 +1272,36 @@ export async function saveB2cVerification(row, action, { lines, reason = '', cha
             calculatedAmount: resolvedFinalTotal,
             originalTotalCost: Math.max(0, Math.round((calc.subtotal || 0) + (calc.deliveryFee || 0) + (calc.convenienceFee || 0))),
             ...(hasManualTotal && resolvedFinalTotal === 0
-              ? { amountPaid: 0, manualPaidAmount: 0, amountDue: 0 }
+              ? {
+                  amountPaid: 0,
+                  manualPaidAmount: 0,
+                  amountDue: 0,
+                  ...(cartData.partialBill && typeof cartData.partialBill === 'object'
+                    ? { 'partialBill.laterAmount': 0, 'partialBill.total': 0 }
+                    : {}),
+                }
               : (shouldSyncPaidToTotal && resolvedFinalTotal > 0
-                ? { amountPaid: round2Local(resolvedFinalTotal), manualPaidAmount: round2Local(resolvedFinalTotal), amountDue: 0 }
-                : {})),
+                ? {
+                    amountPaid: round2(resolvedFinalTotal),
+                    manualPaidAmount: round2(resolvedFinalTotal),
+                    amountDue: 0,
+                    ...(cartData.partialBill && typeof cartData.partialBill === 'object'
+                      ? { 'partialBill.laterAmount': 0, 'partialBill.total': round2(resolvedFinalTotal) }
+                      : {}),
+                  }
+                : (Number(cartData.amountPaid || 0) > 0 || (Array.isArray(cartData.partialDeliveries) && cartData.partialDeliveries.length > 0)
+                  ? (() => {
+                      const pPaid = round2(Number(cartData.amountPaid || 0));
+                      const nextDue = round2(Math.max(0, resolvedFinalTotal - pPaid));
+                      return {
+                        amountPaid: pPaid,
+                        amountDue: nextDue,
+                        ...(cartData.partialBill && typeof cartData.partialBill === 'object'
+                          ? { 'partialBill.laterAmount': nextDue, 'partialBill.total': round2(resolvedFinalTotal) }
+                          : {}),
+                      };
+                    })()
+                  : {}))),
           }),
           serviceClothesCount: nextServiceClothesCount,
           totalItems: totalClothes,
@@ -1621,6 +1648,15 @@ export async function cancelOrderAsManager(orderId, reason, collectionName = 'ca
     ? String(meta.role).trim().toLowerCase()
     : (meta?.isDeveloper ? 'developer' : (meta?.isAdmin ? 'admin' : 'manager'));
   const targetCol = collectionName || 'cartdetails';
+  if (targetCol === 'cartdetails') {
+    const curSnap = await getDoc(doc(db, targetCol, cleanOrderId));
+    if (curSnap.exists()) {
+      const check = canCancelOrDeleteOrder(curSnap.data() || {});
+      if (!check.allowed) {
+        throw new Error(check.reason);
+      }
+    }
+  }
   const res = await httpsCallable(functions, 'managerCancelOrder')({
     orderId: cleanOrderId,
     reason: cleanReason,
@@ -1858,14 +1894,14 @@ export async function upgradeB2cOrder(orderId, op, { id, upgrade } = {}) {
  * Manager updates payment status, method, and amount on a B2C order.
  * Updates `cartdetails` and records audit history in `managerVerifications`.
  */
-export async function updateB2cPayment(orderId, { status, method, amount, notes = '' }) {
+export async function updateB2cPayment(orderId, { status, method, amount, notes = '', settleDueOnly = false }) {
   const isPaid = status === 'paid' || status === 'completed';
   const nextPayStatus = isPaid ? 'completed' : status;
   const cartRef = doc(db, 'cartdetails', orderId);
   const verRef = doc(verCol, orderId);
   const editId = makeEditId();
   const safeNotes = String(notes ?? '').trim();
-  const cleanNotes = safeNotes || `Payment updated to ${status} (${method})`;
+  const cleanNotes = safeNotes || (settleDueOnly ? `Remaining balance settled (${method})` : `Payment updated to ${status} (${method})`);
   let diffChanges = [];
 
   await runTransaction(db, async (tx) => {
@@ -1876,9 +1912,11 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
     const cartCur = cartSnap.data() || {};
     const verSnap = await tx.get(verRef);
     const verCur = verSnap.exists() ? verSnap.data() : {};
+    const pMeta = getOrderPartialMeta(cartCur, { verification: verCur });
+    const existingTotal = Number(cartCur.totalCost ?? cartCur.totalAmount ?? cartCur.total ?? pMeta.total ?? 0);
+    const paidBefore = pMeta.amountPaid > 0 && !pMeta.isFullyPaid ? pMeta.amountPaid : Number(cartCur.amountPaid || 0);
+    const dueBefore = pMeta.amountDue > 0 ? pMeta.amountDue : 0;
 
-    const round2Local = (v) => Math.round((Number(v) || 0) * 100) / 100;
-    const existingTotal = Number(cartCur.totalCost ?? cartCur.totalAmount ?? cartCur.total ?? verCur.payment?.amount ?? 0);
     diffChanges = [];
     const prevPayStatus = String(cartCur.paymentStatus || '');
     const wasPaidBefore = ['paid', 'completed', 'success', 'captured'].includes(prevPayStatus.toLowerCase()) || cartCur.paymentDoneOnDelivery === true || cartCur.isPaid === true;
@@ -1891,7 +1929,7 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       diffChanges.push({ field: 'paymentMethod', label: 'Payment Method', from: prevMethod, to: method });
     }
 
-    const hasExplicitAmount = amount !== undefined && amount !== null && amount !== '' && Number.isFinite(Number(amount));
+    const hasExplicitAmount = !settleDueOnly && amount !== undefined && amount !== null && amount !== '' && Number.isFinite(Number(amount));
     const resolvedTotal = hasExplicitAmount ? Math.max(0, Number(amount)) : existingTotal;
     const stampPaidAtNow = isPaid && (!wasPaidBefore || !hasPriorPaidTs);
     const cartPatch = {
@@ -1907,14 +1945,36 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       updatedAt: serverTimestamp(),
     };
     if (isPaid) {
-      const nextPaidVal = round2Local(resolvedTotal);
+      const nextPaidVal = hasExplicitAmount
+        ? round2(resolvedTotal)
+        : round2(resolvedTotal > 0 ? resolvedTotal : (paidBefore + dueBefore));
       cartPatch.amountPaid = nextPaidVal;
       cartPatch.manualPaidAmount = nextPaidVal;
       cartPatch.amountDue = 0;
+      if (cartCur.partialBill && typeof cartCur.partialBill === 'object') {
+        cartPatch['partialBill.laterAmount'] = 0;
+        cartPatch['partialBill.total'] = round2(resolvedTotal);
+        cartPatch['partialBill.laterPaidAt'] = serverTimestamp();
+      }
+      if (dueBefore > 0) {
+        diffChanges.push({ field: 'amountDue', label: 'Balance Settled', from: dueBefore, to: 0 });
+      }
     } else if (hasExplicitAmount && resolvedTotal === 0) {
       cartPatch.amountPaid = 0;
       cartPatch.manualPaidAmount = 0;
       cartPatch.amountDue = 0;
+      if (cartCur.partialBill && typeof cartCur.partialBill === 'object') {
+        cartPatch['partialBill.laterAmount'] = 0;
+        cartPatch['partialBill.total'] = 0;
+      }
+    } else if (hasExplicitAmount && (paidBefore > 0 || pMeta.hadPartialDeliveries)) {
+      const nextDue = round2(Math.max(0, resolvedTotal - paidBefore));
+      cartPatch.amountPaid = round2(paidBefore);
+      cartPatch.amountDue = nextDue;
+      if (cartCur.partialBill && typeof cartCur.partialBill === 'object') {
+        cartPatch['partialBill.laterAmount'] = nextDue;
+        cartPatch['partialBill.total'] = round2(resolvedTotal);
+      }
     }
     if (hasExplicitAmount) {
       const nextAmt = Math.max(0, Number(amount));
@@ -1963,14 +2023,16 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
     }
     tx.update(cartRef, cartPatch);
 
-    const nextVerAmount = hasExplicitAmount
-      ? Math.max(0, Number(amount))
-      : (verCur.payment?.amount !== undefined ? verCur.payment.amount : existingTotal);
+    const nextVerAmount = settleDueOnly
+      ? existingTotal
+      : (hasExplicitAmount
+        ? Math.max(0, Number(amount))
+        : (verCur.payment?.amount !== undefined ? verCur.payment.amount : existingTotal));
     const resolvedPickupDay = verCur.pickupDate || pickupDay(cartCur) || istDay(new Date());
     const resolvedCustomer = verCur.customer || String(cartCur.customerName || cartCur.userName || cartCur.name || '').trim();
     const nextVerPaidAmount = isPaid
-      ? round2Local(resolvedTotal)
-      : (hasExplicitAmount && resolvedTotal === 0 ? 0 : (Number(verCur.payment?.paidAmount || 0) > 0 ? round2Local(verCur.payment.paidAmount) : 0));
+      ? (hasExplicitAmount ? round2(resolvedTotal) : round2(resolvedTotal > 0 ? resolvedTotal : (paidBefore + dueBefore)))
+      : (hasExplicitAmount && resolvedTotal === 0 ? 0 : (paidBefore > 0 ? round2(paidBefore) : 0));
     const preservedVerPaidAt = verCur.payment?.paidAt || (cartCur.paidAt && typeof cartCur.paidAt?.toDate === 'function' ? cartCur.paidAt.toDate().toISOString() : (typeof cartCur.paidAt === 'string' ? cartCur.paidAt : undefined));
     tx.set(verRef, {
       ...verCur,

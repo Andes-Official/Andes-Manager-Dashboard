@@ -256,6 +256,7 @@ function normalizeHoldReason(order, bags = [], { isWalkIn = false } = {}) {
 
 function isTerminalStatusText(raw, norm) {
   if (!raw && !norm) return false;
+  if (norm.includes('partial') || raw.includes('partial')) return false;
   if (TERMINAL_ORDER_STATUSES.has(raw) || TERMINAL_ORDER_STATUSES.has(norm)) return true;
   if (raw === 'delivered_at_next_door' || norm === 'delivered at next door') return true;
   if (
@@ -279,6 +280,9 @@ function singleStatusPhase(rawInput) {
   if (!raw) return null;
   const norm = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (isTerminalStatusText(raw, norm)) return 'terminal';
+  if (norm.includes('partial')) {
+    return 'processing';
+  }
   if (
     DELIVERY_ORDER_STATUSES.has(raw) ||
     norm.includes('ready for delivery') ||
@@ -316,6 +320,24 @@ function singleStatusPhase(rawInput) {
 export function resolveOrderPhase(order) {
   if (!order) return 'pickup';
   if (order.isDelivered === true) return 'terminal';
+  const rawSt = String(order.status || '').toLowerCase().trim();
+  const rawZs = String(order.zoneStatus || '').toLowerCase().trim();
+  const isPart = rawSt.includes('partial') || rawZs.includes('partial');
+  if (
+    !TERMINAL_ORDER_STATUSES.has(rawSt) &&
+    !TERMINAL_ORDER_STATUSES.has(rawZs) &&
+    !rawSt.includes('cancel') &&
+    !rawZs.includes('cancel') &&
+    (
+      order.partialDeliveryReady === true ||
+      (Array.isArray(order.readyBagIds) && order.readyBagIds.length > 0 && isPart)
+    )
+  ) {
+    return 'delivery';
+  }
+  if (isPart && order.readyOnRack === true) {
+    return 'delivery';
+  }
   const phases = [
     singleStatusPhase(order.status),
     singleStatusPhase(order.rawStatus),

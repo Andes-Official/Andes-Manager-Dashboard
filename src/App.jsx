@@ -23,6 +23,7 @@ import ManagerLogicGuideDrawer from './components/Ops/ManagerLogicGuideDrawer';
 import DeployUpdateBanner from './components/DeployUpdateBanner';
 import VoiceSearchButton from './components/ui/VoiceSearchButton';
 import PreviewEnvBadge from './components/PreviewEnvBadge';
+import PwaStatusHost from './components/PwaStatusHost';
 import { downloadDeletionReportCsv } from './lib/deletionReports';
 import ErrorBoundary from './components/ErrorBoundary';
 import { lazyWithRetry } from './lib/lazyWithRetry';
@@ -741,6 +742,10 @@ export default function App() {
     } else {
       themeDidMountRef.current = true;
       root.setAttribute('data-theme', theme);
+    }
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.setAttribute('content', theme === 'light' ? '#f6f7f9' : '#101115');
     }
     try {
       window.localStorage.setItem(THEME_KEY, theme);
@@ -1537,6 +1542,7 @@ export default function App() {
       <ConsoleNoticeProvider>
         <div className="ck-auth-screen">
           <ConsoleNoticeHost />
+          <PwaStatusHost />
           <DeployUpdateBanner />
           <PreviewEnvBadge />
           <div className="ck-auth-card">
@@ -1744,6 +1750,7 @@ export default function App() {
           <div className={`ck-shell ${railCollapsed ? 'is-rail-collapsed' : ''}`}>
             <ConsoleNoticeHost />
             <ScreenLockOverlay userEmail={user?.email || ''} userRole={roleLabel} onSignOut={handleSignOut} />
+            <PwaStatusHost />
             <DeployUpdateBanner />
             <PreviewEnvBadge />
 

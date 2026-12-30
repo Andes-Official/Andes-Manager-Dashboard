@@ -43,6 +43,7 @@ import {
   stageOf,
   sumKg,
 } from '../orders.js';
+import { canonicalOrderTotal } from '../partialDelivery.js';
 import { normalizeVoiceSearchText } from '../voiceSearch.js';
 import {
   fmtInr,
@@ -789,6 +790,7 @@ test('Dry cleaning piece-only order (Subodh Shinde) has 0 kg weight and 0 perKgR
   assert.equal(price.perKgRate, 0);
   assert.equal(price.perPieceItems.length, 3);
 
+  // Mixed order: Wash & Fold carries weight & rate; Dry Cleaning stays kg === 0
   const mixedOrder = {
     id: 'mixed_wf_dc',
     userName: 'Mixed Customer',
@@ -850,6 +852,7 @@ test('formatRescheduleCurrentSlot handles Timestamps, Dates, slot objects, strin
 });
 
 test('Manual amount override to ₹0 and modified non-zero sync cleanly across payments, revenue, and historical dates', () => {
+  // 1) Order edited to ₹0 with manualAmountOverride (even if stale breakdown/payableAmount is ₹326)
   const zeroOrder = {
     id: 'pay_zero_1',
     userName: 'Zero Customer',
@@ -871,6 +874,7 @@ test('Manual amount override to ₹0 and modified non-zero sync cleanly across p
     breakdown: { total: 326 },
   };
   const zeroVer = { payment: { status: 'paid', method: 'upi', amount: 0, paidAmount: 0, updatedAt: '2026-12-29T15:00:00+05:30' } };
+  assert.equal(canonicalOrderTotal(zeroOrder, zeroVer), 0);
   const zeroPay = getPaymentInfo(zeroOrder, zeroVer);
   assert.equal(zeroPay.amount, 0);
   const zeroRow = rowOf(zeroOrder, zeroVer);
@@ -880,6 +884,7 @@ test('Manual amount override to ₹0 and modified non-zero sync cleanly across p
   assert.equal(receiptTotals([zeroRow], { from: TODAY, to: TODAY }).collected, 0);
   assert.equal(b2cTotals([zeroRow], { from: TODAY, to: TODAY }).totalRevenue, 0);
 
+  // 2) Stale verification doc overridden by newer cartdetails.paymentUpdatedAt (₹326 -> ₹0)
   const staleVerOrder = {
     ...zeroOrder,
     id: 'pay_zero_stale_ver',
@@ -888,6 +893,7 @@ test('Manual amount override to ₹0 and modified non-zero sync cleanly across p
   const staleVer = { payment: { status: 'paid', method: 'upi', amount: 326, updatedAt: '2026-12-29T14:00:00+05:30' } };
   assert.equal(getPaymentInfo(staleVerOrder, staleVer).amount, 0);
 
+  // 3) Modified non-zero amount (₹326 -> ₹180) on yesterday's paid order keeps yesterday's paidAt date
   const yestOrder = {
     id: 'pay_mod_180',
     userName: 'Edited Customer',
@@ -937,6 +943,7 @@ test('Test Order flag excludes orders everywhere (orders, dispatch, delays, outl
   assert.equal(b2cTotals([flagged], { from: TODAY, to: TODAY }).totalRevenue, 0);
   assert.equal(classifyOrderForDispatch(flagged.order, { referenceDay: TODAY, nowMs: NOW_MS }), null);
 
+  // Explicit isTestOrder: false restores even if name matched heuristic
   const restored = { id: 'restored_1', userName: 'Testarosa Patel', isTestOrder: false };
   assert.equal(isTestOrderLike(restored), false);
   assert.equal(isTestOrderLike({ id: 'restored_2', userName: 'Test Order', isTestOrder: false }), false);
