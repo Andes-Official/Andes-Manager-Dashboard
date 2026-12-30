@@ -5,6 +5,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -23,6 +24,7 @@ import {
   CheckCircle2,
   Copy,
   Edit3,
+  FlaskConical,
   IndianRupee,
   Loader2,
   MapPin,
@@ -48,7 +50,7 @@ import {
   unassignRiderFromOrder,
   maskPhone,
 } from '../../firebase';
-import { resolveDeliveryFeeForOrder } from '../../lib/orders';
+import { pickupDay, resolveDeliveryFeeForOrder } from '../../lib/orders';
 import { HistoryList } from './shared';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ConfirmDeleteModal, MetricFormulaEye, StatusPill, formatStatusLabel } from '../ui';
@@ -667,6 +669,7 @@ export default function OrderWorkbenchTab({
       isStorePickup: isPureStoreWalkIn(ord),
       isEmployeeOrder: Boolean(ord.isEmployeeOrder),
       employeeName: String(ord.employeeName || '').trim(),
+      isTestOrder: Boolean(ord.isTestOrder || ord.isTest || ord.testOrder),
     });
 
     setServiceLines(extractLinesFromOrder(ord, ver, catalog.byKey));
@@ -689,7 +692,7 @@ export default function OrderWorkbenchTab({
       discount: String(toNum(ord.couponDiscount ?? ord.breakdown?.couponDiscount ?? 0) + toNum(ord.promotionDiscount ?? ord.promoDiscount ?? ord.breakdown?.promotionDiscount ?? 0)),
       walletUsed: String(walletRaw),
       alreadyPaid: String(alreadyPaid),
-      manualTotalOverride: false,
+      manualTotalOverride: Boolean(ord.manualAmountOverride),
       manualTotal: String(round0(totalRaw)),
       paymentId: String(ord.paymentId || ord.transactionId || ver?.payment?.paymentId || '').trim(),
       notes: String(ord.paymentNotes || ver?.payment?.notes || '').trim(),
@@ -1374,6 +1377,13 @@ export default function OrderWorkbenchTab({
       });
 
       const isPaidNow = paymentForm.status === 'completed';
+      const rawPrevPayStatus = String(orderDoc.paymentStatus || verDoc?.payment?.status || '').toLowerCase();
+      const wasPaidPrev = ['paid', 'completed', 'success', 'captured'].includes(rawPrevPayStatus) || orderDoc.paymentDoneOnDelivery === true || orderDoc.isPaid === true;
+      const hasPriorPaidTs = Boolean(orderDoc.paidAt || orderDoc.paymentRecordedAt || orderDoc.deliveredAt || verDoc?.payment?.paidAt);
+      const stampPaidAtNow = isPaidNow && (!wasPaidPrev || !hasPriorPaidTs);
+      const resolvedAlreadyPaid = isPaidNow && billSummary.totalBill === 0 ? 0 : billSummary.alreadyPaid;
+      const resolvedRemainingDue = isPaidNow ? 0 : round0(billSummary.totalBill - billSummary.walletUsed - resolvedAlreadyPaid);
+      const isTestNow = Boolean(orderForm.isTestOrder);
       const isDeliveredNow = orderForm.status === 'delivered';
       const todayDay = todayIstDay();
       const chosenDeliveredDay = orderForm.deliveredDate || todayDay;
@@ -1406,6 +1416,12 @@ export default function OrderWorkbenchTab({
         isEmployeeOrder: Boolean(orderForm.isEmployeeOrder),
         employeeName: orderForm.isEmployeeOrder ? String(orderForm.employeeName || '').trim() : '',
         ...(orderForm.isEmployeeOrder ? { priorityTier: 'low' } : {}),
+        isTestOrder: isTestNow,
+        isTest: isTestNow,
+        testOrder: isTestNow,
+        testOrderMarkedAt: isTestNow ? (orderDoc.testOrderMarkedAt || serverTimestamp()) : deleteField(),
+        testOrderMarkedBy: isTestNow ? (orderDoc.testOrderMarkedBy || actorEmail) : deleteField(),
+        ...(!isTestNow ? { testOrderReason: deleteField() } : {}),
         ...(isDeliveredNow ? {
           deliveredAt: deliveredTs,
           deliveryCompletedAt: deliveredTs,
@@ -1460,6 +1476,7 @@ export default function OrderWorkbenchTab({
         totalCost: billSummary.totalBill,
         totalAmount: billSummary.totalBill,
         finalAmount: billSummary.totalBill,
+        payableAmount: billSummary.totalBill,
         calculatedAmount: billSummary.totalBill,
         originalTotalCost: billSummary.totalBill,
         deliveryFee: billSummary.deliveryFee,
@@ -1470,9 +1487,11 @@ export default function OrderWorkbenchTab({
         convenienceFee: billSummary.convenienceFee,
         couponDiscount: billSummary.discount,
         walletAmountUsed: billSummary.walletUsed,
-        amountPaid: billSummary.alreadyPaid,
-        manualPaidAmount: billSummary.alreadyPaid,
-        remainingDueAmount: billSummary.remainingDue,
+        amountPaid: resolvedAlreadyPaid,
+        manualPaidAmount: resolvedAlreadyPaid,
+        amountDue: isPaidNow ? 0 : Math.max(0, resolvedRemainingDue),
+        remainingDueAmount: resolvedRemainingDue,
+        ...(stampPaidAtNow ? { paidAt: serverTimestamp() } : {}),
         paymentStatus: paymentForm.status,
         paymentMethod: paymentForm.method,
         paymentMethodOnDelivery: paymentForm.method,
@@ -1648,22 +1667,25 @@ export default function OrderWorkbenchTab({
       });
 
       const prevHist = Array.isArray(verDoc?.history) ? verDoc.history : [];
+      const preservedVerPaidAt = verDoc?.payment?.paidAt || (orderDoc.paidAt && typeof orderDoc.paidAt?.toDate === 'function' ? orderDoc.paidAt.toDate().toISOString() : (typeof orderDoc.paidAt === 'string' ? orderDoc.paidAt : undefined));
       batch.set(doc(db, 'managerVerifications', orderDoc.id), cleanObj({
         source: col === 'hostels_orders' ? 'b2b' : 'b2c',
         orderId: orderDoc.id,
-        pickupDate: orderForm.pickupDate || verDoc?.pickupDate || '',
+        pickupDate: orderForm.pickupDate || verDoc?.pickupDate || pickupDay(orderDoc) || todayIstDay(),
         customer: orderForm.customerName.trim(),
+        isTestOrder: isTestNow,
         lines: reconciledLines,
         kg: billSummary.totalServiceKg,
         clothes: billSummary.totalServicePcs,
         service_breakdown: compactBreakdown,
         payment: {
           status: paymentForm.status, method: paymentForm.method, amount: billSummary.totalBill,
-          paidAmount: billSummary.alreadyPaid, walletUsed: billSummary.walletUsed, remainingDue: billSummary.remainingDue,
+          paidAmount: resolvedAlreadyPaid, walletUsed: billSummary.walletUsed, remainingDue: resolvedRemainingDue,
           paymentId: paymentForm.paymentId.trim(), notes: paymentForm.notes.trim(),
+          ...(stampPaidAtNow ? { paidAt: new Date().toISOString() } : (preservedVerPaidAt ? { paidAt: preservedVerPaidAt } : {})),
           updatedAt: new Date().toISOString(), updatedBy: actorEmail,
         },
-        history: [...prevHist, { at: new Date().toISOString(), by: actorEmail, action: 'workbench_edit', reason: `Edited via Manager Order Editor (₹${billSummary.totalBill}, Paid ₹${billSummary.alreadyPaid}, Due ₹${billSummary.remainingDue})`, changes: [] }],
+        history: [...prevHist, { at: new Date().toISOString(), by: actorEmail, action: 'workbench_edit', reason: `Edited via Manager Order Editor (₹${billSummary.totalBill}, Paid ₹${resolvedAlreadyPaid}, Due ₹${resolvedRemainingDue})`, changes: [] }],
         updatedAt: serverTimestamp(),
         updatedBy: actorEmail,
       }), { merge: true });
@@ -1671,8 +1693,8 @@ export default function OrderWorkbenchTab({
       await batch.commit();
       logManagerActivity(db, auth, {
         action: 'order_workbench_saved',
-        details: `Saved full order #${orderDoc.globalOrderNumber || orderDoc.id}: ₹${billSummary.totalBill}, Paid ₹${billSummary.alreadyPaid}, Due ₹${billSummary.remainingDue}, ${bagEdits.length} bag(s)`,
-        metadata: { orderId: orderDoc.id, totalBill: billSummary.totalBill, alreadyPaid: billSummary.alreadyPaid, remainingDue: billSummary.remainingDue },
+        details: `Saved full order #${orderDoc.globalOrderNumber || orderDoc.id}: ₹${billSummary.totalBill}, Paid ₹${resolvedAlreadyPaid}, Due ₹${resolvedRemainingDue}, ${bagEdits.length} bag(s)`,
+        metadata: { orderId: orderDoc.id, totalBill: billSummary.totalBill, alreadyPaid: resolvedAlreadyPaid, remainingDue: resolvedRemainingDue },
       });
 
       if (shouldReleaseBags) {
@@ -1926,6 +1948,7 @@ export default function OrderWorkbenchTab({
               </button>
               <span style={{ background: 'var(--ck-surface)', color: 'var(--ck-text-dim)', border: '1px solid var(--ck-border-strong)', borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase' }}>{orderForm.collection}</span>
               <span className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-muted)', fontWeight: 600 }}>Placed: {formatIst24h(orderDoc.createdAt || orderDoc.orderTimestamp)}</span>
+              {orderForm.isTestOrder && <StatusPill tone="warn" size="xs" label="Test Order" />}
               {dirty && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
             </div>
             <button type="button" onClick={() => hydrateFormsFromDocs(orderDoc, verDoc, linkedBagDocs, orderForm.collection)} style={outlineBtn}>
@@ -2120,6 +2143,10 @@ export default function OrderWorkbenchTab({
                     style={{ ...inputStyle, width: 150, padding: '4px 8px' }}
                   />
                 )}
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-warn)' }}>
+                  <input type="checkbox" disabled={isViewer} checked={Boolean(orderForm.isTestOrder)} onChange={(e) => { setOrderForm({ ...orderForm, isTestOrder: e.target.checked }); markDirty(); }} />
+                  <FlaskConical size={12} /> This order was a test order (exclude from revenue &amp; reports)
+                </label>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 {Boolean(orderForm.isStorePickup) ? (
@@ -2533,9 +2560,39 @@ export default function OrderWorkbenchTab({
                 <div>
                   <label style={{ ...lblStyle, display: 'flex', justifyContent: 'space-between' }}>
                     <span>Total Override</span>
-                    <input type="checkbox" disabled={isViewer} checked={paymentForm.manualTotalOverride} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotalOverride: e.target.checked, manualTotal: String(billSummary.computedTotal) }); markDirty(); }} />
+                    <input
+                      type="checkbox"
+                      disabled={isViewer}
+                      checked={paymentForm.manualTotalOverride}
+                      onChange={(e) => {
+                        const nextOn = e.target.checked;
+                        const nextManual = String(billSummary.computedTotal);
+                        setPaymentForm({
+                          ...paymentForm,
+                          manualTotalOverride: nextOn,
+                          manualTotal: nextManual,
+                          ...(nextOn && paymentForm.status === 'completed' ? { alreadyPaid: String(Math.max(0, round0(nextManual || 0))) } : {}),
+                        });
+                        markDirty();
+                      }}
+                    />
                   </label>
-                  <input type="number" min="0" disabled={isViewer || !paymentForm.manualTotalOverride} value={paymentForm.manualTotalOverride ? paymentForm.manualTotal : billSummary.computedTotal} onChange={(e) => { setPaymentForm({ ...paymentForm, manualTotal: e.target.value }); markDirty(); }} style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? 'var(--ck-surface)' : 'var(--ck-surface-2)', opacity: paymentForm.manualTotalOverride ? 1 : 0.72 }} />
+                  <input
+                    type="number"
+                    min="0"
+                    disabled={isViewer || !paymentForm.manualTotalOverride}
+                    value={paymentForm.manualTotalOverride ? paymentForm.manualTotal : billSummary.computedTotal}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setPaymentForm({
+                        ...paymentForm,
+                        manualTotal: nextVal,
+                        ...(paymentForm.status === 'completed' ? { alreadyPaid: String(Math.max(0, round0(nextVal || 0))) } : {}),
+                      });
+                      markDirty();
+                    }}
+                    style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? 'var(--ck-surface)' : 'var(--ck-surface-2)', opacity: paymentForm.manualTotalOverride ? 1 : 0.72 }}
+                  />
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Ref / Transaction ID</label><input disabled={isViewer} value={paymentForm.paymentId} onChange={(e) => { setPaymentForm({ ...paymentForm, paymentId: e.target.value }); markDirty(); }} placeholder="UPI / PhonePe / Cash receipt" style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Notes</label><input disabled={isViewer} value={paymentForm.notes} onChange={(e) => { setPaymentForm({ ...paymentForm, notes: e.target.value }); markDirty(); }} style={inputStyle} /></div>

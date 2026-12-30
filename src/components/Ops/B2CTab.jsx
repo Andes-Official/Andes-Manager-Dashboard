@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom';
 import {
   Search, Loader2, CreditCard, AlertTriangle, Pencil, CheckCircle2, X, Database,
   Copy, Check, Phone, MapPin, Calendar, Clock, Sparkles, Bike, Package, Plus, ArrowUpCircle, Trash2, Zap,
-  MoreHorizontal, Layers, LayoutGrid, Table2, SlidersHorizontal,
+  MoreHorizontal, Layers, LayoutGrid, Table2, SlidersHorizontal, FlaskConical,
 } from 'lucide-react';
-import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase, maskPhone } from '../../firebase';
+import { saveB2cVerification, cancelOrderAsManager, saveStoreReceipt, updateB2cPayment, setOrderTestFlag, fetchPricesCatalog, upgradeB2cOrder, canUpgradeOrder, setB2cPriority, rescheduleB2cOrder, rescheduleLegFor, setB2cDelay, assignRiderToOrder, unassignRiderFromOrder, updateOrderServicesAndItems, editOrderDetails, fetchActiveRiders, fetchOpenRiderOrderCounts, subscribeStoreConfig, changeOrderStatus, MANUAL_STATUSES, setOrderChannel, searchOrdersInDatabase, maskPhone } from '../../firebase';
 import { ActionMenu, formatStatusLabel, StatusPill } from '../ui';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
@@ -67,7 +67,7 @@ function canonicalAreasList(rawList) {
   }
   return out;
 }
-import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, groupOf, isSubscriptionRow, stageOf, isWalkInOrder, isPureStoreWalkIn } from '../../lib/orders';
+import { buildB2cRow, SERVICE_GROUPS, diffLines, num, round1, LEAD_SOURCE_TYPES, calculateB2cPrice, formatRescheduleCurrentSlot, groupOf, isSubscriptionRow, isTestOrderLike, stageOf, isWalkInOrder, isPureStoreWalkIn } from '../../lib/orders';
 import { reconcileExclusiveWashLines, SERVICE_BUCKETS, washBucketFromHint } from '../../lib/orderBagDetails';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
 export { isSubscriptionRow, stageOf };
@@ -520,10 +520,13 @@ export function StatusSheet({ row, onClose }) {
     await executeSave();
   };
 
+  const orderLabel = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${String(row.id || '').slice(-6).toUpperCase()}`;
+  const customerLabel = typeof row.customer === 'string' ? row.customer : String(row.customer || 'Customer');
+  const statusLabel = typeof row.orderStatus === 'string' ? row.orderStatus : 'pending';
   return (
-    <Sheet title={`Change status — ${row.customer}`} onClose={onClose}>
+    <Sheet title={`Change status — ${customerLabel}`} onClose={onClose}>
       <div style={{ marginBottom: 14 }}>
-        <div className="ops-muted">Order #{row.globalOrderNumber || row.id.slice(-6).toUpperCase()} · Now: {row.orderStatus || '—'}</div>
+        <div className="ops-muted">Order {orderLabel} · Now: {statusLabel || '—'}</div>
         <div className="ops-muted">The customer sees the new status in their app. To cancel an order use Cancel.</div>
       </div>
       <div className="form-row">
@@ -562,31 +565,37 @@ export function StatusSheet({ row, onClose }) {
 
 /** Change the pickup / delivery dates and time windows of an open order, with no limits. */
 export function EditDetailsSheet({ row, onClose }) {
-  const existingPickupSlot = row.pickupSlot || row.order?.pickupSlot || CANONICAL_SLOT_24H;
-  const existingDropSlot = row.dropSlot || row.order?.dropSlot || row.order?.deliverySlot || CANONICAL_SLOT_24H;
-  const [pickupDate, setPickupDate] = useState(row.pickupDay || '');
-  const [dropDate, setDropDate] = useState(row.dropDay || '');
+  const safeRow = row || null;
+  const existingPickupSlot = formatRescheduleCurrentSlot({ pickupSlot: safeRow?.pickupSlot, order: { pickupSlot: safeRow?.order?.pickupSlot } }, 'pickup') || CANONICAL_SLOT_24H;
+  const existingDropSlot = formatRescheduleCurrentSlot({ dropSlot: safeRow?.dropSlot, order: { dropSlot: safeRow?.order?.dropSlot || safeRow?.order?.deliverySlot } }, 'delivery') || CANONICAL_SLOT_24H;
+  const customerLabel = typeof safeRow?.customer === 'string' ? safeRow.customer : String(safeRow?.customer || 'Customer');
+  const orderLabel = safeRow?.globalOrderNumber ? `#${safeRow.globalOrderNumber}` : `#${String(safeRow?.id || '').slice(-6).toUpperCase()}`;
+  const statusLabel = typeof safeRow?.orderStatus === 'string' ? safeRow.orderStatus : '—';
+  const [pickupDate, setPickupDate] = useState(safeRow?.pickupDay || '');
+  const [dropDate, setDropDate] = useState(safeRow?.dropDay || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  if (!safeRow) return null;
 
   const save = async (e) => {
     e.preventDefault();
     const patch = {};
     const parts = [];
-    if (pickupDate && pickupDate !== row.pickupDay) {
+    if (pickupDate && pickupDate !== safeRow.pickupDay) {
       patch.pickupDate = pickupDate;
       patch.pickupSlot = existingPickupSlot;
-      parts.push(`pickup ${row.pickupDay || '—'} → ${pickupDate} (${existingPickupSlot})`);
+      parts.push(`pickup ${safeRow.pickupDay || '—'} → ${pickupDate} (${existingPickupSlot})`);
     }
-    if (dropDate && dropDate !== row.dropDay) {
+    if (dropDate && dropDate !== safeRow.dropDay) {
       patch.dropDate = dropDate;
       patch.dropSlot = existingDropSlot;
-      parts.push(`delivery ${row.dropDay || '—'} → ${dropDate} (${existingDropSlot})`);
+      parts.push(`delivery ${safeRow.dropDay || '—'} → ${dropDate} (${existingDropSlot})`);
     }
     if (!parts.length) { setError('Change pickup or delivery date.'); return; }
     setSaving(true); setError('');
     try {
-      await editOrderDetails(row.id, patch, `Edited: ${parts.join(', ')}`);
+      await editOrderDetails(safeRow.id, patch, `Edited: ${parts.join(', ')}`);
       onClose();
     } catch (err) {
       console.error(err);
@@ -596,10 +605,10 @@ export function EditDetailsSheet({ row, onClose }) {
   };
 
   return (
-    <Sheet title={`Edit order — ${row.customer}`} onClose={onClose}>
+    <Sheet title={`Edit order — ${customerLabel}`} onClose={onClose}>
       <form onSubmit={save}>
         <div style={{ marginBottom: 14 }}>
-          <div className="ops-muted">Order #{row.globalOrderNumber || row.id.slice(-6).toUpperCase()} · Status: {row.orderStatus || '—'}</div>
+          <div className="ops-muted">Order {orderLabel} · Status: {statusLabel || '—'}</div>
           <div className="ops-muted">Existing slot windows are preserved. To change amount use Edit Payment; to change items use Edit.</div>
         </div>
         <div className="form-row two-col">
@@ -682,11 +691,13 @@ export function DelaySheet({ row, onClose }) {
 }
 
 export function RescheduleSheet({ row, onClose }) {
-  const leg = rescheduleLegFor(row.orderStatus) || 'pickup';
+  const safeRow = row || null;
+  const statusStr = typeof safeRow?.orderStatus === 'string' ? safeRow.orderStatus : '';
+  const leg = rescheduleLegFor(statusStr) || (safeRow?.pickedUp ? 'delivery' : 'pickup');
   const isDelivery = leg === 'delivery';
-  const current = isDelivery
-    ? (row.order?.dropTime || row.order?.dropSlot || row.order?.dropDate || '')
-    : (row.order?.pickupTime || row.order?.pickupSlot || row.order?.pickupDate || '');
+  const current = safeRow ? formatRescheduleCurrentSlot(safeRow, leg) : '';
+  const customerLabel = typeof safeRow?.customer === 'string' ? safeRow.customer : String(safeRow?.customer || 'Customer');
+  const orderNumLabel = safeRow?.globalOrderNumber ? `#${safeRow.globalOrderNumber}` : `#${String(safeRow?.id || '').slice(-6).toUpperCase()}`;
   const today = toIsoDay(new Date());
   const max = toIsoDay(new Date(Date.now() + 14 * 86400000));
   const [date, setDate] = useState('');
@@ -695,13 +706,15 @@ export function RescheduleSheet({ row, onClose }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
+  if (!safeRow) return null;
+
   const submit = async (e) => {
     e.preventDefault();
     if (!date) { setError('Pick the new date.'); return; }
     setSaving(true);
     setError('');
     try {
-      await rescheduleB2cOrder(row.id, { leg, date, time: time.trim(), reason: reason.trim() });
+      await rescheduleB2cOrder(safeRow.id, { leg, date, time: time.trim(), reason: reason.trim() });
       onClose();
     } catch (err) {
       console.error(err);
@@ -711,10 +724,10 @@ export function RescheduleSheet({ row, onClose }) {
   };
 
   return (
-    <Sheet title={`Reschedule ${isDelivery ? 'delivery' : 'pickup'} — ${row.customer}`} onClose={onClose}>
+    <Sheet title={`Reschedule ${isDelivery ? 'delivery' : 'pickup'} — ${customerLabel}`} onClose={onClose}>
       <form onSubmit={submit}>
         <div style={{ marginBottom: 14 }}>
-          <div className="ops-muted">Order #{row.globalOrderNumber || row.id.slice(-6).toUpperCase()} · Status: {row.orderStatus || '—'}</div>
+          <div className="ops-muted">Order {orderNumLabel} · Status: {statusStr || '—'}</div>
           <div className="ops-muted">Current {isDelivery ? 'delivery' : 'pickup'}: {current || '—'}</div>
           {!isDelivery && <div className="ops-muted">The delivery moves by the same number of days.</div>}
         </div>
@@ -753,6 +766,62 @@ export function RescheduleSheet({ row, onClose }) {
         <button className="btn-primary" type="submit" disabled={saving} style={{ width: '100%' }}>
           {saving ? <Loader2 size={16} className="spin" /> : null} Reschedule {isDelivery ? 'delivery' : 'pickup'}
         </button>
+      </form>
+    </Sheet>
+  );
+}
+
+export function TestOrderConfirmSheet({ row, onClose, onDone }) {
+  const isCurrentlyTest = isTestOrderLike(row);
+  const orderNum = row?.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${String(row?.id || '').slice(-6).toUpperCase()}`;
+  const customerLabel = typeof row?.customer === 'string' ? row.customer : String(row?.customer || 'Customer');
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!row) return null;
+
+  const confirm = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await setOrderTestFlag(row.id, !isCurrentlyTest, note.trim());
+      if (onDone) onDone(row.id, !isCurrentlyTest);
+      onClose();
+    } catch (err) {
+      setError(formatActionableError(err, isCurrentlyTest ? 'Restore order' : 'Mark as test order'));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Sheet title={isCurrentlyTest ? `Remove Test Order Flag?` : `Mark ${orderNum} as a Test Order?`} onClose={onClose}>
+      <form onSubmit={confirm}>
+        <div style={{ marginBottom: 12, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+          {isCurrentlyTest ? (
+            <>Restores <strong style={{ color: 'var(--ck-text)' }}>{orderNum} ({customerLabel})</strong> back into live revenue, UPI &amp; Payments, KPI counts, and reports.</>
+          ) : (
+            <>This order (<strong style={{ color: 'var(--ck-text)' }}>{orderNum} · {customerLabel}</strong>) was a test order. It will be excluded from revenue, UPI &amp; Payments, KPI counts, dispatch stats, delays, and reports across Manager and Admin. You can switch it back anytime.</>
+          )}
+        </div>
+        <div className="form-row">
+          <label className="form-label">Note (optional)</label>
+          <input
+            className="form-input"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={isCurrentlyTest ? 'e.g. Real customer order' : 'e.g. Internal checkout test'}
+          />
+        </div>
+        {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" className="btn-ghost" disabled={saving} onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn-primary" disabled={saving}>
+            {saving ? <Loader2 size={15} className="spin" /> : <FlaskConical size={14} />}
+            <span>{isCurrentlyTest ? 'Restore to Real Orders' : 'Mark as Test Order'}</span>
+          </button>
+        </div>
       </form>
     </Sheet>
   );
@@ -1001,19 +1070,27 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
 
   const finalPrice = customTotal !== '' && !isNaN(Number(customTotal)) ? Number(customTotal) : priceInfo.total;
 
-  const totalKg = Math.round(lines.reduce((s, l) => s + (Number(l.kg) || 0), 0) * 100) / 100;
+  const hasKgLines = (priceInfo.perKgItems?.length || 0) > 0;
+  const totalKg = Math.round(
+    lines.reduce((s, l, idx) => {
+      const ci = priceInfo.items?.[idx];
+      const lineIsKg = ci ? Boolean(ci.isKg) : Boolean(l.isKg === true || l.group === 'wash_fold' || l.group === 'wash_iron');
+      return s + (lineIsKg ? (Number(l.kg) || 0) : 0);
+    }, 0) * 100,
+  ) / 100;
   const totalClothes = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
 
   const submit = async (e) => {
     e.preventDefault();
     const withNums = lines.map((l, idx) => {
       const pi = priceInfo.items?.[idx];
+      const lineIsKg = pi ? Boolean(pi.isKg) : Boolean(l.isKg === true || l.group === 'wash_fold' || l.group === 'wash_iron');
       return {
         ...l,
-        kg: Math.round((Number(l.kg) || 0) * 100) / 100,
+        kg: lineIsKg ? Math.round((Number(l.kg) || 0) * 100) / 100 : 0,
         qty: num(l.qty),
         rate: Number(pi?.rate ?? l.rate) || 0,
-        isKg: pi ? Boolean(pi.isKg) : Boolean(l.isKg || l.group === 'wash_fold' || l.group === 'wash_iron'),
+        isKg: lineIsKg,
       };
     });
     const addServices = withNums.filter((l) => l.isNew).map((l) => ({ name: l.name, qty: l.qty, kg: l.kg, isKg: !!l.isKg }));
@@ -1050,8 +1127,8 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
         {/* Total Summary Strip */}
         <div className="b2c-metrics-grid" style={{ marginBottom: 14, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)', padding: 10, borderRadius: 10 }}>
           <div className="b2c-metric-cell">
-            <span className="b2c-metric-val">{totalKg > 0 ? fmtKg(totalKg) : '0 kg'}</span>
-            <span className="b2c-metric-lbl">Total Weight</span>
+            <span className="b2c-metric-val">{hasKgLines ? (totalKg > 0 ? fmtKg(totalKg) : '0 kg') : '—'}</span>
+            <span className="b2c-metric-lbl">{hasKgLines ? 'Total Weight' : 'Per-Piece Order'}</span>
           </div>
           <div className="b2c-metric-cell">
             <span className="b2c-metric-val">{totalClothes} pcs</span>
@@ -1160,11 +1237,11 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
         {/* Live calculated price box */}
         <div className="b2c-price-calc-box">
           <div className="b2c-price-calc-row">
-            <span>Rate Applied:</span>
+            <span>{hasKgLines ? 'Rate Applied:' : 'Billing Mode:'}</span>
             <strong>
-              {priceInfo.perKgItems?.length > 1
+              {hasKgLines
                 ? priceInfo.perKgItems.map((it) => `${it.name} ₹${it.rate}/kg`).join(', ')
-                : `₹${priceInfo.perKgRate}/kg (Wash)`}
+                : `Per-piece (${priceInfo.perPieceItems?.length || lines.length} service${(priceInfo.perPieceItems?.length || lines.length) === 1 ? '' : 's'})`}
             </strong>
           </div>
           <div className="b2c-price-calc-row">
@@ -1576,7 +1653,7 @@ function PriorityToggle({ row }) {
   );
 }
 
-export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onOpenDetails, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onManageBags, onOpenOrderEditor, showRawPhone = false, isViewer = false, compact = true }) {
+export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchTokens, onOpenCustomer, onOpenDetails, onEdit, onCancel, onEditPayment, onUpgrade, onReschedule, onDelay, onAssign, onEditDetails, onChangeStatus, onToggleTestOrder, onManageBags, onOpenOrderEditor, showRawPhone = false, isViewer = false, compact = true }) {
   const { notify } = useConsoleNotice();
   const {
     openCustomer: navOpenCustomer,
@@ -1790,6 +1867,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               <Highlight text={orderNumber} tokens={searchTokens} />
             </span>
             {isWalkIn && <StatusPill tone="neutral" size="xs" label="Walk-in" />}
+            {isTestOrderLike(row) && <StatusPill tone="warn" size="xs" label="Test Order" />}
             {isJustEdited && <StatusPill tone="ok" size="xs" label="Saved" />}
           </div>
           <StatusPill tone={cardStatusTone} size="xs" label={cardStatusLabel} />
@@ -1955,6 +2033,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               <span className="ck-dot ck-dot-blue" />
               Walk-In
             </span>
+          )}
+          {isTestOrderLike(row) && (
+            <StatusPill tone="warn" size="xs" label="Test Order" />
           )}
 
           {orderBagIds.map((bid) => (
@@ -2145,6 +2226,18 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: 'var(--ck-warn)' }}>
                     <AlertTriangle size={12} /> Mark Delayed
+                  </span>
+                </button>
+              )}
+              {!isViewer && onToggleTestOrder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ck-store-opt"
+                  onClick={() => { setActionsMenuOpen(false); onToggleTestOrder(row); }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: isTestOrderLike(row) ? 'var(--ck-accent-2)' : 'var(--ck-warn)' }}>
+                    <FlaskConical size={12} /> {isTestOrderLike(row) ? 'Unmark Test Order' : 'This was a Test Order'}
                   </span>
                 </button>
               )}
@@ -2628,6 +2721,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
   const setStage = (s) => onStageChange && onStageChange(s);
   const inStage = (r) => (filter === 'cancelled' || stage === 'all' ? true : stageOf(r) === stage);
   const [cancelling, setCancelling] = useState(null);
+  const [togglingTest, setTogglingTest] = useState(null);
   const [lastEditedId, setLastEditedId] = useState(null);
   const [pricesCatalog, setPricesCatalog] = useState({});
   const [dbSearch, setDbSearch] = useState({ loading: false, query: '', orders: [], verifications: {}, error: '' });
@@ -3227,7 +3321,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
         </div>
       ) : viewMode === 'table' ? (
         <div className="ck-table-wrap">
-          <table className="ck-table" style={{ minWidth: 860 }}>
+          <table className="ck-table ck-table-compact" style={{ minWidth: 820, width: '100%' }}>
             <thead>
               <tr>
                 <th>Order #</th>
@@ -3237,7 +3331,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 <th>Payment</th>
                 <th>Status</th>
                 <th>Rider</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
+                <th className="ck-sticky-actions-th" style={{ textAlign: 'right', minWidth: 118 }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -3260,7 +3354,12 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 return (
                   <React.Fragment key={r.id}>
                     <tr onClick={() => openOrderDetails(r)} style={{ cursor: 'pointer' }}>
-                      <td className="tabular" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{orderNum}</td>
+                      <td className="tabular" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <span>{orderNum}</span>
+                          {isTestOrderLike(r) && <StatusPill tone="warn" size="xs" label="Test" />}
+                        </div>
+                      </td>
                       <td>
                         <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>{r.customer || '—'}</div>
                         <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>{[area, r.phone ? maskPhone(r.phone, showRawPhone) : ''].filter(Boolean).join(' · ') || '—'}</div>
@@ -3282,7 +3381,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                         <StatusPill status={r.orderStatus || r.status} label={formatStatusLabel(r.orderStatus || r.status)} size="xs" />
                       </td>
                       <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>{riderDisp.label || riderDisp.name || 'Unassigned'}</td>
-                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                      <td className="ck-sticky-actions-td" style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
                         <div style={{ display: 'inline-flex', gap: 5 }}>
                           <button type="button" className="ck-btn-secondary" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => openOrderDetails(r)}>Details</button>
                           {!isViewer && onOpenOrderEditor && (
@@ -3311,6 +3410,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                             onAssign={setAssigning}
                             onEditDetails={setEditingDetails}
                             onChangeStatus={setChangingStatus}
+                            onToggleTestOrder={isViewer ? undefined : setTogglingTest}
                             onManageBags={onManageBags}
                             onOpenOrderEditor={onOpenOrderEditor}
                           />
@@ -3368,6 +3468,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                     onAssign={isViewer ? undefined : setAssigning}
                     onEditDetails={isViewer ? undefined : setEditingDetails}
                     onChangeStatus={isViewer ? undefined : setChangingStatus}
+                    onToggleTestOrder={isViewer ? undefined : setTogglingTest}
                     onManageBags={onManageBags}
                     onOpenOrderEditor={onOpenOrderEditor}
                   />
@@ -3399,6 +3500,7 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
               onAssign={isViewer ? undefined : setAssigning}
               onEditDetails={isViewer ? undefined : setEditingDetails}
               onChangeStatus={isViewer ? undefined : setChangingStatus}
+              onToggleTestOrder={isViewer ? undefined : setTogglingTest}
               onManageBags={onManageBags}
               onOpenOrderEditor={onOpenOrderEditor}
             />
@@ -3437,6 +3539,9 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       )}
       {delaying && modalRows.find((r) => r.id === delaying.id) && (
         <DelaySheet row={modalRows.find((r) => r.id === delaying.id)} onClose={() => setDelaying(null)} />
+      )}
+      {togglingTest && modalRows.find((r) => r.id === togglingTest.id) && (
+        <TestOrderConfirmSheet row={modalRows.find((r) => r.id === togglingTest.id)} onClose={() => setTogglingTest(null)} />
       )}
       {cancelling && (
         <ReasonSheet

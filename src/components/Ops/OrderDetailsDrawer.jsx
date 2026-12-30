@@ -11,6 +11,7 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  FlaskConical,
   Layers,
   MessageCircle,
   MoreHorizontal,
@@ -32,6 +33,7 @@ import {
   formatPieces,
   isPlaceholderPhone,
   isSubscriptionRow,
+  isTestOrderLike,
   isWalkInOrder,
   resolveCancellationAttribution,
   resolveOrderNumberDisplay,
@@ -222,6 +224,7 @@ export default function OrderDetailsDrawer({
   onChangeStatus,
   onDelay,
   onUpgrade,
+  onToggleTestOrder,
   onCancel,
   onOpenCustomer,
   onOpenRider,
@@ -483,6 +486,7 @@ export default function OrderDetailsDrawer({
                   {isWalkIn && <StatusPill tone="neutral" size="xs" label="Walk-in" />}
                   {isSub && <StatusPill tone="violet" size="xs" label="Subscription" />}
                   {hasPass && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
+                  {isTestOrderLike(row) && <StatusPill tone="warn" size="xs" label="Test Order" />}
                 </div>
               </div>
 
@@ -567,6 +571,13 @@ export default function OrderDetailsDrawer({
                     {!isViewer && onDelay && !closed && (
                       <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onDelay(row); }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-warn)' }}><AlertTriangle size={13} /> Put on customer delay</span>
+                      </button>
+                    )}
+                    {!isViewer && onToggleTestOrder && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onToggleTestOrder(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: isTestOrderLike(row) ? 'var(--ck-accent-2)' : 'var(--ck-warn)' }}>
+                          <FlaskConical size={13} /> {isTestOrderLike(row) ? 'Unmark test order' : 'This was a test order'}
+                        </span>
                       </button>
                     )}
                     {!isViewer && onCancel && !closed && (
