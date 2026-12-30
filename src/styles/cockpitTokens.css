@@ -445,6 +445,35 @@ html.ck-theme-switching *::after {
 .ck-table tbody tr:hover {
   background: var(--ck-surface-hover);
 }
+.ck-table-compact thead th {
+  padding: 9px 10px;
+}
+.ck-table-compact tbody td {
+  padding: 9px 10px;
+}
+.ck-sticky-actions-th {
+  position: sticky !important;
+  right: 0;
+  z-index: 3 !important;
+  background: var(--ck-surface-2) !important;
+  border-left: 1px solid var(--ck-border);
+  box-shadow: -8px 0 14px -10px rgba(0, 0, 0, 0.22);
+}
+.ck-sticky-actions-td {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background: var(--ck-surface);
+  border-left: 1px solid var(--ck-border);
+  box-shadow: -8px 0 14px -10px rgba(0, 0, 0, 0.18);
+  transition: background 110ms var(--ck-ease);
+}
+.ck-table tbody tr:hover .ck-sticky-actions-td {
+  background: var(--ck-surface-2);
+}
+.ck-table tbody tr.ck-row-selected .ck-sticky-actions-td {
+  background: color-mix(in srgb, var(--ck-accent) 14%, var(--ck-surface));
+}
 
 /* ---- Shimmer Skeleton ---- */
 @keyframes ckShimmer {

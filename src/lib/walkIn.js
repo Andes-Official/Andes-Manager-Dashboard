@@ -68,7 +68,8 @@ export function isPureStoreWalkIn(order) {
 /** Detect test / QA / demo orders consistently across Overview, Delays, and Orders. */
 export function isTestOrderLike(row) {
   const o = row?.order || row || {};
-  if (o.isTestOrder || o.isTest || o.testOrder || o.isDemo) return true;
+  if (o.isTestOrder === true || o.isTest === true || o.testOrder === true || o.isDemo === true) return true;
+  if (o.isTestOrder === false && o.isTest !== true && o.testOrder !== true && o.isDemo !== true) return false;
   const name = String(row?.customer || row?.name || o.userName || o.customerName || o.name || '').trim().toLowerCase();
   const phone = String(row?.phone || o.userMobile || o.customerNumber || o.phoneNumber || o.phone || '').replace(/\D/g, '');
   const phone10 = phone.length > 10 ? phone.slice(-10) : phone;

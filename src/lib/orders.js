@@ -525,9 +525,7 @@ export function riderLines(order, categories) {
       : null;
     const rate = num(bdIt?.rate ?? arrItem?.rate ?? arrItem?.price ?? lookupOrderMapRateOrCost(ratesMap, key, norm));
     const amount = num(bdIt?.subtotal ?? bdIt?.amount ?? lookupOrderMapRateOrCost(costsMap, key, norm)) || (rate > 0 ? Math.round(qty * rate) : 0);
-    const avgWt = getEstimatedItemWeight(name);
-    const estKg = avgWt > 0 ? round1(qty * avgWt) : 0;
-    return { name, group, isKg: false, kg: estKg, qty, rate, amount };
+    return { name, group, isKg: false, kg: 0, qty, rate, amount };
   });
 
   // Merge extraServices (e.g. Shirt/Pant added from Manager Web or Rider App)
@@ -838,28 +836,95 @@ export function extractPaymentId(order, verification) {
   return '';
 }
 
+function safeSlotPart(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const d = toDate(val);
+    return d ? istDay(d) : String(val);
+  }
+  const d = toDate(val);
+  if (d) return istDay(d);
+  if (typeof val === 'object') {
+    if (typeof val.label === 'string' && val.label.trim()) return val.label.trim();
+    if (typeof val.text === 'string' && val.text.trim()) return val.text.trim();
+    if (typeof val.value === 'string' && val.value.trim()) return val.value.trim();
+    if (typeof val.slot === 'string' && val.slot.trim()) return val.slot.trim();
+    const start = typeof val.start === 'string' ? val.start.trim() : '';
+    const end = typeof val.end === 'string' ? val.end.trim() : '';
+    if (start && end) return `${start} - ${end}`;
+    if (start || end) return start || end;
+  }
+  return '';
+}
+
+/**
+ * Crash-proof formatter for an order's current pickup or delivery slot/date.
+ * Safely converts Firestore Timestamps, Dates, slot objects, numbers, strings, or null/undefined
+ * into a plain string so React never throws "Objects are not valid as a React child".
+ */
+export function formatRescheduleCurrentSlot(row, leg = 'pickup') {
+  const o = row?.order || row || {};
+  const isDelivery = leg === 'delivery';
+  const day = isDelivery
+    ? (safeSlotPart(row?.dropDay) || safeSlotPart(o.dropDate) || safeSlotPart(o.deliveryDate))
+    : (safeSlotPart(row?.pickupDay) || safeSlotPart(o.pickupDate) || safeSlotPart(o.scheduledPickupDate));
+  const rawSlot = isDelivery
+    ? (safeSlotPart(row?.dropSlot) || safeSlotPart(o.dropSlot) || safeSlotPart(o.dropTime) || safeSlotPart(o.deliveryTime))
+    : (safeSlotPart(row?.pickupSlot) || safeSlotPart(o.pickupSlot) || safeSlotPart(o.pickupTime));
+  const slot = rawSlot ? (formatSlot24h(rawSlot) || rawSlot) : '';
+  if (day && slot && !slot.includes(day)) return `${day} · ${slot}`;
+  return slot || day || '';
+}
+
 /** Normalizes payment info from cartdetails + manager overrides */
 export function getPaymentInfo(order, verification) {
   const vPay = verification?.payment;
   const pd = (order && typeof order.paymentData === 'object' && order.paymentData) || {};
 
-  const rawStatus = String(vPay?.status || order?.paymentStatus || (order?.paymentDoneOnDelivery ? 'completed' : '') || 'pending').toLowerCase().trim();
+  const orderPayUpdatedMs = toDate(order?.paymentUpdatedAt)?.getTime() || 0;
+  const vPayUpdatedMs = toDate(vPay?.updatedAt)?.getTime() || 0;
+  const preferOrderPay = orderPayUpdatedMs > 0 && (vPayUpdatedMs === 0 || orderPayUpdatedMs > vPayUpdatedMs + 2000);
+
+  const rawStatus = String(
+    (preferOrderPay ? (order?.paymentStatus || vPay?.status) : (vPay?.status || order?.paymentStatus))
+    || (order?.paymentDoneOnDelivery ? 'completed' : '')
+    || 'pending',
+  ).toLowerCase().trim();
   const validMethod = (m) => {
     const s = String(m || '').toLowerCase().trim();
     return s && s !== 'pending' && s !== 'unpaid' && s !== 'none' ? s : '';
   };
-  const rawMethod =
-    validMethod(vPay?.method) ||
-    validMethod(order?.paymentMethodOnDelivery) ||
-    validMethod(order?.paymentMethod) ||
-    validMethod(order?.payment_method) ||
-    'cod';
-  const amount = num(vPay?.amount !== undefined ? vPay.amount : (order?.totalCost !== undefined ? order.totalCost : order?.totalAmount));
+  const rawMethod = (preferOrderPay
+    ? (
+      validMethod(order?.paymentMethodOnDelivery) ||
+      validMethod(order?.paymentMethod) ||
+      validMethod(order?.payment_method) ||
+      validMethod(vPay?.method)
+    )
+    : (
+      validMethod(vPay?.method) ||
+      validMethod(order?.paymentMethodOnDelivery) ||
+      validMethod(order?.paymentMethod) ||
+      validMethod(order?.payment_method)
+    )) || 'cod';
+  const hasVPayAmt = vPay?.amount !== undefined && vPay?.amount !== null && vPay?.amount !== '';
+  const hasOrderCost = order?.totalCost !== undefined && order?.totalCost !== null && order?.totalCost !== '';
+  const hasOrderTotalAmt = order?.totalAmount !== undefined && order?.totalAmount !== null && order?.totalAmount !== '';
+  const amount = num(
+    preferOrderPay && (hasOrderCost || hasOrderTotalAmt)
+      ? (hasOrderCost ? order.totalCost : order.totalAmount)
+      : (hasVPayAmt ? vPay.amount : (hasOrderCost ? order.totalCost : order?.totalAmount)),
+  );
   const walletUsed = num(order?.walletAmountUsed);
   const paymentId = extractPaymentId(order, verification);
   const rawGateway = String(order?.paymentGateway || pd.gateway || '').toLowerCase().trim();
 
-  const partialMeta = getOrderPartialMeta(order, { totalOverride: amount > 0 ? amount : null, verification });
+  const hasExplicitTotal = hasVPayAmt || hasOrderCost || hasOrderTotalAmt || order?.manualAmountOverride === true;
+  const partialMeta = getOrderPartialMeta(order, {
+    totalOverride: hasExplicitTotal ? amount : null,
+    verification,
+  });
   const rawPaidFlag = rawStatus === 'paid' || rawStatus === 'completed' || rawStatus === 'success' || rawStatus === 'captured' || order?.paymentDoneOnDelivery === true;
   const isPaid = partialMeta.amountDue > 0 && partialMeta.hasExplicitSplitDue
     ? false
@@ -1369,7 +1434,7 @@ export function calculateB2cPrice(order, lines, pricesCatalog = {}, deliveryPoli
   return {
     subtotal,
     total,
-    perKgRate,
+    perKgRate: perKgItems.length > 0 ? (num(perKgItems[0]?.rate) || perKgRate) : 0,
     perKgSubtotal,
     perPieceSubtotal,
     deliveryFee: deliveryCharge,
@@ -1876,10 +1941,11 @@ export function isPaymentCollected(row) {
 /** IST YYYY-MM-DD when payment was collected. */
 export function paymentCollectedDayOf(row) {
   const candidates = [
-    row?.payment?.updatedAt,
     row?.order?.paidAt,
-    row?.order?.paymentUpdatedAt,
+    row?.verification?.payment?.paidAt,
     row?.order?.paymentRecordedAt,
+    row?.payment?.updatedAt,
+    row?.order?.paymentUpdatedAt,
   ];
   for (const val of candidates) {
     const d = toDate(val);
@@ -2076,7 +2142,9 @@ export function b2cTotals(rows, range = null) {
   const revEligible = [];
   for (const r of allLive) {
     if (isSubscriptionRow(r)) continue;
-    const amt = r.payment?.amount || num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0);
+    const amt = r.payment?.amount !== undefined && r.payment?.amount !== null
+      ? num(r.payment.amount)
+      : num(r.order?.totalCost ?? r.order?.payableAmount ?? r.order?.totalAmount ?? r.order?.amount ?? 0);
     const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
     const pStage = classifyPipelineStage(r);
     const isFinalReadyOrOfd = pStage === 'ready' || pStage === 'out_for_delivery';
@@ -2109,7 +2177,11 @@ export function b2cTotals(rows, range = null) {
     walkInLive.filter((r) => {
       const p = classifyPipelineStage(r);
       return p === 'ready' || p === 'out_for_delivery' || p === 'delivered';
-    }).reduce((s, r) => s + (r.payment?.amount || num(r.order?.totalCost ?? r.order?.amount ?? 0)), 0)
+    }).reduce((s, r) => s + (
+      r.payment?.amount !== undefined && r.payment?.amount !== null
+        ? num(r.payment.amount)
+        : num(r.order?.totalCost ?? r.order?.amount ?? 0)
+    ), 0)
   );
 
   return {
@@ -2213,7 +2285,9 @@ export function receiptTotals(rows, range) {
   const revenueRows = [];
   for (const r of live) {
     if (isSubscriptionRow(r)) continue;
-    const amt = r.payment?.amount || num(r.order?.totalCost ?? r.order?.amount ?? 0);
+    const amt = r.payment?.amount !== undefined && r.payment?.amount !== null
+      ? num(r.payment.amount)
+      : num(r.order?.totalCost ?? r.order?.amount ?? 0);
     const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
     const pStage = classifyPipelineStage(r);
     const defDay = r.isDelivered ? actualDeliveredDayOf(r) : (r.dropDay || r.pickupDay);

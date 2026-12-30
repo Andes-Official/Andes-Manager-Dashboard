@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
 import {
   Search, Loader2, Radio, Bike, MapPin, Package, Phone, Clock,
-  User, SlidersHorizontal, X, ChevronDown, Star, ArrowRight, MoreHorizontal, Edit3, EyeOff, LayoutGrid, Table2,
+  User, SlidersHorizontal, X, ChevronDown, Star, ArrowRight, MoreHorizontal, Edit3, EyeOff, FlaskConical, LayoutGrid, Table2,
 } from 'lucide-react';
 import {
   subscribeRecentB2cOrders,
@@ -64,6 +64,7 @@ import {
   AssignRiderSheet,
   EditDetailsSheet,
   DelaySheet,
+  TestOrderConfirmSheet,
 } from './B2CTab';
 
 const PAGE_SIZE = 150;
@@ -413,6 +414,7 @@ export default function AllOrdersTab({
   const [editingDetails, setEditingDetails] = useState(null);
   const [changingStatus, setChangingStatus] = useState(null);
   const [cancelling, setCancelling] = useState(null);
+  const [togglingTest, setTogglingTest] = useState(null);
   const [lastEditedId, setLastEditedId] = useState(null);
 
   useEffect(() => {
@@ -1008,6 +1010,7 @@ export default function AllOrdersTab({
       || assigning
       || editingDetails
       || changingStatus
+      || togglingTest
       || cancelling,
   );
 
@@ -1688,6 +1691,7 @@ export default function AllOrdersTab({
                       onAssign={isViewer ? undefined : setAssigning}
                       onEditDetails={isViewer ? undefined : setEditingDetails}
                       onChangeStatus={isViewer ? undefined : setChangingStatus}
+                      onToggleTestOrder={isViewer ? undefined : setTogglingTest}
                       onManageBags={onManageBags}
                       onOpenOrderEditor={triggerOrderEditor}
                     />
@@ -1695,18 +1699,18 @@ export default function AllOrdersTab({
                 </div>
               ) : (
               <div className="ck-table-wrap">
-                <table className="ck-table" style={{ minWidth: 1180, width: '100%' }}>
+                <table className="ck-table ck-table-compact" style={{ minWidth: 880, width: '100%' }}>
                   <thead>
                     <tr>
-                      <th style={{ minWidth: 140 }}>Order #</th>
-                      <th style={{ minWidth: 210 }}>Customer &amp; Area</th>
-                      <th style={{ textAlign: 'right', minWidth: 84 }}>Weight</th>
-                      <th style={{ textAlign: 'right', minWidth: 58 }}>Pcs</th>
-                      <th style={{ textAlign: 'right', minWidth: 88 }}>Amount</th>
-                      <th style={{ minWidth: 132 }}>Payment</th>
-                      <th style={{ minWidth: 140 }}>Stage</th>
-                      <th style={{ minWidth: 155 }}>Rider</th>
-                      <th style={{ textAlign: 'right', minWidth: 145 }}>Actions</th>
+                      <th style={{ minWidth: 108 }}>Order #</th>
+                      <th style={{ minWidth: 160 }}>Customer &amp; Area</th>
+                      <th style={{ textAlign: 'right', minWidth: 64 }}>Weight</th>
+                      <th style={{ textAlign: 'right', minWidth: 42 }}>Pcs</th>
+                      <th style={{ textAlign: 'right', minWidth: 72 }}>Amount</th>
+                      <th style={{ minWidth: 110 }}>Payment</th>
+                      <th style={{ minWidth: 112 }}>Stage</th>
+                      <th style={{ minWidth: 108 }}>Rider</th>
+                      <th className="ck-sticky-actions-th" style={{ textAlign: 'right', minWidth: 132 }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1731,7 +1735,7 @@ export default function AllOrdersTab({
                       const canCancelRow = !isViewer && !rowClosed;
                       const canEditPaymentRow = !isViewer;
                       const canBagsRow = Boolean(onManageBags);
-                      const hasAnyMenuAction = canAssignRow || canEditPaymentRow || canBagsRow || canCancelRow;
+                      const hasAnyMenuAction = Boolean(!isViewer || canBagsRow);
                       const riderLine = pureWalkIn
                         ? { primary: 'Store Counter', secondary: '', clickable: false }
                         : rowClosed
@@ -1751,6 +1755,7 @@ export default function AllOrdersTab({
                       return (
                         <tr
                           key={row.id}
+                          className={isSelected ? 'ck-row-selected' : undefined}
                           onClick={() => {
                             setOpenMenuRowId(null);
                             openOrderDetails(row);
@@ -1760,8 +1765,8 @@ export default function AllOrdersTab({
                             background: isSelected ? 'var(--ck-accent-soft)' : undefined,
                           }}
                         >
-                          <td style={{ whiteSpace: 'nowrap', maxWidth: 165, overflow: 'hidden' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <td style={{ whiteSpace: 'nowrap', maxWidth: 150, overflow: 'hidden' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                               <button
                                 type="button"
                                 className="ck-link-btn tabular"
@@ -1774,6 +1779,7 @@ export default function AllOrdersTab({
                               >
                                 {orderNum}
                               </button>
+                              {isTestOrderLike(row) && <StatusPill tone="warn" size="xs" label="Test" />}
                               {isConflict && <StatusPill tone="danger" size="xs" label="Conflict" />}
                               {isPriority && <Star size={12} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />}
                               {row._isNew && <StatusPill tone="blue" size="xs" label="New" />}
@@ -1931,12 +1937,12 @@ export default function AllOrdersTab({
                             )}
                           </td>
 
-                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <td className="ck-sticky-actions-td" style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                               <button
                                 type="button"
                                 className="ck-btn-ghost"
-                                style={{ padding: '5px 8px', fontSize: 11.5, color: 'var(--ck-accent-2)' }}
+                                style={{ padding: '4px 7px', fontSize: 11.5, color: 'var(--ck-accent-2)' }}
                                 onClick={() => { setOpenMenuRowId(null); openOrderDetails(row); }}
                                 title="Open order details"
                               >
@@ -1945,11 +1951,11 @@ export default function AllOrdersTab({
                               <button
                                 type="button"
                                 className="ck-btn-secondary"
-                                style={{ padding: '5px 9px', fontSize: 11.5 }}
+                                style={{ padding: '4px 8px', fontSize: 11.5 }}
                                 onClick={() => { setOpenMenuRowId(null); triggerOrderEditor(row.id); }}
                                 title="Open Full Order Editor"
                               >
-                                <Edit3 size={12} /> Edit
+                                <Edit3 size={11.5} /> Edit
                               </button>
                               {hasAnyMenuAction && (
                                 <button
@@ -2028,6 +2034,18 @@ export default function AllOrdersTab({
                                     onClick={() => { setOpenMenuRowId(null); setChangingStatus(row); }}
                                   >
                                     <span>Change Status</span>
+                                  </button>
+                                )}
+                                {!isViewer && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="ck-store-opt"
+                                    onClick={() => { setOpenMenuRowId(null); setTogglingTest(row); }}
+                                  >
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: isTestOrderLike(row) ? 'var(--ck-accent-2)' : 'var(--ck-warn)' }}>
+                                      <FlaskConical size={12} /> {isTestOrderLike(row) ? 'Unmark Test Order' : 'This was a Test Order'}
+                                    </span>
                                   </button>
                                 )}
                                 {canCancelRow && (
@@ -2143,6 +2161,12 @@ export default function AllOrdersTab({
         <DelaySheet
           row={liveModalRow(delaying.id)}
           onClose={() => setDelaying(null)}
+        />
+      )}
+      {togglingTest && liveModalRow(togglingTest.id) && (
+        <TestOrderConfirmSheet
+          row={liveModalRow(togglingTest.id)}
+          onClose={() => setTogglingTest(null)}
         />
       )}
       {cancelling && (

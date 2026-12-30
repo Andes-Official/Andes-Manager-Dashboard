@@ -18,7 +18,7 @@ import {
   normalizeAreaKey,
   resolveActivatedArea,
 } from './puneAreas.js';
-import { isPureStoreWalkIn } from './walkIn.js';
+import { isPureStoreWalkIn, isTestOrderLike } from './walkIn.js';
 import { bagDisplayCode } from './darkStore.js';
 import { collectRiderPartialTrips, getOrderPartialMeta } from './partialDelivery.js';
 
@@ -277,6 +277,7 @@ function resolveCanonicalRider(rawId, rawName, index) {
 function isExcludedNoiseOrder(order) {
   if (!order) return true;
   if (order.deleted === true || order.isDeleted === true || order.archived === true) return true;
+  if (isTestOrderLike(order)) return true;
   if (isCancelledOrder(order)) return true;
   const st = String(order.rawStatus || order.status || order.zoneStatus || '').toLowerCase().trim();
   if (

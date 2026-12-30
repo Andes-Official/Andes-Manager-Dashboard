@@ -34,7 +34,7 @@ import {
   fetchUserProfile,
 } from '../../firebase';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
-import { buildB2cRow, isCancelledOrder, isPlaceholderPhone, num, SERVICE_GROUPS } from '../../lib/orders';
+import { buildB2cRow, isCancelledOrder, isPlaceholderPhone, isTestOrderLike, num, SERVICE_GROUPS } from '../../lib/orders';
 import { fmtDay, fmtKg } from './shared';
 import { SlidingTabs, StatusPill } from '../ui';
 import CustomerAvatar from './CustomerAvatar';
@@ -206,6 +206,7 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
               <span style={{ textTransform: 'capitalize' }}>{row.orderStatus || 'Pending'}</span>
             </span>
             {row.rewash?.isRewash && <StatusPill tone="violet" size="xs" label="Rewash" />}
+            {isTestOrderLike(row) && <StatusPill tone="warn" size="xs" label="Test Order" />}
             {showOrderCustomer && row.customer && (
               <span style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
                 · {row.customer}
@@ -599,7 +600,7 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
   }, [ordersState.orders, onlyThisPerson, identityInfo.hasMultipleNames, phone, customer?.name]);
 
   const stats = useMemo(() => {
-    const live = visibleOrders.filter((o) => !isCancelledOrder(o) && o.isRewash !== true);
+    const live = visibleOrders.filter((o) => !isCancelledOrder(o) && o.isRewash !== true && !isTestOrderLike(o));
     const totalSpent = Math.round(
       live.reduce((sum, o) => sum + num(o.totalCost ?? o.payableAmount ?? o.totalAmount ?? o.amount ?? 0), 0),
     );

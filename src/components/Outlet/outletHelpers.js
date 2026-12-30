@@ -193,7 +193,8 @@ export function getOrderBagCodes(order) {
 
 export function isTestOrder(order) {
   if (!order) return false;
-  if (order.isTest === true || order.testOrder === true) return true;
+  if (order.isTestOrder === true || order.isTest === true || order.testOrder === true || order.isDemo === true) return true;
+  if (order.isTestOrder === false && order.isTest !== true && order.testOrder !== true && order.isDemo !== true) return false;
   const hay = [
     order.userName,
     order.customerName,

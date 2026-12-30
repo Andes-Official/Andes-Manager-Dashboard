@@ -24,6 +24,7 @@ import {
   EditSheet,
   RescheduleSheet,
   StatusSheet,
+  TestOrderConfirmSheet,
   UpgradeSheet,
 } from './B2CTab';
 
@@ -69,6 +70,7 @@ export default function GlobalOrderDetailsHost({
   const [editingDetails, setEditingDetails] = useState(null);
   const [changingStatus, setChangingStatus] = useState(null);
   const [cancelling, setCancelling] = useState(null);
+  const [togglingTest, setTogglingTest] = useState(null);
 
   useEffect(() => {
     let alive = true;
@@ -87,6 +89,7 @@ export default function GlobalOrderDetailsHost({
     setEditingDetails(null);
     setChangingStatus(null);
     setCancelling(null);
+    setTogglingTest(null);
 
     if (!orderId) {
       setLiveOrder(null);
@@ -318,6 +321,7 @@ export default function GlobalOrderDetailsHost({
         onChangeStatus={(r) => setChangingStatus(r)}
         onDelay={(r) => setDelaying(r)}
         onUpgrade={(r, upgrade) => setUpgrading({ id: r.id, upgrade })}
+        onToggleTestOrder={(r) => setTogglingTest(r)}
         onCancel={(r) => setCancelling(r)}
         onOpenCustomer={(cust) => {
           onClose?.();
@@ -369,6 +373,9 @@ export default function GlobalOrderDetailsHost({
       )}
       {delaying && (
         <DelaySheet row={row} onClose={() => setDelaying(null)} />
+      )}
+      {togglingTest && (
+        <TestOrderConfirmSheet row={row} onClose={() => setTogglingTest(null)} />
       )}
       {cancelling && (
         <ReasonSheet

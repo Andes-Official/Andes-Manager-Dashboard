@@ -13,14 +13,18 @@ import {
   summarizeDispatch,
 } from '../dispatchTracker.js';
 import {
+  b2cTotals,
   buildB2cRow,
   buildOrderActivityTimeline,
+  calculateB2cPrice,
   classifyPipelineStage,
   cleanServiceName,
   computeCanonicalOrderBill,
   formatCompactStage,
   formatPieces,
+  formatRescheduleCurrentSlot,
   getCollectedPaymentRows,
+  getPaymentInfo,
   groupOf,
   hasVerifiedOnlinePayment,
   isConfirmedUnpaidDue,
@@ -32,10 +36,14 @@ import {
   isTestOrderLike,
   isWalkInOrder,
   partitionRangeOrders,
+  paymentCollectedDayOf,
   receiptTotals,
   resolveCancellationAttribution,
+  riderLines,
   stageOf,
+  sumKg,
 } from '../orders.js';
+import { canonicalOrderTotal } from '../partialDelivery.js';
 import { normalizeVoiceSearchText } from '../voiceSearch.js';
 import {
   fmtInr,
@@ -743,4 +751,200 @@ test('Phase 6 regression: walkIn, puneAreas pincode boundary, deletionReports fm
   assert.equal(formatIstTime24h(midnightIst), '00:05');
   assert.equal(formatHhmm24('09:99'), '09:59');
   assert.equal(typeof downloadCsvFile, 'function');
+});
+
+// ---------------------------------------------------------------------------
+// REGRESSION (2026-12-30): Subodh Shinde dry-clean weight/rate, Reschedule crash,
+// manual ₹0 payment edit syncing, and Test Order flag & exclusions
+// ---------------------------------------------------------------------------
+test('Dry cleaning piece-only order (Subodh Shinde) has 0 kg weight and 0 perKgRate (never ₹59/kg Wash)', () => {
+  const subodhOrder = {
+    id: 'subodh_dc_1',
+    userName: 'Subodh Shinde',
+    status: 'reached laundry facility',
+    pickupDate: TODAY,
+    services: {
+      'Saree (Dry Cleaning)': 1,
+      'Kurta/Kurti (Dry Cleaning)': 3,
+      'Blouse (Dry Cleaning)': 1,
+    },
+    serviceRates: {
+      'Saree (Dry Cleaning)': 200,
+      'Kurta/Kurti (Dry Cleaning)': 360,
+      'Blouse (Dry Cleaning)': 50,
+    },
+    totalCost: 326,
+  };
+  const lines = riderLines(subodhOrder, {
+    'saree (dry cleaning)': 'Dry Cleaning',
+    'kurta/kurti (dry cleaning)': 'Dry Cleaning',
+    'blouse (dry cleaning)': 'Dry Cleaning',
+  });
+  assert.equal(lines.length, 3);
+  assert.ok(lines.every((l) => l.kg === 0), `Expected all dry clean lines to have kg=0, got ${JSON.stringify(lines)}`);
+  assert.equal(sumKg(lines), 0);
+
+  const price = calculateB2cPrice(subodhOrder, lines, {});
+  assert.equal(price.subtotal, 1330);
+  assert.equal(price.perKgItems.length, 0);
+  assert.equal(price.perKgRate, 0);
+  assert.equal(price.perPieceItems.length, 3);
+
+  // Mixed order: Wash & Fold carries weight & rate; Dry Cleaning stays kg === 0
+  const mixedOrder = {
+    id: 'mixed_wf_dc',
+    userName: 'Mixed Customer',
+    status: 'reached laundry facility',
+    pickupDate: TODAY,
+    services: {
+      'Wash & Fold': 1,
+      'Saree (Dry Cleaning)': 1,
+    },
+    perKgDetails: {
+      'Wash & Fold': { weight: 2.5, count: 8 },
+    },
+    serviceRates: {
+      'Wash & Fold': 59,
+      'Saree (Dry Cleaning)': 200,
+    },
+  };
+  const mixedLines = riderLines(mixedOrder, {
+    'wash & fold': 'Wash & Fold',
+    'saree (dry cleaning)': 'Dry Cleaning',
+  });
+  const wf = mixedLines.find((l) => l.group === 'wash_fold');
+  const dc = mixedLines.find((l) => l.name.includes('Saree'));
+  assert.equal(wf.kg, 2.5);
+  assert.equal(dc.kg, 0);
+  assert.equal(sumKg(mixedLines), 2.5);
+  const mixedPrice = calculateB2cPrice(mixedOrder, mixedLines, {});
+  assert.equal(mixedPrice.perKgItems.length, 1);
+  assert.equal(mixedPrice.perKgRate, 59);
+  assert.equal(mixedPrice.perKgSubtotal, Math.round(2.5 * 59));
+  assert.equal(mixedPrice.perPieceSubtotal, 200);
+});
+
+test('formatRescheduleCurrentSlot handles Timestamps, Dates, slot objects, strings, and nulls safely', () => {
+  const tsObj = { seconds: 1798617600, nanoseconds: 0 };
+  const toDateObj = { toDate: () => new Date('2026-12-30T10:00:00+05:30') };
+  const jsDate = new Date('2026-12-31T12:00:00+05:30');
+  const slotObj = { start: '18:00', end: '22:00' };
+  const labelObj = { label: '10:00 - 14:00' };
+
+  const cases = [
+    { order: { dropTime: tsObj, dropDate: '2026-12-30' }, leg: 'delivery' },
+    { order: { dropTime: toDateObj }, leg: 'delivery' },
+    { order: { pickupTime: jsDate }, leg: 'pickup' },
+    { order: { pickupSlot: slotObj, pickupDate: '2026-12-30' }, leg: 'pickup' },
+    { order: { dropSlot: labelObj }, leg: 'delivery' },
+    { order: { pickupTime: '2026-12-30 · 18:00 - 22:00' }, leg: 'pickup' },
+    { order: {}, leg: 'pickup' },
+    { order: { dropTime: { unknown: true } }, leg: 'delivery' },
+  ];
+  for (const c of cases) {
+    const out = formatRescheduleCurrentSlot(c, c.leg);
+    assert.equal(typeof out, 'string');
+    assert.ok(!out.includes('[object Object]'));
+  }
+  assert.equal(formatRescheduleCurrentSlot({ order: { pickupSlot: slotObj, pickupDate: '2026-12-30' } }, 'pickup'), '2026-12-30 · 18:00 - 22:00');
+  assert.equal(formatRescheduleCurrentSlot({ order: { dropSlot: labelObj } }, 'delivery'), '10:00 - 14:00');
+  assert.equal(formatRescheduleCurrentSlot({ order: { dropTime: toDateObj } }, 'delivery'), '2026-12-30');
+});
+
+test('Manual amount override to ₹0 and modified non-zero sync cleanly across payments, revenue, and historical dates', () => {
+  // 1) Order edited to ₹0 with manualAmountOverride (even if stale breakdown/payableAmount is ₹326)
+  const zeroOrder = {
+    id: 'pay_zero_1',
+    userName: 'Zero Customer',
+    status: 'delivered',
+    pickupDate: TODAY,
+    dropDate: TODAY,
+    deliveredAt: '2026-12-29T12:00:00+05:30',
+    totalCost: 0,
+    total: 0,
+    amount: 0,
+    payableAmount: 326,
+    manualAmountOverride: true,
+    amountPaid: 0,
+    manualPaidAmount: 0,
+    amountDue: 0,
+    paymentStatus: 'completed',
+    paymentMethod: 'upi',
+    paymentUpdatedAt: '2026-12-29T15:00:00+05:30',
+    breakdown: { total: 326 },
+  };
+  const zeroVer = { payment: { status: 'paid', method: 'upi', amount: 0, paidAmount: 0, updatedAt: '2026-12-29T15:00:00+05:30' } };
+  assert.equal(canonicalOrderTotal(zeroOrder, zeroVer), 0);
+  const zeroPay = getPaymentInfo(zeroOrder, zeroVer);
+  assert.equal(zeroPay.amount, 0);
+  const zeroRow = rowOf(zeroOrder, zeroVer);
+  assert.equal(computeCanonicalOrderBill(zeroRow).total, 0);
+  assert.equal(isPaymentCollected(zeroRow), false);
+  assert.equal(getCollectedPaymentRows([zeroRow], { from: TODAY, to: TODAY }).length, 0);
+  assert.equal(receiptTotals([zeroRow], { from: TODAY, to: TODAY }).collected, 0);
+  assert.equal(b2cTotals([zeroRow], { from: TODAY, to: TODAY }).totalRevenue, 0);
+
+  // 2) Stale verification doc overridden by newer cartdetails.paymentUpdatedAt (₹326 -> ₹0)
+  const staleVerOrder = {
+    ...zeroOrder,
+    id: 'pay_zero_stale_ver',
+    paymentUpdatedAt: '2026-12-29T18:00:00+05:30',
+  };
+  const staleVer = { payment: { status: 'paid', method: 'upi', amount: 326, updatedAt: '2026-12-29T14:00:00+05:30' } };
+  assert.equal(getPaymentInfo(staleVerOrder, staleVer).amount, 0);
+
+  // 3) Modified non-zero amount (₹326 -> ₹180) on yesterday's paid order keeps yesterday's paidAt date
+  const yestOrder = {
+    id: 'pay_mod_180',
+    userName: 'Edited Customer',
+    status: 'delivered',
+    pickupDate: '2026-12-28',
+    dropDate: '2026-12-28',
+    deliveredAt: '2026-12-28T16:00:00+05:30',
+    paidAt: '2026-12-28T16:05:00+05:30',
+    paymentUpdatedAt: '2026-12-29T19:00:00+05:30',
+    totalCost: 180,
+    totalAmount: 180,
+    amount: 180,
+    payableAmount: 180,
+    amountPaid: 180,
+    manualPaidAmount: 180,
+    amountDue: 0,
+    manualAmountOverride: true,
+    paymentStatus: 'completed',
+    paymentMethod: 'upi',
+  };
+  const yestVer = { payment: { status: 'paid', method: 'upi', amount: 180, paidAt: '2026-12-28T16:05:00+05:30', updatedAt: '2026-12-29T19:00:00+05:30' } };
+  const yestRow = rowOf(yestOrder, yestVer);
+  assert.equal(paymentCollectedDayOf(yestRow), '2026-12-28');
+  assert.equal(getCollectedPaymentRows([yestRow], { from: '2026-12-28', to: '2026-12-28' }).length, 1);
+  assert.equal(getCollectedPaymentRows([yestRow], { from: TODAY, to: TODAY }).length, 0);
+  assert.equal(receiptTotals([yestRow], { from: '2026-12-28', to: '2026-12-28' }).collected, 180);
+});
+
+test('Test Order flag excludes orders everywhere (orders, dispatch, delays, outlet) and allows explicit restoration', () => {
+  const flagged = rowOf({
+    id: 'real_name_marked_test',
+    userName: 'Priya Sharma',
+    userMobile: '+919822112233',
+    status: 'delivered',
+    pickupDate: TODAY,
+    dropDate: TODAY,
+    deliveredAt: '2026-12-29T12:00:00+05:30',
+    totalCost: 500,
+    paymentStatus: 'completed',
+    paymentMethod: 'upi',
+    isTestOrder: true,
+  });
+  assert.equal(isTestOrderLike(flagged), true);
+  assert.equal(isRevenueEligibleOrder(flagged), false);
+  assert.equal(isPaymentCollected(flagged), false);
+  assert.equal(receiptTotals([flagged], { from: TODAY, to: TODAY }).collected, 0);
+  assert.equal(b2cTotals([flagged], { from: TODAY, to: TODAY }).totalRevenue, 0);
+  assert.equal(classifyOrderForDispatch(flagged.order, { referenceDay: TODAY, nowMs: NOW_MS }), null);
+
+  // Explicit isTestOrder: false restores even if name matched heuristic
+  const restored = { id: 'restored_1', userName: 'Testarosa Patel', isTestOrder: false };
+  assert.equal(isTestOrderLike(restored), false);
+  assert.equal(isTestOrderLike({ id: 'restored_2', userName: 'Test Order', isTestOrder: false }), false);
 });

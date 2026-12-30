@@ -135,9 +135,28 @@ export function canonicalOrderTotal(order, verification = null) {
   if (!order) return 0;
   const vAmt = verification?.payment?.amount;
   if (vAmt !== undefined && vAmt !== null && vAmt !== '' && Number.isFinite(Number(vAmt)) && Number(vAmt) >= 0) {
-    if (Number(vAmt) > 0 || order.manualAmountOverride === true) {
+    if (Number(vAmt) === 0 && (
+      order.manualAmountOverride === true ||
+      order.totalCost === 0 ||
+      order.total === 0 ||
+      order.amount === 0 ||
+      Boolean(order.paymentUpdatedAt)
+    )) {
+      return 0;
+    }
+    if (Number(vAmt) > 0) {
       return round2(Number(vAmt));
     }
+  }
+  const hasExplicitZeroOverride =
+    (order.manualAmountOverride === true && (
+      order.totalCost === 0 || order.totalCost === '0' ||
+      order.total === 0 || order.total === '0' ||
+      order.amount === 0 || order.amount === '0'
+    )) ||
+    ((order.totalCost === 0 || order.totalCost === '0') && Boolean(order.paymentUpdatedAt));
+  if (hasExplicitZeroOverride) {
+    return 0;
   }
   const candidates = [
     order.totalCost,
@@ -152,11 +171,6 @@ export function canonicalOrderTotal(order, verification = null) {
   for (const c of candidates) {
     const n = money(c);
     if (n > 0) return round2(n);
-  }
-  if (order.manualAmountOverride === true) {
-    for (const c of [order.totalCost, order.total, order.amount]) {
-      if (c === 0 || c === '0') return 0;
-    }
   }
   return 0;
 }
