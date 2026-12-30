@@ -1,6 +1,7 @@
 import { deleteApp, initializeApp } from 'firebase/app';
 import { getAuth, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { doc, getDoc, getFirestore } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 
 export const SCREEN_LOCK_STORAGE_KEY = 'andes_mgr_screen_lock_v1';
 export const DEFAULT_LOCK_TIMEOUT_SECONDS = 120; // 2 minutes
@@ -169,8 +170,19 @@ export async function verifyDeveloperOverrideCredentials({ email, password, fire
   const tempApp = initializeApp(firebaseConfig, tempName);
   const tempAuth = getAuth(tempApp);
   const tempDb = getFirestore(tempApp);
+  const tempFns = getFunctions(tempApp, 'us-central1');
   try {
-    const cred = await signInWithEmailAndPassword(tempAuth, cleanEmail, cleanPass);
+    let loginEmail = cleanEmail;
+    try {
+      const aliasRes = await httpsCallable(tempFns, 'resolveStaffLoginEmail', { timeout: 10000 })({
+        email: cleanEmail,
+      });
+      const resolved = String(aliasRes?.data?.resolvedEmail || '').trim().toLowerCase();
+      if (resolved) loginEmail = resolved;
+    } catch {
+      // Fall back to the entered email if alias lookup is unavailable.
+    }
+    const cred = await signInWithEmailAndPassword(tempAuth, loginEmail, cleanPass);
     const uid = cred.user?.uid;
     if (!uid) {
       throw Object.assign(new Error('Authentication failed.'), { code: 'ANDES-LOCK-403' });

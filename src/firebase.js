@@ -156,11 +156,28 @@ export function mgrRevokeReasonMessage(reason) {
 
 let isSigningInMgr = false;
 
+export async function resolveStaffLoginEmail(rawEmail) {
+  const clean = String(rawEmail || '').trim().toLowerCase();
+  if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) || clean.endsWith('@laundry.app')) {
+    return { resolvedEmail: clean, isAlias: false };
+  }
+  try {
+    const res = await httpsCallable(functions, 'resolveStaffLoginEmail', { timeout: 10000 })({ email: clean });
+    const resolvedEmail = String(res?.data?.resolvedEmail || clean).trim().toLowerCase();
+    const isAlias = Boolean(res?.data?.isAlias && resolvedEmail && resolvedEmail !== clean);
+    return { resolvedEmail: resolvedEmail || clean, isAlias };
+  } catch {
+    return { resolvedEmail: clean, isAlias: false };
+  }
+}
+
 export async function signIn(email, password) {
   isSigningInMgr = true;
   try {
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
-    const cred = await signInWithEmailAndPassword(auth, email, password);
+    const enteredEmail = String(email || '').trim().toLowerCase();
+    const { resolvedEmail, isAlias } = await resolveStaffLoginEmail(enteredEmail);
+    const cred = await signInWithEmailAndPassword(auth, resolvedEmail || enteredEmail, password);
     setMgrForcedLogoutNotice('');
     try {
       const snap = await getDoc(doc(db, 'b2b_managers', cred.user.uid));
@@ -169,7 +186,10 @@ export async function signIn(email, password) {
     } catch {
       // subscribeStaffSession will verify fresh ID token if ack was not written.
     }
-    logMgrStaffActivity('login', 'Signed in to Manager Dashboard');
+    logMgrStaffActivity(
+      'login',
+      `Signed in to Manager Dashboard${isAlias && enteredEmail !== resolvedEmail ? ` (via alias ${enteredEmail})` : ''}`,
+    );
     return cred;
   } finally {
     isSigningInMgr = false;
