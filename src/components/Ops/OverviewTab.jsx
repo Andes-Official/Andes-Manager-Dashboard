@@ -1168,7 +1168,6 @@ export default function OverviewTab({
                       </div>
                     </div>
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(b2cKg)}</td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(b2cRetailKg)}</td>
                   <td className="tabular" style={{ textAlign: 'right' }}>{b2cRetailClothes.toLocaleString('en-IN')}</td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>

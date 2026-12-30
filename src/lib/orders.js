@@ -1807,7 +1807,21 @@ export function isPriorityOrder(orderOrRow) {
 export function isActivePriorityOrder(row) {
   if (!row || !isPriorityOrder(row)) return false;
   const o = row?.order || row;
-  if (row.status === 'cancelled' || isCancelledOrder(o) || row.isDelivered || o.isDelivered === true) return false;
+  if (o.deleted === true || o.isDeleted === true || o.archived === true) return false;
+  if (isTestOrderLike(o) || row.status === 'cancelled' || isCancelledOrder(o) || row.isDelivered || o.isDelivered === true) return false;
+  const rawSt = String(o.status || row.status || '').toLowerCase().trim();
+  const rawZs = String(o.zoneStatus || '').toLowerCase().trim();
+  const closedStatuses = new Set([
+    'delivered',
+    'completed',
+    'delivered_at_next_door',
+    'cancelled',
+    'canceled',
+    'archived',
+    'refunded',
+    'abandoned',
+  ]);
+  if (closedStatuses.has(rawSt) || closedStatuses.has(rawZs)) return false;
   const pStage = row?.order ? classifyPipelineStage(row) : null;
   if (pStage === 'delivered') return false;
   return true;

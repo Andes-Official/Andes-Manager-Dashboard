@@ -1432,10 +1432,10 @@ export default function App() {
       scan: 'Scan Bag',
       footwear: 'Footwear & Bags',
     };
-    const pageName = (canSeeDeletionReports && (deletionModalOpen || Boolean(activeDeletionReport)))
-      ? 'Deletion Reports'
-      : settingsModalOpen
-        ? 'Settings'
+    const pageName = settingsModalOpen
+      ? 'Settings'
+      : (canSeeDeletionReports && (deletionModalOpen || Boolean(activeDeletionReport)))
+        ? 'Deletion Reports'
         : tab === 'overview'
           ? 'Home'
           : tab === 'orders'

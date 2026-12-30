@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, Delete, Lock, LogOut, ShieldCheck } from 'lucide-react';
 import { useScreenLock } from '../context/ScreenLockContext';
-import { readLockCooldown, writeLockCooldown } from '../lib/screenLock';
+import { readLockCooldown, shouldAnimateLockKey, writeLockCooldown } from '../lib/screenLock';
 import { setScreenLockedFlag } from '../lib/overlayStack';
 import AndesLogo from './AndesLogo';
 
@@ -144,6 +144,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
   }, [uid]);
 
   const [pressedMap, setPressedMap] = useState({});
+  const [kbPulseSeq, setKbPulseSeq] = useState(0);
   const releaseTimersRef = useRef({});
   const overlayRef = useRef(null);
 
@@ -190,6 +191,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
     if (!isLocked) {
       clearAllKeyTimers();
       setPressedMap({});
+      setKbPulseSeq(0);
       setPin('');
       setError('');
       setUnlockSuccess(false);
@@ -269,28 +271,44 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
   }, [isLocked, showOverride, cooldownLeft, pin, submitPin]);
 
   const appendDigit = useCallback(
-    (d) => {
+    (d, { animateKey = false } = {}) => {
       if (showOverride || cooldownLeft > 0 || isVerifyingRef.current) return;
-      flashKey(d);
+      if (animateKey) flashKey(d);
+      else setKbPulseSeq((s) => s + 1);
       setError('');
       setPin((prev) => (prev.length >= 4 ? prev : `${prev}${d}`));
     },
     [showOverride, cooldownLeft, flashKey],
   );
 
-  const backspace = useCallback(() => {
+  const backspace = useCallback(({ animateKey = false } = {}) => {
     if (showOverride || cooldownLeft > 0) return;
-    flashKey('backspace');
+    if (animateKey) flashKey('backspace');
+    else setKbPulseSeq((s) => s + 1);
     setError('');
     setPin((prev) => prev.slice(0, -1));
   }, [showOverride, cooldownLeft, flashKey]);
 
-  const clearDigits = useCallback(() => {
+  const clearDigits = useCallback(({ animateKey = false } = {}) => {
     if (showOverride || cooldownLeft > 0) return;
-    flashKey('clear');
+    if (animateKey) flashKey('clear');
+    else setKbPulseSeq((s) => s + 1);
     setPin('');
     setError('');
   }, [showOverride, cooldownLeft, flashKey]);
+
+  const handleKeyClick = useCallback(
+    (e, action) => {
+      const animateKey = shouldAnimateLockKey({
+        source: 'click',
+        detail: e?.detail,
+        pointerType: e?.nativeEvent?.pointerType,
+      });
+      action({ animateKey });
+      if (animateKey) e?.currentTarget?.blur?.();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!isLocked || showOverride) return undefined;
@@ -324,23 +342,13 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
       e.preventDefault();
       e.stopPropagation();
       if (cooldownLeft > 0) return;
-      if (keyId === 'backspace') backspace();
-      else if (keyId === 'clear') clearDigits();
-      else appendDigit(keyId);
-    };
-    const onKeyUp = (e) => {
-      const keyId = resolveKeyId(e);
-      if (!keyId || releaseTimersRef.current[keyId]) return;
-      setPressedMap((prev) => {
-        if (!prev[keyId]?.active) return prev;
-        return { ...prev, [keyId]: { ...prev[keyId], active: false } };
-      });
+      if (keyId === 'backspace') backspace({ animateKey: false });
+      else if (keyId === 'clear') clearDigits({ animateKey: false });
+      else appendDigit(keyId, { animateKey: false });
     };
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
     };
   }, [isLocked, showOverride, cooldownLeft, appendDigit, backspace, clearDigits]);
 
@@ -518,9 +526,28 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                   key={shakeKey}
                   animate={shakeKey > 0 ? { x: [0, -10, 10, -7, 7, 0] } : { x: 0 }}
                   transition={{ duration: 0.32 }}
-                  style={{ marginTop: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16 }}
+                  style={{ position: 'relative', marginTop: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, padding: '6px 14px' }}
                   aria-label="PIN digits entered"
                 >
+                  <AnimatePresence>
+                    {kbPulseSeq > 0 && (
+                      <motion.span
+                        key={`kb-pulse-${kbPulseSeq}`}
+                        aria-hidden="true"
+                        initial={{ opacity: 0.35, scale: 0.94 }}
+                        animate={{ opacity: 0, scale: 1.08 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.24, ease: 'easeOut' }}
+                        style={{
+                          position: 'absolute',
+                          inset: -2,
+                          borderRadius: 999,
+                          background: 'radial-gradient(60% 100% at 50% 50%, rgba(46, 160, 255, 0.32), transparent 72%)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    )}
+                  </AnimatePresence>
                   {[0, 1, 2, 3].map((idx) => {
                     const filled = unlockSuccess || idx < pin.length;
                     return (
@@ -568,7 +595,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                   )}
                 </div>
 
-                {/* 3×4 Animated Keypad */}
+                {/* 3×4 Pointer-Only Animated Keypad */}
                 <div style={{ marginTop: 12, display: 'grid', width: '100%', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
                   {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
                     <AnimatedKeyButton
@@ -576,7 +603,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                       keyId={d}
                       pressedInfo={pressedMap[d]}
                       disabled={cooldownLeft > 0}
-                      onClick={() => appendDigit(d)}
+                      onClick={(e) => handleKeyClick(e, (opts) => appendDigit(d, opts))}
                     >
                       {d}
                     </AnimatedKeyButton>
@@ -586,7 +613,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                     variant="action"
                     pressedInfo={pressedMap.clear}
                     disabled={cooldownLeft > 0}
-                    onClick={clearDigits}
+                    onClick={(e) => handleKeyClick(e, clearDigits)}
                   >
                     Clear
                   </AnimatedKeyButton>
@@ -594,7 +621,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                     keyId="0"
                     pressedInfo={pressedMap['0']}
                     disabled={cooldownLeft > 0}
-                    onClick={() => appendDigit('0')}
+                    onClick={(e) => handleKeyClick(e, (opts) => appendDigit('0', opts))}
                   >
                     0
                   </AnimatedKeyButton>
@@ -603,7 +630,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                     variant="action"
                     pressedInfo={pressedMap.backspace}
                     disabled={cooldownLeft > 0}
-                    onClick={backspace}
+                    onClick={(e) => handleKeyClick(e, backspace)}
                     ariaLabel="Delete digit"
                   >
                     <Delete size={19} />

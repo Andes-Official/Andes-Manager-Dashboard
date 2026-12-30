@@ -38,6 +38,7 @@ import {
   formatOrderRefDisplay,
 } from '../riderRouteChronology.js';
 import { isActiveDispatchRider, isTestRiderLike } from '../walkIn.js';
+import { shouldAnimateLockKey } from '../screenLock.js';
 
 test('#1: unpaid pending unweighed order is NOT split-due or confirmed unpaid UPI due', () => {
   const order = {
@@ -279,4 +280,22 @@ test('actualDeliveredDayOf reads lowercase zoneTimes delivered timestamp', () =>
     },
   });
   assert.equal(day, '2026-12-30');
+});
+
+test('shouldAnimateLockKey animates only pointer clicks and never physical keyboard events', () => {
+  assert.equal(shouldAnimateLockKey({ source: 'keyboard', detail: 1, pointerType: 'mouse' }), false);
+  assert.equal(shouldAnimateLockKey({ source: 'click', detail: 0, pointerType: '' }), false);
+  assert.equal(shouldAnimateLockKey({ source: 'click', detail: 1, pointerType: 'mouse' }), true);
+  assert.equal(shouldAnimateLockKey({ source: 'click', detail: 0, pointerType: 'touch' }), true);
+  assert.equal(shouldAnimateLockKey({ source: 'click', detail: 0, pointerType: 'pen' }), true);
+  assert.equal(shouldAnimateLockKey({ source: 'click', detail: 1, pointerType: '' }), true);
+});
+
+test('isActivePriorityOrder rejects raw terminal, deleted, and test orders', () => {
+  assert.equal(isActivePriorityOrder({ id: 'r1', status: 'delivered', isPriority: true }), false);
+  assert.equal(isActivePriorityOrder({ id: 'r2', status: 'Completed', isPriority: true }), false);
+  assert.equal(isActivePriorityOrder({ id: 'r3', status: 'pending', zoneStatus: 'cancelled', isPriority: true }), false);
+  assert.equal(isActivePriorityOrder({ id: 'r4', status: 'pending', deleted: true, isPriority: true }), false);
+  assert.equal(isActivePriorityOrder({ id: 'r5', status: 'pending', isTestOrder: true, isPriority: true }), false);
+  assert.equal(isActivePriorityOrder({ id: 'r6', status: 'pending', isPriority: true }), true);
 });
