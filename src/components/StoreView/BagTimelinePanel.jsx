@@ -685,7 +685,7 @@ export default function BagTimelinePanel({
                           height: 20,
                           borderRadius: 999,
                           background: isWarn ? 'var(--ck-warn)' : 'var(--ck-accent)',
-                          color: isWarn ? '#0b0c0f' : '#fafafa',
+                          color: isWarn ? 'var(--ck-on-warn)' : '#fafafa',
                           fontSize: 9.5,
                           fontWeight: 900,
                           display: 'inline-flex',

@@ -41,6 +41,9 @@
   --ck-violet: #afa0ec;
   --ck-violet-soft: rgba(155, 132, 232, 0.10);
   --ck-violet-border: rgba(155, 132, 232, 0.20);
+  --ck-on-ok: #101115;
+  --ck-on-warn: #101115;
+  --ck-on-violet: #101115;
 
   /* Legacy / auxiliary modal token aliases so no var(--ck-*) is ever undefined */
   --ck-elevated: var(--ck-surface-2);
@@ -104,6 +107,9 @@
   --ck-violet: #6234c8;
   --ck-violet-soft: #f4f1fd;
   --ck-violet-border: #d8cdf8;
+  --ck-on-ok: #ffffff;
+  --ck-on-warn: #ffffff;
+  --ck-on-violet: #ffffff;
 
   /* Legacy / auxiliary modal token aliases */
   --ck-elevated: var(--ck-surface);

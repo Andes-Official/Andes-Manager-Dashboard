@@ -819,7 +819,7 @@ export default function OutletTransfersTab({
                         borderRadius: 7,
                         border: `1px solid ${it.verified ? 'var(--ck-ok)' : 'var(--ck-border-strong)'}`,
                         background: it.verified ? 'var(--ck-ok)' : 'transparent',
-                        color: it.verified ? '#09090b' : 'transparent',
+                        color: it.verified ? 'var(--ck-on-ok)' : 'transparent',
                         display: 'grid',
                         placeItems: 'center',
                         flexShrink: 0,
