@@ -23,9 +23,10 @@ import {
   UserMinus,
   X,
 } from 'lucide-react';
-import { collection, deleteDoc, doc, getDocs, limit, onSnapshot, query, runTransaction, serverTimestamp, setDoc, Timestamp, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, query, runTransaction, serverTimestamp, setDoc, Timestamp, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { canCancelOrDeleteOrder, collectRiderPartialTrips, fmtInrPlain } from '../../lib/partialDelivery';
+import { isActiveDispatchRider } from '../../lib/walkIn';
 import {
   adminMassReassignRider,
   adminReAutoAssignAll,
@@ -348,6 +349,7 @@ export default function RidersTab({
   onInitialRiderHandled = null,
   onOpenRiderDispatch = null,
   onOpenLiveMap = null,
+  liveDelays = null,
 }) {
   const { notify } = useConsoleNotice();
   const { openCustomer, openOrderDetails, openOrderEditor, openBag } = useOpsNavigation();
@@ -575,7 +577,7 @@ export default function RidersTab({
   const dispatchRiders = useMemo(
     () =>
       (riders || [])
-        .filter((r) => !r.removedAt && r.isActive !== false && r.role !== 'admin' && r.role !== 'riderManager')
+        .filter((r) => isActiveDispatchRider(r))
         .sort((a, b) => {
           if ((a.onDuty === true) !== (b.onDuty === true)) return a.onDuty === true ? -1 : 1;
           return String(a.name || '').localeCompare(String(b.name || ''));
@@ -921,10 +923,22 @@ export default function RidersTab({
     try {
       const o = deleteTarget.order;
       const colName = o._collection || 'cartdetails';
-      // Release any linked jute bags and dark store slots first
+      const existingSnap = await getDoc(doc(db, colName, String(o.id)));
+      if (!existingSnap.exists()) {
+        setDeleteTarget(null);
+        flashNotice('Order was already deleted.');
+        return;
+      }
+      // Release any linked jute bags (current_order_id + conflict_order_id) and dark store slots first
       try {
-        const bagsSnap = await getDocs(query(collection(db, 'jute_bags'), where('current_order_id', '==', o.id)));
-        for (const bDoc of bagsSnap.docs) {
+        const [bagsSnap, conflictSnap] = await Promise.all([
+          getDocs(query(collection(db, 'jute_bags'), where('current_order_id', '==', o.id))),
+          getDocs(query(collection(db, 'jute_bags'), where('conflict_order_id', '==', o.id))),
+        ]);
+        const uniqueBagDocs = new Map();
+        bagsSnap.docs.forEach((d) => uniqueBagDocs.set(d.id, d));
+        conflictSnap.docs.forEach((d) => uniqueBagDocs.set(d.id, d));
+        for (const bDoc of uniqueBagDocs.values()) {
           const bData = bDoc.data() || {};
           await setDoc(
             bDoc.ref,
@@ -935,14 +949,24 @@ export default function RidersTab({
               current_order_id: null,
               current_customer_name: null,
               current_service: null,
+              order_global_number: null,
+              order_number: null,
+              globalOrderNumber: null,
+              conflict_flag: false,
+              conflict_status: null,
+              conflict_reason: null,
+              conflict_slot_id: null,
+              conflict_order_id: null,
+              conflict_order_number: null,
               priority_pinned: false,
               priority_pin_note: '',
               updated_at: serverTimestamp(),
             },
             { merge: true }
           );
-          if (bData.slot_id) {
-            const slotRef = doc(db, 'dark_store_slots', bData.slot_id);
+          const slotIds = Array.from(new Set([bData.slot_id, bData.conflict_slot_id].filter(Boolean)));
+          for (const sid of slotIds) {
+            const slotRef = doc(db, 'dark_store_slots', sid);
             await runTransaction(db, async (tx) => {
               const sSnap = await tx.get(slotRef);
               if (!sSnap.exists()) return;
@@ -1068,6 +1092,8 @@ export default function RidersTab({
     }
     for (const [id, liveObj] of Object.entries(liveLocationsMap)) {
       if (!seen.has(id) && liveObj.isActive) {
+        const rawProfile = (riders || []).find((x) => x.id === id);
+        if (rawProfile && !isActiveDispatchRider(rawProfile)) continue;
         pushRow(id, null, liveObj);
       }
     }
@@ -1399,45 +1425,60 @@ export default function RidersTab({
         </div>
       )}
 
-      {pastDaysAlert && Number(pastDaysAlert.total) > 0 && (
-        <div
-          className="ck-bento"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            padding: '12px 16px',
-            borderRadius: 14,
-            background: 'var(--ck-danger-soft)',
-            borderColor: 'var(--ck-danger-border)',
-            color: 'var(--ck-danger)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
-            <AlertTriangle size={18} style={{ color: 'var(--ck-danger)', flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--ck-text)' }}>
-                Past-Days Overdue Orders Alert · {pastDaysAlert.total} Open ({pastDaysAlert.openPickups || 0} Pickups · {pastDaysAlert.openDeliveries || 0} Deliveries)
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginTop: 2 }}>
-                {pastDaysAlert.message || `Carry-over orders from earlier days still need action (${pastDaysAlert.status || 'open'}).`}
+      {(() => {
+        const liveC = liveDelays?.counts || null;
+        const pCount = liveC ? Number(liveC.pickupDelayed || 0) : Number(pastDaysAlert?.openPickups || 0);
+        const procCount = liveC ? Number(liveC.processingDelayed || 0) : 0;
+        const dCount = liveC ? Number(liveC.deliveryDelayed || 0) : Number(pastDaysAlert?.openDeliveries || 0);
+        const totalOverdue = liveC ? (pCount + procCount + dCount) : Number(pastDaysAlert?.total || 0);
+        if (totalOverdue <= 0) return null;
+        const parts = [
+          `${pCount} ${pCount === 1 ? 'Pickup' : 'Pickups'}`,
+          ...(procCount > 0 ? [`${procCount} Processing`] : []),
+          `${dCount} ${dCount === 1 ? 'Delivery' : 'Deliveries'}`,
+        ];
+        return (
+          <div
+            className="ck-bento"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '12px 16px',
+              borderRadius: 14,
+              background: 'var(--ck-danger-soft)',
+              borderColor: 'var(--ck-danger-border)',
+              color: 'var(--ck-danger)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+              <AlertTriangle size={18} style={{ color: 'var(--ck-danger)', flexShrink: 0, marginTop: 2 }} />
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--ck-text)' }}>
+                  Overdue Orders Alert · {totalOverdue} Open ({parts.join(' · ')})
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ck-text-dim)', marginTop: 2 }}>
+                  {liveC
+                    ? 'Synced live with Delays & Issues operational counts.'
+                    : (pastDaysAlert?.message || `Carry-over orders from earlier days still need action (${pastDaysAlert?.status || 'open'}).`)}
+                </div>
               </div>
             </div>
+            {canGlobalAutoAssign && (
+              <button
+                type="button"
+                onClick={() => { setReAutoResult(null); setReAutoResetLocks(false); setReAutoModalOpen(true); }}
+                className="ck-btn-danger"
+                style={{ padding: '7px 12px', fontSize: 12 }}
+              >
+                <RefreshCw size={12} /> Re-Auto Assign All
+              </button>
+            )}
           </div>
-          {canGlobalAutoAssign && (
-            <button
-              type="button"
-              onClick={() => { setReAutoResult(null); setReAutoResetLocks(false); setReAutoModalOpen(true); }}
-              className="ck-btn-danger"
-              style={{ padding: '7px 12px', fontSize: 12 }}
-            >
-              <RefreshCw size={12} /> Re-Auto Assign All
-            </button>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* Top System Auto-Assignment Banner */}
       <div

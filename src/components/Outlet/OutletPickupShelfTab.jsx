@@ -478,7 +478,7 @@ export default function OutletPickupShelfTab({
   const handleConfirmHandOff = async () => {
     if (!selectedSlot || drawerBusy || isViewer) return;
     if (!selectedSlot.isPaid) {
-      setDrawerError('Handoff blocked: confirm UPI Paid, Andes Pass, or Last-Resort Cash Fallback first.');
+      setDrawerError('Handoff blocked: confirm UPI Paid or Andes Pass first.');
       return;
     }
     setDrawerError('');
@@ -969,7 +969,7 @@ export default function OutletPickupShelfTab({
               {!selectedSlot.isPaid && (
                 <div style={{ fontSize: 11.5, color: 'var(--ck-warn)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
                   <AlertCircle size={13} />
-                  Confirm UPI Paid, Andes Pass, or Last-Resort Cash Fallback to unlock handoff.
+                  Confirm UPI Paid or Andes Pass to unlock handoff.
                 </div>
               )}
               <div style={{ display: 'flex', gap: 8 }}>
@@ -1198,9 +1198,7 @@ export default function OutletPickupShelfTab({
                   <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--ck-ok)' }}>
                     {selectedSlot.payMethod === 'andes_pass'
                       ? 'Covered by Andes Pass'
-                      : selectedSlot.payMethod === 'cash'
-                        ? 'Cash Fallback Recorded'
-                        : 'UPI Payment Verified'}
+                      : 'UPI Payment Verified'}
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
                     Cleared for customer counter handoff.
@@ -1280,48 +1278,6 @@ export default function OutletPickupShelfTab({
                       Andes Pass Covered
                     </button>
                   </div>
-                </div>
-
-                {/* Expandable Last-Resort Cash Fallback */}
-                <div style={{ borderTop: '1px solid var(--ck-border)', paddingTop: 9 }}>
-                  <button
-                    type="button"
-                    onClick={() => setCashFallbackOpen((v) => !v)}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      padding: 0,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: 'var(--ck-text-muted)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {cashFallbackOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                    <span>Last-resort fallback: Record Cash</span>
-                  </button>
-                  {cashFallbackOpen && (
-                    <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <input
-                        className="ck-input"
-                        placeholder="Optional reason (e.g. UPI network down)"
-                        value={cashReason}
-                        onChange={(e) => setCashReason(e.target.value)}
-                      />
-                      <button
-                        type="button"
-                        className="ck-btn-secondary"
-                        disabled={drawerBusy || isViewer}
-                        onClick={() => handleMarkPaid('cash')}
-                        style={{ borderColor: 'var(--ck-warn-border)', color: 'var(--ck-warn)' }}
-                      >
-                        Confirm Cash Received ({formatRupees(selectedSlot.amount)})
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
             )}

@@ -10,7 +10,7 @@ import { ActionMenu, formatStatusLabel, StatusPill } from '../ui';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
-import { resolveOrderRiderDisplay, cleanServiceName, computeCanonicalOrderBill, formatPieces, isPlaceholderPhone, resolveOrderNumberDisplay, classifyPipelineStage } from '../../lib/orders';
+import { resolveOrderRiderDisplay, cleanServiceName, computeCanonicalOrderBill, formatPieces, getPriorityMeta, isActivePriorityOrder, isCancelledOrder, isPlaceholderPhone, resolveCancellationAttribution, resolveOrderNumberDisplay, classifyPipelineStage } from '../../lib/orders';
 import { formatDispatchSchedule } from '../../lib/dispatchTracker';
 import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
@@ -81,9 +81,11 @@ import {
 const SHOW_DELAYED_BANNER = false;
 
 // The B2C page offers these status chips (B2B keeps the full list).
-const B2C_FILTER_IDS = ['all', 'todo', 'overdue', 'ready', 'in_progress', 'verified', 'completed', 'cancelled'];
+const B2C_FILTER_IDS = ['all', 'priority', 'todo', 'overdue', 'ready', 'in_progress', 'verified', 'completed', 'cancelled'];
 const B2C_STATUS_FILTERS = [
-  ...STATUS_FILTERS.filter((f) => ['all', 'todo'].includes(f.id)),
+  ...STATUS_FILTERS.filter((f) => ['all'].includes(f.id)),
+  { id: 'priority', label: 'Priority' },
+  ...STATUS_FILTERS.filter((f) => ['todo'].includes(f.id)),
   { id: 'overdue', label: 'Overdue' },
   { id: 'ready', label: 'Order Ready' },
   { id: 'in_progress', label: 'In Progress' },
@@ -104,9 +106,8 @@ function Highlight({ text, tokens }) {
 export function EditPaymentSheet({ row, onClose }) {
   const normalizeEditMethod = (rawVal) => {
     const raw = String(rawVal || '').toLowerCase().trim();
-    if (!raw || ['pending', 'unpaid', 'none'].includes(raw)) return 'upi';
+    if (!raw || ['pending', 'unpaid', 'none', 'cash', 'cod'].includes(raw)) return 'upi';
     if (raw.includes('wallet')) return 'wallet';
-    if (raw.includes('cash') || raw === 'cod') return 'cash';
     if (
       !raw.includes('on delivery')
       && (raw.includes('online') || raw.includes('zoho') || raw.includes('card') || raw.includes('netbanking') || raw.includes('prepaid'))
@@ -172,7 +173,6 @@ export function EditPaymentSheet({ row, onClose }) {
     { id: 'upi', label: 'UPI', hint: 'QR / GPay / PhonePe' },
     { id: 'online', label: 'Online', hint: 'App / Website' },
     { id: 'wallet', label: 'Wallet', hint: 'Andes Wallet' },
-    { id: 'cash', label: 'Cash (Fallback)', hint: 'Non-default' },
   ];
 
   return (
@@ -243,7 +243,6 @@ export function EditPaymentSheet({ row, onClose }) {
           >
             {METHODS.map((m) => {
               const active = method === m.id;
-              const isCash = m.id === 'cash';
               return (
                 <button
                   key={m.id}
@@ -260,9 +259,9 @@ export function EditPaymentSheet({ row, onClose }) {
                     padding: '10px 8px',
                     borderRadius: 10,
                     cursor: 'pointer',
-                    border: `1.5px solid ${active ? (isCash ? 'var(--ck-warn-border)' : 'var(--ck-accent)') : 'var(--ck-border-strong)'}`,
-                    background: active ? (isCash ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)') : 'var(--ck-surface-2)',
-                    color: active ? (isCash ? 'var(--ck-warn)' : 'var(--ck-accent-2)') : 'var(--ck-text)',
+                    border: `1.5px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                    background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                    color: active ? 'var(--ck-accent-2)' : 'var(--ck-text)',
                     transition: 'background-color 120ms ease, border-color 120ms ease, color 120ms ease',
                   }}
                 >
@@ -272,22 +271,6 @@ export function EditPaymentSheet({ row, onClose }) {
               );
             })}
           </div>
-          {method === 'cash' && (
-            <div
-              style={{
-                marginTop: 8,
-                padding: '9px 12px',
-                borderRadius: 10,
-                border: '1px solid var(--ck-warn-border)',
-                background: 'var(--ck-warn-soft)',
-                color: 'var(--ck-warn)',
-                fontSize: 12,
-                fontWeight: 600,
-              }}
-            >
-              Fallback option: use Cash only when UPI/Online isn&apos;t possible.
-            </div>
-          )}
         </div>
 
         <div className="form-row">
@@ -853,6 +836,77 @@ export function RescheduleSheet({ row, onClose }) {
         <button className="btn-primary" type="submit" disabled={saving} style={{ width: '100%' }}>
           {saving ? <Loader2 size={16} className="spin" /> : null} Reschedule {isDelivery ? 'delivery' : 'pickup'}
         </button>
+      </form>
+    </Sheet>
+  );
+}
+
+export function PriorityConfirmSheet({ row, onClose, onDone }) {
+  const prioMeta = getPriorityMeta(row);
+  const isOn = prioMeta.isPriority;
+  const orderNum = row?.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${String(row?.id || '').slice(-6).toUpperCase()}`;
+  const customerLabel = typeof row?.customer === 'string' ? row.customer : String(row?.customer || 'Customer');
+  const [targetTime, setTargetTime] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!row) return null;
+
+  const confirm = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      let pickupByMs = null;
+      if (!isOn && targetTime && /^\d{2}:\d{2}$/.test(targetTime)) {
+        const [hh, mm] = targetTime.split(':').map(Number);
+        const nowIst = new Date(Date.now() + 5.5 * 3600e3);
+        const yyyy = nowIst.getUTCFullYear();
+        const mon = String(nowIst.getUTCMonth() + 1).padStart(2, '0');
+        const dd = String(nowIst.getUTCDate()).padStart(2, '0');
+        const parsed = Date.parse(`${yyyy}-${mon}-${dd}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00+05:30`);
+        if (Number.isFinite(parsed) && parsed > Date.now()) pickupByMs = parsed;
+      }
+      await setB2cPriority(row.id, !isOn, pickupByMs ? { pickupByMs } : {});
+      if (onDone) onDone(row.id, !isOn);
+      onClose();
+    } catch (err) {
+      setError(formatActionableError(err, 'Update priority'));
+      setSaving(false);
+    }
+  };
+
+  const legLabel = prioMeta.stage === 'delivery' ? 'delivery' : 'pickup';
+
+  return (
+    <Sheet title={isOn ? `Remove Priority from ${orderNum}?` : `Mark ${orderNum} as Priority?`} onClose={onClose}>
+      <form onSubmit={confirm}>
+        <div style={{ marginBottom: 12, fontSize: 13, lineHeight: 1.5, color: 'var(--ck-text-dim)' }}>
+          {isOn ? (
+            <>Removes the priority flag from <strong style={{ color: 'var(--ck-text)' }}>{orderNum} ({customerLabel})</strong> across Manager, Store App, linked bags, and Rider routes.</>
+          ) : (
+            <>Marks <strong style={{ color: 'var(--ck-text)' }}>{orderNum} ({customerLabel})</strong> as priority <strong style={{ color: 'var(--ck-text)' }}>{legLabel}</strong>. Linked dark-store bags are pinned, the rider route bumps it to the top, and the customer &amp; rider are notified.</>
+          )}
+        </div>
+        {!isOn && (
+          <div className="form-row">
+            <label className="form-label">Target {legLabel} time today (optional, 24h IST)</label>
+            <input
+              type="time"
+              className="form-input tabular"
+              value={targetTime}
+              onChange={(e) => setTargetTime(e.target.value)}
+            />
+          </div>
+        )}
+        {error && <div className="form-error" style={{ marginBottom: 12 }}>{error}</div>}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" className="ck-btn-secondary" disabled={saving} onClick={onClose}>Cancel</button>
+          <button type="submit" className="ck-btn-primary" disabled={saving}>
+            {saving ? <Loader2 size={15} className="spin" /> : <Zap size={14} />}
+            <span>{isOn ? 'Remove Priority' : `Mark ${legLabel === 'delivery' ? 'Delivery ' : ''}Priority`}</span>
+          </button>
+        </div>
       </form>
     </Sheet>
   );
@@ -1862,15 +1916,18 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         : row.payment.status === 'failed'
           ? 'ck-dot-rose'
           : 'ck-dot-amber';
-  const payLabel = isPlanCovered
-    ? 'Plan Covered'
-    : rowPartial.hasExplicitSplitDue
-      ? rowPartial.moneySplitLabel
-      : row.payment.status === 'paid'
-        ? `${String(row.payment.method || '').toLowerCase().includes('cash') && !String(row.payment.method || '').toLowerCase().includes('upi') ? 'Cash' : 'UPI'} Paid`
-        : row.payment.status === 'failed'
-          ? 'Payment Failed'
-          : `UPI Due ₹${payAmt.toLocaleString('en-IN')}`;
+  const isCancRow = row.status === 'cancelled' || isCancelledOrder(row.order || {});
+  const payLabel = isCancRow
+    ? (row.payment.status === 'paid' && payAmt > 0 ? 'Cancelled · Paid' : 'Cancelled · No charge')
+    : isPlanCovered
+      ? 'Plan Covered'
+      : rowPartial.hasExplicitSplitDue
+        ? rowPartial.moneySplitLabel
+        : row.payment.status === 'paid'
+          ? (payAmt > 0 ? `${row.payment.methodLabel || 'UPI'} Paid` : 'Plan Covered')
+          : row.payment.status === 'failed'
+            ? 'Payment Failed'
+            : (payAmt > 0 ? `${row.payment.methodLabel || 'UPI'} Due ₹${payAmt.toLocaleString('en-IN')}` : '₹0');
 
   const handleOpenCustomer = () => {
     const payload = {
@@ -1916,19 +1973,23 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
     const pStage = classifyPipelineStage(row);
     const isClosedRow = row.isDelivered || isClosedOrder(row.orderStatus) || row.status === 'cancelled';
     const showVerifyBtn = !isViewer && !isClosedRow && (row.status === 'pending' || row.status === 'changed');
-    const payMethodRaw = String(row.payment?.method || '').toLowerCase();
-    const isCash = payMethodRaw === 'cash' || payMethodRaw === 'cod';
-    const methodLabel = isCash ? 'Cash' : payMethodRaw.includes('wallet') ? 'Wallet' : payMethodRaw.includes('online') || payMethodRaw.includes('card') ? 'Online' : 'UPI';
-    const moneyText = bill.isPlanCovered
-      ? 'Plan covered'
-      : bill.weightPending
-        ? 'Weight pending'
-        : bill.hasExplicitSplitDue
-          ? bill.moneySplitLabel
-          : bill.isPaid
-            ? `₹${bill.total.toLocaleString('en-IN')} · ${methodLabel} paid`
-            : `₹${bill.due.toLocaleString('en-IN')} · ${methodLabel} due`;
-    const cardStatusLabel = row.status === 'cancelled'
+    const prioMeta = getPriorityMeta(row);
+    const cancelAttr = resolveCancellationAttribution(row.order, row.verification);
+    const methodLabel = row.payment?.methodLabel || 'UPI';
+    const moneyText = isCancRow
+      ? (bill.isPaid && bill.total > 0 ? `Cancelled · ₹${bill.total.toLocaleString('en-IN')} paid` : 'Cancelled · No charge')
+      : bill.isPlanCovered
+        ? 'Plan covered'
+        : bill.weightPending
+          ? 'Weight pending'
+          : bill.hasExplicitSplitDue
+            ? bill.moneySplitLabel
+            : bill.total <= 0
+              ? (bill.discount + bill.walletUsed > 0 ? 'Discounted (₹0)' : '₹0')
+              : bill.isPaid
+                ? `₹${bill.total.toLocaleString('en-IN')} · ${methodLabel} paid`
+                : `₹${bill.due.toLocaleString('en-IN')} · ${methodLabel} due`;
+    const cardStatusLabel = isCancRow
       ? 'Cancelled'
       : row.isDelivered
         ? 'Delivered'
@@ -1941,7 +2002,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               : showVerifyBtn
                 ? 'To verify'
                 : formatStatusLabel(row.orderStatus || pStage || 'placed');
-    const cardStatusTone = row.status === 'cancelled'
+    const cardStatusTone = isCancRow
       ? 'danger'
       : row.isDelivered
         ? 'ok'
@@ -1957,7 +2018,9 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
     const rawSlot = pStage === 'ready' || pStage === 'out_for_delivery' || row.isDelivered
       ? { label: 'Drop', day: row.dropDay || row.pickupDay, slot: row.dropSlot || '' }
       : { label: 'Pickup', day: row.pickupDay, slot: row.pickupSlot || '' };
-    const slotText = `${rawSlot.label} · ${formatDispatchSchedule(fmtDay(rawSlot.day), formatSlot24h(rawSlot.slot))}`;
+    const slotText = isCancRow
+      ? `Cancelled · ${cancelAttr.badgeLabel}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}`
+      : `${rawSlot.label} · ${formatDispatchSchedule(fmtDay(rawSlot.day), formatSlot24h(rawSlot.slot))}`;
     const riderShort = isPureStoreOnly
       ? 'Store Counter'
       : (riderDisplay.deliveryName || riderDisplay.pickupName || riderDisplay.name || 'Unassigned');
@@ -1969,7 +2032,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         onClick={handleOpenDetails}
         style={{
           background: 'var(--ck-surface)',
-          border: `1px solid ${highlight ? 'var(--ck-accent)' : 'var(--ck-border)'}`,
+          border: `1px solid ${highlight ? 'var(--ck-accent)' : prioMeta.active ? 'var(--ck-warn-border)' : 'var(--ck-border)'}`,
           borderRadius: 12,
           padding: '13px 14px',
           display: 'flex',
@@ -1981,10 +2044,17 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
             <span className="tabular" style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--ck-accent-2)' }}>
               <Highlight text={orderNumber} tokens={searchTokens} />
             </span>
+            {prioMeta.active && (
+              <StatusPill
+                tone="warn"
+                size="xs"
+                label={`${prioMeta.label}${prioMeta.byTimeLabel ? ` · ${prioMeta.byTimeLabel}` : ''}`}
+              />
+            )}
             {isWalkIn && <StatusPill tone="neutral" size="xs" label="Walk-in" />}
             {isTestOrderLike(row) && <StatusPill tone="warn" size="xs" label="Test Order" />}
             {isJustEdited && <StatusPill tone="ok" size="xs" label="Saved" />}
@@ -2051,7 +2121,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
               >
                 Assign
               </button>
-            ) : !isViewer && !bill.isPaid && !bill.weightPending && bill.total > 0 && onEditPayment ? (
+            ) : !isViewer && !isClosedRow && !bill.isPaid && !bill.weightPending && bill.total > 0 && onEditPayment ? (
               <button
                 type="button"
                 className="ck-btn-secondary"
@@ -2941,9 +3011,12 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     requestAnimationFrame(() => document.getElementById(`b2c-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
   }, [focusId, rows.length]);
 
-  useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
+  useEffect(() => {
+    setFilter(initialFilter || 'all');
+  }, [stage, initialFilter]);
 
   const counts = useMemo(() => {
+    const stageOnlyMatch = (r) => stage === 'all' || stageOf(r) === stage;
     return Object.fromEntries(
       B2C_STATUS_FILTERS.map((f) => [
         f.id,
@@ -2951,7 +3024,8 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
           if (f.id === 'cancelled') {
             return matchesFilter(r, 'cancelled', lastEditedId, { showCancelled: true });
           }
-          if (!inStage(r) && r.id !== lastEditedId) return false;
+          if (!stageOnlyMatch(r) && r.id !== lastEditedId) return false;
+          if (f.id === 'priority') return isActivePriorityOrder(r);
           return matchesFilter(r, f.id, lastEditedId, { showCancelled: false });
         }).length,
       ]),
@@ -3459,22 +3533,29 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
                 const isSub = isSubscriptionRow(r);
                 const amt = Math.round(Number(r.payment?.amount || 0));
                 const hasPass = Boolean(r.order?.andesPassApplied || r.order?.passApplied || r.order?.passPlanId);
-                const pTone = isSub && amt <= 0 ? 'violet' : r.payment?.status === 'paid' ? 'ok' : r.payment?.status === 'failed' ? 'danger' : 'warn';
-                const pLbl = isSub && amt <= 0
-                  ? 'Plan Covered'
-                  : r.payment?.status === 'paid'
-                    ? (String(r.payment.method || '').toLowerCase().includes('cash') && !String(r.payment.method || '').toLowerCase().includes('upi') ? 'Cash Paid' : 'UPI Paid')
-                    : r.payment?.status === 'failed'
-                      ? 'Failed'
-                      : `Due ₹${amt.toLocaleString('en-IN')}`;
+                const isCanc = r.status === 'cancelled' || isCancelledOrder(r.order || {});
+                const prioMeta = getPriorityMeta(r);
+                const pTone = isCanc ? 'danger' : (isSub && amt <= 0) || amt <= 0 ? 'violet' : r.payment?.status === 'paid' ? 'ok' : r.payment?.status === 'failed' ? 'danger' : 'warn';
+                const pLbl = isCanc
+                  ? 'Cancelled'
+                  : isSub && amt <= 0
+                    ? 'Plan Covered'
+                    : amt <= 0
+                      ? '₹0'
+                      : r.payment?.status === 'paid'
+                        ? `${r.payment.methodLabel || 'UPI'} Paid`
+                        : r.payment?.status === 'failed'
+                          ? 'Failed'
+                          : `UPI Due ₹${amt.toLocaleString('en-IN')}`;
                 const riderDisp = resolveOrderRiderDisplay(r.order);
                 const expanded = expandedRowId === r.id;
                 return (
                   <React.Fragment key={r.id}>
                     <tr onClick={() => openOrderDetails(r)} style={{ cursor: 'pointer' }}>
                       <td className="tabular" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                           <span>{orderNum}</span>
+                          {prioMeta.active && <StatusPill tone="warn" size="xs" label={prioMeta.label} />}
                           {isTestOrderLike(r) && <StatusPill tone="warn" size="xs" label="Test" />}
                         </div>
                       </td>

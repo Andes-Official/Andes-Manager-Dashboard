@@ -13,12 +13,13 @@ import {
   Store,
   Truck,
   Users,
+  Zap,
 } from 'lucide-react';
 import { db } from '../../firebase';
 import { fmtKg } from './shared';
-import { partitionRangeOrders, receiptTotals } from '../../lib/orders';
+import { isActiveDispatchRider, isActivePriorityOrder, partitionRangeOrders, receiptTotals } from '../../lib/orders';
 import { classifyOrderDelay, summarizeLiveDelays } from '../../lib/delayClassification';
-import { bagIsInCirculation } from '../../lib/darkStore';
+import { summarizeDarkStoreFloor } from '../../lib/darkStore';
 import { CockpitChart, CockpitSkeleton, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 
 const todayIst = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -354,6 +355,14 @@ export default function OverviewTab({
   const subRevenue = Number(subscriptions.amount) || 0;
   const passRevenue = Number(andesPass.amount) || 0;
   const b2cOrderRevenue = Number(b2c.totalRevenue) || 0;
+  const b2cRetailKg = Number(b2c.retailKg ?? b2c.kg) || 0;
+  const b2cRetailClothes = Number(b2c.retailClothes ?? b2c.clothes) || 0;
+  const subKg = Number(b2c.subKg) || 0;
+  const subClothes = Number(b2c.subClothes) || 0;
+  const subOrderCount = Number(b2c.subOrders) || 0;
+  const passKg = Number(b2c.passKg) || 0;
+  const passClothes = Number(b2c.passClothes) || 0;
+  const passOrderCount = Number(b2c.passOrders) || 0;
   const b2cKg = Number(b2c.kg) || 0;
   const b2cClothes = Number(b2c.clothes) || 0;
   const b2bKg = Number(b2bSum.kg) || 0;
@@ -362,6 +371,11 @@ export default function OverviewTab({
   const overallKg = Math.round((b2bKg + b2cKg) * 100) / 100;
   const overallClothes = b2bClothes + b2cClothes;
   const overallRevenue = b2bRevenue + b2cOrderRevenue + subRevenue + passRevenue;
+
+  const activePriorityCount = useMemo(() => {
+    const src = liveDelays?.orders?.length ? liveDelays.orders : (rows || []);
+    return src.filter((item) => isActivePriorityOrder(item)).length;
+  }, [liveDelays?.orders, rows]);
 
   const delayCounts = useMemo(() => {
     if (liveDelays?.counts) return liveDelays.counts;
@@ -406,75 +420,78 @@ export default function OverviewTab({
     loaded: false,
   });
 
+  const pulseBagsRef = useRef([]);
+  const pulseSlotsRef = useRef([]);
+  const pulseReadyRef = useRef({ bags: false, slots: false, workers: false, shifts: false, riders: false });
+
   useEffect(() => {
     const unsubs = [];
     const today = todayIst();
+    const markReady = (key) => {
+      pulseReadyRef.current[key] = true;
+      const r = pulseReadyRef.current;
+      if (r.bags && r.slots && r.workers && r.shifts && r.riders) {
+        setPulse((p) => (p.loaded ? p : { ...p, loaded: true }));
+      }
+    };
+    const syncFloorPulse = () => {
+      const floor = summarizeDarkStoreFloor(pulseBagsRef.current, pulseSlotsRef.current);
+      setPulse((p) => ({
+        ...p,
+        rackBags: floor.rackBags,
+        crateBags: floor.crateBags,
+        conflictBags: floor.conflictBags,
+        outBags: floor.outBags,
+        freeBags: floor.freeBags,
+        totalSlots: floor.activeSlots,
+        occupiedSlots: floor.occupiedSlots,
+      }));
+    };
 
     try {
       unsubs.push(
         onSnapshot(
           collection(db, 'jute_bags'),
           (snap) => {
-            let rackBags = 0;
-            let crateBags = 0;
-            let conflictBags = 0;
-            let freeBags = 0;
-            snap.docs.forEach((d) => {
-              const b = d.data() || {};
-              if (b.retired_legacy_bag) return;
-              const slot = String(b.slot_id || '').toUpperCase().trim();
-              const isConflict = Boolean(b.conflict_flag);
-              const inCirc = bagIsInCirculation({ id: d.id, ...b });
-              if (isConflict) conflictBags += 1;
-              if (slot === 'CR1' || slot === 'CR2') {
-                if (inCirc || isConflict) crateBags += 1;
-              } else if (/^[A-J]/.test(slot) && (inCirc || isConflict)) {
-                rackBags += 1;
-              }
-              if (!inCirc && !isConflict) freeBags += 1;
-            });
-            setPulse((p) => ({ ...p, rackBags, crateBags, conflictBags, freeBags, loaded: true }));
+            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
+            pulseBagsRef.current = snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }));
+            syncFloorPulse();
+            markReady('bags');
           },
-          () => {},
+          () => { markReady('bags'); },
         ),
       );
-    } catch { /* ignore */ }
+    } catch { markReady('bags'); }
 
     try {
       unsubs.push(
         onSnapshot(
           collection(db, 'dark_store_slots'),
           (snap) => {
-            let totalSlots = 0;
-            let occupiedSlots = 0;
-            snap.docs.forEach((d) => {
-              const s = d.data() || {};
-              if (s.excluded) return;
-              const id = String(d.id || '').toUpperCase();
-              if (id === 'CR1' || id === 'CR2') return;
-              totalSlots += 1;
-              const bagIds = Array.isArray(s.bagIds) ? s.bagIds : [];
-              if (bagIds.length > 0 || Number(s.usedUnits || 0) > 0) occupiedSlots += 1;
-            });
-            setPulse((p) => ({ ...p, totalSlots, occupiedSlots, loaded: true }));
+            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
+            pulseSlotsRef.current = snap.docs.map((d) => ({ slotId: d.id, ...(d.data() || {}) }));
+            syncFloorPulse();
+            markReady('slots');
           },
-          () => {},
+          () => { markReady('slots'); },
         ),
       );
-    } catch { /* ignore */ }
+    } catch { markReady('slots'); }
 
     try {
       unsubs.push(
         onSnapshot(
           collection(db, 'salary_workers'),
           (snap) => {
+            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
             const active = snap.docs.filter((d) => d.data()?.active !== false).length;
             setPulse((p) => ({ ...p, workersTotal: active }));
+            markReady('workers');
           },
-          () => {},
+          () => { markReady('workers'); },
         ),
       );
-    } catch { /* ignore */ }
+    } catch { markReady('workers'); }
 
     try {
       unsubs.push(
@@ -488,33 +505,36 @@ export default function OverviewTab({
               return st === 'checked_in' || st === 'active' || st === 'working' || (!s.check_out_at && Boolean(s.check_in_at));
             }).length;
             setPulse((p) => ({ ...p, workersActive: onFloor }));
+            markReady('shifts');
           },
-          () => {},
+          () => { markReady('shifts'); },
         ),
       );
-    } catch { /* ignore */ }
+    } catch { markReady('shifts'); }
 
     try {
       unsubs.push(
         onSnapshot(
           collection(db, 'riders'),
           (snap) => {
+            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
             let ridersTotal = 0;
             let ridersOnDuty = 0;
             snap.docs.forEach((d) => {
-              const r = d.data() || {};
-              if (r.deleted === true || r.active === false) return;
+              const r = { id: d.id, ...(d.data() || {}) };
+              if (!isActiveDispatchRider(r)) return;
               ridersTotal += 1;
               if (r.onDuty === true || r.isOnline === true || String(r.dutyStatus || '').toLowerCase() === 'on_duty') {
                 ridersOnDuty += 1;
               }
             });
             setPulse((p) => ({ ...p, ridersTotal, ridersOnDuty }));
+            markReady('riders');
           },
-          () => {},
+          () => { markReady('riders'); },
         ),
       );
-    } catch { /* ignore */ }
+    } catch { markReady('riders'); }
 
     return () => {
       unsubs.forEach((u) => {
@@ -535,7 +555,7 @@ export default function OverviewTab({
       { label: 'Delivered', val: pipeline.counts.delivered, color: '#10b981' },
     ];
     return {
-      grid: { left: 10, right: 24, top: 14, bottom: 18, containLabel: true },
+      grid: { left: 10, right: 64, top: 14, bottom: 18, containLabel: true },
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
@@ -546,7 +566,7 @@ export default function OverviewTab({
           return `<b>${p.name}</b><br/>${p.value} orders (${pct}%)`;
         },
       },
-      xAxis: { type: 'value', minInterval: 1 },
+      xAxis: { type: 'value', minInterval: 1, max: (v) => (v.max > 0 ? Math.ceil(v.max * 1.15) : 1) },
       yAxis: { type: 'category', data: [...stages].reverse().map((s) => s.label) },
       series: [
         {
@@ -554,11 +574,19 @@ export default function OverviewTab({
           type: 'bar',
           barMaxWidth: 16,
           data: [...stages].reverse().map((s) => ({ value: s.val, itemStyle: { color: s.color, borderRadius: [0, 6, 6, 0] } })),
-          label: { show: true, position: 'right', formatter: '{c}', fontSize: 11, fontWeight: 600 },
+          label: {
+            show: true,
+            position: 'right',
+            distance: 8,
+            formatter: '{c}',
+            fontSize: 11,
+            fontWeight: 600,
+            color: theme === 'light' ? '#111318' : '#f0f1f4',
+          },
         },
       ],
     };
-  }, [pipeline]);
+  }, [pipeline, theme]);
 
   const rackGaugeOption = useMemo(() => {
     const col = rackPct >= 90 ? '#ef4444' : rackPct >= 70 ? '#f59e0b' : '#2589f5';
@@ -685,7 +713,7 @@ export default function OverviewTab({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <h2 style={{ margin: 0, fontSize: 12.5, fontWeight: 600, letterSpacing: '-0.01em', color: 'var(--ck-text)' }}>
-              Shift Pipeline
+              Shift Pipeline (Cohort)
             </h2>
             <MetricFormulaEye
               title="Shift Pipeline Stages"
@@ -898,12 +926,11 @@ export default function OverviewTab({
           sub={[
             `Rev ₹${b2cOrderRevenue.toLocaleString('en-IN')}`,
             t.due > 0 ? `UPI due ₹${t.due.toLocaleString('en-IN')}` : 'Zero unpaid ready/delivered',
-            t.collectedCash > 0 ? `Cash ₹${t.collectedCash.toLocaleString('en-IN')}` : '',
           ].filter(Boolean).join(' · ')}
           subTone={t.due > 0 ? 'warn' : 'ok'}
-          formula="Collected = paid orders · Revenue & Due = Ready, Out for Delivery & Delivered orders only"
+          formula="Collected = paid UPI orders · Revenue & Due = Ready, Out for Delivery & Delivered orders in selected range"
           source="orders.js · isRevenueEligibleOrder() / getCollectedPaymentRows()"
-          note="Pending and unweighed orders are excluded from Revenue, Collected, and Due. Cash fallback is only shown when recorded."
+          note="Pending, unweighed, cancelled, and out-of-range orders are excluded from Revenue, Collected, and Due."
           onClick={() => onGo('collected')}
         />
       </section>
@@ -937,6 +964,16 @@ export default function OverviewTab({
               </span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {activePriorityCount > 0 && (
+                <button
+                  type="button"
+                  className="ck-btn-secondary"
+                  style={{ padding: '5px 10px', fontSize: 11.5, borderRadius: 8, borderColor: 'var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)' }}
+                  onClick={() => onGo('orders_priority')}
+                >
+                  <Zap size={12} /> {activePriorityCount} Priority
+                </button>
+              )}
               {t.mismatched > 0 && (
                 <button
                   type="button"
@@ -1132,7 +1169,8 @@ export default function OverviewTab({
                     </div>
                   </td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(b2cKg)}</td>
-                  <td className="tabular" style={{ textAlign: 'right' }}>{b2cClothes.toLocaleString('en-IN')}</td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(b2cRetailKg)}</td>
+                  <td className="tabular" style={{ textAlign: 'right' }}>{b2cRetailClothes.toLocaleString('en-IN')}</td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
                     ₹{b2cOrderRevenue.toLocaleString('en-IN')}
                   </td>
@@ -1161,14 +1199,14 @@ export default function OverviewTab({
                         <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Subscriptions</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
                           {subscriptions.loaded
-                            ? `${subscriptions.count} monthly plan${subscriptions.count === 1 ? '' : 's'} started`
+                            ? `${subscriptions.count} plan${subscriptions.count === 1 ? '' : 's'} started · ${subOrderCount} order${subOrderCount === 1 ? '' : 's'}`
                             : 'Loading…'}
                         </div>
                       </div>
                     </div>
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', color: 'var(--ck-text-muted)' }}>—</td>
-                  <td className="tabular" style={{ textAlign: 'right', color: 'var(--ck-text-muted)' }}>—</td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(subKg)}</td>
+                  <td className="tabular" style={{ textAlign: 'right' }}>{subClothes.toLocaleString('en-IN')}</td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
                     {subscriptions.loaded ? `₹${subRevenue.toLocaleString('en-IN')}` : '…'}
                   </td>
@@ -1181,14 +1219,14 @@ export default function OverviewTab({
                         <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Andes Pass</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
                           {andesPass.loaded
-                            ? `${andesPass.count} perk pass${andesPass.count === 1 ? '' : 'es'} started`
+                            ? `${andesPass.count} pass${andesPass.count === 1 ? '' : 'es'} started · ${passOrderCount} order${passOrderCount === 1 ? '' : 's'}`
                             : 'Loading…'}
                         </div>
                       </div>
                     </div>
                   </td>
-                  <td className="tabular" style={{ textAlign: 'right', color: 'var(--ck-text-muted)' }}>—</td>
-                  <td className="tabular" style={{ textAlign: 'right', color: 'var(--ck-text-muted)' }}>—</td>
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(passKg)}</td>
+                  <td className="tabular" style={{ textAlign: 'right' }}>{passClothes.toLocaleString('en-IN')}</td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
                     {andesPass.loaded ? `₹${passRevenue.toLocaleString('en-IN')}` : '…'}
                   </td>

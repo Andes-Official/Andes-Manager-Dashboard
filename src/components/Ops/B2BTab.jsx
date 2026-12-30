@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 import {
   Plus, Trash2, Loader2, Info, Camera, Image as ImageIcon, X, Pencil, RotateCcw,
   Building2, Calendar, ChevronDown, ChevronUp, LayoutGrid, Search, Table2,
 } from 'lucide-react';
-import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto } from '../../firebase';
+import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto, db } from '../../firebase';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
@@ -94,18 +95,18 @@ const datesBetween = (from, to) => {
 };
 const MAX_RANGE_DAYS = 62;
 
-function EntrySheet({ entry, countOnDate = 1, getCountOnDate, defaultDate, defaultFrom, defaultTo, defaultClient, clients, properties = [], onClose, onDelete }) {
+function EntrySheet({ entry, countOnDate = 1, getCountOnDate, defaultDate, defaultFrom, defaultTo, defaultClient, defaultClothes = '', defaultNote = '', clients, properties = [], onClose, onDelete }) {
   const { notify } = useConsoleNotice();
   const isEdit = !!entry;
   // A new entry starts on the dates picked at the top of the page: a range when
   // more than one day is selected (up to the 62-day limit), else that one day.
   const dayMs = (d) => Date.parse(`${d}T00:00:00Z`);
   const spanDays = defaultFrom && defaultTo ? Math.round((dayMs(defaultTo) - dayMs(defaultFrom)) / 86400000) + 1 : 1;
-  const startsAsRange = spanDays > 1 && spanDays <= MAX_RANGE_DAYS;
+  const startsAsRange = !defaultClothes && spanDays > 1 && spanDays <= MAX_RANGE_DAYS;
   const areaOf = useMemo(() => Object.fromEntries(properties.map((p) => [p.name, p.area || ''])), [properties]);
   const [form, setForm] = useState(() => entry
     ? { ...entry, batchNo: String(entry.batchNo || '1'), items: entry.items || [], students: entry.students ?? '', photoUrl: entry.photoUrl || '' }
-    : { client: defaultClient || '', date: startsAsRange ? defaultFrom : defaultDate, batchNo: '1', kg: '', clothes: '', students: '', photoUrl: '', items: [], note: '',
+    : { client: defaultClient || '', date: startsAsRange ? defaultFrom : defaultDate, batchNo: '1', kg: '', clothes: defaultClothes !== '' ? String(defaultClothes) : '', students: '', photoUrl: '', items: [], note: defaultNote || '',
         isRange: startsAsRange, to: startsAsRange ? defaultTo : defaultDate, skipSundays: false });
   const [photoFile, setPhotoFile] = useState(null);
   const [photoPreview, setPhotoPreview] = useState(() => entry?.photoUrl || '');
@@ -884,7 +885,7 @@ function EntryRow({ entry, countOnDate = 1, isViewer = false, onEdit, onEditPaym
   );
 }
 
-function StoreReference({ range, entries }) {
+function StoreReference({ range, entries, isViewer = false, onImportRow = null }) {
   const [rows, setRows] = useState(null);
   useEffect(() => {
     let alive = true;
@@ -909,6 +910,7 @@ function StoreReference({ range, entries }) {
               <th style={{ textAlign: 'right' }}>Store Clothes</th>
               <th style={{ textAlign: 'right' }}>You Entered</th>
               <th style={{ textAlign: 'right' }}>Status</th>
+              {!isViewer && onImportRow && <th style={{ textAlign: 'right' }}>Action</th>}
             </tr>
           </thead>
           <tbody>
@@ -926,6 +928,18 @@ function StoreReference({ range, entries }) {
                   <td style={{ textAlign: 'right' }}>
                     <StatusPill tone={match ? 'ok' : 'warn'} size="xs" label={match ? 'Matched' : `Diff ${mine - r.clothes > 0 ? '+' : ''}${mine - r.clothes}`} />
                   </td>
+                  {!isViewer && onImportRow && (
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button
+                        type="button"
+                        className="ck-btn-secondary"
+                        style={{ padding: '4px 9px', fontSize: 11 }}
+                        onClick={() => onImportRow(r)}
+                      >
+                        <Plus size={11} /> Import to Manager B2B
+                      </button>
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -1098,7 +1112,9 @@ function BusinessTallySidebar({ range, items, grandTotal }) {
 export default function B2BTab({ range, entries = [], clients = [], properties = [], adding, onAddClose, canDelete = false, permissions = {}, isAdmin = false, isViewer = false }) {
   const allowDelete = Boolean(!isViewer && (isAdmin || permissions?.canDelete || canDelete));
   const [pickedClient, setPickedClient] = useState(null);
+  const [importDraft, setImportDraft] = useState(null);
   const [quickPickDate, setQuickPickDate] = useState('');
+  const [lastLoggedDate, setLastLoggedDate] = useState('');
   const [filter, setFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
@@ -1110,11 +1126,20 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
 
   const aalayCycleRange = useMemo(() => getAalayCycleRange(range), [range]);
 
+  useEffect(() => {
+    if (entries.length > 0) return undefined;
+    let alive = true;
+    getDocs(query(collection(db, 'managerB2bEntries'), orderBy('date', 'desc'), limit(1)))
+      .then((snap) => {
+        if (!alive) return;
+        const d = snap.docs?.[0]?.data()?.date || '';
+        setLastLoggedDate(String(d || ''));
+      })
+      .catch(() => { if (alive) setLastLoggedDate(''); });
+    return () => { alive = false; };
+  }, [entries.length]);
+
   const clientList = useMemo(() => {
-    const allowed = (n) => {
-      const c = String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
-      return isHostel99Client(c) || c.includes('meera') || c.includes('zolo') || c.replace(/ /g, '').startsWith('one8') || c.startsWith('dtr ');
-    };
     return Array.from(new Set([
       ...(clients || []),
       ...properties.filter((p) => p?.active !== false).map((p) => p.name),
@@ -1123,7 +1148,7 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
       'Zolo stays',
       'Dtr Shivajinagar',
       'Dtr Wakad',
-    ])).filter((n) => n && allowed(n)).sort();
+    ])).map((n) => String(n || '').trim()).filter(Boolean).sort();
   }, [clients, properties, entries]);
 
   const h99CountsByDate = useMemo(() => {
@@ -1412,7 +1437,12 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
           </div>
 
           {entries.length === 0 ? (
-            <EmptyState title="No B2B entries for these dates" sub="Tap “Add B2B Entry” to log a client batch." />
+            <EmptyState
+              title="No B2B entries for these dates"
+              sub={lastLoggedDate
+                ? `Last B2B batch logged on ${fmtDay(lastLoggedDate)}. Tap “Add B2B Entry” or import from Store App Records below.`
+                : 'Tap “Add B2B Entry” to log a client batch.'}
+            />
           ) : list.length === 0 ? (
             <EmptyState title="No matches" sub="Try another filter or search term." />
           ) : viewMode === 'table' ? (
@@ -1502,7 +1532,19 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
             </div>
           )}
 
-          <StoreReference range={range} entries={entries} />
+          <StoreReference
+            range={range}
+            entries={entries}
+            isViewer={isViewer}
+            onImportRow={(r) => {
+              setPickedClient(r.client);
+              setQuickPickDate(range.to);
+              setImportDraft({
+                clothes: r.clothes || '',
+                note: `Imported from Store App Records (${r.orders || 1} order${r.orders === 1 ? '' : 's'})`,
+              });
+            }}
+          />
         </div>
 
         <BusinessTallySidebar range={range} items={businessTally.items} grandTotal={businessTally.grandTotal} />
@@ -1517,9 +1559,11 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
           defaultFrom={quickPickDate || range.from}
           defaultTo={quickPickDate || range.to}
           defaultClient={pickedClient}
+          defaultClothes={importDraft?.clothes ?? ''}
+          defaultNote={importDraft?.note ?? ''}
           clients={clientList}
           properties={properties}
-          onClose={() => { setEditing(null); setPickedClient(null); setQuickPickDate(''); onAddClose(); }}
+          onClose={() => { setEditing(null); setPickedClient(null); setImportDraft(null); setQuickPickDate(''); onAddClose(); }}
           onDelete={allowDelete ? setDeleting : undefined}
         />
       )}

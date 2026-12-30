@@ -80,3 +80,43 @@ export function formatSlot24h(raw) {
 }
 
 export const CANONICAL_SLOT_24H = '18:00 - 22:00';
+
+/** Formats an ISO YYYY-MM-DD string, Date, or Timestamp into concise IST date like "29 Dec". */
+export function formatShortIstDate(val, { weekday = false } = {}) {
+  if (!val) return '';
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const d = new Date(`${trimmed}T12:00:00+05:30`);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleDateString('en-IN', {
+          timeZone: IST_TZ,
+          ...(weekday ? { weekday: 'short' } : {}),
+          day: 'numeric',
+          month: 'short',
+        });
+      }
+    }
+    if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+      const d = new Date(trimmed);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleDateString('en-IN', {
+          timeZone: IST_TZ,
+          ...(weekday ? { weekday: 'short' } : {}),
+          day: 'numeric',
+          month: 'short',
+        });
+      }
+    }
+    return trimmed;
+  }
+  const d = toDateObj(val);
+  if (!d) return '';
+  return d.toLocaleDateString('en-IN', {
+    timeZone: IST_TZ,
+    ...(weekday ? { weekday: 'short' } : {}),
+    day: 'numeric',
+    month: 'short',
+  });
+}

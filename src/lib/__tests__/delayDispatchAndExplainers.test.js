@@ -157,7 +157,7 @@ for (const [label, input, expectFinite] of [
 
 // 3. Walk-in & self-pickup routing
 for (const [label, order, expectWalkIn, expectPure] of [
-  ['explicit isStorePickup flag', { isStorePickup: true, address: 'Kothrud' }, false, true],
+  ['explicit isStorePickup flag', { isStorePickup: true, address: 'Kothrud' }, true, true],
   ['deliverySelected === false', { deliverySelected: false, address: 'Baner' }, false, true],
   ['walk-in with store counter address', { orderSource: 'walk_in', address: 'Store Walk-In' }, true, true],
   ['walk-in with customer home address', { isWalkIn: true, address: 'Flat 402, Karve Road, Pune' }, true, false],
@@ -242,8 +242,8 @@ test('receiptTotals tracks received, mismatches, missing receipts, and excludes 
   assert.equal(res.mismatched, 1);
   assert.equal(res.missingBags, 1);
   assert.equal(res.collected, 900);
-  assert.equal(res.collectedUpi, 500);
-  assert.equal(res.collectedCash, 400);
+  assert.equal(res.collectedUpi, 900);
+  assert.equal(res.collectedCash, 0);
   assert.equal(res.due, 300);
 });
 

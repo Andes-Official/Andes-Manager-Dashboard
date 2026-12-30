@@ -20,7 +20,8 @@ function planLabelOf(s) {
   if (rawLabel && !/^[a-z0-9_]+_[a-z0-9]{5,}$/i.test(rawLabel) && !rawLabel.includes('_') && !/^andes\s*pass$/i.test(rawLabel)) {
     return rawLabel;
   }
-  if (low.includes('premium_pass') || low.includes('andes_pass')) return 'Andes Pass';
+  if (low.includes('andes_pass') || s.planKind === 'perks') return 'Andes Pass';
+  if (low.includes('premium_pass')) return 'Premium Monthly';
   if (low.includes('essential')) return 'Essential Monthly';
   if (low.includes('plus')) return 'Plus Subscription';
   if (low.includes('premium')) return 'Premium Monthly';
@@ -57,10 +58,19 @@ function expiryBadgeOf(row) {
 
 function displaySubscriberName(row) {
   const n = String(row?.name || '').trim();
-  if (n && !/^customer$/i.test(n) && !/^unnamed/i.test(n)) return n;
-  if (row?.phone) return String(row.phone).trim();
-  if (row?.email) return String(row.email).split('@')[0];
-  return 'Unnamed Subscriber';
+  const isPhoneOnly = /^[+\d\s\-()]{6,}$/.test(n);
+  if (n && !isPhoneOnly && !/^customer$/i.test(n) && !/^unnamed/i.test(n) && !/^unknown/i.test(n)) return n;
+  if (row?.email && !/@laundry\.app$/i.test(String(row.email))) return String(row.email).split('@')[0];
+  return 'Name not set';
+}
+
+function planAudienceTag(row) {
+  if (row?.audience === 'society') return 'Society';
+  if (row?.audience === 'student') return 'Student';
+  const pid = String(row?.planId || '').toLowerCase();
+  if (pid.startsWith('soc_')) return 'Society';
+  if (pid.startsWith('stu_')) return 'Student';
+  return '';
 }
 
 function isExpiringSoon(row) {
@@ -528,7 +538,10 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                         </div>
                       ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 140 }}>
-                          <StatusPill tone="violet" size="xs" label={planLabelOf(row)} />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                            <StatusPill tone="violet" size="xs" label={planLabelOf(row)} />
+                            {planAudienceTag(row) && <StatusPill tone="neutral" size="xs" label={planAudienceTag(row)} />}
+                          </div>
                           {usagePct !== null && (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                               <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-dim)' }}>
@@ -561,7 +574,14 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                     </td>
 
                     <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ck-text)' }}>
-                      {rupees(row.amount)}
+                      <div>{rupees(row.amount)}</div>
+                      {(Number(row.originalAmount) > Number(row.amount) || row.couponCode) && (
+                        <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)' }}>
+                          {Number(row.originalAmount) > Number(row.amount) ? `List ${rupees(row.originalAmount)}` : ''}
+                          {Number(row.originalAmount) > Number(row.amount) && row.couponCode ? ' · ' : ''}
+                          {row.couponCode ? row.couponCode : ''}
+                        </div>
+                      )}
                     </td>
 
                     <td className="tabular" style={{ whiteSpace: 'nowrap', fontSize: 11.5, color: 'var(--ck-text-dim)' }}>
@@ -628,6 +648,9 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                     <StatusPill tone={isPassView ? 'sky' : 'violet'} size="xs" label={planLabelOf(row)} />
+                    {!isPassView && planAudienceTag(row) && (
+                      <StatusPill tone="neutral" size="xs" label={planAudienceTag(row)} />
+                    )}
                     {priceTag && <StatusPill tone={priceTag === 'Promo' ? 'ok' : 'neutral'} size="xs" label={priceTag} />}
                     {isPassView && row.hasSubscription && (
                       <StatusPill tone="violet" size="xs" label={`+${row.subscriptionLabel || 'Plan'}`} />
@@ -636,9 +659,18 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                       <StatusPill tone="neutral" size="xs" label="Legacy" />
                     )}
                   </div>
-                  <span className="tabular" style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)' }}>
-                    {rupees(row.amount)}
-                  </span>
+                  <div className="tabular" style={{ textAlign: 'right' }}>
+                    <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)' }}>
+                      {rupees(row.amount)}
+                    </span>
+                    {(Number(row.originalAmount) > Number(row.amount) || row.couponCode) && (
+                      <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)' }}>
+                        {Number(row.originalAmount) > Number(row.amount) ? `List ${rupees(row.originalAmount)}` : ''}
+                        {Number(row.originalAmount) > Number(row.amount) && row.couponCode ? ' · ' : ''}
+                        {row.couponCode || ''}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {usagePct !== null && (

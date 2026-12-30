@@ -56,7 +56,7 @@ import {
   washBucketFromHint,
 } from './lib/orderBagDetails';
 import { expandBagAliasSet } from './lib/darkStore';
-import { calculateB2cPrice, cleanName as cleanOrderServiceName, isPlaceholderPhone, istDay, pickupDay, resolveActiveLegAndRider } from './lib/orders';
+import { calculateB2cPrice, cleanName as cleanOrderServiceName, isActiveDispatchRider, isPlaceholderPhone, istDay, pickupDay, resolveActiveLegAndRider } from './lib/orders';
 import { resolveActivatedArea } from './lib/puneAreas';
 
 export const firebaseConfig = {
@@ -1455,13 +1455,36 @@ export async function saveStoreReceipt(row, bags, reason = '') {
  * the rider app shows it first, the customer gets a push and a pop-up.
  * Only open pickups and drops (server checks).
  */
-export async function setB2cPriority(orderId, on) {
-  await httpsCallable(functions, 'adminSetOrderPriority')({ orderId, priority: on });
+export async function setB2cPriority(orderId, on, opts = {}) {
+  const pickupByMs = Number(opts?.pickupByMs);
+  const payload = {
+    orderId,
+    priority: Boolean(on),
+    ...(on && Number.isFinite(pickupByMs) && pickupByMs > 0 ? { pickupByMs } : {}),
+  };
+  await httpsCallable(functions, 'adminSetOrderPriority')(payload);
   await setDoc(doc(verCol, orderId), {
     history: arrayUnion(historyEntry(on ? 'priority_on' : 'priority_off', on ? 'Marked priority' : 'Priority removed')),
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
+  // Mirror priority pin onto any linked dark-store jute bags so Store Floor & Store App show it immediately.
+  try {
+    const bagSnap = await getDocs(query(collection(db, 'jute_bags'), where('current_order_id', '==', orderId)));
+    if (!bagSnap.empty) {
+      const batch = writeBatch(db);
+      bagSnap.docs.forEach((d) => {
+        batch.set(doc(db, 'jute_bags', d.id), {
+          priority_pinned: Boolean(on),
+          priority_pinned_at: on ? serverTimestamp() : null,
+          updated_at: serverTimestamp(),
+        }, { merge: true });
+      });
+      await batch.commit();
+    }
+  } catch (bagErr) {
+    console.warn('setB2cPriority bag sync skipped:', bagErr?.message || bagErr);
+  }
   logMgrStaffActivity('order_priority_updated', `${on ? 'Marked priority on' : 'Removed priority from'} order ${orderId}`, '', { orderId, priority: Boolean(on) });
 }
 
@@ -1525,7 +1548,9 @@ const isPerksPassEntry = (entry) => {
   const kind = String(entry?.planKind || entry?.kind || '').trim().toLowerCase();
   const pid = String(entry?.planId || '').trim().toLowerCase();
   const label = String(entry?.planLabel || '').trim().toLowerCase();
-  return kind === 'perks' || pid === 'andes_pass' || pid.startsWith('andes_pass') || label.includes('andes pass');
+  if (kind === 'perks') return true;
+  if (pid.includes('premium_pass')) return false;
+  return pid.includes('andes_pass') || label.includes('andes pass') || label.includes('andes_pass');
 };
 
 /** Everyone who bought a monthly subscription or Andes Pass (managerSubscribers), strictly separated. */
@@ -2008,7 +2033,7 @@ export async function updateB2cPayment(orderId, { status, method, amount, notes 
       cartPatch.payableAmount = nextAmt;
       cartPatch.calculatedAmount = nextAmt;
       cartPatch.manualAmountOverride = nextAmt === 0
-        ? true
+        ? bdSub > 0
         : (bdSub > 0 ? Math.abs(nextAmt - expectedTotal) >= 1 : Math.abs(prevAmt - nextAmt) >= 0.01);
       if (Object.keys(existingBd).length > 0) {
         cartPatch.breakdown = {
@@ -2142,10 +2167,7 @@ export async function fetchActiveRiders() {
           activeCount: Number(data.activeOrderCount) || 0,
         };
       })
-      .filter((r) => {
-        const role = String(r.role || '').toLowerCase();
-        return role !== 'ridermanager' && role !== 'admin' && r.isActive;
-      })
+      .filter((r) => isActiveDispatchRider(r))
       .sort((a, b) => {
         // Sort on-duty riders first, then by name
         if (a.onDuty !== b.onDuty) return a.onDuty ? -1 : 1;
@@ -3159,7 +3181,10 @@ export async function createWalkInOrder({
     amount: finalPrice,
     finalAmount: finalPrice,
     originalTotalCost: finalPrice,
-    breakdownReady: true,
+    breakdownReady: !(finalPrice <= 0 && !isSubLinked && !isEmployeeOrder && cleanLines.some((l) => (l.group === 'wash_fold' || l.group === 'wash_iron') && Number(l.kg) <= 0)),
+    ...(finalPrice <= 0 && !isSubLinked && !isEmployeeOrder && cleanLines.some((l) => (l.group === 'wash_fold' || l.group === 'wash_iron') && Number(l.kg) <= 0)
+      ? { breakdown: { weightPending: true, subtotal: 0, total: 0 } }
+      : {}),
     servicesConfirmed: true,
     pickupDate: today,
     scheduledPickupDate: today,
@@ -3168,8 +3193,8 @@ export async function createWalkInOrder({
     orderTimestamp: Date.now(),
     updatedAt: serverTimestamp(),
     paymentStatus: isPaid ? 'completed' : 'pending',
-    paymentMethod: payment.method || 'cod',
-    paymentMethodOnDelivery: payment.method || 'cod',
+    paymentMethod: payment.method === 'cash' || payment.method === 'cod' || !payment.method ? 'upi' : payment.method,
+    paymentMethodOnDelivery: payment.method === 'cash' || payment.method === 'cod' || !payment.method ? 'upi' : payment.method,
     paymentDoneOnDelivery: isPaid,
     hasPickup: resolvedOrderStatus === 'pending' && ch.defaultHasPickup,
     isWalkIn: ch.isWalkIn,
@@ -3237,8 +3262,10 @@ export async function createWalkInOrder({
     verifiedBy: actorEmail,
     payment: {
       status: isPaid ? 'paid' : 'unpaid',
-      method: payment.method || 'cod',
-      amount: finalPrice,
+      method: payment.method === 'cash' || payment.method === 'cod' || !payment.method ? 'upi' : payment.method,
+      ...((finalPrice <= 0 && !isSubLinked && !isEmployeeOrder && cleanLines.some((l) => (l.group === 'wash_fold' || l.group === 'wash_iron') && Number(l.kg) <= 0))
+        ? {}
+        : { amount: finalPrice }),
       notes: String(payment.notes || '').trim() || ch.reasonLabel,
       updatedAt: nowIso,
       updatedBy: actorEmail,
@@ -3351,6 +3378,8 @@ export async function createWalkInOrder({
       current_order_id: orderId,
       current_collection: 'cartdetails',
       order_global_number: null,
+      order_number: null,
+      globalOrderNumber: null,
       current_customer_name: trimmedName,
       current_customer_phone: cleanPhone || null,
       area_zone: resolvedArea || defaultAddrLabel || '',
@@ -3821,6 +3850,8 @@ export async function unassignJuteBag(bagId) {
             current_customer_phone: null,
             current_service: null,
             order_global_number: null,
+            order_number: null,
+            globalOrderNumber: null,
             area_zone: null,
             cloth_count: null,
             cloth_count_verified: null,

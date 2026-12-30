@@ -292,7 +292,7 @@ export function getOrderPartialMeta(order, { liveBags = [], totalOverride = null
 
   const hadPartialDeliveries =
     trips.length > 0 ||
-    deliveredCount > 0 ||
+    (!isTerminal && deliveredCount > 0) ||
     o.partialDelivery === true ||
     o.partiallyDelivered === true ||
     o.isPartiallyDelivered === true ||
@@ -354,8 +354,11 @@ export function getOrderPartialMeta(order, { liveBags = [], totalOverride = null
     isFullyPaid = true;
     amountPaid = total;
     amountDue = 0;
-  } else if (rawAmountDue > 0) {
-    // Explicit remaining due from server wins over paymentRecordedAt / stale status!
+  } else if (
+    rawAmountDue > 0 &&
+    (hadPartialDeliveries || rawAmountPaid > 0 || tripsPaidSum > 0 || payStatusRaw === 'partial')
+  ) {
+    // Explicit remaining due from server wins only on genuine split/partial payments!
     isFullyPaid = false;
     amountPaid = round2(Math.max(rawAmountPaid, tripsPaidSum));
     amountDue = rawAmountDue;
@@ -365,6 +368,13 @@ export function getOrderPartialMeta(order, { liveBags = [], totalOverride = null
     isFullyPaid = true;
     amountPaid = total;
     amountDue = 0;
+  } else if (rawAmountDue > 0) {
+    // Normal unpaid order carrying amountDue > 0 without any partial payment yet.
+    isFullyPaid = false;
+    amountPaid = 0;
+    amountDue = rawAmountDue;
+    isPartPaid = false;
+    hasExplicitSplitDue = false;
   } else if (hadPartialDeliveries && (rawAmountPaid > 0 || tripsPaidSum > 0)) {
     const paidSoFar = round2(Math.max(rawAmountPaid, tripsPaidSum));
     const rem = round2(Math.max(0, total - paidSoFar));
@@ -574,6 +584,25 @@ export function getOrderRevenueEvents(
 export function canCancelOrDeleteOrder(order) {
   if (!order) return { allowed: true, reason: '' };
   const meta = getOrderPartialMeta(order);
+  if (meta.isDelivered || meta.isTerminal) {
+    if (meta.trips.length > 0) {
+      const paidPart = meta.amountPaid > 0 ? ` and ₹${fmtInrPlain(meta.amountPaid)} was already paid` : '';
+      return {
+        allowed: false,
+        reason: `Completed order with prior part delivery (${meta.trips.length} trip${meta.trips.length === 1 ? '' : 's'}${paidPart}).`,
+        amountPaid: meta.amountPaid,
+        deliveredCount: meta.deliveredCount,
+        isFullyDelivered: true,
+      };
+    }
+    return {
+      allowed: false,
+      reason: 'Delivered orders cannot be cancelled.',
+      amountPaid: meta.amountPaid,
+      deliveredCount: meta.deliveredCount,
+      isFullyDelivered: true,
+    };
+  }
   const hasDeliveredBags = meta.trips.length > 0 || meta.deliveredCount > 0;
   const hasPartPayment = meta.hadPartialDeliveries && meta.amountPaid > 0;
   if (hasDeliveredBags || hasPartPayment) {

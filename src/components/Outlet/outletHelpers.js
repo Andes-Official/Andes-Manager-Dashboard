@@ -284,9 +284,6 @@ export function resolveOrderPaymentMeta(order) {
     return { label: 'Andes Pass', tone: 'violet', paid: true, method: 'andes_pass' };
   }
   const paid = isOrderPaid(order);
-  if (paid && (method === 'cash' || order.cashFallbackUsed === true)) {
-    return { label: 'Cash Fallback', tone: 'ok', paid: true, method: 'cash' };
-  }
   if (paid) {
     return { label: 'UPI Paid', tone: 'ok', paid: true, method: 'upi' };
   }

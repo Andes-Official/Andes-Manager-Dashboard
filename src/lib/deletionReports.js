@@ -128,11 +128,31 @@ function writeSession(list) {
   }
 }
 
-function primaryRecordKey(r) {
+function recordMatchKeys(r) {
+  const keys = new Set();
+  const add = (val) => {
+    const clean = String(val ?? '').trim().replace(/^#/, '').toLowerCase();
+    if (clean) keys.add(clean);
+  };
   const recs = Array.isArray(r?.records) ? r.records : [];
-  const first = recs[0] || {};
-  const k = first.orderNumber || first.globalOrderNumber || first.id || first.uid || first.code || r?.actionLabel || '';
-  return String(k).trim().toLowerCase();
+  for (const rec of recs.slice(0, 3)) {
+    if (!rec || typeof rec !== 'object') continue;
+    add(rec.id);
+    add(rec.uid);
+    add(rec.code);
+    add(rec.orderNumber);
+    add(rec.globalOrderNumber);
+    const titleMatch = String(rec.title || '').match(/#([A-Za-z0-9_-]{3,})/);
+    if (titleMatch) add(titleMatch[1]);
+  }
+  const labelMatch = String(r?.actionLabel || '').match(/#([A-Za-z0-9_-]{3,})/);
+  if (labelMatch) add(labelMatch[1]);
+  return [...keys];
+}
+
+function primaryRecordKey(r) {
+  const keys = recordMatchKeys(r);
+  return keys[0] || String(r?.actionLabel || '').trim().toLowerCase();
 }
 
 export function mergeDeletionReports(cloudList = [], localList = []) {
@@ -144,17 +164,40 @@ export function mergeDeletionReports(cloudList = [], localList = []) {
     const prev = byId.get(r.id);
     if (!prev || (normalized.synced && !prev.synced)) byId.set(r.id, normalized);
   }
-  const bySignature = new Map();
-  for (const r of byId.values()) {
-    const recKey = primaryRecordKey(r);
-    const bucket5s = Math.floor((Number(r.createdAtMs) || 0) / 5000);
-    const sig = recKey ? `${r.category}|${recKey}|${bucket5s}` : r.id;
-    const prev = bySignature.get(sig);
-    if (!prev || (r.synced && !prev.synced) || (!prev.synced && Number(r.createdAtMs || 0) > Number(prev.createdAtMs || 0))) {
-      bySignature.set(sig, r);
+  const sorted = Array.from(byId.values()).sort((a, b) => {
+    if (Boolean(b.synced) !== Boolean(a.synced)) return b.synced ? 1 : -1;
+    return (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0);
+  });
+  const kept = [];
+  const keptKeys = [];
+  for (const r of sorted) {
+    const keys = recordMatchKeys(r);
+    const ts = Number(r.createdAtMs) || 0;
+    const dupIdx = kept.findIndex((prev, idx) => {
+      if (prev.category !== r.category) return false;
+      if (Math.abs((Number(prev.createdAtMs) || 0) - ts) > 120000) return false;
+      if (!keys.length || !keptKeys[idx].length) return false;
+      return keys.some((k) => keptKeys[idx].includes(k));
+    });
+    if (dupIdx === -1) {
+      kept.push(r);
+      keptKeys.push(keys);
+    } else {
+      // Keep the entry with richer metadata / restore payload
+      const existing = kept[dupIdx];
+      const preferNew =
+        (!existing.synced && r.synced) ||
+        (Boolean(r.restorePayload) && !existing.restorePayload) ||
+        ((r.records?.length || 0) > (existing.records?.length || 0));
+      if (preferNew) {
+        kept[dupIdx] = r;
+        keptKeys[dupIdx] = [...new Set([...keptKeys[dupIdx], ...keys])];
+      } else {
+        keptKeys[dupIdx] = [...new Set([...keptKeys[dupIdx], ...keys])];
+      }
     }
   }
-  return Array.from(bySignature.values()).sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+  return kept.sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
 }
 
 function mergeReports(cloudList, localList) {
@@ -170,7 +213,12 @@ export async function recordManagerDeletionReport(db, auth, {
   autoOpen = false,
 }) {
   const now = Date.now();
-  const id = `del_${now}_${Math.random().toString(36).slice(2, 8)}`;
+  const fullRecords = (Array.isArray(records) ? records : []).map(sanitizeRecord);
+  const safeCat = String(category || 'deletion').replace(/[^a-z0-9_-]/gi, '_');
+  const firstKey = primaryRecordKey({ records: fullRecords, actionLabel }).replace(/[^a-z0-9_-]/gi, '_').slice(0, 32);
+  const id = firstKey
+    ? `del_${safeCat}_${firstKey}_${Math.floor(now / 60000)}`
+    : `del_${now}_${Math.random().toString(36).slice(2, 8)}`;
   const user = auth?.currentUser;
   const deletedBy = {
     email: user?.email || 'manager',
@@ -178,7 +226,6 @@ export async function recordManagerDeletionReport(db, auth, {
     uid: user?.uid || '',
   };
 
-  const fullRecords = (Array.isArray(records) ? records : []).map(sanitizeRecord);
   const storedRecords = fullRecords.slice(0, MAX_STORED_RECORDS);
   const report = {
     id,

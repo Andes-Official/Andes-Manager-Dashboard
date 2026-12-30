@@ -29,6 +29,7 @@ import { db, maskPhone } from '../../firebase';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { bagDisplayCode, effectiveOrderStatus, isTerminalOrderStatus, stageMeta } from '../../lib/darkStore';
+import { isActiveDispatchRider } from '../../lib/walkIn';
 import { collectRiderPartialTrips, fmtInrPlain } from '../../lib/partialDelivery';
 import {
   MAP_THEME_OPTIONS,
@@ -47,6 +48,17 @@ import { STORE_HQ, resolveActivatedArea, extractOrderCoordinates } from '../../l
 import { downloadCsvFile, downloadExcelWorkbook, printActivityReportPdf } from '../../lib/reportExport';
 import { MetricFormulaEye } from '../ui';
 import { getExplainerItem } from '../../lib/managerExplainers';
+
+const formatSourceAppLabel = (ev) => {
+  const raw = String(ev?.actor_app || ev?.portal || '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw.includes('store')) return 'Store App';
+  if (raw.includes('rider')) return 'Rider App';
+  if (raw.includes('manager')) return 'Manager Web';
+  if (raw.includes('admin')) return 'Admin Web';
+  if (raw.includes('user') || raw.includes('customer')) return 'Customer App';
+  return raw.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+};
 
 const LOG_LABELS = {
   check_in: 'Checked In',
@@ -538,6 +550,7 @@ export default function LiveActivityBoard({
   isToday = true,
   loadingHistory = false,
   canEdit = false,
+  riderLiveLocations = {},
   onEditWorkerBreak,
   onReopenShift,
   onDismissSignOutWarning,
@@ -852,15 +865,17 @@ export default function LiveActivityBoard({
       const pendingItems = [];
       const isInactive = String(w.status || 'active').toLowerCase() === 'inactive';
       if (!isInactive) {
-        const shiftStartMins = hhmmToMins(w.shift_start || '09:00');
-        const shiftEndMins = hhmmToMins(w.shift_end || '19:00');
+        const schedStart = schedule?.overviewStart || w.shift_start || '09:00';
+        const schedEnd = schedule?.overviewEnd || w.shift_end || '19:00';
+        const shiftStartMins = hhmmToMins(schedStart);
+        const shiftEndMins = hhmmToMins(schedEnd);
         if (!sh?.first_check_in_at && !sh?.check_in_at) {
           if (!isToday || (shiftStartMins != null && curIstMins > shiftStartMins + 15)) {
-            pendingItems.push(`No check-in logged (shift starts ${w.shift_start || '09:00'})`);
+            pendingItems.push(`No check-in logged (shift starts ${schedStart})`);
           }
         }
         if ((checkedIn || onBreak) && (!isToday || (shiftEndMins != null && curIstMins > shiftEndMins + 30))) {
-          pendingItems.push(isToday ? `Past shift end (${w.shift_end || '19:00'}) without check-out` : 'Shift check-out missing for this date');
+          pendingItems.push(isToday ? `Past shift end (${schedEnd}) without check-out` : 'Shift check-out missing for this date');
         }
         if (sh?.signed_out_warning) {
           pendingItems.push('Signed out of Store App while still checked in');
@@ -948,10 +963,13 @@ export default function LiveActivityBoard({
     }
 
     return (riders || [])
-      .filter((r) => !r.removedAt && r.isActive !== false && r.role !== 'admin' && r.role !== 'riderManager')
+      .filter((r) => isActiveDispatchRider(r))
       .map((r) => {
         const rid = r.id;
         const rEmail = String(r.email || '').toLowerCase();
+        const loc = riderLiveLocations?.[rid] || null;
+        const locMs = tsToDate(loc?.updatedAt || loc?.timestamp)?.getTime() || 0;
+        const gpsStale = isToday && locMs > 0 && (nowMs - locMs) > 12 * 60e3;
         const myOrders = (orders || []).filter(
           (o) => o.riderId === rid || o.pickupRiderId === rid || o.deliveryRiderId === rid,
         );
@@ -998,7 +1016,24 @@ export default function LiveActivityBoard({
             });
           }
         }
-        const assignedOpenOrders = Array.from(openAssignedMap.values());
+        const inTransitDeliveries = activeDeliveries.filter((o) => {
+          const st = effectiveOrderStatus(o);
+          return st.includes('out for delivery') || st.includes('delivery partner') || st.includes('partial');
+        });
+        const queuedReadyDeliveries = activeDeliveries.filter((o) => {
+          const st = effectiveOrderStatus(o);
+          return st.includes('ready for delivery') && !st.includes('out for delivery') && !st.includes('delivery partner');
+        });
+        const assignedOpenOrders = Array.from(openAssignedMap.values()).sort((a, b) => {
+          const score = (entry) => {
+            const st = effectiveOrderStatus(entry.order);
+            if (st.includes('out for delivery') || st.includes('delivery partner')) return 0;
+            if (entry.leg === 'pickup') return 1;
+            if (st.includes('partial')) return 2;
+            return 3;
+          };
+          return score(a) - score(b);
+        });
         const rShift = riderShifts?.[rid] || null;
         const dailyLoad = assignedOpenOrders.length;
 
@@ -1008,17 +1043,23 @@ export default function LiveActivityBoard({
         });
 
         const outBags = (bags || []).filter(
-          (b) => String(b.status || '').toLowerCase() === 'out_for_delivery' && activeDeliveries.some((o) => o.id === b.current_order_id),
+          (b) => String(b.status || '').toLowerCase() === 'out_for_delivery' && inTransitDeliveries.some((o) => o.id === b.current_order_id),
         );
 
         let column = r.onDuty ? 'available' : 'offline';
         let subStatus = r.onDuty ? 'Online / Ready' : 'Off Duty';
-        if (activeDeliveries.length > 0 || outBags.length > 0) {
+        if ((inTransitDeliveries.length > 0 || outBags.length > 0) && !gpsStale) {
           column = 'delivery';
-          subStatus = `${activeDeliveries.length} Delivery Leg${activeDeliveries.length === 1 ? '' : 's'}`;
+          subStatus = `${inTransitDeliveries.length || outBags.length} Out for Delivery`;
         } else if (pendingPickups.length > 0) {
           column = 'pickup';
-          subStatus = `${pendingPickups.length} Pickup Leg${pendingPickups.length === 1 ? '' : 's'}`;
+          subStatus = `${pendingPickups.length} Pickup Leg${pendingPickups.length === 1 ? '' : 's'}${queuedReadyDeliveries.length > 0 ? ` · ${queuedReadyDeliveries.length} queued` : ''}`;
+        } else if (inTransitDeliveries.length > 0 || outBags.length > 0) {
+          column = r.onDuty ? 'available' : 'offline';
+          subStatus = `${inTransitDeliveries.length || outBags.length} Delivery (GPS stale)`;
+        } else if (queuedReadyDeliveries.length > 0) {
+          column = 'available';
+          subStatus = `${queuedReadyDeliveries.length} Ready (Queued)`;
         }
 
         const timeline = [
@@ -1078,7 +1119,7 @@ export default function LiveActivityBoard({
           onDuty: Boolean(r.onDuty),
           column,
           subStatus,
-          ordersCompleted: completedOrders.length + partialInfo.totalTrips,
+          ordersCompleted: completedOrders.length,
           partialTrips: partialInfo.totalTrips,
           partialCollected: partialInfo.totalCollected,
           bagsDone: myBagScans.length,
@@ -1091,7 +1132,7 @@ export default function LiveActivityBoard({
           activeBags: outBags,
         };
       });
-  }, [riders, riderShifts, orders, bags, bagHistory, selectedDate]);
+  }, [riders, riderShifts, riderLiveLocations, orders, bags, bagHistory, selectedDate, isToday, nowMs]);
 
   const filteredWorkers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1292,7 +1333,7 @@ export default function LiveActivityBoard({
               { id: 'workers', label: 'Workers', count: filteredWorkers.length },
               { id: 'riders', label: 'Riders', count: filteredRiders.length },
               { id: 'both', label: 'Both', count: null },
-              { id: 'audit', label: 'Audit Feed', count: auditEvents.length },
+              { id: 'audit', label: 'Audit Feed', count: loadingHistory ? null : auditEvents.length },
             ].map((opt) => {
               const active = boardType === opt.id;
               return (
@@ -1724,6 +1765,12 @@ export default function LiveActivityBoard({
                               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                                 {r.assignedOpenOrders?.[0] ? (
                                   <>
+                                    <span
+                                      className={`ck-pill ck-pill-xs ${r.assignedOpenOrders[0].leg === 'pickup' ? 'ck-pill-blue' : 'ck-pill-ok'}`}
+                                      style={{ marginRight: 4, fontSize: 9, padding: '0 4px' }}
+                                    >
+                                      {r.assignedOpenOrders[0].leg === 'pickup' ? 'PKP' : 'DEL'}
+                                    </span>
                                     <button
                                       type="button"
                                       className="ck-link-btn tabular"
@@ -1857,7 +1904,7 @@ export default function LiveActivityBoard({
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', paddingLeft: 14 }}>
                         {formatActorDisplay(ev)}
-                        {ev.actor_app ? ` (${ev.actor_app})` : ev.portal ? ` (${ev.portal})` : ''}
+                        {formatSourceAppLabel(ev) ? ` (${formatSourceAppLabel(ev)})` : ''}
                         {ev.order_id ? (
                           <>
                             {' · '}

@@ -234,5 +234,5 @@ test('collectRiderPartialTrips deduplicates partialHistory and order.partialDeli
   const rowA = rows.find((r) => r.riderId === 'rider_A');
   assert.equal(rowA.partialTripsToday, 1);
   assert.equal(rowA.partialCollectedToday, 472);
-  assert.equal(rowA.deliveriesTodayDone, 1);
+  assert.equal(rowA.deliveriesTodayDone, 0);
 });

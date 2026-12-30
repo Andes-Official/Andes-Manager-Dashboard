@@ -43,9 +43,10 @@ function istDayRangeTimestamps(dayStr) {
  */
 export default function useDispatchData({ referenceDay = todayIstDay(), enabled = true } = {}) {
   const [activeOrders, setActiveOrders] = useState(null);
-  const [riders, setRiders] = useState([]);
-  const [juteBags, setJuteBags] = useState([]);
-  const [daySlice, setDaySlice] = useState({ day: referenceDay, updated: null, delivered: null, created: null });
+  const [riders, setRiders] = useState(null);
+  const [juteBags, setJuteBags] = useState(null);
+  const [verifications, setVerifications] = useState({});
+  const [daySlice, setDaySlice] = useState({ day: referenceDay, updated: null, delivered: null, pickedUp: null, created: null });
   const [syncingDay, setSyncingDay] = useState(false);
   const [error, setError] = useState('');
   const dayCacheRef = useRef(new Map());
@@ -75,6 +76,11 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
         (snap) => setJuteBags(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
         () => setJuteBags([]),
       ),
+      onSnapshot(
+        query(collection(db, 'managerVerifications'), limit(400)),
+        (snap) => setVerifications(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]))),
+        () => setVerifications({}),
+      ),
     ];
 
     return () => unsubs.forEach((u) => {
@@ -92,21 +98,26 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
         day: referenceDay,
         updated: cached.updated,
         delivered: cached.delivered,
+        pickedUp: cached.pickedUp ?? [],
         created: cached.created,
       });
     } else {
       setSyncingDay(true);
-      setDaySlice({ day: referenceDay, updated: null, delivered: null, created: null });
+      setDaySlice({ day: referenceDay, updated: null, delivered: null, pickedUp: null, created: null });
     }
 
     const { startTs, endTs } = istDayRangeTimestamps(referenceDay);
     let updatedRef = cached?.updated ?? null;
     let deliveredRef = cached?.delivered ?? null;
+    let pickedUpRef = cached?.pickedUp ?? null;
     let createdRef = cached?.created ?? null;
 
     const commit = () => {
-      const next = { updated: updatedRef, delivered: deliveredRef, created: createdRef };
-      if (updatedRef !== null && deliveredRef !== null && createdRef !== null) {
+      const ready = updatedRef !== null && deliveredRef !== null && pickedUpRef !== null && createdRef !== null;
+      // On cold load, wait until all 4 day queries resolve so numbers don't flicker upward in steps.
+      if (!cached && !ready) return;
+      const next = { updated: updatedRef, delivered: deliveredRef, pickedUp: pickedUpRef, created: createdRef };
+      if (ready) {
         dayCacheRef.current.set(referenceDay, next);
         setSyncingDay(false);
       }
@@ -123,6 +134,11 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
         query(collection(db, 'cartdetails'), where('deliveredAt', '>=', startTs), where('deliveredAt', '<', endTs)),
         (snap) => { deliveredRef = snap.docs.map((d) => ({ id: d.id, ...d.data() })); commit(); },
         () => { deliveredRef = []; commit(); },
+      ),
+      onSnapshot(
+        query(collection(db, 'cartdetails'), where('pickedUpAt', '>=', startTs), where('pickedUpAt', '<', endTs)),
+        (snap) => { pickedUpRef = snap.docs.map((d) => ({ id: d.id, ...d.data() })); commit(); },
+        () => { pickedUpRef = []; commit(); },
       ),
       onSnapshot(
         query(collection(db, 'cartdetails'), where('createdAt', '>=', startTs), where('createdAt', '<', endTs)),
@@ -152,19 +168,22 @@ export default function useDispatchData({ referenceDay = todayIstDay(), enabled 
     const byId = new Map();
     if (daySlice.day === referenceDay) {
       if (daySlice.created) daySlice.created.forEach((o) => { if (o?.id) byId.set(o.id, o); });
+      if (daySlice.pickedUp) daySlice.pickedUp.forEach((o) => { if (o?.id) byId.set(o.id, o); });
       if (daySlice.delivered) daySlice.delivered.forEach((o) => { if (o?.id) byId.set(o.id, o); });
       if (daySlice.updated) daySlice.updated.forEach((o) => { if (o?.id) byId.set(o.id, o); });
     }
     if (activeOrders) activeOrders.forEach((o) => { if (o?.id) byId.set(o.id, o); });
     return [...byId.values()];
-  }, [activeOrders, referenceDay, daySlice.day, daySlice.created, daySlice.delivered, daySlice.updated]);
+  }, [activeOrders, referenceDay, daySlice.day, daySlice.created, daySlice.pickedUp, daySlice.delivered, daySlice.updated]);
 
-  // Only show full loading spinner on initial boot (never when switching Yesterday/Today/Tomorrow)
-  const loading = enabled && !error && activeOrders === null;
+  // Wait for initial fleet, bags, active orders, and day slice on boot (never flash blank on day switches)
+  const dayReady = daySlice.day === referenceDay && daySlice.updated !== null && daySlice.delivered !== null && daySlice.pickedUp !== null && daySlice.created !== null;
+  const loading = enabled && !error && (activeOrders === null || riders === null || juteBags === null || (!dayCacheRef.current.has(referenceDay) && !dayReady));
 
   return {
     orders,
-    riders,
+    riders: riders || [],
+    verifications,
     liveBagsByOrderId,
     loading,
     syncingDay,

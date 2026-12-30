@@ -359,8 +359,8 @@ test('Bug 5: isPaymentCollected and receiptTotals exclude pending, unweighed, ca
 
   const rec = receiptTotals(rows, { from: TODAY, to: TODAY });
   assert.equal(rec.collectedCount, 3);
-  assert.equal(rec.collectedUpi, 199 + 444);
-  assert.equal(rec.collectedCash, 30);
+  assert.equal(rec.collectedUpi, 199 + 444 + 30);
+  assert.equal(rec.collectedCash, 0);
   assert.equal(rec.collected, 199 + 444 + 30);
   assert.equal(rec.collected, collectedRows.reduce((s, r) => s + r.payment.amount, 0));
   assert.equal(rec.dueCount, 1);
@@ -462,7 +462,7 @@ test('computeCanonicalOrderBill computes canonical totals while payment.methodLa
     services: [{ service: 'Wash & Fold', weight: 2, rate: 60 }],
   });
   const cashBill = computeCanonicalOrderBill(cashRow);
-  assert.equal(cashRow.payment.methodLabel, 'Cash');
+  assert.equal(cashRow.payment.methodLabel, 'UPI');
   assert.equal(cashBill.isPaid, true);
   assert.equal(cashBill.paid, 120);
   assert.equal(cashBill.due, 0);

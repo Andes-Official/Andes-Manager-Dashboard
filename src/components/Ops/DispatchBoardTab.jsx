@@ -26,6 +26,7 @@ import {
   Table2,
   Truck,
   X,
+  Zap,
 } from 'lucide-react';
 import { auth, db, maskPhone } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
@@ -37,15 +38,17 @@ import useDispatchData from '../../hooks/useDispatchData';
 import {
   buildCanonicalRiderIndex,
   classifyOrderForDispatch,
-  DISPATCH_SUB_FILTERS,
   filterDispatchItems,
   formatDispatchSchedule,
+  getDispatchSubFilters,
   getRiderDispatchOrders,
   summarizeDispatch,
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
 import {
   cleanServiceName,
+  getPriorityMeta,
+  isActivePriorityOrder,
 } from '../../lib/orders';
 import { getOrderPartialMeta, fmtInrPlain } from '../../lib/partialDelivery';
 import { formatShortIstDate, formatShortIstDateTime, todayIstDay } from '../../lib/delayClassification';
@@ -65,10 +68,15 @@ function useViewportWidth() {
   return width;
 }
 
-function formatServicesInline(order) {
+function formatServicesInline(order, verification = null) {
   const out = [];
-  if (Array.isArray(order?.services) && order.services.length > 0) {
-    for (const s of order.services) {
+  const src = (Array.isArray(verification?.services) && verification.services.length > 0)
+    ? verification.services
+    : (Array.isArray(order?.verifiedServices) && order.verifiedServices.length > 0)
+      ? order.verifiedServices
+      : order?.services;
+  if (Array.isArray(src) && src.length > 0) {
+    for (const s of src) {
       if (typeof s === 'string') out.push(cleanServiceName(s));
       else if (s && typeof s === 'object') {
         const name = cleanServiceName(s.serviceName || s.service || s.name || s.title || 'Service');
@@ -76,8 +84,8 @@ function formatServicesInline(order) {
         out.push(qty ? `${name} (${qty})` : name);
       }
     }
-  } else if (order?.services && typeof order.services === 'object') {
-    for (const [k, v] of Object.entries(order.services)) {
+  } else if (src && typeof src === 'object') {
+    for (const [k, v] of Object.entries(src)) {
       const qty = typeof v === 'number' ? v : Number(v?.quantity ?? v?.qty ?? 0);
       const label = cleanServiceName(k);
       out.push(qty > 0 ? `${label} × ${qty}` : label);
@@ -214,6 +222,7 @@ export default function DispatchBoardTab({
   const [riderFilter, setRiderFilter] = useState(initialRiderId || 'all');
   const [areaFilter, setAreaFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [priorityOnly, setPriorityOnly] = useState(false);
   const [includeDoneToday, setIncludeDoneToday] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
   const [showRiderTable, setShowRiderTable] = useState(true);
@@ -265,7 +274,7 @@ export default function DispatchBoardTab({
     }
   }, [initialBucket, initialRiderId, onInitialHandled]);
 
-  const { orders, riders, liveBagsByOrderId, loading, syncingDay, error } = useDispatchData({
+  const { orders, riders, verifications, liveBagsByOrderId, loading, syncingDay, error } = useDispatchData({
     referenceDay,
     enabled: true,
   });
@@ -312,16 +321,26 @@ export default function DispatchBoardTab({
     [classified, riders, areaFilter, includeDoneToday, referenceDay],
   );
 
-  const visibleItems = useMemo(
-    () =>
-      filterDispatchItems(summary.baseFiltered, {
-        bucket: activeBucket,
-        subFilter,
-        riderFilter,
-        includeDoneToday,
-      }),
-    [summary.baseFiltered, activeBucket, subFilter, riderFilter, includeDoneToday],
+  const priorityCount = useMemo(
+    () => summary.baseFiltered.filter((item) => item?.hasRelevantBucket && isActivePriorityOrder(item.order)).length,
+    [summary.baseFiltered],
   );
+
+  const visibleItems = useMemo(() => {
+    const base = filterDispatchItems(summary.baseFiltered, {
+      bucket: activeBucket,
+      subFilter,
+      riderFilter,
+      includeDoneToday,
+    });
+    const narrowed = priorityOnly ? base.filter((item) => isActivePriorityOrder(item.order)) : base;
+    return [...narrowed].sort((a, b) => {
+      const ap = isActivePriorityOrder(a.order) ? 1 : 0;
+      const bp = isActivePriorityOrder(b.order) ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return 0;
+    });
+  }, [summary.baseFiltered, activeBucket, subFilter, riderFilter, includeDoneToday, priorityOnly]);
 
   const groupedItems = useMemo(() => {
     if (!groupByRider) return [];
@@ -396,6 +415,8 @@ export default function DispatchBoardTab({
           current_customer_name: null,
           current_service: null,
           order_global_number: null,
+          order_number: null,
+          globalOrderNumber: null,
           cloth_count: null,
           cloth_count_verified: null,
           verified_cloth_count: null,
@@ -510,6 +531,8 @@ export default function DispatchBoardTab({
           current_customer_name: null,
           current_service: null,
           order_global_number: null,
+          order_number: null,
+          globalOrderNumber: null,
           cloth_count: null,
           cloth_count_verified: null,
           verified_cloth_count: null,
@@ -604,7 +627,7 @@ export default function DispatchBoardTab({
     () => getRiderDispatchOrders(summary.baseFiltered, inspectedRiderId),
     [summary.baseFiltered, inspectedRiderId],
   );
-  const subFilters = DISPATCH_SUB_FILTERS[activeBucket] || [];
+  const subFilters = getDispatchSubFilters(dayShort)[activeBucket] || [];
 
   // STRICT 7-KPI SCOREBOARD PARITY (1-to-1 with DISPATCH_BUCKETS)
   const kpiCards = [
@@ -1316,6 +1339,27 @@ export default function DispatchBoardTab({
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setPriorityOnly((v) => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              borderRadius: 7,
+              padding: '5px 10px',
+              fontSize: 11.5,
+              fontWeight: 700,
+              border: `1px solid ${priorityOnly ? 'var(--ck-warn-border)' : 'var(--ck-border-strong)'}`,
+              background: priorityOnly ? 'var(--ck-warn-soft)' : 'var(--ck-surface)',
+              color: priorityOnly ? 'var(--ck-warn)' : 'var(--ck-text-dim)',
+              cursor: 'pointer',
+              fontFamily: 'var(--ck-font)',
+            }}
+            title="Show only active priority orders"
+          >
+            <Zap size={12} /> Priority ({priorityCount})
+          </button>
           {counts.customerHoldCount > 0 && (
             <span
               style={{
@@ -1402,8 +1446,8 @@ export default function DispatchBoardTab({
               },
               {
                 label: 'Active Open Load',
-                value: fleetSummary.assignedOpen,
-                sub: `${breakdown.totalRow.totalDelayed || 0} delayed across fleet`,
+                value: breakdown.totalRow.totalOpen,
+                sub: `${fleetSummary.assignedOpen} assigned · ${fleetSummary.unassignedOpen} unassigned · ${breakdown.totalRow.totalDelayed || 0} delayed`,
                 color: (breakdown.totalRow.totalDelayed || 0) > 0 ? 'var(--ck-warn)' : 'var(--ck-accent-2)',
               },
             ].map((s) => (
@@ -1528,8 +1572,8 @@ export default function DispatchBoardTab({
                     <th>Rider</th>
                     <th style={{ textAlign: 'center' }}>Done ({dayShort})</th>
                     <th style={{ textAlign: 'center' }}>Total</th>
-                    <th style={{ textAlign: 'center' }}>Pickups Today</th>
-                    <th style={{ textAlign: 'center' }}>Deliveries Today</th>
+                    <th style={{ textAlign: 'center' }}>Pickups ({dayShort})</th>
+                    <th style={{ textAlign: 'center' }}>Deliveries ({dayShort})</th>
                     <th style={{ textAlign: 'center' }}>Pickups Delayed</th>
                     <th style={{ textAlign: 'center' }}>Deliveries Delayed</th>
                     <th style={{ textAlign: 'center' }}>Upcoming Pickups</th>
@@ -1681,9 +1725,9 @@ export default function DispatchBoardTab({
                                   <span style={{ fontSize: 10, fontWeight: 600, marginLeft: 2 }}>+{r.deliveriesTodayInStore}s</span>
                                 ) : null}
                               </span>
-                              {(r.deliveriesTodayTotal > 0 || r.deliveriesTodayInStore > 0) && (
+                              {(r.deliveriesTodayTotal > 0 || r.deliveriesTodayInStore > 0 || r.partialTripsToday > 0) && (
                                 <span style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
-                                  {r.deliveriesTodayPending}p / {r.deliveriesTodayDone}d{r.deliveriesTodayInStore > 0 ? ` +${r.deliveriesTodayInStore}s` : ''}
+                                  {r.deliveriesTodayPending}p / {r.deliveriesTodayDone}d{r.deliveriesTodayInStore > 0 ? ` +${r.deliveriesTodayInStore}s` : ''}{r.partialTripsToday > 0 ? ` +${r.partialTripsToday}pt` : ''}
                                 </span>
                               )}
                             </button>
@@ -1774,6 +1818,54 @@ export default function DispatchBoardTab({
                     })
                   )}
 
+                  {(breakdown.inStoreSummary.dueToday > 0 || breakdown.inStoreSummary.future > 0 || breakdown.inStoreSummary.processingDelayed > 0) && (
+                    <tr style={{ background: 'var(--ck-surface-2)' }}>
+                      <td style={{ fontWeight: 600, color: 'var(--ck-text-dim)' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <Store size={12} /> In Store (Unassigned)
+                        </span>
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text-muted)' }}>—</td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text-dim)' }}>
+                        {breakdown.inStoreSummary.dueToday + breakdown.inStoreSummary.future + breakdown.inStoreSummary.processingDelayed}
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text-muted)' }}>—</td>
+                      <td style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          disabled={breakdown.inStoreSummary.dueToday === 0}
+                          onClick={() => selectBucket('delivery_today', 'in_store')}
+                          style={cellBtnStyle(breakdown.inStoreSummary.dueToday, 'var(--ck-text-dim)', 'var(--ck-surface)', 'var(--ck-border-strong)')}
+                        >
+                          {breakdown.inStoreSummary.dueToday}
+                        </button>
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text-muted)' }}>—</td>
+                      <td style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          disabled={breakdown.inStoreSummary.processingDelayed === 0}
+                          onClick={() => selectBucket('delivery_delayed', 'in_store')}
+                          style={cellBtnStyle(breakdown.inStoreSummary.processingDelayed, 'var(--ck-warn)', 'var(--ck-warn-soft)', 'var(--ck-warn-border)')}
+                        >
+                          {breakdown.inStoreSummary.processingDelayed}
+                        </button>
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text-muted)' }}>—</td>
+                      <td style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          disabled={breakdown.inStoreSummary.future === 0}
+                          onClick={() => selectBucket('delivery_future', 'in_store')}
+                          style={cellBtnStyle(breakdown.inStoreSummary.future, 'var(--ck-accent-2)', 'var(--ck-accent-soft)', 'var(--ck-accent-border)')}
+                        >
+                          {breakdown.inStoreSummary.future}
+                        </button>
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-text-muted)' }}>—</td>
+                    </tr>
+                  )}
+
                   {breakdown.rows.length > 0 && (
                     <tr
                       style={{
@@ -1800,14 +1892,21 @@ export default function DispatchBoardTab({
                       <td style={{ textAlign: 'center', color: 'var(--ck-accent-2)' }}>
                         <div>{breakdown.totalRow.deliveriesTodayTotal}</div>
                         <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
-                          {breakdown.totalRow.deliveriesTodayPending}p / {breakdown.totalRow.deliveriesTodayDone}d
+                          {breakdown.totalRow.deliveriesTodayPending}p / {breakdown.totalRow.deliveriesTodayDone}d{breakdown.totalRow.partialTripsToday > 0 ? ` +${breakdown.totalRow.partialTripsToday}pt` : ''}
                         </div>
                       </td>
                       <td style={{ textAlign: 'center', color: 'var(--ck-danger)' }}>{breakdown.totalRow.pickupsDelayed}</td>
-                      <td style={{ textAlign: 'center', color: 'var(--ck-warn)' }}>{breakdown.totalRow.deliveriesDelayed}</td>
+                      <td style={{ textAlign: 'center', color: 'var(--ck-warn)' }}>
+                        <div>{breakdown.totalRow.deliveriesDelayed}</div>
+                        {breakdown.inStoreSummary.processingDelayed > 0 && (
+                          <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--ck-text-dim)' }}>
+                            +{breakdown.inStoreSummary.processingDelayed}s
+                          </div>
+                        )}
+                      </td>
                       <td style={{ textAlign: 'center', color: 'var(--ck-violet)' }}>{breakdown.totalRow.pickupsFuture}</td>
                       <td style={{ textAlign: 'center', color: 'var(--ck-accent-2)' }}>
-                        {breakdown.totalRow.deliveriesFuture + breakdown.totalRow.deliveriesFutureInStore}
+                        {breakdown.totalRow.deliveriesFuture + breakdown.totalRow.deliveriesFutureInStore + breakdown.inStoreSummary.future}
                       </td>
                       <td style={{ textAlign: 'center', color: 'var(--ck-text)' }}>{breakdown.totalRow.totalOpen}</td>
                     </tr>
@@ -1849,7 +1948,7 @@ export default function DispatchBoardTab({
                     style={{ fontSize: 11, padding: '3px 9px', borderRadius: 6 }}
                     onClick={() => selectBucket('delivery_today', 'in_store')}
                   >
-                    Due Today
+                    Due {dayShort}
                   </button>
                 )}
                 {breakdown.inStoreSummary.future > 0 && (
@@ -2001,13 +2100,14 @@ export default function DispatchBoardTab({
                   )}
                   {grp.items.map((item) => {
                     const meta = getBucketMeta(item, activeBucket, referenceDay, istToday);
-                    const services = formatServicesInline(item.order);
+                    const services = formatServicesInline(item.order, verifications?.[item.id]);
+                    const priorityMeta = isActivePriorityOrder(item.order) ? getPriorityMeta(item.order) : null;
                     const pSlot = formatSlot24h(item.pickupSlot);
                     const dSlot = formatSlot24h(item.dropSlot);
                     const displayPhone = item.phone ? (showRawPhone ? item.phone : maskPhone(item.phone)) : '';
 
                     return (
-                      <tr key={item.id} onClick={() => openOrderDetails(item.id)} style={{ cursor: 'pointer' }}>
+                      <tr key={item.id} onClick={() => openOrderDetails(item.id)} style={{ cursor: 'pointer', boxShadow: priorityMeta ? 'inset 3px 0 0 var(--ck-warn)' : 'none' }}>
                         {/* Order */}
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2026,6 +2126,25 @@ export default function DispatchBoardTab({
                             >
                               {item.orderNumber}
                             </button>
+                            {priorityMeta && (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 2,
+                                  fontSize: 9.5,
+                                  fontWeight: 700,
+                                  color: 'var(--ck-warn)',
+                                  background: 'var(--ck-warn-soft)',
+                                  border: '1px solid var(--ck-warn-border)',
+                                  borderRadius: 4,
+                                  padding: '1px 4px',
+                                }}
+                                title={priorityMeta.reason || 'Priority order'}
+                              >
+                                <Zap size={9} /> {priorityMeta.label || 'PRIORITY'}
+                              </span>
+                            )}
                             {item.isEmployeeOrder && (
                               <span
                                 style={{
@@ -2255,7 +2374,8 @@ export default function DispatchBoardTab({
               >
                 {grp.items.map((item) => {
                   const meta = getBucketMeta(item, activeBucket, referenceDay, istToday);
-                  const services = formatServicesInline(item.order);
+                  const services = formatServicesInline(item.order, verifications?.[item.id]);
+                  const priorityMeta = isActivePriorityOrder(item.order) ? getPriorityMeta(item.order) : null;
                   const pSlot = formatSlot24h(item.pickupSlot);
                   const dSlot = formatSlot24h(item.dropSlot);
                   const displayPhone = item.phone ? (showRawPhone ? item.phone : maskPhone(item.phone)) : '';
@@ -2272,6 +2392,7 @@ export default function DispatchBoardTab({
                         overflow: 'hidden',
                         minWidth: 0,
                         cursor: 'pointer',
+                        borderColor: priorityMeta ? 'var(--ck-warn-border)' : undefined,
                       }}
                     >
                       {/* Zone 1: Header */}
@@ -2285,7 +2406,7 @@ export default function DispatchBoardTab({
                           borderBottom: '1px solid var(--ck-border)',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
                           <span className={`ck-dot ${meta.dotClass}`} />
                           <button
                             type="button"
@@ -2300,6 +2421,25 @@ export default function DispatchBoardTab({
                           >
                             {item.orderNumber}
                           </button>
+                          {priorityMeta && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                color: 'var(--ck-warn)',
+                                background: 'var(--ck-warn-soft)',
+                                border: '1px solid var(--ck-warn-border)',
+                                borderRadius: 4,
+                                padding: '1px 4px',
+                              }}
+                              title={priorityMeta.reason || 'Priority order'}
+                            >
+                              <Zap size={9} /> {priorityMeta.label || 'PRIORITY'}
+                            </span>
+                          )}
                           {item.isEmployeeOrder && (
                             <span
                               style={{
@@ -2704,6 +2844,7 @@ export default function DispatchBoardTab({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {tabItems.map(({ item, legs }) => {
                     const meta = getBucketMeta(item, riderDrawerTab === 'pickups' ? 'pickup_today' : riderDrawerTab === 'deliveries' ? 'delivery_today' : 'all', referenceDay, istToday);
+                    const priorityMeta = isActivePriorityOrder(item.order) ? getPriorityMeta(item.order) : null;
                     const pSlot = formatSlot24h(item.pickupSlot);
                     const dSlot = formatSlot24h(item.dropSlot);
                     const legText = legs?.length === 2 ? 'P+D' : legs?.[0] === 'pickup' ? 'P' : legs?.[0] === 'delivery' ? 'D' : '';
@@ -2712,14 +2853,32 @@ export default function DispatchBoardTab({
                         key={`${riderDrawerTab}-${item.id}`}
                         className="ck-bento ck-bento-interactive"
                         onClick={() => openOrderDetails(item.id)}
-                        style={{ padding: '11px 12px', borderRadius: 11, cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
+                        style={{ padding: '11px 12px', borderRadius: 11, cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6, borderColor: priorityMeta ? 'var(--ck-warn-border)' : undefined }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span className={`ck-dot ${meta.dotClass}`} />
                             <span className="tabular" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontWeight: 700, fontSize: 13 }}>
                               {item.orderNumber}
                             </span>
+                            {priorityMeta && (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 2,
+                                  fontSize: 9.5,
+                                  fontWeight: 700,
+                                  color: 'var(--ck-warn)',
+                                  background: 'var(--ck-warn-soft)',
+                                  border: '1px solid var(--ck-warn-border)',
+                                  borderRadius: 4,
+                                  padding: '1px 4px',
+                                }}
+                              >
+                                <Zap size={9} /> {priorityMeta.label || 'PRIORITY'}
+                              </span>
+                            )}
                             {legText && (
                               <span className="ck-pill ck-pill-xs ck-pill-neutral">{legText}</span>
                             )}

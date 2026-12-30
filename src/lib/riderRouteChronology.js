@@ -1,32 +1,6 @@
 import { extractOrderCoordinates, STORE_HQ } from './puneAreas';
-import { collectRiderPartialTrips, getOrderPartialMeta } from './partialDelivery';
-
-const CLOSED_STATUSES = new Set([
-  'delivered',
-  'delivered_at_next_door',
-  'completed',
-  'cancelled',
-  'canceled',
-  'archived',
-  'abandoned',
-  'rejected',
-  'refunded',
-]);
-
-const IN_STORE_STATUSES = new Set([
-  'order picked up',
-  'picked up',
-  'picked_up',
-  'reached laundry facility',
-  'reached_laundry',
-  'at_store',
-  'in_store',
-  'washing',
-  'drying',
-  'ironing',
-  'folding',
-  'processing',
-]);
+import { collectRiderPartialTrips } from './partialDelivery';
+import { isTestOrderLike, resolveActiveLegAndRider } from './orders.js';
 
 function toMs(val) {
   if (!val) return 0;
@@ -66,34 +40,35 @@ export function haversineMeters(lat1, lng1, lat2, lng2) {
 }
 
 export function getOrderActiveLeg(o) {
-  if (!o || o.deleted === true || o.isDeleted === true || o.archived === true || o.isDelivered === true) return null;
-  const rawSt = String(o?.zoneStatus || o?.status || o?.rawStatus || '').toLowerCase().trim();
-  const st = rawSt.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!st.includes('partial') && (CLOSED_STATUSES.has(rawSt) || CLOSED_STATUSES.has(st))) return null;
-  const meta = getOrderPartialMeta(o);
-  if (meta.isPartReady || o?.partialDeliveryReady === true) return 'delivery';
-  if (st.includes('partial')) {
-    return meta.isRestReady || o?.readyOnRack === true || meta.isOfd ? 'delivery' : null;
-  }
-  if (IN_STORE_STATUSES.has(rawSt) || IN_STORE_STATUSES.has(st)) return null;
-  if (st.includes('ready for delivery') || st.includes('out for delivery') || st.includes('delivery partner')) {
-    return 'delivery';
-  }
-  return 'pickup';
+  if (!o || isTestOrderLike(o)) return null;
+  return resolveActiveLegAndRider(o).leg;
 }
 
 export function getActiveRiderId(o) {
-  const leg = getOrderActiveLeg(o);
-  if (!leg) return '';
-  if (leg === 'delivery') return String(o?.deliveryRiderId || o?.riderId || '').trim();
-  return String(o?.riderId || o?.pickupRiderId || '').trim();
+  if (!o || isTestOrderLike(o)) return '';
+  return resolveActiveLegAndRider(o).riderId;
+}
+
+/** Formats order references cleanly and never exposes raw Firestore doc IDs as "#efEVy7...". */
+export function formatOrderRefDisplay(orderOrNum, fallbackDocId = '', ordersById = null) {
+  const isObj = orderOrNum && typeof orderOrNum === 'object';
+  const lookupOrder = isObj ? orderOrNum : (fallbackDocId && ordersById?.get ? ordersById.get(fallbackDocId) : null);
+  const raw = isObj
+    ? (orderOrNum.globalOrderNumber ?? orderOrNum.orderNumber ?? orderOrNum.order_global_number)
+    : orderOrNum;
+  const lookupNum = lookupOrder?.globalOrderNumber ?? lookupOrder?.orderNumber ?? lookupOrder?.order_global_number;
+  for (const cand of [raw, lookupNum]) {
+    const clean = String(cand ?? '').trim().replace(/^#+/, '');
+    if (!clean) continue;
+    // Accept numeric order numbers and short human codes; reject raw 15+ char Firestore doc IDs.
+    if (/^\d+$/.test(clean) && clean.length <= 10) return clean;
+    if (/^[A-Z0-9-]{3,10}$/i.test(clean) && !/[a-z].*[A-Z]|[A-Z].*[a-z]/.test(clean)) return clean;
+  }
+  return '';
 }
 
 function orderNumberOf(o) {
-  const raw = o?.globalOrderNumber ?? o?.orderNumber ?? o?.order_id;
-  if (raw != null && String(raw).trim()) return String(raw).trim().replaceAll('#', '');
-  const id = String(o?.id || '').trim();
-  return id.length > 8 ? id.slice(0, 8) : id;
+  return formatOrderRefDisplay(o) || 'Order';
 }
 
 function areaLabelOf(o) {
@@ -219,7 +194,7 @@ export function buildRiderRouteChronology({
     const tsMs = toMs(pt?.tsMs ?? pt?.at ?? pt?.timestamp);
     if (dateStr && !onDate(tsMs)) continue;
     const legUpper = String(pt?.leg || '').trim().toUpperCase();
-    const ordNo = String(pt?.orderNumber || '').trim();
+    const ordNo = formatOrderRefDisplay(pt?.orderNumber, '');
     const distM = haversineMeters(hq.lat, hq.lng, lat, lng);
     const distText = distM < 1000 ? `${Math.round(distM)} m from HQ` : `${(distM / 1000).toFixed(1)} km from HQ`;
     events.push({
@@ -236,11 +211,16 @@ export function buildRiderRouteChronology({
 
   for (const o of orders || []) {
     const ordNo = orderNumberOf(o);
+    const ordTag = ordNo === 'Order' ? 'Order' : `#${ordNo}`;
     const cust = String(o?.userName || o?.customerName || o?.name || '').trim();
     const area = areaLabelOf(o);
     const sub = [cust, area].filter(Boolean).join(' · ');
     const coords = extractOrderCoordinates(o, null);
-    const zt = o?.zoneTimes && typeof o.zoneTimes === 'object' ? o.zoneTimes : {};
+    const ztRaw = o?.zoneTimes && typeof o.zoneTimes === 'object' ? o.zoneTimes : {};
+    const zt = {};
+    for (const [k, v] of Object.entries(ztRaw)) {
+      zt[String(k || '').toLowerCase().trim()] = v;
+    }
 
     const pickMs = toMs(o?.pickedUpAt ?? o?.pickupCompletedAt ?? zt['order picked up'] ?? zt['picked up']);
     if (onDate(pickMs)) {
@@ -248,7 +228,7 @@ export function buildRiderRouteChronology({
         tsMs: pickMs,
         kind: 'pickup',
         pinKind: 'pickup',
-        title: `Picked Up #${ordNo}`,
+        title: `Picked Up ${ordTag}`,
         subtitle: sub || 'Customer pickup',
         lat: coords?.lat ?? null,
         lng: coords?.lng ?? null,
@@ -262,7 +242,7 @@ export function buildRiderRouteChronology({
         tsMs: storeMs,
         kind: 'store_hq',
         pinKind: 'hq',
-        title: `Dropped at Store #${ordNo}`,
+        title: `Dropped at Store ${ordTag}`,
         subtitle: sub || 'Dark Store HQ',
         lat: hq.lat,
         lng: hq.lng,
@@ -278,7 +258,7 @@ export function buildRiderRouteChronology({
         tsMs: ofdMs,
         kind: 'out_for_delivery',
         pinKind: 'delivery',
-        title: `Out for Delivery #${ordNo}`,
+        title: `Out for Delivery ${ordTag}`,
         subtitle: sub || 'Dispatched from HQ',
         lat: hq.lat,
         lng: hq.lng,
@@ -292,7 +272,7 @@ export function buildRiderRouteChronology({
         tsMs: delMs,
         kind: 'delivery',
         pinKind: 'delivery',
-        title: `Delivered #${ordNo}`,
+        title: `Delivered ${ordTag}`,
         subtitle: sub || 'Customer drop',
         lat: coords?.lat ?? null,
         lng: coords?.lng ?? null,
@@ -308,14 +288,15 @@ export function buildRiderRouteChronology({
       dateStr ? { dateFrom: dateStr, dateTo: dateStr } : {},
     );
     for (const trip of partialRes.trips) {
-      const ordNo = trip.globalOrderNumber ? String(trip.globalOrderNumber) : String(trip.orderId || '').slice(0, 8);
+      const ordNo = formatOrderRefDisplay(trip.globalOrderNumber, trip.orderId) || 'Order';
+      const ordTag = ordNo === 'Order' ? 'Order' : `#${ordNo}`;
       const bagLabel = trip.bagIds.length ? `${trip.bagIds.length} bag${trip.bagIds.length === 1 ? '' : 's'}` : 'part bags';
       const paidLabel = trip.amountPaid > 0 ? `₹${Math.round(trip.amountPaid).toLocaleString('en-IN')}` : '₹0';
       events.push({
         tsMs: trip.atMs,
         kind: 'partial_delivery',
         pinKind: 'delivery',
-        title: `Part Delivery #${ordNo}`,
+        title: `Part Delivery ${ordTag}`,
         subtitle: `${bagLabel} · ${paidLabel}${trip.userName ? ` · ${trip.userName}` : ''}`,
         lat: null,
         lng: null,
@@ -345,7 +326,10 @@ export function buildRiderRouteChronology({
   let totalMeters = 0;
   let pickupsDone = 0;
   let deliveriesDone = 0;
+  let partialDeliveriesDone = 0;
   let pingCount = 0;
+  let shiftCount = 0;
+  let otherStopsCount = 0;
   const enriched = deduped.map((ev) => {
     let segmentMeters = 0;
     if (ev.lat != null && ev.lng != null) {
@@ -358,8 +342,11 @@ export function buildRiderRouteChronology({
       lastLng = ev.lng;
     }
     if (ev.kind === 'pickup') pickupsDone += 1;
-    if (ev.kind === 'delivery') deliveriesDone += 1;
-    if (ev.kind === 'gps_ping') pingCount += 1;
+    else if (ev.kind === 'delivery') deliveriesDone += 1;
+    else if (ev.kind === 'partial_delivery') partialDeliveriesDone += 1;
+    else if (ev.kind === 'gps_ping') pingCount += 1;
+    else if (ev.kind === 'shift_in' || ev.kind === 'shift_out') shiftCount += 1;
+    else otherStopsCount += 1;
     return { ...ev, segmentMeters, cumulativeMeters: totalMeters };
   });
 
@@ -369,6 +356,9 @@ export function buildRiderRouteChronology({
     totalKm: totalMeters / 1000,
     pickupsDone,
     deliveriesDone,
+    partialDeliveriesDone,
     pingCount,
+    shiftCount,
+    otherStopsCount,
   };
 }

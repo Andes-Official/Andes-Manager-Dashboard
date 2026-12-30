@@ -789,6 +789,7 @@ export default function App() {
   const [pendingBagOrder, setPendingBagOrder] = useState(null);
   const [pendingRiderId, setPendingRiderId] = useState('');
   const [dispatchIntent, setDispatchIntent] = useState({ bucket: '', riderId: '' });
+  const [allOrdersIntent, setAllOrdersIntent] = useState({ tab: '', nonce: 0 });
   const [pendingBagSearch, setPendingBagSearch] = useState('');
   const [orderCreatedBanner, setOrderCreatedBanner] = useState(null);
   const [hostels, setHostels] = useState([]);
@@ -1148,6 +1149,13 @@ export default function App() {
       }
       return;
     }
+    if (rawTarget === 'orders_priority') {
+      setTab('orders');
+      setOrdersSub('all');
+      setAllOrdersIntent({ tab: 'priority', nonce: Date.now() });
+      setFocusId(id);
+      return;
+    }
     if (rawTarget === 'walkins') {
       setTab('orders');
       setOrdersSub('walkins');
@@ -1424,23 +1432,27 @@ export default function App() {
       scan: 'Scan Bag',
       footwear: 'Footwear & Bags',
     };
-    const pageName = tab === 'overview'
-      ? 'Home'
-      : tab === 'orders'
-        ? `Orders · ${subLabels[ordersSub] || 'All'}`
-        : tab === 'dispatch'
-          ? 'Dispatch'
-          : tab === 'floor'
-            ? `Floor & Bags · ${floorLabels[svSection] || 'Map'}`
-            : tab === 'delays_issues'
-              ? `Delays & Issues · ${delaysSub === 'issues' ? 'Issues' : 'Delays'}`
-              : tab === 'team_live'
-                ? `Team & Live · ${teamLabels[teamSub] || 'Activity'}`
-                : tab === 'b2b'
-                  ? 'B2B'
-                  : (DARK_STORE_TABS.find((t) => t.id === tab)?.label || OUTLET_TABS.find((t) => t.id === tab)?.label || 'Operations');
+    const pageName = (canSeeDeletionReports && (deletionModalOpen || Boolean(activeDeletionReport)))
+      ? 'Deletion Reports'
+      : settingsModalOpen
+        ? 'Settings'
+        : tab === 'overview'
+          ? 'Home'
+          : tab === 'orders'
+            ? `Orders · ${subLabels[ordersSub] || 'All'}`
+            : tab === 'dispatch'
+              ? 'Dispatch'
+              : tab === 'floor'
+                ? `Floor & Bags · ${floorLabels[svSection] || 'Map'}`
+                : tab === 'delays_issues'
+                  ? `Delays & Issues · ${delaysSub === 'issues' ? 'Issues' : 'Delays'}`
+                  : tab === 'team_live'
+                    ? `Team & Live · ${teamLabels[teamSub] || 'Activity'}`
+                    : tab === 'b2b'
+                      ? 'B2B'
+                      : (DARK_STORE_TABS.find((t) => t.id === tab)?.label || OUTLET_TABS.find((t) => t.id === tab)?.label || 'Operations');
     document.title = `${prefix}${pageName} · Andes Manager`;
-  }, [tab, ordersSub, subscribersTabView, svSection, delaysSub, teamSub]);
+  }, [tab, ordersSub, subscribersTabView, svSection, delaysSub, teamSub, canSeeDeletionReports, deletionModalOpen, activeDeletionReport, settingsModalOpen]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -1643,7 +1655,10 @@ export default function App() {
   const isPerksEntry = (x) => {
     const kind = String(x?.planKind || '').trim().toLowerCase();
     const pid = String(x?.planId || '').trim().toLowerCase();
-    return kind === 'perks' || pid === 'andes_pass' || pid.startsWith('andes_pass');
+    const lbl = String(x?.planLabel || '').trim().toLowerCase();
+    if (kind === 'perks') return true;
+    if (pid.includes('premium_pass')) return false;
+    return pid.includes('andes_pass') || lbl.includes('andes pass') || lbl.includes('andes_pass');
   };
 
   const subsList = Array.isArray(subsLight?.subscribers) ? subsLight.subscribers : [];
@@ -1661,8 +1676,8 @@ export default function App() {
 
   const ordersTabs = [
     { id: 'all', label: 'All Orders' },
-    { id: 'placed', label: 'Placed', count: stageCounts.placed },
-    { id: 'pickedup', label: 'Picked Up', count: stageCounts.pickedup },
+    { id: 'placed', label: 'Placed & Pickup', count: stageCounts.placed },
+    { id: 'pickedup', label: 'In Progress', count: stageCounts.pickedup },
     { id: 'delivered', label: 'Delivered', count: stageCounts.delivered },
     { id: 'walkins', label: 'Walk-Ins', count: walkInActiveCount },
     { id: 'sub_orders', label: 'Subscriptions', count: subActiveCount },
@@ -1705,7 +1720,7 @@ export default function App() {
           : tab === 'floor'
             ? 'Ground-floor rack map, priority queue, jute bags & QR scanner'
             : tab === 'delays_issues'
-              ? 'SLA delays, customer-denied holds & operational issue queue'
+              ? 'SLA delays, customer delayed & operational issue queue'
               : tab === 'team_live'
                 ? 'Live activity board, store workers, riders & GPS map'
               : tab === 'b2b'
@@ -2181,6 +2196,7 @@ export default function App() {
                       ordersSub === 'all' ? (
                         <AllOrdersTab
                           focusId={focusId}
+                          initialIntent={allOrdersIntent}
                           onManageBags={openOrderBagsModal}
                           onOpenGlobalSearch={openGlobalSearch}
                           onOpenOrderEditor={openOrderEditor}
@@ -2222,7 +2238,7 @@ export default function App() {
                                 Payments Collected · {rangeLabel(range)} · {data.collectedPaymentRows.length} paid order{data.collectedPaymentRows.length === 1 ? '' : 's'}
                               </div>
                               <div className="tabular" style={{ fontSize: 12, color: 'var(--ck-text-dim)' }}>
-                                ₹{data.receipt.collected.toLocaleString('en-IN')} total (₹{data.receipt.collectedUpi.toLocaleString('en-IN')} UPI · ₹{data.receipt.collectedCash.toLocaleString('en-IN')} Cash) · Excludes pending, unweighed, cancelled &amp; test orders
+                                ₹{data.receipt.collected.toLocaleString('en-IN')} total UPI · Excludes pending, unweighed, cancelled &amp; test orders
                               </div>
                             </div>
                             <button
@@ -2276,6 +2292,7 @@ export default function App() {
                         />
                       ) : (
                         <B2CTab
+                          key={`${ordersSub}_${ordersSub === 'sub_orders' ? b2cStage : 'std'}`}
                           rows={ordersSub === 'sub_orders' ? subRows : riderRows}
                           allRows={data.b2cRows}
                           search={b2cSearch}
@@ -2372,6 +2389,7 @@ export default function App() {
                           isDeveloper={isDeveloper}
                           isViewer={isViewer}
                           activeStore={activeStore}
+                          liveDelays={liveDelays}
                           initialRiderId={pendingRiderId}
                           onInitialRiderHandled={() => setPendingRiderId('')}
                           onOpenRiderDispatch={(riderId) => openDispatch('pickup_today', riderId)}

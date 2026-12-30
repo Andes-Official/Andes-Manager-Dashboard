@@ -26,6 +26,7 @@ const CLOSED_QUERY_STATUSES = [
 export default function useLiveDelayData(enabled = true) {
   const [reloadTick, setReloadTick] = useState(0);
   const [ordersState, setOrdersState] = useState({ tick: -1, list: [] });
+  const [bagsReadyTick, setBagsReadyTick] = useState(-1);
   const [bagsByOrder, setBagsByOrder] = useState({});
   const [errorState, setErrorState] = useState({ tick: -1, value: null });
   const [dayKey, setDayKey] = useState(() => todayIstDay());
@@ -67,21 +68,28 @@ export default function useLiveDelayData(enabled = true) {
     );
 
     const unsubBags = onSnapshot(
-      query(collection(db, 'jute_bags'), limit(600)),
+      collection(db, 'jute_bags'),
       (snap) => {
         const map = {};
+        const pushBag = (oid, data) => {
+          const clean = String(oid || '').trim();
+          if (!clean) return;
+          if (!map[clean]) map[clean] = [];
+          if (!map[clean].some((b) => b.id === data.id)) map[clean].push(data);
+        };
         snap.docs.forEach((d) => {
           const data = { id: d.id, ...d.data() };
-          if (!bagIsInCirculation(data)) return;
-          const oid = String(data.current_order_id || '').trim();
-          if (oid) {
-            if (!map[oid]) map[oid] = [];
-            map[oid].push(data);
-          }
+          if (!bagIsInCirculation(data) && !data.conflict_flag) return;
+          pushBag(data.current_order_id, data);
+          pushBag(data.conflict_order_id, data);
+          pushBag(data.order_id, data);
         });
         setBagsByOrder(map);
+        setBagsReadyTick(currentTick);
       },
-      () => {},
+      () => {
+        setBagsReadyTick(currentTick);
+      },
     );
 
     return () => {
@@ -91,7 +99,7 @@ export default function useLiveDelayData(enabled = true) {
   }, [enabled, reloadTick]);
 
   const orders = ordersState.list;
-  const loading = enabled && ordersState.tick !== reloadTick;
+  const loading = enabled && (ordersState.tick !== reloadTick || bagsReadyTick !== reloadTick);
   const error = errorState.tick === reloadTick ? errorState.value : null;
 
   const summary = useMemo(

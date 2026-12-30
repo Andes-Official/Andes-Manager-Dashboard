@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { collection, doc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import {
   Calendar,
   Clock,
@@ -29,9 +29,13 @@ import { directActivatedMatch, STORE_HQ } from '../../lib/puneAreas';
 import {
   buildRiderRouteChronology,
   buildRiderTasksMap,
+  formatOrderRefDisplay,
   getOrderActiveLeg,
   mergeTrailPoints,
 } from '../../lib/riderRouteChronology';
+import { classifyOrderDelay } from '../../lib/delayClassification';
+import { WORKER_ROLE_LABELS } from '../../lib/orderBagDetails';
+import { isActiveDispatchRider } from '../../lib/walkIn';
 import { RollingNumber } from '../ui';
 import TrackingStatusLegend from './TrackingStatusLegend';
 
@@ -127,14 +131,18 @@ function fmtMins(mins) {
 }
 
 function workerRoleLabel(w) {
-  const role = String(w?.store_role || '').toLowerCase();
-  if (w?.is_b2b || role === 'b2b_delivery') return 'B2B Delivery';
+  const role = String(w?.store_role || '').trim().toLowerCase();
+  if (role && WORKER_ROLE_LABELS?.[role]) return WORKER_ROLE_LABELS[role];
+  if (role === 'pickup_delivery') return 'Pickup & Delivery';
+  if (role === 'b2b' || w?.is_b2b || role === 'b2b_delivery') return role === 'b2b' ? 'B2B' : 'B2B Delivery';
   if (role === 'manager') return 'Manager';
   if (role === 'washer') return 'Washer';
   if (role === 'ironing_folding') return 'Iron & Fold';
   if (role === 'shoe_tech') return 'Shoe Tech';
   if (role === 'tagging') return 'Tagging';
-  return role ? role.replaceAll('_', ' ') : 'Floor Worker';
+  return role
+    ? role.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+    : 'Floor Worker';
 }
 
 function computeWorkedMins(shift, nowMs) {
@@ -499,7 +507,17 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     return () => { alive = false; };
   }, [effectiveGmapsKey, notify]);
 
-  const riderTasksMap = useMemo(() => buildRiderTasksMap(openOrders), [openOrders]);
+  const riderTasksMap = useMemo(() => {
+    const today = todayIst();
+    const activeTodayOrders = (openOrders || []).filter((o) => {
+      const d = classifyOrderDelay(o);
+      const leg = getOrderActiveLeg(o);
+      const isFuture = (leg === 'pickup' && Boolean(d?.pickupDay && d.pickupDay > today))
+        || (leg === 'delivery' && Boolean(d?.dropDay && d.dropDay > today) && !d?.isOperationalDelay);
+      return !isFuture;
+    });
+    return buildRiderTasksMap(activeTodayOrders);
+  }, [openOrders]);
 
   const mergedRiders = useMemo(() => {
     const activeShifts = isTodaySelected ? riderShiftsMap : histRiderShiftsMap;
@@ -509,7 +527,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       for (const r of liveRows) {
         seen.add(r.id);
         const profile = ridersMap.get(r.id) || {};
-        if (profile.removedAt || profile.role === 'admin' || profile.role === 'riderManager') continue;
+        if (!isActiveDispatchRider({ id: r.id, ...profile })) continue;
         const updatedMs = toMs(r.updatedAt) || Number(r.updatedAtMs) || toMs(profile.locationUpdatedAt);
         const isFresh = updatedMs > 0 && nowMs - updatedMs <= RIDER_LIVE_WINDOW_MS;
         const lat = r.lat != null ? Number(r.lat) : (profile.currentLatitude != null ? Number(profile.currentLatitude) : null);
@@ -560,13 +578,13 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
           deliveries: taskBucket.deliveries,
           pickupCount: taskBucket.pickups.length,
           deliveryCount: taskBucket.deliveries.length,
+          partialHistory: profile.partialHistory || null,
           trail,
         });
       }
     }
     for (const [id, profile] of ridersMap.entries()) {
-      if (seen.has(id) || profile.removedAt || profile.isActive === false) continue;
-      if (profile.role === 'admin' || profile.role === 'riderManager') continue;
+      if (seen.has(id) || !isActiveDispatchRider({ id, ...profile })) continue;
       const histTrail = mergeTrailPoints(routeHistoryMap.get(id));
       const tail = histTrail.length > 0 ? histTrail[histTrail.length - 1] : null;
       const lat = isTodaySelected
@@ -619,6 +637,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         deliveries: taskBucket.deliveries,
         pickupCount: taskBucket.pickups.length,
         deliveryCount: taskBucket.deliveries.length,
+        partialHistory: profile.partialHistory || null,
         trail: histTrail,
       });
     }
@@ -767,16 +786,31 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     if (!rid || Object.prototype.hasOwnProperty.call(riderOrdersCache, rid)) return undefined;
     let alive = true;
     setLoadingRiderOrdersId(rid);
+    const queryRiderCol = async (colName, field) => {
+      try {
+        return await getDocs(query(collection(db, colName), where(field, '==', rid), orderBy('updatedAt', 'desc'), limit(120)));
+      } catch {
+        return getDocs(query(collection(db, colName), where(field, '==', rid), limit(120))).catch(() => ({ docs: [], forEach: () => {} }));
+      }
+    };
     Promise.all([
-      getDocs(query(collection(db, 'cartdetails'), where('riderId', '==', rid), limit(120))),
-      getDocs(query(collection(db, 'cartdetails'), where('pickupRiderId', '==', rid), limit(120))),
-      getDocs(query(collection(db, 'cartdetails'), where('deliveryRiderId', '==', rid), limit(120))),
+      queryRiderCol('cartdetails', 'riderId'),
+      queryRiderCol('cartdetails', 'pickupRiderId'),
+      queryRiderCol('cartdetails', 'deliveryRiderId'),
+      queryRiderCol('hostels_orders', 'riderId'),
+      queryRiderCol('hostels_orders', 'pickupRiderId'),
+      queryRiderCol('hostels_orders', 'deliveryRiderId'),
     ])
       .then((snaps) => {
         if (!alive) return;
         const byId = new Map();
         for (const s of snaps) {
           s.forEach((d) => byId.set(d.id, { id: d.id, ...(d.data() || {}) }));
+        }
+        for (const o of openOrders || []) {
+          if (o?.id && (o.riderId === rid || o.pickupRiderId === rid || o.deliveryRiderId === rid)) {
+            byId.set(o.id, o);
+          }
         }
         setRiderOrdersCache((prev) => ({ ...prev, [rid]: [...byId.values()] }));
       })
@@ -951,7 +985,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       const safeName = escHtml(item.name);
       const safeRole = escHtml(item.roleLabel);
       const safeStatus = escHtml(item.statusLabel);
-      const safeOrderNum = escHtml(item.activeOrderNumber);
+      const safeOrderNum = escHtml(formatOrderRefDisplay(item.activeOrderNumber, item.activeOrderId) || 'Order');
       const icon = L.divIcon({
         className: 'andes-mgr-team-pin',
         html: `<div style="transform:translate(-50%,-50%) scale(${isFocused ? 1.1 : 1});display:flex;align-items:center;gap:4px;padding:3px 8px 3px 4px;border-radius:999px;background:${bg};color:#ffffff;font-size:10.5px;font-weight:800;white-space:nowrap;border:2.5px solid ${border};box-shadow:0 5px 14px rgba(0,0,0,.38);cursor:pointer;">
@@ -1470,7 +1504,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                           openOrderEditor(item.activeOrderId);
                         }}
                       >
-                        #{item.activeOrderNumber}
+                        {(() => { const r = formatOrderRefDisplay(item.activeOrderNumber, item.activeOrderId); return r ? `#${r}` : 'Order'; })()}
                       </button>
                       {item.activeCustomerName ? (
                         <>
@@ -1529,7 +1563,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                                     openOrderEditor(t.id);
                                   }}
                                 >
-                                  #{t.orderNumber}
+                                  {(() => { const r = formatOrderRefDisplay(t.orderNumber, t.id); return r ? `#${r}` : 'Order'; })()}
                                 </button>
                                 {t.customerName && (
                                   <button
@@ -1840,7 +1874,16 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                   <span className="ck-pill ck-pill-xs ck-pill-neutral">{focusedChronology.events.length} events</span>
                   <span className="ck-pill ck-pill-xs ck-pill-sky">{focusedChronology.pickupsDone} pickups</span>
                   <span className="ck-pill ck-pill-xs ck-pill-violet">{focusedChronology.deliveriesDone} deliveries</span>
+                  {focusedChronology.partialDeliveriesDone > 0 && (
+                    <span className="ck-pill ck-pill-xs ck-pill-warn">{focusedChronology.partialDeliveriesDone} partial</span>
+                  )}
                   <span className="ck-pill ck-pill-xs ck-pill-blue">{focusedChronology.pingCount} pings</span>
+                  {focusedChronology.shiftCount > 0 && (
+                    <span className="ck-pill ck-pill-xs ck-pill-neutral">{focusedChronology.shiftCount} shifts</span>
+                  )}
+                  {focusedChronology.otherStopsCount > 0 && (
+                    <span className="ck-pill ck-pill-xs ck-pill-neutral">{focusedChronology.otherStopsCount} stops</span>
+                  )}
                   <span className="ck-pill ck-pill-xs ck-pill-ok">{focusedChronology.totalKm.toFixed(1)} km</span>
                 </div>
                 <button

@@ -631,6 +631,9 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+export const QR_PRINT_MIN_MM = 45;
+export const QR_PRINT_MAX_MM = 80;
+
 export const DEFAULT_QR_PRINT_DIMS = Object.freeze({
   widthMm: 60,
   heightMm: 60,
@@ -641,10 +644,10 @@ export function normalizeQrPrintDims(raw = {}) {
   const wRaw = Number(raw?.widthMm);
   const hRaw = Number(raw?.heightMm);
   const widthMm = Number.isFinite(wRaw)
-    ? +Math.min(210, Math.max(15, wRaw)).toFixed(1)
+    ? +Math.min(QR_PRINT_MAX_MM, Math.max(QR_PRINT_MIN_MM, wRaw)).toFixed(1)
     : DEFAULT_QR_PRINT_DIMS.widthMm;
   const heightMm = Number.isFinite(hRaw)
-    ? +Math.min(297, Math.max(15, hRaw)).toFixed(1)
+    ? +Math.min(QR_PRINT_MAX_MM, Math.max(QR_PRINT_MIN_MM, hRaw)).toFixed(1)
     : DEFAULT_QR_PRINT_DIMS.heightMm;
   const maxMargin = Math.min(10, Math.max(0, Math.floor(((Math.min(widthMm, heightMm) - 8) / 2) * 10) / 10));
   const mRaw = Number(raw?.marginMm);
@@ -879,13 +882,21 @@ function toAnyMs(val) {
  * Computes Clarity Q priority score and badges for a bag in circulation.
  * Strict full-delivery readiness counts are calculated across all active sibling bags.
  */
-export function computeBagPriorityMeta(bag, order = null, siblingBags = [], nowMs = Date.now()) {
+export function computeBagPriorityMeta(bag, order = null, siblingBags = [], nowMs = Date.now(), opts = {}) {
   const todayIst = new Date(nowMs + 5.5 * 3600e3).toISOString().slice(0, 10);
-  const assignedMs = toAnyMs(bag?.assigned_at || bag?.picked_up_at || bag?.updated_at) ?? nowMs;
+  const assignedMs = toAnyMs(
+    bag?.assigned_at ||
+    bag?.picked_up_at ||
+    order?.pickedUpAt ||
+    order?.pickupCompletedAt ||
+    order?.createdAt ||
+    bag?.updated_at,
+  ) ?? nowMs;
   const ageHours = Math.max(0, (nowMs - assignedMs) / 3600e3);
   const lane = String(bag?.service_lane || '').toLowerCase().trim() || 'wash_fold';
   const sla = laneMeta(lane).slaHours || 24;
-  const isDelayed = ageHours > sla;
+  const orderDelay = opts?.orderDelay || null;
+  const isDelayed = Boolean(orderDelay?.isOperationalDelay) || ageHours > sla;
   const isShoes =
     lane === 'shoes' ||
     String(bag?.current_service || '').toLowerCase().includes('shoe') ||
@@ -976,6 +987,26 @@ export function effectiveOrderStatus(order) {
   if (order.isDelivered === true) return s === 'completed' ? 'completed' : 'delivered';
   if (isTerminalOrderStatus(s)) return s;
   if (isTerminalOrderStatus(z)) return z;
+  const hasPickupRider = Boolean(String(order.pickupRiderId || order.riderId || '').trim());
+  const hasExplicitDeliveryRider = Boolean(
+    String(order.deliveryRiderId || order.deliveryRiderName || '').trim() ||
+    (String(order.riderId || '').trim() && String(order.riderId || '').trim() !== String(order.pickupRiderId || '').trim()),
+  );
+  // Guard stale in-transit zoneStatus left behind when an order was unassigned back to pending / ready.
+  if (
+    (s === 'pending' || order.needsManualAssignment === true || order.unassignedAt) &&
+    !hasPickupRider &&
+    /pickup partner|out for pickup/i.test(z)
+  ) {
+    return 'pending';
+  }
+  if (
+    s === 'ready for delivery' &&
+    !hasExplicitDeliveryRider &&
+    /delivery partner|out for delivery/i.test(z)
+  ) {
+    return 'ready for delivery';
+  }
   return z || s;
 }
 
@@ -1153,4 +1184,76 @@ export function stripBagAliasesFromOrderDoc(orderDoc = {}, rawAliases = []) {
   }
 
   return { changed, patch };
+}
+
+/**
+ * Single source of truth for dark-store rack/crate occupancy and bag circulation
+ * shared between OverviewTab and StoreViewHub so numbers never drift.
+ */
+export function summarizeDarkStoreFloor(bags = [], slots = []) {
+  const bagsBySlot = new Map();
+  let totalBags = 0;
+  let rackBags = 0;
+  let crateBags = 0;
+  let conflictBags = 0;
+  let outBags = 0;
+  let freeBags = 0;
+  let inCircBags = 0;
+
+  for (const b of bags || []) {
+    if (!b || b.retired_legacy_bag) continue;
+    totalBags += 1;
+    const isConflict = Boolean(b.conflict_flag);
+    const inCirc = bagIsInCirculation(b);
+    const st = String(b.status || '').toLowerCase().trim();
+    const slot = String(b.slot_id || b.rack_slot || b.conflict_slot_id || '').trim().toUpperCase();
+    const isCrate = slot === 'CR1' || slot === 'CR2';
+
+    if (inCirc) inCircBags += 1;
+
+    if (slot && (isCrate || inCirc || isConflict)) {
+      if (!bagsBySlot.has(slot)) bagsBySlot.set(slot, []);
+      bagsBySlot.get(slot).push(b);
+    }
+
+    if (isConflict) {
+      conflictBags += 1;
+    } else if (isCrate) {
+      crateBags += 1;
+    } else if (slot && inCirc) {
+      rackBags += 1;
+    } else if (st === 'out_for_delivery' || (inCirc && !slot)) {
+      outBags += 1;
+    } else {
+      freeBags += 1;
+    }
+  }
+
+  let totalCapacity = 0;
+  let occupiedSlots = 0;
+  let activeSlots = 0;
+  for (const s of slots || []) {
+    if (!s || s.excluded || s.archivedLegacy) continue;
+    const sid = String(s.slotId || s.id || '').trim().toUpperCase();
+    if (sid === 'CR1' || sid === 'CR2') continue;
+    activeSlots += 1;
+    totalCapacity += Number(s.capacity || 3);
+    if ((bagsBySlot.get(sid)?.length || 0) > 0) {
+      occupiedSlots += 1;
+    }
+  }
+
+  return {
+    totalBags,
+    inCircBags,
+    rackBags,
+    crateBags,
+    conflictBags,
+    outBags,
+    freeBags,
+    activeSlots,
+    occupiedSlots,
+    totalCapacity,
+    bagsBySlot,
+  };
 }

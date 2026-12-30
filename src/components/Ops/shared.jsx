@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
-import { classifyPipelineStage } from '../../lib/orders';
+import { classifyPipelineStage, isActivePriorityOrder } from '../../lib/orders';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import {
   X,
@@ -513,6 +513,10 @@ export const matchesFilter = (rowOrStatus, filter, keepRowId = null, { showCance
 
   if (filter === 'all') {
     return true;
+  }
+
+  if (filter === 'priority') {
+    return !isCancelled && isObject && isActivePriorityOrder(rowOrStatus);
   }
 
   if (filter === 'delayed' || filter === 'overdue') {

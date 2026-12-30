@@ -51,7 +51,6 @@ const DELIVERY_SLOTS = [
 const PAYMENT_METHODS = [
   { id: 'upi', label: 'UPI (Default)' },
   { id: 'online', label: 'Online' },
-  { id: 'cash', label: 'Cash (Fallback)' },
 ];
 
 const TOMORROW_STR = () => {
@@ -775,6 +774,16 @@ export default function CreateWalkInOrderSheet({
       || selectedBags.some((b) => Number(b.clothCount) > 0);
     if (!hasWeightOrClothes) {
       setError('Please enter clothes count or weight for the order.');
+      return;
+    }
+    const hasUnweighedPerKgOnly =
+      !subscriptionLinked &&
+      !isEmployeeOrder &&
+      Number(finalAmount) <= 0 &&
+      lines.some((l) => (l.group === 'wash_fold' || l.group === 'wash_iron') && Number(l.kg) <= 0) &&
+      !lines.some((l) => l.group !== 'wash_fold' && l.group !== 'wash_iron' && Number(l.qty) > 0);
+    if (hasUnweighedPerKgOnly) {
+      setError('Enter weight (kg) for Wash & Fold / Wash & Iron before saving, so the order does not save at ₹0.');
       return;
     }
 
@@ -1784,17 +1793,16 @@ export default function CreateWalkInOrderSheet({
           <div className="form-row two-col">
             <div>
               <label className="form-label">Payment Method</label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
                 {PAYMENT_METHODS.map((m) => {
                   const active = paymentMethod === m.id;
-                  const isCash = m.id === 'cash';
                   return (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => {
                         setPaymentMethod(m.id);
-                        setShowCashFallback(isCash);
+                        setShowCashFallback(false);
                       }}
                       style={{
                         padding: '8px 6px',
@@ -1802,13 +1810,13 @@ export default function CreateWalkInOrderSheet({
                         fontSize: 11.5,
                         fontWeight: 600,
                         cursor: 'pointer',
-                        border: `1px solid ${active ? (isCash ? 'var(--ck-warn-border)' : 'var(--ck-accent)') : 'var(--ck-border-strong)'}`,
-                        background: active ? (isCash ? 'var(--ck-warn-soft)' : 'var(--ck-accent-soft)') : 'var(--ck-surface-2)',
-                        color: active ? (isCash ? 'var(--ck-warn)' : 'var(--ck-accent-2)') : 'var(--ck-text-dim)',
+                        border: `1px solid ${active ? 'var(--ck-accent)' : 'var(--ck-border-strong)'}`,
+                        background: active ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                        color: active ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {m.id === 'upi' ? 'UPI' : m.id === 'online' ? 'Online' : 'Cash (Fallback)'}
+                      {m.label}
                     </button>
                   );
                 })}
@@ -1827,24 +1835,6 @@ export default function CreateWalkInOrderSheet({
               />
             </div>
           </div>
-
-          {(showCashFallback || paymentMethod === 'cash') && paymentMethod === 'cash' && (
-            <div
-              className="form-row"
-              style={{
-                marginBottom: 10,
-                padding: '8px 11px',
-                borderRadius: 9,
-                border: '1px solid var(--ck-warn-border)',
-                background: 'var(--ck-warn-soft)',
-                color: 'var(--ck-warn)',
-                fontSize: 12,
-                fontWeight: 600,
-              }}
-            >
-              Fallback option: use Cash only when UPI/Online isn&apos;t possible.
-            </div>
-          )}
 
           <div className="form-row" style={{ marginBottom: 10, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: 'var(--ck-violet)', cursor: 'pointer' }}>

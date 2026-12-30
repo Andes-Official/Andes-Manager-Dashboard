@@ -79,3 +79,27 @@ export function isTestOrderLike(row) {
   if (phone && (/^0{8,}$/.test(phone) || /^9{10}$/.test(phone10) || /^123456789/.test(phone10))) return true;
   return false;
 }
+
+/** Detect test / QA / demo rider accounts consistently across Overview, Dispatch, Live Board, Map, and Riders. */
+export function isTestRiderLike(rider) {
+  if (!rider || typeof rider !== 'object') return false;
+  if (rider.isTestRider === true || rider.isTest === true || rider.testRider === true || rider.isDemo === true) {
+    return true;
+  }
+  const name = String(rider.name || rider.fullName || rider.displayName || rider.riderName || '').trim().toLowerCase();
+  const email = String(rider.email || '').trim().toLowerCase();
+  if (/\b(test|qa|dummy|demo)\b/i.test(name)) return true;
+  if (/(^|[._+-])(test|qa|dummy|demo)([._+-]|@)/i.test(email)) return true;
+  return false;
+}
+
+/** Active non-test field rider predicate shared across all Manager dashboard views. */
+export function isActiveDispatchRider(rider) {
+  if (!rider || typeof rider !== 'object') return false;
+  if (rider.deleted === true || rider.isDeleted === true || rider.removedAt) return false;
+  if (rider.isActive === false || rider.active === false) return false;
+  const role = String(rider.role || '').toLowerCase().trim();
+  if (role === 'ridermanager' || role === 'admin' || role === 'developer') return false;
+  if (isTestRiderLike(rider)) return false;
+  return true;
+}

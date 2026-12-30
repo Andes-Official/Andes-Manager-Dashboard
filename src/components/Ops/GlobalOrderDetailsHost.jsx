@@ -22,6 +22,7 @@ import {
   EditDetailsSheet,
   EditPaymentSheet,
   EditSheet,
+  PriorityConfirmSheet,
   RescheduleSheet,
   StatusSheet,
   TestOrderConfirmSheet,
@@ -70,6 +71,7 @@ export default function GlobalOrderDetailsHost({
   const [editingDetails, setEditingDetails] = useState(null);
   const [changingStatus, setChangingStatus] = useState(null);
   const [cancelling, setCancelling] = useState(null);
+  const [togglingPriority, setTogglingPriority] = useState(null);
   const [togglingTest, setTogglingTest] = useState(null);
 
   useEffect(() => {
@@ -89,6 +91,7 @@ export default function GlobalOrderDetailsHost({
     setEditingDetails(null);
     setChangingStatus(null);
     setCancelling(null);
+    setTogglingPriority(null);
     setTogglingTest(null);
 
     if (!orderId) {
@@ -218,6 +221,8 @@ export default function GlobalOrderDetailsHost({
           current_customer_name: null,
           current_customer_phone: null,
           order_global_number: null,
+          order_number: null,
+          globalOrderNumber: null,
           current_service: null,
           service_lane: null,
           cloth_count: null,
@@ -321,6 +326,7 @@ export default function GlobalOrderDetailsHost({
         onChangeStatus={(r) => setChangingStatus(r)}
         onDelay={(r) => setDelaying(r)}
         onUpgrade={(r, upgrade) => setUpgrading({ id: r.id, upgrade })}
+        onTogglePriority={(r) => setTogglingPriority(r)}
         onToggleTestOrder={(r) => setTogglingTest(r)}
         onCancel={(r) => setCancelling(r)}
         onOpenCustomer={(cust) => {
@@ -373,6 +379,9 @@ export default function GlobalOrderDetailsHost({
       )}
       {delaying && (
         <DelaySheet row={row} onClose={() => setDelaying(null)} />
+      )}
+      {togglingPriority && (
+        <PriorityConfirmSheet row={row} onClose={() => setTogglingPriority(null)} />
       )}
       {togglingTest && (
         <TestOrderConfirmSheet row={row} onClose={() => setTogglingTest(null)} />

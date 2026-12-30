@@ -114,7 +114,7 @@ import { getOrderPartialMeta } from '../../lib/partialDelivery';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
-import { buildB2cRow, isTestOrderLike } from '../../lib/orders';
+import { buildB2cRow, classifyPipelineStage, isTestOrderLike } from '../../lib/orders';
 import {
   formatBreakPolicySummary,
   formatHhmm12,
@@ -127,7 +127,7 @@ import {
 import CustomerDrawer from '../Ops/CustomerDrawer';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import BagHoverPopover from './BagHoverPopover';
-import { evaluateStaleRackBag, resolveOrderPhase } from '../../lib/delayClassification';
+import { evaluateStaleRackBag, classifyOrderDelay, resolveOrderPhase } from '../../lib/delayClassification';
 import LiveActivityBoard from './LiveActivityBoard';
 import LiveTeamMapTab from '../Ops/LiveTeamMapTab';
 import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
@@ -150,8 +150,11 @@ import {
   parseBagCode,
   printBagStickers,
   purposeMeta,
+  QR_PRINT_MAX_MM,
+  QR_PRINT_MIN_MM,
   stageMeta,
   stripBagAliasesFromOrderDoc,
+  summarizeDarkStoreFloor,
   WORKFLOW_LANES,
 } from '../../lib/darkStore';
 import {
@@ -182,6 +185,18 @@ const storeViewCache = {
   slots: [],
   bags: [],
 };
+
+const CLOSED_QUERY_STATUSES = [
+  'delivered',
+  'Delivered',
+  'completed',
+  'Completed',
+  'cancelled',
+  'Cancelled',
+  'canceled',
+  'delivered_at_next_door',
+  'archived',
+];
 
 function istDayBounds(dateStr) {
   const startMs = Date.parse(`${dateStr}T00:00:00.000+05:30`);
@@ -225,6 +240,8 @@ const FREE_BAG_CLEAR_PATCH = Object.freeze({
   order_total_kg: null,
   service_breakdown: null,
   order_global_number: null,
+  order_number: null,
+  globalOrderNumber: null,
   area_zone: null,
   area_lat: null,
   area_lng: null,
@@ -376,6 +393,7 @@ export default function StoreViewHub({
   }));
   const [complaints, setComplaints] = useState([]);
   const [complaintsLoaded, setComplaintsLoaded] = useState(false);
+  const [showAllComplaints, setShowAllComplaints] = useState(false);
   const [machineLogs, setMachineLogs] = useState([]);
   const [workers, setWorkers] = useState([]);
   const [todayShifts, setTodayShifts] = useState([]);
@@ -386,6 +404,7 @@ export default function StoreViewHub({
   const [boardBagHistory, setBoardBagHistory] = useState([]);
   const [boardRiders, setBoardRiders] = useState([]);
   const [boardRiderShifts, setBoardRiderShifts] = useState({});
+  const [boardRiderLocations, setBoardRiderLocations] = useState({});
   const [riderDailyOrderCap, setRiderDailyOrderCap] = useState(20);
   const [boardLoading, setBoardLoading] = useState(false);
   const [breakModalWorker, setBreakModalWorker] = useState(null);
@@ -499,7 +518,7 @@ export default function StoreViewHub({
   const [replaceNewCode, setReplaceNewCode] = useState('');
 
   // Per-profile default QR print dimensions (60x60mm, 1mm margin default)
-  const profileUid = auth.currentUser?.uid || null;
+  const profileUid = user?.uid || auth.currentUser?.uid || null;
   const [printDims, setPrintDims] = useState(() => readCachedQrPrintDims(profileUid));
   const [showDimSettings, setShowDimSettings] = useState(false);
   const [draftW, setDraftW] = useState(() => readCachedQrPrintDims(profileUid).widthMm);
@@ -644,25 +663,68 @@ export default function StoreViewHub({
     unsubs.push(onSnapshot(collection(db, 'salary_workers'), (s) => {
       setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
     }, () => {}));
+    let recentOrdersRef = null;
+    let activeOrdersRef = null;
+    const commitOrders = () => {
+      if (recentOrdersRef === null || activeOrdersRef === null) return;
+      const byId = new Map();
+      for (const o of recentOrdersRef) {
+        if (o?.id) byId.set(o.id, o);
+      }
+      for (const o of activeOrdersRef) {
+        if (o?.id) byId.set(o.id, o);
+      }
+      setOrders(Array.from(byId.values()));
+      setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
+    };
+    const normComplaintMs = (c) => tsToMs(c?.createdAt) ?? tsToMs(c?.updatedAt) ?? tsToMs(c?.timestamp) ?? 0;
     unsubs.push(onSnapshot(
       query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(300)),
       (s) => {
-        setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
+        if (s.metadata?.fromCache && s.empty && navigator.onLine !== false) return;
+        recentOrdersRef = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+        commitOrders();
       },
       () => {
         if (!active || cartFallbackUnsub) return;
         cartFallbackUnsub = onSnapshot(
           query(collection(db, 'cartdetails'), limit(300)),
           (s) => {
-            setOrders(s.docs.map((d) => ({ id: d.id, ...d.data() })));
-            setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
+            if (s.metadata?.fromCache && s.empty && navigator.onLine !== false) return;
+            recentOrdersRef = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+            commitOrders();
           },
           (err) => {
-            setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
+            recentOrdersRef = [];
+            commitOrders();
             onSubErr('orders')(err);
           },
         );
+      },
+    ));
+    unsubs.push(onSnapshot(
+      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES), limit(400)),
+      (s) => {
+        if (s.metadata?.fromCache && s.empty && navigator.onLine !== false) return;
+        activeOrdersRef = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+        commitOrders();
+      },
+      () => {
+        activeOrdersRef = [];
+        commitOrders();
+      },
+    ));
+    unsubs.push(onSnapshot(
+      query(collection(db, 'normal_complaint'), limit(80)),
+      (s) => {
+        const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+        rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
+        setComplaints(rows);
+        setComplaintsLoaded(true);
+      },
+      (err) => {
+        setComplaintsLoaded(true);
+        notify(formatActionableError(err, 'complaints'));
       },
     ));
     return () => {
@@ -672,11 +734,10 @@ export default function StoreViewHub({
     };
   }, []);
 
-  // Lazy-attach complaints, machine logs & activity logs on Ops or Live Activity Board tab
+  // Lazy-attach machine logs & activity logs on Ops or Live Activity Board tab
   useEffect(() => {
     setBagHover(null);
     if (section !== 'ops' && section !== 'live_board') return undefined;
-    const normComplaintMs = (c) => tsToMs(c?.createdAt) ?? tsToMs(c?.updatedAt) ?? tsToMs(c?.timestamp) ?? 0;
     const unsubs = [
       onSnapshot(
         query(collection(db, 'worker_activity_logs'), where('date', '==', todayIst())),
@@ -690,19 +751,6 @@ export default function StoreViewHub({
     ];
     if (section === 'ops') {
       unsubs.push(
-        onSnapshot(
-          query(collection(db, 'normal_complaint'), limit(40)),
-          (s) => {
-            const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-            rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
-            setComplaints(rows);
-            setComplaintsLoaded(true);
-          },
-          (err) => {
-            setComplaintsLoaded(true);
-            notify(formatActionableError(err, 'complaints'));
-          },
-        ),
         onSnapshot(
           query(collection(db, 'machine_logs'), orderBy('startedAt', 'desc'), limit(40)),
           (s) => setMachineLogs(s.docs.map((d) => ({ id: d.id, ...d.data() }))),
@@ -720,11 +768,34 @@ export default function StoreViewHub({
     const viewingToday = boardDate === todayIst();
     const { startTs, endTs } = istDayBounds(boardDate);
     setBoardLoading(true);
+    const boardReady = { riders: false, riderLocs: false, bagHistory: false };
+    const markBoardReady = (key) => {
+      boardReady[key] = true;
+      if (alive && boardReady.riders && boardReady.riderLocs && boardReady.bagHistory) {
+        setBoardLoading(false);
+      }
+    };
 
     const unsubRiders = onSnapshot(
       query(collection(db, 'riders'), limit(300)),
-      (snap) => { if (alive) setBoardRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() }))); },
-      () => {},
+      (snap) => {
+        if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
+        if (alive) setBoardRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        markBoardReady('riders');
+      },
+      () => { markBoardReady('riders'); },
+    );
+    const unsubRiderLocs = onSnapshot(
+      query(collection(db, 'rider_live_locations'), limit(300)),
+      (snap) => {
+        if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
+        if (!alive) return;
+        const m = {};
+        snap.docs.forEach((d) => { m[d.id] = { id: d.id, ...d.data() }; });
+        setBoardRiderLocations(m);
+        markBoardReady('riderLocs');
+      },
+      () => { markBoardReady('riderLocs'); },
     );
     const unsubRiderShifts = subscribeRiderShifts(
       boardDate,
@@ -746,12 +817,13 @@ export default function StoreViewHub({
           limit(250),
         ),
         (snap) => {
+          if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
           if (alive) {
             setBoardBagHistory(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-            setBoardLoading(false);
           }
+          markBoardReady('bagHistory');
         },
-        () => { if (alive) setBoardLoading(false); },
+        () => { markBoardReady('bagHistory'); },
       );
     } else {
       Promise.all([
@@ -781,6 +853,7 @@ export default function StoreViewHub({
     return () => {
       alive = false;
       unsubRiders();
+      unsubRiderLocs();
       unsubRiderShifts();
       unsubStoreCfg();
       unsubBagHist();
@@ -1068,24 +1141,25 @@ export default function StoreViewHub({
 
   // Same active B2C store orders split as andes_now_store Dashboard.dart
   const inFlightOrders = useMemo(() => {
-    const done = new Set(['delivered', 'delivered_at_next_door', 'completed', 'cancelled', 'archived', 'order placed']);
+    const done = new Set(['delivered', 'delivered_at_next_door', 'delivered at next door', 'completed', 'cancelled', 'canceled', 'archived', 'refunded', 'abandoned', 'order placed']);
     return orders.filter((o) => {
-      const st = String(o.status || '').toLowerCase().trim();
-      return st && !done.has(st);
+      if (!o || o.deleted === true || o.isDeleted === true || isTestOrderLike(o)) return false;
+      const st = effectiveOrderStatus(o);
+      return Boolean(st) && !done.has(st);
     });
   }, [orders]);
 
   const unprocessedOrders = useMemo(
     () => inFlightOrders.filter((o) => {
       const pm = getOrderPartialMeta(o);
-      return effectiveOrderStatus(o) !== 'ready for delivery' && !pm.isPartReady && o.partialDeliveryReady !== true;
+      return classifyPipelineStage({ ...o, status: effectiveOrderStatus(o) }) !== 'ready' && !pm.isPartReady && o.partialDeliveryReady !== true;
     }),
     [inFlightOrders],
   );
   const readyOrders = useMemo(
     () => inFlightOrders.filter((o) => {
       const pm = getOrderPartialMeta(o);
-      return effectiveOrderStatus(o) === 'ready for delivery' || pm.isPartReady || o.partialDeliveryReady === true;
+      return classifyPipelineStage({ ...o, status: effectiveOrderStatus(o) }) === 'ready' || pm.isPartReady || o.partialDeliveryReady === true;
     }),
     [inFlightOrders],
   );
@@ -1175,23 +1249,31 @@ export default function StoreViewHub({
     }
     if (missing.length === 0) return;
     let alive = true;
-    Promise.all(
-      missing.slice(0, 40).map(async (oid) => {
-        const snap = await getDoc(doc(db, 'cartdetails', oid)).catch(() => null);
-        if (snap?.exists()) return [oid, { id: snap.id, _collection: 'cartdetails', ...(snap.data() || {}) }];
-        const hSnap = await getDoc(doc(db, 'hostels_orders', oid)).catch(() => null);
-        if (hSnap?.exists()) return [oid, { id: hSnap.id, _collection: 'hostels_orders', ...(hSnap.data() || {}) }];
-        return [oid, null];
-      }),
-    ).then((pairs) => {
-      if (!alive) return;
+    const chunks = [];
+    for (let i = 0; i < missing.length; i += 30) {
+      chunks.push(missing.slice(i, i + 30));
+    }
+    (async () => {
       const additions = {};
       const missingNow = [];
-      for (const p of pairs) {
-        if (!p) continue;
-        if (p[1]) additions[p[0]] = p[1];
-        else missingNow.push(p[0]);
+      for (const chunk of chunks) {
+        if (!alive) return;
+        const pairs = await Promise.all(
+          chunk.map(async (oid) => {
+            const snap = await getDoc(doc(db, 'cartdetails', oid)).catch(() => null);
+            if (snap?.exists()) return [oid, { id: snap.id, _collection: 'cartdetails', ...(snap.data() || {}) }];
+            const hSnap = await getDoc(doc(db, 'hostels_orders', oid)).catch(() => null);
+            if (hSnap?.exists()) return [oid, { id: hSnap.id, _collection: 'hostels_orders', ...(hSnap.data() || {}) }];
+            return [oid, null];
+          }),
+        );
+        for (const p of pairs) {
+          if (!p) continue;
+          if (p[1]) additions[p[0]] = p[1];
+          else missingNow.push(p[0]);
+        }
       }
+      if (!alive) return;
       if (Object.keys(additions).length > 0) {
         setExtraLinkedOrders((prev) => ({ ...prev, ...additions }));
       }
@@ -1202,9 +1284,22 @@ export default function StoreViewHub({
           return next;
         });
       }
-    });
+    })();
     return () => { alive = false; };
   }, [bags, ordersByIdMap]);
+
+  const orphanBagsInStore = useMemo(() => {
+    return (bags || []).filter((b) => {
+      if (!bagIsInCirculation(b)) return false;
+      const oid = String(b?.current_order_id || '').trim();
+      if (!oid) return false;
+      const ord = ordersByIdMap.get(oid);
+      if (ord) return ord.deleted === true || ord.isDeleted === true;
+      return missingLinkedOrderIds.has(oid);
+    });
+  }, [bags, ordersByIdMap, missingLinkedOrderIds]);
+
+  const floorSummary = useMemo(() => summarizeDarkStoreFloor(bags, slots), [bags, slots]);
 
   const cancelledBagsInStore = useMemo(() => {
     return (bags || []).filter((b) => {
@@ -1245,15 +1340,15 @@ export default function StoreViewHub({
     };
   };
   const bagOrderTag = (b) => {
-    const direct = b?.order_number ?? b?.globalOrderNumber;
-    if (direct != null && String(direct).trim() !== '' && String(direct).trim() !== '0') {
-      return `#${String(direct).trim()}`;
-    }
     const oid = String(b?.current_order_id || '').trim();
     const mapped = oid ? ordersByIdMap.get(oid) : null;
-    const num = mapped?.globalOrderNumber ?? mapped?.orderNumber ?? mapped?.order_number;
-    return num != null && String(num).trim() !== '' && String(num).trim() !== '0'
-      ? `#${String(num).trim()}`
+    const liveNum = mapped?.globalOrderNumber ?? mapped?.orderNumber ?? mapped?.order_number;
+    if (liveNum != null && String(liveNum).trim() !== '' && String(liveNum).trim() !== '0') {
+      return `#${String(liveNum).trim()}`;
+    }
+    const direct = b?.order_number ?? b?.order_global_number ?? b?.globalOrderNumber;
+    return direct != null && String(direct).trim() !== '' && String(direct).trim() !== '0'
+      ? `#${String(direct).trim()}`
       : '';
   };
 
@@ -2633,10 +2728,9 @@ export default function StoreViewHub({
       if (inCirc) circulation += 1;
       else if (!isConflict) free += 1;
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
-      const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
-      const isPendingPaste = !activeShort && pendingShort;
-      if (activeShort) migrated += 1;
-      else if (isPendingPaste) pending += 1;
+      const isPendingPaste = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
+      if (isPendingPaste) pending += 1;
+      else if (activeShort) migrated += 1;
       else legacy += 1;
     }
     return { all, circulation, free, migrated, pending, legacy };
@@ -2651,12 +2745,11 @@ export default function StoreViewHub({
       const inCirc = bagIsInCirculation(b);
       const isConflict = Boolean(b.conflict_flag);
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
-      const pendingShort = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
-      const isPendingPaste = !activeShort && pendingShort;
+      const isPendingPaste = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
       if (bagFilter === 'all' && b.retired_legacy_bag && !q) return false;
       if (bagFilter === 'circulation' && (b.retired_legacy_bag || !inCirc)) return false;
       if (bagFilter === 'free' && (b.retired_legacy_bag || inCirc || isConflict)) return false;
-      if (bagFilter === 'migrated' && (b.retired_legacy_bag || !activeShort)) return false;
+      if (bagFilter === 'migrated' && (b.retired_legacy_bag || isPendingPaste || !activeShort)) return false;
       if (bagFilter === 'legacy' && (b.retired_legacy_bag || activeShort || isPendingPaste)) return false;
       if (bagFilter === 'pending' && (b.retired_legacy_bag || !isPendingPaste)) return false;
       if (inCirc && maxStaleHours > 0) {
@@ -2729,7 +2822,8 @@ export default function StoreViewHub({
         const oid = String(b.current_order_id || '').trim();
         const linkedOrder = oid ? ordersByIdMap.get(oid) || ordersById.get(oid) || null : null;
         const siblings = oid ? bagsByOrderId.get(oid) || [b] : [b];
-        const meta = computeBagPriorityMeta(b, linkedOrder, siblings, now);
+        const orderDelay = linkedOrder ? classifyOrderDelay(linkedOrder, { nowMs: now }) : null;
+        const meta = computeBagPriorityMeta(b, linkedOrder, siblings, now, { orderDelay });
         const isStale = maxStaleHours > 0 && meta.ageHours > maxStaleHours;
         const isCancelledBag =
           b?.order_cancelled === true ||
@@ -2980,10 +3074,10 @@ export default function StoreViewHub({
         {[
           { label: 'Unprocessed B2C', val: unprocessedOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => { setSection('orders'); setOrderView('unprocessed'); } },
           { label: 'Ready for Delivery', val: readyOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-ok', color: 'var(--ck-ok)', onClick: () => { setSection('orders'); setOrderView('ready'); } },
-          { label: 'Bags In Circulation', val: bagCounts.circulation, loaded: coreLoaded.bags, dot: 'ck-dot-amber', color: 'var(--ck-text)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
+          { label: 'Bags In Circulation', val: floorSummary.inCircBags, loaded: coreLoaded.bags, dot: 'ck-dot-amber', color: 'var(--ck-text)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
           { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-violet', color: 'var(--ck-text)', onClick: () => setSection('footwear') },
           { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => setSection('ops') },
-          { label: 'Complaints', val: complaintsLoaded ? complaints.length : 0, loaded: section !== 'ops' || complaintsLoaded, dot: complaints.length > 0 ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.length > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
+          { label: 'Complaints', val: complaintsLoaded ? complaints.length : 0, loaded: complaintsLoaded, dot: complaints.length > 0 ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.length > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}
@@ -3167,6 +3261,36 @@ export default function StoreViewHub({
               )}
             </div>
           </div>
+          {orphanBagsInStore.length > 0 && (
+            <div style={{ border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', borderRadius: 12, padding: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: 'var(--ck-warn)' }}>
+                  <AlertTriangle size={14} />
+                  <span>{orphanBagsInStore.length} Bag{orphanBagsInStore.length === 1 ? '' : 's'} Linked to Missing / Deleted Orders</span>
+                </div>
+                <span style={{ fontSize: 11, color: 'var(--ck-text-dim)', fontWeight: 500 }}>Safe to release back to crate</span>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                {orphanBagsInStore.map((ob) => (
+                  <div key={ob.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'var(--ck-surface)', border: '1px solid var(--ck-warn-border)', borderRadius: 10, padding: '5px 10px', fontSize: 11 }}>
+                    <strong style={{ fontFamily: 'monospace', color: 'var(--ck-text)' }}>{bagDisplayCode(ob)}</strong>
+                    {ob.slot_id && <span className="ck-pill ck-pill-xs ck-pill-neutral">{ob.slot_id}</span>}
+                    <span style={{ color: 'var(--ck-text-dim)', fontWeight: 600 }}>{bagOrderTag(ob) || String(ob.current_order_id || '').slice(-6).toUpperCase()}</span>
+                    {canEditOrdersBags && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmStoreAction({ kind: 'free_bag', target: ob })}
+                        className="ck-btn-secondary"
+                        style={{ borderColor: 'var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 6, padding: '3px 8px', fontSize: 10, fontWeight: 700 }}
+                      >
+                        Force Free Bag
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {conflictBags.length > 0 && (
             <div style={{ border: '1px solid var(--ck-violet-border)', background: 'var(--ck-violet-soft)', borderRadius: 12, padding: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -3243,7 +3367,12 @@ export default function StoreViewHub({
                 <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--ck-text)' }}>{layout?.floorLabel || 'Ground Floor · B2C Section'}</div>
                 <div style={{ fontSize: 11, color: 'var(--ck-text-dim)' }}>Click any rack to view shelves (1–4 + Top U) and bags</div>
               </div>
-              {!canEditFloorLayout && <span className="ck-pill ck-pill-xs ck-pill-neutral">Layout managed by Admin</span>}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span className="ck-pill ck-pill-xs ck-pill-blue tabular">
+                  {floorSummary.occupiedSlots}/{floorSummary.activeSlots} slots · Racks: {floorSummary.rackBags} · Crates: {floorSummary.crateBags}
+                </span>
+                {!canEditFloorLayout && <span className="ck-pill ck-pill-xs ck-pill-neutral">Layout managed by Admin</span>}
+              </div>
             </div>
             <div style={{ position: 'relative', width: '100%', maxWidth: 410, margin: '0 auto', aspectRatio: '4 / 4.6', maxHeight: 470, border: '1px solid var(--ck-border-strong)', borderRadius: 12, background: 'var(--ck-canvas)', backgroundImage: 'radial-gradient(var(--ck-border) 1px, transparent 1px)', backgroundSize: '18px 18px', overflow: 'hidden' }}>
               {landmarks.map((lm) => {
@@ -3966,9 +4095,10 @@ export default function StoreViewHub({
                             size="xs"
                             label={b.slot_id ? `${b.slot_id} · ${lm.label}` : lm.label}
                           />
-                          {b.priority_pinned ? (
-                            <StatusPill tone="danger" size="xs" label="Pinned" />
-                          ) : b.isDelayed ? (
+                          {b.priority_pinned && (
+                            <StatusPill tone="warn" size="xs" label="Pinned" />
+                          )}
+                          {b.isDelayed ? (
                             <StatusPill tone="danger" size="xs" label={`Delayed +${Math.round(b.ageHours)}h`} />
                           ) : b.isAutoSla ? (
                             <StatusPill tone="danger" size="xs" label="SLA Alert" />
@@ -3976,9 +4106,9 @@ export default function StoreViewHub({
                             <StatusPill tone="warn" size="xs" label="Overdue Start" />
                           ) : b.allReady && b.totalCount > 0 ? (
                             <StatusPill tone="ok" size="xs" label={`${b.readyCount}/${b.totalCount} Ready`} />
-                          ) : (
+                          ) : !b.priority_pinned ? (
                             <StatusPill tone="neutral" size="xs" label={sm.label} />
-                          )}
+                          ) : null}
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 3, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
                           <button
@@ -5095,8 +5225,8 @@ export default function StoreViewHub({
                     className="ck-input tabular"
                     type="number"
                     step="0.5"
-                    min={15}
-                    max={210}
+                    min={QR_PRINT_MIN_MM}
+                    max={QR_PRINT_MAX_MM}
                     value={draftW}
                     onChange={(e) => { setDraftW(e.target.value); setDimsSavedMsg(''); }}
                     style={{ marginTop: 4, fontWeight: 700 }}
@@ -5108,8 +5238,8 @@ export default function StoreViewHub({
                     className="ck-input tabular"
                     type="number"
                     step="0.5"
-                    min={15}
-                    max={297}
+                    min={QR_PRINT_MIN_MM}
+                    max={QR_PRINT_MAX_MM}
                     value={draftH}
                     onChange={(e) => { setDraftH(e.target.value); setDimsSavedMsg(''); }}
                     style={{ marginTop: 4, fontWeight: 700 }}
@@ -5580,12 +5710,18 @@ export default function StoreViewHub({
 
       {/* 5B. TRELLO LIVE ACTIVITY BOARD + EOD REPORT */}
       {section === 'live_board' && (
+        !(coreLoaded.orders && coreLoaded.bags && coreLoaded.shifts) ? (
+          <div className="ck-bento" style={{ padding: 28, textAlign: 'center', color: 'var(--ck-text-dim)', fontSize: 13 }}>
+            Loading live team activity, orders, and bag audit feed…
+          </div>
+        ) : (
         <LiveActivityBoard
           workers={workers}
           shifts={boardDate === todayIst() ? todayShifts : boardShifts}
           activityLogs={boardDate === todayIst() ? workerActivityLogs : boardLogs}
           bagHistory={boardBagHistory}
           riders={boardRiders}
+          riderLiveLocations={boardRiderLocations}
           riderShifts={boardRiderShifts}
           riderDailyOrderCap={riderDailyOrderCap}
           orders={orders}
@@ -5602,6 +5738,7 @@ export default function StoreViewHub({
           onDismissSignOutWarning={dismissSignOutWarning}
           onInspectBag={(b) => setOverrideTarget({ bag: b })}
         />
+        )
       )}
 
       {/* 5C. LIVE TEAM MAP (RIDERS & WORKERS) */}
@@ -5861,12 +5998,24 @@ export default function StoreViewHub({
           {/* 2-Column Complaints & Machine Logs Deck */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 14 }}>
             <div className="ck-bento" style={{ padding: 14 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <MessageSquareWarning size={15} style={{ color: 'var(--ck-danger)' }} /> Normal Complaints ({complaints.length})
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <MessageSquareWarning size={15} style={{ color: 'var(--ck-danger)' }} /> Normal Complaints ({complaints.length})
+                </span>
+                {complaints.length > 15 && (
+                  <button
+                    type="button"
+                    className="ck-link-btn"
+                    style={{ fontSize: 11, fontWeight: 600, color: 'var(--ck-accent-2)' }}
+                    onClick={() => setShowAllComplaints((v) => !v)}
+                  >
+                    {showAllComplaints ? 'Show 15' : `Showing 15 of ${complaints.length} · Show all`}
+                  </button>
+                )}
               </div>
               <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {complaints.length === 0 && <div style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>No recent complaints.</div>}
-                {complaints.slice(0, 15).map((c) => (
+                {(showAllComplaints ? complaints : complaints.slice(0, 15)).map((c) => (
                   <div key={c.id} style={{ border: '1px solid var(--ck-border)', background: 'var(--ck-surface-2)', borderRadius: 9, padding: '8px 10px', fontSize: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <button

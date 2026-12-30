@@ -26,6 +26,8 @@ import {
   cleanServiceName,
   formatCompactStage,
   formatPieces,
+  getPriorityMeta,
+  isActivePriorityOrder,
   isRowInDateRange,
   isSubscriptionRow,
   isTestOrderLike,
@@ -64,6 +66,7 @@ import {
   AssignRiderSheet,
   EditDetailsSheet,
   DelaySheet,
+  PriorityConfirmSheet,
   TestOrderConfirmSheet,
 } from './B2CTab';
 
@@ -74,6 +77,7 @@ const leadLabels = Object.fromEntries(LEAD_SOURCE_TYPES.map((l) => [l.id, l.labe
 
 const PRIMARY_LIFECYCLE_TABS = [
   { id: 'all', label: 'All' },
+  { id: 'priority', label: 'Priority' },
   { id: 'active', label: 'Active' },
   { id: 'overdue', label: 'Overdue' },
   { id: 'unassigned', label: 'Unassigned' },
@@ -142,7 +146,9 @@ function fmtCreatedIst(order) {
   }
 }
 
-function extractOrderBagTags(order) {
+function extractOrderBagTags(order, liveBagsByOrderId = null) {
+  const isDone = isOrderClosed(order?.status) || isOrderClosed(order?.zoneStatus) || isCancelledOrder(order);
+  if (isDone) return [];
   const out = [];
   const seen = new Set();
   const push = (val) => {
@@ -154,6 +160,14 @@ function extractOrderBagTags(order) {
       out.push(upper);
     }
   };
+  if (liveBagsByOrderId instanceof Map && order?.id) {
+    const live = liveBagsByOrderId.get(order.id) || [];
+    if (live.length > 0) {
+      live.forEach((b) => push(b?.short_code || b?.bag_code || b?.id));
+      return out;
+    }
+    return [];
+  }
   if (Array.isArray(order?.bags)) {
     order.bags.forEach((b) => push(b?.bagCode || b?.short_code || b?.bagId || b?.bag_id || (typeof b === 'string' ? b : '')));
   }
@@ -293,6 +307,13 @@ function channelStyle(leadSource) {
 }
 
 function getPaymentPill(row) {
+  const isCanc = row?.status === 'cancelled' || isCancelledOrder(row?.order || {});
+  if (isCanc) {
+    return {
+      tone: 'danger',
+      label: row?.payment?.isPaid && Number(row?.payment?.amount || 0) > 0 ? 'Cancelled · Paid' : 'Cancelled',
+    };
+  }
   if (row?.weightPending) {
     return { tone: 'warn', label: 'Weight pending' };
   }
@@ -305,24 +326,21 @@ function getPaymentPill(row) {
     return { tone: 'warn', label: row.partialMeta.moneySplitLabel };
   }
   const statusRaw = String(row?.payment?.status || '').toLowerCase();
-  const methodRaw = String(row?.payment?.method || '').toLowerCase();
+  const methodLabel = row?.payment?.methodLabel || 'UPI';
   if (statusRaw === 'failed') {
     return { tone: 'danger', label: 'Payment Failed' };
   }
-  const isCash = methodRaw.includes('cash') && !methodRaw.includes('upi');
   if (row?.payment?.isPaid || statusRaw === 'paid') {
-    if (isCash) return { tone: 'ok', label: 'Cash Paid' };
-    if (methodRaw.includes('wallet')) return { tone: 'ok', label: 'Wallet Paid' };
-    if (methodRaw.includes('card') || methodRaw.includes('online') || methodRaw.includes('zoho') || methodRaw.includes('phonepe')) {
-      return { tone: 'ok', label: 'Online Paid' };
-    }
-    return { tone: 'ok', label: 'UPI Paid' };
+    if (amt <= 0) return { tone: 'ok', label: '₹0 Covered' };
+    return { tone: 'ok', label: `${methodLabel} Paid` };
   }
-  return { tone: 'warn', label: `${isCash ? 'Cash' : 'UPI'} Due ₹${amt.toLocaleString('en-IN')}` };
+  if (amt <= 0) return { tone: 'neutral', label: '₹0' };
+  return { tone: 'warn', label: `${methodLabel} Due ₹${amt.toLocaleString('en-IN')}` };
 }
 
 export default function AllOrdersTab({
   focusId = null,
+  initialIntent = null,
   onManageBags,
   onOpenGlobalSearch,
   onOpenOrderEditor,
@@ -414,8 +432,18 @@ export default function AllOrdersTab({
   const [editingDetails, setEditingDetails] = useState(null);
   const [changingStatus, setChangingStatus] = useState(null);
   const [cancelling, setCancelling] = useState(null);
+  const [togglingPriority, setTogglingPriority] = useState(null);
   const [togglingTest, setTogglingTest] = useState(null);
   const [lastEditedId, setLastEditedId] = useState(null);
+
+  useEffect(() => {
+    if (initialIntent?.tab) {
+      setStatusTab(initialIntent.tab);
+      setScheduleFilter('all');
+      setDatePreset('all');
+      setDateFilter('');
+    }
+  }, [initialIntent?.nonce, initialIntent?.tab]);
 
   useEffect(() => {
     fetchServiceCategories()
@@ -595,7 +623,7 @@ export default function AllOrdersTab({
       const riderInfo = resolveRiderInfo(row, ridersById);
       const bucket = statusBucketOf(row, riderInfo);
       const lineSummaries = summarizeLines(row);
-      const bagTags = extractOrderBagTags(order);
+      const bagTags = extractOrderBagTags(order, dispatchFeed.liveBagsByOrderId);
       const rawAddr = String(
         row.address ||
         order?.location?.userEnteredAddress ||
@@ -751,6 +779,7 @@ export default function AllOrdersTab({
       ready: 0,
       out_for_delivery: 0,
       unassigned: 0,
+      priority: 0,
       completed: 0,
       cancelled: 0,
       conflicts: 0,
@@ -770,6 +799,7 @@ export default function AllOrdersTab({
         c.completed += 1;
       } else {
         c.active += 1;
+        if (isActivePriorityOrder(r)) c.priority += 1;
         if (r._delayInfo?.isOperationalDelay) c.overdue += 1;
         if (!r._riderInfo?.isAssigned) c.unassigned += 1;
         if (pStage && c[pStage] !== undefined) c[pStage] += 1;
@@ -808,6 +838,8 @@ export default function AllOrdersTab({
         if (hideCancelled && isCanc) return false;
       } else if (statusTab === 'active') {
         if (isCanc || pStage === 'delivered' || r._bucket === 'closed') return false;
+      } else if (statusTab === 'priority') {
+        if (!isActivePriorityOrder(r)) return false;
       } else if (statusTab === 'overdue') {
         if (isCanc || pStage === 'delivered' || r._bucket === 'closed' || !r._delayInfo?.isOperationalDelay) return false;
       } else if (statusTab === 'part_delivered') {
@@ -831,7 +863,7 @@ export default function AllOrdersTab({
         const d = r._dispatch;
         if (!d) return false;
         if (scheduleFilter === 'pickup_today' && d.pickupBucket !== 'pickup_today_pending' && d.pickupBucket !== 'pickup_today_done') return false;
-        if (scheduleFilter === 'delivery_today' && d.deliveryBucket !== 'delivery_today_pending' && d.deliveryBucket !== 'delivery_today_done' && d.deliveryBucket !== 'delivery_today_in_store') return false;
+        if (scheduleFilter === 'delivery_today' && d.deliveryBucket !== 'delivery_today_pending' && d.deliveryBucket !== 'delivery_today_done') return false;
         if (scheduleFilter === 'pickup_delayed' && d.pickupBucket !== 'pickup_delayed') return false;
         if (scheduleFilter === 'delivery_delayed' && d.deliveryBucket !== 'delivery_delayed') return false;
         if (scheduleFilter === 'delivery_in_store_delayed' && d.deliveryBucket !== 'delivery_in_store_delayed') return false;
@@ -1079,7 +1111,8 @@ export default function AllOrdersTab({
             { id: 'pickup_today', label: 'Pickups Today', val: dispatchKpis.pickupTodayTotal, sub: `${dispatchKpis.pickupTodayPending} left · ${dispatchKpis.pickupTodayDone} done`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
             { id: 'delivery_today', label: 'Deliveries Today', val: dispatchKpis.deliveryTodayRiderTotal, sub: `${dispatchKpis.deliveryTodayPending} left · ${dispatchKpis.deliveryTodayDone} done`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
             { id: 'pickup_delayed', label: 'Pickups Delayed', val: dispatchKpis.pickupDelayed, sub: 'Overdue pickups', color: dispatchKpis.pickupDelayed > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', dot: dispatchKpis.pickupDelayed > 0 ? 'ck-dot-rose' : 'ck-dot-neutral' },
-            { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: dispatchKpis.processingDelayed > 0 ? `${dispatchKpis.processingDelayed} in store` : 'Overdue deliveries', color: dispatchKpis.deliveryDelayed > 0 ? 'var(--ck-warn)' : 'var(--ck-text-dim)', dot: dispatchKpis.deliveryDelayed > 0 ? 'ck-dot-amber' : 'ck-dot-neutral' },
+            { id: 'delivery_in_store_delayed', label: 'Processing Delayed', val: dispatchKpis.processingDelayed, sub: 'Overdue in store', color: dispatchKpis.processingDelayed > 0 ? 'var(--ck-warn)' : 'var(--ck-text-dim)', dot: dispatchKpis.processingDelayed > 0 ? 'ck-dot-amber' : 'ck-dot-neutral' },
+            { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: 'Overdue deliveries', color: dispatchKpis.deliveryDelayed > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', dot: dispatchKpis.deliveryDelayed > 0 ? 'ck-dot-rose' : 'ck-dot-neutral' },
             { id: 'pickup_future', label: 'Upcoming Pickups', val: dispatchKpis.pickupFuture, sub: 'After today', color: 'var(--ck-text)', dot: 'ck-dot-violet' },
             { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} rdy · ${dispatchKpis.deliveryFutureInStore} store`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
           ].map((b) => {
@@ -1722,7 +1755,8 @@ export default function AllOrdersTab({
                       const isSelected = selectedOrderId === row.id;
                       const isOverdue = Boolean(row._delayInfo?.isOperationalDelay || row.isDelayed);
                       const isConflict = Boolean(row.order?.conflictFlag);
-                      const isPriority = Boolean(row.order?.isPriority || row.order?.priority);
+                      const prioMeta = getPriorityMeta(row);
+                      const isPriority = prioMeta.active;
                       const stageRaw = row._dispatch?.isDelivered
                         ? 'delivered'
                         : (row._dispatch?.statusLabel || row.orderStatus || 'pending');
@@ -1733,7 +1767,7 @@ export default function AllOrdersTab({
                       const rowClosed = Boolean(row.isDelivered || row._dispatch?.isDelivered || row._bucket === 'closed' || cancelAttr.isCancelled);
                       const canAssignRow = !isViewer && !rowClosed && !pureWalkIn;
                       const canCancelRow = !isViewer && !rowClosed;
-                      const canEditPaymentRow = !isViewer;
+                      const canEditPaymentRow = !isViewer && !cancelAttr.isCancelled;
                       const canBagsRow = Boolean(onManageBags);
                       const hasAnyMenuAction = Boolean(!isViewer || canBagsRow);
                       const riderLine = pureWalkIn
@@ -1781,7 +1815,13 @@ export default function AllOrdersTab({
                               </button>
                               {isTestOrderLike(row) && <StatusPill tone="warn" size="xs" label="Test" />}
                               {isConflict && <StatusPill tone="danger" size="xs" label="Conflict" />}
-                              {isPriority && <Star size={12} style={{ color: 'var(--ck-warn)', flexShrink: 0 }} />}
+                              {isPriority && (
+                                <StatusPill
+                                  tone="warn"
+                                  size="xs"
+                                  label={`${prioMeta.label}${prioMeta.byTimeLabel ? ` · ${prioMeta.byTimeLabel}` : ''}`}
+                                />
+                              )}
                               {row._isNew && <StatusPill tone="blue" size="xs" label="New" />}
                             </div>
                             <div className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
@@ -1883,14 +1923,18 @@ export default function AllOrdersTab({
                             </div>
                           </td>
 
-                          <td style={{ maxWidth: 185, overflow: 'hidden' }} title={cancelAttr.isCancelled ? `${cancelAttr.badgeLabel}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}` : formatStatusLabel(stageRaw)}>
+                          <td style={{ maxWidth: 185, overflow: 'hidden' }} title={cancelAttr.isCancelled ? `${cancelAttr.badgeLabel}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}` : (row._delayInfo?.isCustomerHold ? (row._delayInfo.delayText || 'Customer Delayed') : formatStatusLabel(stageRaw))}>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', maxWidth: '100%' }}>
-                              <StatusPill
-                                status={stageRaw}
-                                label={row.partialMeta?.isPartReady ? row.partialMeta.partReadyLabel : formatCompactStage(stageRaw)}
-                                tone={cancelAttr.isCancelled ? 'danger' : isOverdue ? 'danger' : row.partialMeta?.isPartReady ? 'blue' : undefined}
-                                size="xs"
-                              />
+                              {!cancelAttr.isCancelled && !row.isDelivered && !row._dispatch?.isDelivered && row._delayInfo?.isCustomerHold ? (
+                                <StatusPill tone="violet" size="xs" label="Customer Delayed" />
+                              ) : (
+                                <StatusPill
+                                  status={stageRaw}
+                                  label={row.partialMeta?.isPartReady ? row.partialMeta.partReadyLabel : formatCompactStage(stageRaw)}
+                                  tone={cancelAttr.isCancelled ? 'danger' : isOverdue ? 'danger' : row.partialMeta?.isPartReady ? 'blue' : undefined}
+                                  size="xs"
+                                />
+                              )}
                               {row.hadPartialDeliveries && !row.isDelivered && !cancelAttr.isCancelled && (
                                 <StatusPill tone="warn" size="xs" label={`Part deliv.${row.partialMeta?.trips?.length ? ` (${row.partialMeta.trips.length})` : ''}`} />
                               )}
@@ -1928,12 +1972,19 @@ export default function AllOrdersTab({
                                 )}
                               </div>
                             ) : (
-                              <span
-                                title={riderLine.primary}
-                                style={{ fontSize: 12, color: 'var(--ck-text-muted)', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                              >
-                                {riderLine.primary}
-                              </span>
+                              <div style={{ overflow: 'hidden' }}>
+                                <span
+                                  title={riderLine.primary}
+                                  style={{ fontSize: 12, color: 'var(--ck-text-muted)', display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                >
+                                  {riderLine.primary}
+                                </span>
+                                {riderLine.secondary && (
+                                  <div className="tabular" style={{ fontSize: 10.5, color: 'var(--ck-text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {riderLine.secondary}
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </td>
 
@@ -1986,6 +2037,18 @@ export default function AllOrdersTab({
                                 zIndex={9860}
                                 ariaLabel={`Actions for ${orderNum}`}
                               >
+                                {!isViewer && (!rowClosed || isPriority) && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="ck-store-opt"
+                                    onClick={() => { setOpenMenuRowId(null); setTogglingPriority(row); }}
+                                  >
+                                    <span style={{ color: isPriority ? 'var(--ck-warn)' : 'var(--ck-text)' }}>
+                                      {isPriority ? 'Unmark Priority' : 'Mark Priority'}
+                                    </span>
+                                  </button>
+                                )}
                                 {canAssignRow && (
                                   <button
                                     type="button"
@@ -2161,6 +2224,12 @@ export default function AllOrdersTab({
         <DelaySheet
           row={liveModalRow(delaying.id)}
           onClose={() => setDelaying(null)}
+        />
+      )}
+      {togglingPriority && liveModalRow(togglingPriority.id) && (
+        <PriorityConfirmSheet
+          row={liveModalRow(togglingPriority.id)}
+          onClose={() => setTogglingPriority(null)}
         />
       )}
       {togglingTest && liveModalRow(togglingTest.id) && (

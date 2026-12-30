@@ -10,40 +10,60 @@ import {
 import {
   hasBeenPickedUp,
   isCancelledOrder,
+  isManualBackdatedCleanupOrder,
   isOrderDelivered,
   safeString,
 } from './orders.js';
+import { formatShortIstDate } from './timeFormat.js';
 import {
   extractOrderCoordinates,
   normalizeAreaKey,
   resolveActivatedArea,
 } from './puneAreas.js';
-import { isPureStoreWalkIn, isTestOrderLike } from './walkIn.js';
+import { isActiveDispatchRider, isPureStoreWalkIn, isTestOrderLike, isWalkInOrder } from './walkIn.js';
 import { bagDisplayCode } from './darkStore.js';
 import { collectRiderPartialTrips, getOrderPartialMeta } from './partialDelivery.js';
 
 export const UNASSIGNED_RIDER_KEY = '__unassigned__';
 
+const RAW_SPEED_TOKEN_LABELS = {
+  standard: 'Standard (48h)',
+  regular: 'Standard (48h)',
+  express: 'Express',
+  ultra_fast: 'Ultra Fast',
+  ultrafast: 'Ultra Fast',
+  instant: 'Ultra Fast',
+};
+
 /**
- * Deduplicates day prefix inside dispatch schedule strings so
- * "P: 29 Dec Tue, 29 Dec · 18:00 - 22:00" becomes "P: Tue, 29 Dec · 18:00 - 22:00".
+ * Deduplicates day prefixes and normalizes raw ISO dates / speed tokens inside dispatch schedule strings:
+ * - "2026-12-29", "29 Dec · 18:00 - 22:00" -> "29 Dec · 18:00 - 22:00"
+ * - "Wed, 30 Dec", "Tomorrow, 30 Dec" -> "Wed, 30 Dec"
+ * - "", "standard" -> "Standard (48h)"
  */
 export function formatDispatchSchedule(dayStr, slotStr = '') {
-  const cleanDay = String(dayStr || '').trim();
-  const cleanSlot = String(slotStr || '').trim();
+  const rawDay = String(dayStr || '').trim();
+  const cleanDay = /^\d{4}-\d{2}-\d{2}/.test(rawDay)
+    ? formatShortIstDate(rawDay.slice(0, 10))
+    : rawDay;
+  const rawSlot = String(slotStr || '').trim();
+  const speedKey = rawSlot.toLowerCase().replace(/\s+/g, '_');
+  const cleanSlot = RAW_SPEED_TOKEN_LABELS[speedKey] || rawSlot;
   if (!cleanDay && !cleanSlot) return '—';
   if (!cleanSlot) return cleanDay;
   if (!cleanDay) return cleanSlot;
   const escaped = cleanDay.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const dayNoWeekday = cleanDay.replace(/^[A-Za-z]{3},\s*/, '').trim();
+  const dayNoWeekday = cleanDay.replace(/^(?:Today|Tomorrow|Yesterday|Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s*/i, '').trim();
   const escShort = dayNoWeekday.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const stripped = cleanSlot
-    .replace(new RegExp(`^(?:[A-Za-z]{3},\\s*)?${escaped}\\s*[·•,-]?\\s*`, 'i'), '')
-    .replace(new RegExp(`^(?:[A-Za-z]{3},\\s*)?${escShort}\\s*[·•,-]?\\s*`, 'i'), '')
+    .replace(/^\d{4}-\d{2}-\d{2}\s*[·•,-]?\s*/i, '')
+    .replace(new RegExp(`^(?:(?:Today|Tomorrow|Yesterday|[A-Za-z]{3,9}),?\\s*)?${escaped}\\s*[·•,-]?\\s*`, 'i'), '')
+    .replace(new RegExp(`^(?:(?:Today|Tomorrow|Yesterday|[A-Za-z]{3,9}),?\\s*)?${escShort}\\s*[·•,-]?\\s*`, 'i'), '')
+    .replace(/^(?:Today|Tomorrow|Yesterday)\s*$/i, '')
     .trim();
   if (!stripped) return cleanDay;
-  const hasWeekdayPrefix = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+\d{1,2}\s+[A-Za-z]{3}/i.test(stripped);
-  return hasWeekdayPrefix ? stripped : `${cleanDay} · ${stripped}`;
+  const hasDatePrefix = /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s+)?\d{1,2}\s+[A-Za-z]{3}\b/i.test(stripped);
+  return hasDatePrefix ? stripped : `${cleanDay} · ${stripped}`;
 }
 
 /**
@@ -71,12 +91,7 @@ const TERMINAL_STATUS_VALUES = new Set(['delivered', 'delivered_at_next_door', '
 const PURE_STORE_ADDRESS_RE = /^(store\s*walk[-\s]*in|walk[-\s]*in|andes(\s+laundry(\s+store)?)?|dark\s*store|self\s*pickup|store\s*pickup|counter|shop|unknown|n\/a|-)$/i;
 
 export function isWalkInDropOff(order) {
-  if (!order) return false;
-  return (
-    Boolean(order.isWalkIn)
-    || String(order.orderSource || '').toLowerCase() === 'walk_in'
-    || String(order.id || '').startsWith('walkin_')
-  );
+  return isWalkInOrder(order);
 }
 export { isPureStoreWalkIn };
 
@@ -125,37 +140,42 @@ export const DISPATCH_BUCKETS = [
   { id: 'all', label: 'All Matching' },
 ];
 
-export const DISPATCH_SUB_FILTERS = {
-  pickup_today: [
-    { id: 'all', label: 'All Today' },
-    { id: 'pending', label: 'Pending' },
-    { id: 'done', label: 'Picked Up' },
-  ],
-  delivery_today: [
-    { id: 'rider', label: 'Rider Deliveries (Active + Done)' },
-    { id: 'pending', label: 'Out / Ready' },
-    { id: 'done', label: 'Delivered' },
-    { id: 'in_store', label: 'In Store (Due Today)' },
-    { id: 'holds', label: 'Customer Delayed' },
-    { id: 'cleanup', label: 'Manual Cleanups' },
-  ],
-  delivery_delayed: [
-    { id: 'delivery_only', label: 'Delivery Leg Delayed' },
-    { id: 'in_store', label: 'In-Store Processing Delayed' },
-    { id: 'all', label: 'All Overdue (Delivery + Store)' },
-  ],
-  delivery_future: [
-    { id: 'all', label: 'All Upcoming' },
-    { id: 'ready', label: 'Ready / Assigned' },
-    { id: 'in_store', label: 'In Store (Processing)' },
-  ],
-  store_walkins: [
-    { id: 'active', label: 'Active Walk-Ins' },
-    { id: 'ready', label: 'Ready for Pickup' },
-    { id: 'in_store', label: 'In Store' },
-    { id: 'collected', label: 'Collected' },
-  ],
-};
+export function getDispatchSubFilters(dayShort = 'Today') {
+  const labelDay = String(dayShort || 'Today').trim() || 'Today';
+  return {
+    pickup_today: [
+      { id: 'all', label: `All (${labelDay})` },
+      { id: 'pending', label: 'Pending' },
+      { id: 'done', label: 'Picked Up' },
+    ],
+    delivery_today: [
+      { id: 'rider', label: 'Rider Deliveries (Active + Done)' },
+      { id: 'pending', label: 'Out / Ready' },
+      { id: 'done', label: 'Delivered' },
+      { id: 'in_store', label: `In Store (Due ${labelDay})` },
+      { id: 'holds', label: 'Customer Delayed' },
+      { id: 'cleanup', label: 'Manual Cleanups' },
+    ],
+    delivery_delayed: [
+      { id: 'delivery_only', label: 'Delivery Leg Delayed' },
+      { id: 'in_store', label: 'In-Store Processing Delayed' },
+      { id: 'all', label: 'All Overdue (Delivery + Store)' },
+    ],
+    delivery_future: [
+      { id: 'all', label: 'All Upcoming' },
+      { id: 'ready', label: 'Ready / Assigned' },
+      { id: 'in_store', label: 'In Store (Processing)' },
+    ],
+    store_walkins: [
+      { id: 'active', label: 'Active Walk-Ins' },
+      { id: 'ready', label: 'Ready for Pickup' },
+      { id: 'in_store', label: 'In Store' },
+      { id: 'collected', label: 'Collected' },
+    ],
+  };
+}
+
+export const DISPATCH_SUB_FILTERS = getDispatchSubFilters('Today');
 
 function looksLikeRawUid(s) {
   const t = String(s || '').trim();
@@ -203,15 +223,12 @@ function zoneTimeMs(order, keys) {
 
 export function buildCanonicalRiderIndex(riders = []) {
   const byKey = new Map();
+  const allByKey = new Map();
   const byName = new Map();
   const list = [];
 
   for (const r of riders || []) {
     if (!r) continue;
-    const role = String(r.role || '').toLowerCase();
-    if (role === 'ridermanager' || role === 'admin') continue;
-    if (r.removedAt || r.isActive === false) continue;
-
     const id = String(r.id || r.riderId || r.uid || '').trim();
     if (!id) continue;
 
@@ -223,6 +240,7 @@ export function buildCanonicalRiderIndex(riders = []) {
       || cleanHumanRiderName(phoneFallback)
       || 'Rider';
 
+    const active = isActiveDispatchRider(r);
     const entry = {
       id,
       name,
@@ -230,9 +248,18 @@ export function buildCanonicalRiderIndex(riders = []) {
       onDuty: r.onDuty === true,
       assignedAreas: Array.isArray(r.assignedAreas) ? r.assignedAreas : [],
       partialHistory: r.partialHistory && typeof r.partialHistory === 'object' ? r.partialHistory : null,
+      isActiveFleet: active,
+      historicalLabel: active ? name : `${name} (Inactive)`,
     };
-    list.push(entry);
 
+    for (const k of [r.id, r.uid, r.riderId, r.authUid, r.userId]) {
+      const clean = String(k || '').trim();
+      if (clean && !allByKey.has(clean)) allByKey.set(clean, entry);
+    }
+
+    if (!active) continue;
+
+    list.push(entry);
     for (const k of [r.id, r.uid, r.riderId]) {
       const clean = String(k || '').trim();
       if (clean) byKey.set(clean, entry);
@@ -243,7 +270,7 @@ export function buildCanonicalRiderIndex(riders = []) {
     }
   }
 
-  return { byKey, byName, list };
+  return { byKey, allByKey, byName, list };
 }
 
 function resolveCanonicalRider(rawId, rawName, index) {
@@ -253,6 +280,10 @@ function resolveCanonicalRider(rawId, rawName, index) {
     const hit = index.byKey.get(id);
     return { key: hit.id, name: hit.name, isAssigned: true };
   }
+  if (id && index?.allByKey?.has(id)) {
+    const hit = index.allByKey.get(id);
+    return { key: hit.id, name: hit.historicalLabel || hit.name, isAssigned: true };
+  }
   if (name && index?.byName?.has(name.toLowerCase().trim())) {
     const hit = index.byName.get(name.toLowerCase().trim());
     return { key: hit.id, name: hit.name, isAssigned: true };
@@ -260,7 +291,7 @@ function resolveCanonicalRider(rawId, rawName, index) {
   if (id) {
     return {
       key: id,
-      name: name || (looksLikeRawUid(id) ? 'Assigned Rider' : id),
+      name: name || (looksLikeRawUid(id) ? `Former Rider (…${id.slice(-4).toUpperCase()})` : id),
       isAssigned: true,
     };
   }
@@ -379,6 +410,28 @@ function resolveCleanStatusLabel(order, isDelivered) {
   if (isDelivered) return 'Delivered';
   const rawSt = String(order?.status || '').trim();
   const rawZs = String(order?.zoneStatus || '').trim();
+  const stLow = rawSt.toLowerCase();
+  const zsLow = rawZs.toLowerCase();
+  const hasPickupRider = Boolean(String(order?.pickupRiderId || order?.riderId || '').trim());
+  const hasExplicitDeliveryRider = Boolean(
+    String(order?.deliveryRiderId || order?.deliveryRiderName || '').trim() ||
+    (String(order?.riderId || '').trim() && String(order?.riderId || '').trim() !== String(order?.pickupRiderId || '').trim()),
+  );
+  // Prevent stale zoneStatus from claiming "Pickup · On way" on unassigned pending orders.
+  if (
+    (stLow === 'pending' || order?.needsManualAssignment === true || order?.unassignedAt) &&
+    !hasPickupRider &&
+    /pickup partner|out for pickup/i.test(zsLow)
+  ) {
+    return rawSt || 'pending';
+  }
+  if (
+    stLow === 'ready for delivery' &&
+    !hasExplicitDeliveryRider &&
+    /delivery partner|out for delivery/i.test(zsLow)
+  ) {
+    return rawSt || 'ready for delivery';
+  }
   if (rawSt && rawZs) {
     return lifecycleRank(rawSt) > lifecycleRank(rawZs) ? rawSt : rawZs;
   }
@@ -403,23 +456,7 @@ export function extractActualDeliveredMs(order) {
 }
 
 function detectManualBackdatedCleanup(order, isDelivered, actualDeliveredDay, dropDay, bookedDay) {
-  if (!isDelivered || !order) return false;
-  if (order.manualDeliveredBackdated === true || order.deliverySource === 'manual_cleanup') {
-    return true;
-  }
-  if (
-    !order.deliverySource
-    && !order.deliveredMarkedBy
-    && !order.deliveryOtpVerified
-    && !order.deliveryOtpVerifiedAt
-    && actualDeliveredDay
-  ) {
-    const baseline = dropDay || bookedDay;
-    if (baseline && dayDiffIst(baseline, actualDeliveredDay) >= 3) {
-      return true;
-    }
-  }
-  return false;
+  return isManualBackdatedCleanupOrder(order, isDelivered, actualDeliveredDay, dropDay, bookedDay);
 }
 
 export function classifyOrderForDispatch(
@@ -451,6 +488,7 @@ export function classifyOrderForDispatch(
 
   const delayInfo = classifyOrderDelay(order, { bags, referenceDay, nowMs });
   const isFutureView = referenceDay > todayIstDay(nowMs);
+  const isPastView = referenceDay < todayIstDay(nowMs);
   const pickupDay = resolvePickupDay(order) || delayInfo.pickupDay || '';
   const dropDay = resolveDropDay(order) || delayInfo.dropDay || '';
   const bookedDay = delayInfo.bookedMs ? msToIstDay(delayInfo.bookedMs) : '';
@@ -488,9 +526,25 @@ export function classifyOrderForDispatch(
   if (pureStoreWalkIn) {
     deliveryRider = { key: UNASSIGNED_RIDER_KEY, name: 'Store Pickup', isAssigned: false };
   } else if (phase === 'delivery' || isDelivered) {
-    const rid = order.deliveryRiderId || order.riderId || '';
-    const rname = order.deliveryRiderName || (order.deliveryRiderId ? '' : order.riderName) || order.riderName || '';
-    deliveryRider = resolveCanonicalRider(rid, rname, idx);
+    const explicitDelivId = String(order.deliveryRiderId || '').trim();
+    const explicitDelivName = String(order.deliveryRiderName || '').trim();
+    const rawGenericId = String(order.riderId || '').trim();
+    const pickupId = String(order.pickupRiderId || '').trim();
+    const isReadyOnly = !isDelivered && rawStatus.includes('ready for delivery') && !rawStatus.includes('out for delivery') && !rawStatus.includes('delivery partner');
+    if (
+      isReadyOnly &&
+      !explicitDelivId &&
+      !explicitDelivName &&
+      !order.deliveryRiderAssignedAt &&
+      pickupId &&
+      rawGenericId === pickupId
+    ) {
+      deliveryRider = { key: UNASSIGNED_RIDER_KEY, name: 'Unassigned', isAssigned: false };
+    } else {
+      const rid = explicitDelivId || rawGenericId;
+      const rname = explicitDelivName || (explicitDelivId ? '' : order.riderName) || '';
+      deliveryRider = resolveCanonicalRider(rid, rname, idx);
+    }
   } else if (phase === 'processing') {
     // Strictly ONLY deliveryRiderId while sitting in store so old pickup rider isn't blamed/counted for delivery.
     const rid = order.deliveryRiderId || '';
@@ -512,18 +566,22 @@ export function classifyOrderForDispatch(
       if (actualDeliveredDay === referenceDay && !isManualBackdatedCleanup) {
         walkInBucket = 'walkin_collected_today';
       }
+    } else if (isPastView && bookedDay && bookedDay > referenceDay) {
+      // Never project walk-ins created after referenceDay onto past dates.
+      walkInBucket = null;
     } else if (phase === 'delivery' || rawStatus.includes('ready')) {
       walkInBucket = 'walkin_ready';
     } else {
       walkInBucket = 'walkin_in_store';
     }
   } else {
-    // Pickup bucket (future-date views never project live operational delays onto tomorrow)
+    // Pickup bucket (future-date views never project live operational delays onto tomorrow;
+    // past-date views never project pickups booked after referenceDay into upcoming.)
     if (phase === 'pickup') {
       if (!isFutureView && delayInfo.category === 'pickup_delay' && !walkInDropOff) {
         pickupBucket = 'pickup_delayed';
       } else if (pickupDay && pickupDay > referenceDay) {
-        pickupBucket = 'pickup_future';
+        pickupBucket = (!isPastView || (bookedDay && bookedDay <= referenceDay)) ? 'pickup_future' : null;
       } else if (isFutureView && pickupDay && pickupDay < referenceDay) {
         pickupBucket = null;
       } else if (!delayInfo.isCustomerHold) {
@@ -760,9 +818,9 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = [], { re
     const partialRes = collectRiderPartialTrips(r, rawOrders, { dateFrom: refDay, dateTo: refDay });
     if (partialRes.totalTrips > 0) {
       const row = ensureRow(r.id, r.name);
+      // Track partial trips separately so deliveriesTodayDone matches KPI cards 1-to-1.
       row.partialTripsToday += partialRes.totalTrips;
       row.partialCollectedToday += partialRes.totalCollected;
-      row.deliveriesTodayDone += partialRes.totalTrips;
     }
   }
 
@@ -845,9 +903,9 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = [], { re
   const unassignedRow = allRows.find((r) => r.riderId === UNASSIGNED_RIDER_KEY) || null;
   const onDutyRiders = realRows.filter((r) => r.onDuty === true).length;
   const fleetSummary = {
-    totalRiders: realRows.length,
-    onDutyRiders,
-    offDutyRiders: Math.max(0, realRows.length - onDutyRiders),
+    totalRiders: index.list.length,
+    onDutyRiders: index.list.filter((r) => r.onDuty === true).length,
+    offDutyRiders: Math.max(0, index.list.length - index.list.filter((r) => r.onDuty === true).length),
     activeRidersCount: realRows.filter((r) => r.totalHandled > 0 || r.deliveriesTodayInStore > 0).length,
     assignedOpen: realRows.reduce((s, r) => s + r.totalOpen, 0),
     unassignedOpen: unassignedRow ? unassignedRow.totalOpen : 0,

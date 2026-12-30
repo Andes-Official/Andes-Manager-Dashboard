@@ -825,6 +825,7 @@ export function buildBagSyncFieldsFromOrder(
     current_order_id: String(orderDoc?.id || '').trim() || null,
     current_collection: collectionName || 'cartdetails',
     order_global_number: orderDoc?.globalOrderNumber ?? null,
+    order_number: orderDoc?.globalOrderNumber ? String(orderDoc.globalOrderNumber) : null,
     current_customer_name: parsed.customerName || null,
     current_customer_phone: parsed.customerPhone || null,
     area_zone: parsed.areaText || parsed.addressText || '',
@@ -1006,6 +1007,11 @@ export function resolveOrderLinkedBags(orderId, orderDoc, allBags = []) {
     if (!clean) return;
     const upper = clean.toUpperCase();
     const matched = extra.bagObj || bagIndex.get(upper) || bagIndex.get(String(rawId || '').toUpperCase()) || null;
+    // Skip stale order-doc references whose live bag currently belongs to a different order.
+    const liveOwnerId = String(matched?.current_order_id || '').trim();
+    if (matched && !extra.isLiveLinked && cleanOrderId && liveOwnerId && liveOwnerId !== cleanOrderId) {
+      return;
+    }
     const key = (matched?.id || clean).toUpperCase();
     const prev = merged.get(key) || {};
     const id = matched?.id || prev.id || clean;

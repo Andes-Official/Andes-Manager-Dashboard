@@ -23,6 +23,7 @@ import {
   User,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import {
   buildOrderActivityTimeline,
@@ -31,7 +32,9 @@ import {
   computeCanonicalOrderBill,
   formatInrSigned,
   formatPieces,
+  getPriorityMeta,
   isPlaceholderPhone,
+  isPureStoreWalkIn,
   isSubscriptionRow,
   isTestOrderLike,
   isWalkInOrder,
@@ -231,6 +234,7 @@ export default function OrderDetailsDrawer({
   onOpenRider,
   onOpenBag,
   onOpenOrderEditor,
+  onTogglePriority,
   showRawPhone = true,
   isViewer = false,
 }) {
@@ -262,8 +266,10 @@ export default function OrderDetailsDrawer({
   const order = row.order || {};
   const orderNumber = resolveOrderNumberDisplay(order);
   const isWalkIn = isWalkInOrder(order);
+  const isPureWalkIn = isPureStoreWalkIn(order);
   const isSub = isSubscriptionRow(row);
   const hasPass = Boolean(order.passApplied || order.andesPassApplied || order.passPlanId);
+  const prioMeta = getPriorityMeta(row);
   const cancelAttr = resolveCancellationAttribution(order, row.verification);
   const closed = row.isDelivered || isClosedOrder(row.orderStatus) || row.status === 'cancelled' || cancelAttr.isCancelled;
   const delayInfo = classifyOrderDelay(order);
@@ -309,7 +315,7 @@ export default function OrderDetailsDrawer({
   ].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean))];
 
   const footwearLine = (row.lines || []).find((l) => l.group === 'shoes' || /shoe|sneaker|boot|sandal|bag/i.test(String(l.name || '')));
-  const isCash = String(row.payment?.method || '').toLowerCase() === 'cash';
+  const methodLabel = row.payment?.methodLabel || 'UPI';
 
   const statusTone = cancelAttr.isCancelled
     ? 'danger'
@@ -357,13 +363,17 @@ export default function OrderDetailsDrawer({
     return null;
   })();
 
-  const paymentBadgeLabel = bill.isPlanCovered
-    ? 'Plan covered'
-    : bill.weightPending
-      ? 'Weight pending'
-      : bill.isPaid
-        ? (isCash ? 'Cash paid' : 'UPI paid')
-        : `${isCash ? 'Cash' : 'UPI'} due · ₹${bill.due.toLocaleString('en-IN')}`;
+  const paymentBadgeLabel = cancelAttr.isCancelled
+    ? (bill.isPaid && bill.total > 0 ? 'Cancelled · Paid' : 'Cancelled · No charge')
+    : bill.isPlanCovered
+      ? 'Plan covered'
+      : bill.weightPending
+        ? 'Weight pending'
+        : bill.total <= 0
+          ? (bill.discount + bill.walletUsed > 0 ? 'Discounted (₹0)' : '₹0')
+          : bill.isPaid
+            ? `${methodLabel} paid`
+            : `${methodLabel} due · ₹${bill.due.toLocaleString('en-IN')}`;
 
   const stepSubtext = (idx) => {
     if (idx === 0) return fmtShortTs(order.createdAt || order.orderTimestamp) || fmtDay(row.pickupDay) || '—';
@@ -488,6 +498,13 @@ export default function OrderDetailsDrawer({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginTop: 4, fontSize: 12, color: 'var(--ck-text-dim)' }}>
                   <span>{area || 'Pune'} · {formatSourceLabel(row.leadSource, isWalkIn)} · {fmtDay(row.pickupDay)}</span>
                   <StatusPill tone={statusTone} size="xs" label={statusPillLabel} />
+                  {prioMeta.active && (
+                    <StatusPill
+                      tone="warn"
+                      size="xs"
+                      label={`${prioMeta.label}${prioMeta.byTimeLabel ? ` · ${prioMeta.byTimeLabel}` : ''}`}
+                    />
+                  )}
                   {isWalkIn && <StatusPill tone="neutral" size="xs" label="Walk-in" />}
                   {isSub && <StatusPill tone="violet" size="xs" label="Subscription" />}
                   {hasPass && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
@@ -528,6 +545,13 @@ export default function OrderDetailsDrawer({
                     zIndex={9860}
                     ariaLabel="More order actions"
                   >
+                    {!isViewer && onTogglePriority && (!closed || prioMeta.isPriority) && (
+                      <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onTogglePriority(row); }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: prioMeta.isPriority ? 'var(--ck-warn)' : 'var(--ck-text)' }}>
+                          <Zap size={13} /> {prioMeta.isPriority ? 'Unmark priority' : 'Mark priority'}
+                        </span>
+                      </button>
+                    )}
                     {!isViewer && onEdit && (
                       <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEdit(row); }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Pencil size={13} /> Edit items &amp; weight</span>
@@ -538,12 +562,12 @@ export default function OrderDetailsDrawer({
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><ExternalLink size={13} /> Full editor / override</span>
                       </button>
                     )}
-                    {!isViewer && onEditPayment && (
+                    {!isViewer && onEditPayment && !cancelAttr.isCancelled && (
                       <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onEditPayment(row); }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><CreditCard size={13} /> Edit payment</span>
                       </button>
                     )}
-                    {!isViewer && onAssign && !closed && !isWalkIn && (
+                    {!isViewer && onAssign && !closed && !isPureWalkIn && (
                       <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onAssign(row); }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Bike size={13} /> {riderDisplay.riderId ? 'Reassign rider' : 'Assign rider'}</span>
                       </button>
@@ -772,14 +796,14 @@ export default function OrderDetailsDrawer({
                 <SectionCard
                   title="Bill & Payment"
                   icon={CreditCard}
-                  action={!isViewer && onEditPayment && (
+                  action={!isViewer && onEditPayment && !cancelAttr.isCancelled && (
                     <button type="button" className="ck-link-btn" style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }} onClick={() => onEditPayment(row)}>
                       Edit payment
                     </button>
                   )}
                   subtitle={bill.weightPending
-                    ? 'Wash price updates automatically once weighed at store. UPI default · Cash fallback.'
-                    : 'UPI default · Cash available as fallback inside Edit payment.'}
+                    ? 'Wash price updates automatically once weighed at store. UPI payments only.'
+                    : 'UPI payments only.'}
                 >
                   <KvRow k="Items" v={bill.weightPending && bill.itemsSubtotal <= 0 ? 'Weight pending' : `₹${bill.itemsSubtotal.toLocaleString('en-IN')}`} />
                   <KvRow k="Delivery" v={bill.deliveryFee <= 0 ? 'Free' : `₹${bill.deliveryFee.toLocaleString('en-IN')}`} />
@@ -801,7 +825,7 @@ export default function OrderDetailsDrawer({
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text)' }}>
                         Delivery Trips ({partialMeta.trips.length + (row.isDelivered ? 1 : 0)})
                       </div>
-                      {!cancelGuard.allowed && (
+                      {!row.isDelivered && !closed && !cancelGuard.allowed && (
                         <div style={{ fontSize: 11, color: 'var(--ck-danger)', background: 'var(--ck-danger-soft)', border: '1px solid var(--ck-danger-border)', borderRadius: 7, padding: '6px 8px' }}>
                           {cancelGuard.reason}
                         </div>
@@ -975,10 +999,10 @@ export default function OrderDetailsDrawer({
                 </SectionCard>
 
                 {/* Schedule & Riders */}
-                <SectionCard title={isWalkIn ? 'Store Counter Schedule' : 'Schedule & Riders'} icon={isWalkIn ? Store : Calendar}>
+                <SectionCard title={isPureWalkIn ? 'Store Counter Schedule' : 'Schedule & Riders'} icon={isPureWalkIn ? Store : Calendar}>
                   <KvRow k={isWalkIn ? 'Drop-off' : 'Pickup'} v={formatDispatchSchedule(fmtDay(row.pickupDay), formatSlot24h(row.pickupSlot || ''))} />
                   <KvRow k={isWalkIn ? 'Collection' : 'Drop'} v={row.dropDay ? formatDispatchSchedule(fmtDay(row.dropDay), formatSlot24h(row.dropSlot || '')) : 'Standard (48h)'} />
-                  {!isWalkIn && (
+                  {!isPureWalkIn && (
                     <>
                       <KvRow
                         k="Pickup rider"

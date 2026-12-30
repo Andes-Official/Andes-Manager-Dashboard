@@ -1,6 +1,18 @@
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
-import { DEFAULT_QR_PRINT_DIMS, normalizeQrPrintDims } from './darkStore';
+import { DEFAULT_QR_PRINT_DIMS, normalizeQrPrintDims, QR_PRINT_MAX_MM, QR_PRINT_MIN_MM } from './darkStore';
+
+function sanitizeStoredQrPrintDims(raw) {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_QR_PRINT_DIMS };
+  const w = Number(raw.widthMm);
+  const h = Number(raw.heightMm);
+  if (!Number.isFinite(w) || !Number.isFinite(h)) return { ...DEFAULT_QR_PRINT_DIMS };
+  // Legacy oversized saved profiles (e.g. 100x100 mm) reset cleanly to the 60x60 mm thermal default.
+  if (w < QR_PRINT_MIN_MM || w > QR_PRINT_MAX_MM || h < QR_PRINT_MIN_MM || h > QR_PRINT_MAX_MM) {
+    return { ...DEFAULT_QR_PRINT_DIMS };
+  }
+  return normalizeQrPrintDims(raw);
+}
 
 const STORAGE_PREFIX = 'andes_qr_print_dims_v1_';
 const EVENT_NAME = 'andes:qr-print-dims-updated';
@@ -18,7 +30,7 @@ export function readCachedQrPrintDims(uid) {
   try {
     const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${uid}`);
     if (!raw) return { ...DEFAULT_QR_PRINT_DIMS };
-    return normalizeQrPrintDims(JSON.parse(raw));
+    return sanitizeStoredQrPrintDims(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_QR_PRINT_DIMS };
   }
@@ -42,7 +54,7 @@ export async function loadProfileQrPrintDims(uid) {
     if (snap.exists()) {
       const saved = snap.data()?.qrPrintDimensions;
       if (saved && typeof saved === 'object') {
-        const normalized = normalizeQrPrintDims(saved);
+        const normalized = sanitizeStoredQrPrintDims(saved);
         writeCachedQrPrintDims(targetUid, normalized);
         return normalized;
       }

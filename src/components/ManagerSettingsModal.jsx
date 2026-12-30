@@ -33,6 +33,7 @@ import {
   QR_PRINT_PRESETS,
   readCachedQrPrintDims,
   saveProfileQrPrintDims,
+  subscribeQrPrintDimsEvent,
 } from '../lib/qrPrintSettings';
 import { SlidingTabs } from './ui';
 import { useOverlayEscape } from '../lib/overlayStack';
@@ -139,6 +140,12 @@ export default function ManagerSettingsModal({
       setHeightMm(loaded.heightMm);
       setMarginMm(loaded.marginMm);
     });
+    const unsubQrDims = subscribeQrPrintDimsEvent(userUid, (nextDims) => {
+      if (!alive || printDirtyRef.current) return;
+      setWidthMm(nextDims.widthMm);
+      setHeightMm(nextDims.heightMm);
+      setMarginMm(nextDims.marginMm);
+    });
     generateQrDataUrl('A7K2', 240).then((url) => {
       if (alive) setSampleQr(url);
     });
@@ -159,6 +166,7 @@ export default function ManagerSettingsModal({
 
     return () => {
       alive = false;
+      unsubQrDims();
       unsubMap();
     };
   }, [userUid, canEditMaps]);

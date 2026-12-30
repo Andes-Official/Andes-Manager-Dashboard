@@ -1614,6 +1614,8 @@ export default function OrderWorkbenchTab({
               current_customer_phone: null,
               current_service: null,
               order_global_number: null,
+          order_number: null,
+          globalOrderNumber: null,
               area_zone: null,
               cloth_count: null,
               cloth_count_verified: null,
@@ -1765,14 +1767,37 @@ export default function OrderWorkbenchTab({
     setDeleteBusy(true);
     try {
       const col = orderForm?.collection || 'cartdetails';
+      const orderRef = doc(db, col, String(orderDoc.id));
+      // Guard against duplicate deletes / double deletion reports across tabs or retries.
+      const existingSnap = await getDoc(orderRef).catch(() => null);
+      if (existingSnap && !existingSnap.exists()) {
+        setDeleteModalOpen(false);
+        setOrderDoc(null);
+        setOrderForm(null);
+        setPaymentForm(null);
+        setActiveOrderRef(null);
+        setToast('Order was already deleted.');
+        return;
+      }
       const restorePayload = { ...orderDoc };
-      // Atomically free every bag linked to this order and update their rack slot counts before deleting the order.
-      const linkedSnap = await getDocs(
-        query(collection(db, 'jute_bags'), where('current_order_id', '==', String(orderDoc.id)), limit(50)),
-      ).catch(() => null);
+      // Atomically free every bag linked to this order (current_order_id, conflict_order_id, or order-doc arrays).
+      const [linkedSnap, conflictSnap] = await Promise.all([
+        getDocs(query(collection(db, 'jute_bags'), where('current_order_id', '==', String(orderDoc.id)), limit(50))).catch(() => null),
+        getDocs(query(collection(db, 'jute_bags'), where('conflict_order_id', '==', String(orderDoc.id)), limit(50))).catch(() => null),
+      ]);
       const bagsToFreeMap = new Map();
       if (linkedSnap) {
         linkedSnap.docs.forEach((d) => bagsToFreeMap.set(d.id, { id: d.id, ...d.data() }));
+      }
+      if (conflictSnap) {
+        conflictSnap.docs.forEach((d) => bagsToFreeMap.set(d.id, { id: d.id, ...d.data() }));
+      }
+      for (const bid of [
+        ...(Array.isArray(orderDoc.juteBagIds) ? orderDoc.juteBagIds : []),
+        ...(Array.isArray(orderDoc.bags) ? orderDoc.bags.map((x) => x?.bagId || x?.bag_id || (typeof x === 'string' ? x : '')) : []),
+      ]) {
+        const clean = String(bid || '').trim();
+        if (clean && !bagsToFreeMap.has(clean)) bagsToFreeMap.set(clean, { id: clean, slot_id: '' });
       }
       bagEdits.forEach((b) => {
         if (!b.is_orphan && b.id && !bagsToFreeMap.has(b.id)) {
@@ -1804,6 +1829,8 @@ export default function OrderWorkbenchTab({
           current_customer_phone: null,
           current_service: null,
           order_global_number: null,
+          order_number: null,
+          globalOrderNumber: null,
           area_zone: null,
           cloth_count: null,
           cloth_count_verified: null,
@@ -1856,6 +1883,8 @@ export default function OrderWorkbenchTab({
         totalAmount: Number(orderDoc.totalCost ?? orderDoc.totalAmount ?? 0) || null,
         records: [{
           id: orderDoc.id,
+          orderNumber: orderDoc.globalOrderNumber || undefined,
+          globalOrderNumber: orderDoc.globalOrderNumber || undefined,
           title: `Order #${orderDoc.globalOrderNumber || orderDoc.id.slice(-6)} · ${orderDoc.userName || orderDoc.customerName || 'Customer'}`,
           collection: col,
           amount: Number(orderDoc.totalCost ?? orderDoc.totalAmount ?? 0) || 0,
@@ -2631,51 +2660,19 @@ export default function OrderWorkbenchTab({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div><label style={lblStyle}>Payment Status</label><select disabled={isViewer} value={paymentForm.status} onChange={(e) => { setPaymentForm({ ...paymentForm, status: e.target.value }); markDirty(); }} style={inputStyle}>{PAYMENT_STATUSES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}</select></div>
                 <div>
-                  <label style={lblStyle}>Method (UPI Default)</label>
+                  <label style={lblStyle}>Method (UPI Only)</label>
                   <select
-                    disabled={isViewer || paymentForm.method === 'Cash'}
-                    value={paymentForm.method === 'Cash' ? 'UPI' : paymentForm.method}
+                    disabled={isViewer}
+                    value={paymentForm.method === 'Cash' || paymentForm.method === 'cash' || paymentForm.method === 'cod' ? 'UPI' : paymentForm.method}
                     onChange={(e) => { setPaymentForm({ ...paymentForm, method: e.target.value }); markDirty(); }}
                     style={inputStyle}
                   >
                     {PAYMENT_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                    {paymentForm.method && paymentForm.method !== 'Cash' && !PAYMENT_METHODS.some((m) => m.id === paymentForm.method) && (
+                    {paymentForm.method && !['Cash', 'cash', 'cod'].includes(paymentForm.method) && !PAYMENT_METHODS.some((m) => m.id === paymentForm.method) && (
                       <option value={paymentForm.method}>{paymentForm.method}</option>
                     )}
                   </select>
                 </div>
-                {!isViewer && (
-                  <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextMethod = paymentForm.method === 'Cash' ? 'UPI' : 'Cash';
-                          setPaymentForm({ ...paymentForm, method: nextMethod });
-                          setShowCashFallback(nextMethod === 'Cash');
-                          markDirty();
-                        }}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: 8,
-                          border: `1px solid ${paymentForm.method === 'Cash' ? 'var(--ck-warn-border)' : 'var(--ck-border-strong)'}`,
-                          background: paymentForm.method === 'Cash' ? 'var(--ck-warn-soft)' : 'var(--ck-surface-2)',
-                          color: paymentForm.method === 'Cash' ? 'var(--ck-warn)' : 'var(--ck-text-dim)',
-                          fontSize: 11.5,
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {paymentForm.method === 'Cash' ? 'Cash (Fallback) Selected · Switch back to UPI' : 'Cash (Fallback)'}
-                      </button>
-                    </div>
-                    {(showCashFallback || paymentForm.method === 'Cash') && paymentForm.method === 'Cash' && (
-                      <div style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', color: 'var(--ck-warn)', fontSize: 11.5, fontWeight: 600 }}>
-                        Fallback option: use Cash only when UPI/Online isn&apos;t possible.
-                      </div>
-                    )}
-                  </div>
-                )}
                 <div>
                   <label style={{ ...lblStyle, display: 'flex', justifyContent: 'space-between' }}>
                     <span>Delivery Fee (₹) {paymentForm.deliveryFeeManualOverride ? '(Manual)' : '(Auto)'}</span>
@@ -2724,7 +2721,7 @@ export default function OrderWorkbenchTab({
                     style={{ ...inputStyle, fontFamily: 'monospace', background: paymentForm.manualTotalOverride ? 'var(--ck-surface)' : 'var(--ck-surface-2)', opacity: paymentForm.manualTotalOverride ? 1 : 0.72 }}
                   />
                 </div>
-                <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Ref / Transaction ID</label><input disabled={isViewer} value={paymentForm.paymentId} onChange={(e) => { setPaymentForm({ ...paymentForm, paymentId: e.target.value }); markDirty(); }} placeholder="UPI / PhonePe / Cash receipt" style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
+                <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Ref / Transaction ID</label><input disabled={isViewer} value={paymentForm.paymentId} onChange={(e) => { setPaymentForm({ ...paymentForm, paymentId: e.target.value }); markDirty(); }} placeholder="UPI / PhonePe transaction ID" style={{ ...inputStyle, fontFamily: 'monospace' }} /></div>
                 <div style={{ gridColumn: '1 / -1' }}><label style={lblStyle}>Payment Notes</label><input disabled={isViewer} value={paymentForm.notes} onChange={(e) => { setPaymentForm({ ...paymentForm, notes: e.target.value }); markDirty(); }} style={inputStyle} /></div>
               </div>
             </section>

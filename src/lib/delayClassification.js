@@ -3,7 +3,7 @@
  * for Andes Manager Dashboard.
  */
 
-import { isTestOrderLike, isWalkInOrder } from './walkIn.js';
+import { isPureStoreWalkIn, isTestOrderLike, isWalkInOrder } from './walkIn.js';
 
 export const TERMINAL_ORDER_STATUSES = new Set([
   'delivered',
@@ -130,7 +130,8 @@ function parseDateStringToDay(raw, refMs = null) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed) && ms) return msToIstDay(ms);
   const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (dmy) {
     const dNum = Number(dmy[1]);
@@ -367,7 +368,8 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
     isCustomerHold: false,
     isCustomerDelayed: false,
     isStuck: false,
-    isWalkIn: false,
+    isWalkIn: isWalkInOrder(order),
+    isPureWalkIn: isPureStoreWalkIn(order),
     phase,
     category: 'on_time',
     categoryLabel: 'On Time',

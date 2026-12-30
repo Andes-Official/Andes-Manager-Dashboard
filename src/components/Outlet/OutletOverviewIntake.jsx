@@ -3,8 +3,6 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Hammer,
   Loader2,
@@ -130,16 +128,12 @@ export default function OutletOverviewIntake({
   const [bagCodeInput, setBagCodeInput] = useState('');
   const [intakeNotes, setIntakeNotes] = useState('');
 
-  // Payment: UPI-first default + expandable last-resort cash fallback
+  // Payment: UPI-only default
   const [upiQrOpen, setUpiQrOpen] = useState(false);
   const [upiQrUrl, setUpiQrUrl] = useState('');
   const [upiQrLoading, setUpiQrLoading] = useState(false);
   const [upiPaid, setUpiPaid] = useState(false);
   const [vpaCopied, setVpaCopied] = useState(false);
-
-  const [cashFallbackOpen, setCashFallbackOpen] = useState(false);
-  const [cashFallbackUsed, setCashFallbackUsed] = useState(false);
-  const [cashFallbackReason, setCashFallbackReason] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -331,9 +325,6 @@ export default function OutletOverviewIntake({
     setIntakeNotes('');
     setUpiQrOpen(false);
     setUpiPaid(false);
-    setCashFallbackOpen(false);
-    setCashFallbackUsed(false);
-    setCashFallbackReason('');
     setLastCreatedTag(null);
   };
 
@@ -394,19 +385,17 @@ export default function OutletOverviewIntake({
 
     const cleanBag = parseBagCode(bagCodeInput).toUpperCase();
     const orderId = `outlet_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const orderNum = Math.floor(100000 + Math.random() * 900000);
+    const orderDisplayRef = `W-${orderId.slice(-5).toUpperCase()}`;
     const today = todayIstDay();
     const nowIso = new Date().toISOString();
 
     const isPassMode = Boolean(redeemPass && passInfo);
-    const isCashMode = Boolean(!isPassMode && cashFallbackUsed);
-    const isUpiPaidMode = Boolean(!isPassMode && !isCashMode && upiPaid);
-    const isPaid = isPassMode || isCashMode || isUpiPaidMode;
-    const paymentMethod = isPassMode ? 'andes_pass' : isCashMode ? 'cash' : 'upi';
+    const isUpiPaidMode = Boolean(!isPassMode && upiPaid);
+    const isPaid = isPassMode || isUpiPaidMode;
+    const paymentMethod = isPassMode ? 'andes_pass' : 'upi';
 
     const payload = {
       id: orderId,
-      globalOrderNumber: orderNum,
       ...(linkedUserId ? { userId: linkedUserId } : {}),
       storeId,
       storeType: 'outlet',
@@ -456,8 +445,6 @@ export default function OutletOverviewIntake({
       paymentMethodOnDelivery: paymentMethod,
       paymentDoneOnDelivery: isPaid,
       upiPaid: isUpiPaidMode,
-      cashFallbackUsed: isCashMode,
-      ...(isCashMode && cashFallbackReason.trim() ? { cashFallbackReason: cashFallbackReason.trim() } : {}),
       ...(isPassMode
         ? {
             passCovered: true,
@@ -504,12 +491,12 @@ export default function OutletOverviewIntake({
       await setDoc(doc(db, 'cartdetails', orderId), payload);
       logOutletActivity(
         'outlet_walkin_created',
-        `Outlet walk-in #${orderNum} · ${trimmedName} · ${formatRupees(effectiveAmount)} (${paymentMethod})`,
-        { storeId, orderId, orderNum, bagCode: cleanBag || null, paymentMethod, amount: effectiveAmount },
+        `Outlet walk-in #${orderDisplayRef} · ${trimmedName} · ${formatRupees(effectiveAmount)} (${paymentMethod})`,
+        { storeId, orderId, bagCode: cleanBag || null, paymentMethod, amount: effectiveAmount },
       );
 
       const tagData = {
-        orderNumber: `#${orderNum}`,
+        orderNumber: `#${orderDisplayRef}`,
         customerName: trimmedName,
         bagCode: cleanBag,
         amount: effectiveAmount,
@@ -518,17 +505,17 @@ export default function OutletOverviewIntake({
       setLastCreatedTag(tagData);
       setSuccessBanner({
         orderId,
-        orderNumber: `#${orderNum}`,
+        orderNumber: `#${orderDisplayRef}`,
         userId: linkedUserId || '',
         phone: cleanDigits || '',
         customerName: trimmedName,
         amount: effectiveAmount,
         bagCode: cleanBag,
         tagData,
-        paymentLabel: isPassMode ? 'Andes Pass' : isCashMode ? 'Cash Fallback' : isUpiPaidMode ? 'UPI Paid' : 'UPI Due',
+        paymentLabel: isPassMode ? 'Andes Pass' : isUpiPaidMode ? 'UPI Paid' : 'UPI Due',
       });
-      notify.success(`Walk-in #${orderNum} saved`, {
-        message: `${trimmedName} · ${formatRupees(effectiveAmount)} · ${isPassMode ? 'Andes Pass' : isCashMode ? 'Cash Fallback' : isUpiPaidMode ? 'UPI Paid' : 'UPI Due'}`,
+      notify.success(`Walk-in #${orderDisplayRef} saved`, {
+        message: `${trimmedName} · ${formatRupees(effectiveAmount)} · ${isPassMode ? 'Andes Pass' : isUpiPaidMode ? 'UPI Paid' : 'UPI Due'}`,
       });
       resetIntakeForm();
     } catch (err) {
@@ -817,7 +804,6 @@ export default function OutletOverviewIntake({
                       setRedeemPass(next);
                       if (next) {
                         setUpiPaid(false);
-                        setCashFallbackUsed(false);
                         setUpiQrOpen(false);
                       }
                     }}
@@ -965,7 +951,7 @@ export default function OutletOverviewIntake({
               </div>
             </div>
 
-            {/* UPI-Only Default Payment Box + Expandable Last-Resort Cash Fallback */}
+            {/* UPI-Only Default Payment Box */}
             <div
               style={{
                 borderRadius: 12,
@@ -1018,10 +1004,7 @@ export default function OutletOverviewIntake({
                       <input
                         type="checkbox"
                         checked={upiPaid}
-                        onChange={(e) => {
-                          setUpiPaid(e.target.checked);
-                          if (e.target.checked) setCashFallbackUsed(false);
-                        }}
+                        onChange={(e) => setUpiPaid(e.target.checked)}
                       />
                       UPI Paid
                     </label>
@@ -1079,10 +1062,7 @@ export default function OutletOverviewIntake({
                       <button
                         type="button"
                         className="ck-btn-primary"
-                        onClick={() => {
-                          setUpiPaid(true);
-                          setCashFallbackUsed(false);
-                        }}
+                        onClick={() => setUpiPaid(true)}
                         style={{ padding: '5px 10px', fontSize: 11.5 }}
                       >
                         <ShieldCheck size={13} />
@@ -1090,55 +1070,6 @@ export default function OutletOverviewIntake({
                       </button>
                     </div>
                   </div>
-                </div>
-              )}
-
-              {/* Expandable Last-Resort Cash Fallback */}
-              {!redeemPass && (
-                <div style={{ borderTop: '1px solid var(--ck-border)', paddingTop: 8 }}>
-                  <button
-                    type="button"
-                    onClick={() => setCashFallbackOpen((v) => !v)}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      padding: '2px 0',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      fontSize: 11.5,
-                      fontWeight: 600,
-                      color: 'var(--ck-text-muted)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {cashFallbackOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                    <span>Last-resort fallback: Record Cash</span>
-                  </button>
-                  {cashFallbackOpen && (
-                    <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12, fontWeight: 600, color: 'var(--ck-warn)', cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={cashFallbackUsed}
-                          onChange={(e) => {
-                            setCashFallbackUsed(e.target.checked);
-                            if (e.target.checked) setUpiPaid(false);
-                          }}
-                        />
-                        Confirm cash received (UPI unavailable / customer insisted)
-                      </label>
-                      {cashFallbackUsed && (
-                        <input
-                          className="ck-input"
-                          type="text"
-                          placeholder="Reason (optional — e.g. UPI server down)"
-                          value={cashFallbackReason}
-                          onChange={(e) => setCashFallbackReason(e.target.value)}
-                        />
-                      )}
-                    </div>
-                  )}
                 </div>
               )}
             </div>

@@ -45,7 +45,7 @@ export const MANAGER_EXPLAINERS = {
       },
       {
         id: 'payments_split',
-        title: 'Payments Collected (UPI vs Cash)',
+        title: 'Payments Collected (UPI)',
         formula: 'sum(paymentEvent.amount) where event.day in range; Due = sum(amountDue) for unpaid/part-paid orders',
         algorithm: 'Credits each part-delivery payment event on the day it was actually collected (for example Day 1 partial payment + Day 2 remaining balance) and keeps orders with amountDue > 0 marked Part-Paid instead of Paid. Excludes pending, unweighed (without verified online proof), cancelled, rewash, test, and ₹0 plan-covered orders.',
         rules: [
