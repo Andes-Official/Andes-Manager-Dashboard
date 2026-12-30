@@ -9,6 +9,7 @@ import {
 } from './delayClassification.js';
 import {
   hasBeenPickedUp,
+  humanizeOrderStatus,
   isCancelledOrder,
   isManualBackdatedCleanupOrder,
   isOrderDelivered,
@@ -20,7 +21,7 @@ import {
   normalizeAreaKey,
   resolveActivatedArea,
 } from './puneAreas.js';
-import { isActiveDispatchRider, isPureStoreWalkIn, isTestOrderLike, isWalkInOrder } from './walkIn.js';
+import { isActiveDispatchRider, isPureStoreWalkIn, isTestOrderLike, isTestRiderLike, isWalkInOrder } from './walkIn.js';
 import { bagDisplayCode } from './darkStore.js';
 import { collectRiderPartialTrips, getOrderPartialMeta } from './partialDelivery.js';
 
@@ -241,6 +242,7 @@ export function buildCanonicalRiderIndex(riders = []) {
       || 'Rider';
 
     const active = isActiveDispatchRider(r);
+    const isTest = isTestRiderLike(r);
     const entry = {
       id,
       name,
@@ -249,6 +251,7 @@ export function buildCanonicalRiderIndex(riders = []) {
       assignedAreas: Array.isArray(r.assignedAreas) ? r.assignedAreas : [],
       partialHistory: r.partialHistory && typeof r.partialHistory === 'object' ? r.partialHistory : null,
       isActiveFleet: active,
+      isTestRider: isTest,
       historicalLabel: active ? name : `${name} (Inactive)`,
     };
 
@@ -406,8 +409,9 @@ function isDeliveredOrderTruth(order, phase) {
   return false;
 }
 
-function resolveCleanStatusLabel(order, isDelivered) {
+function resolveCleanStatusLabel(order, isDelivered, isCustomerHold = false) {
   if (isDelivered) return 'Delivered';
+  if (isCustomerHold) return 'Customer Delayed';
   const rawSt = String(order?.status || '').trim();
   const rawZs = String(order?.zoneStatus || '').trim();
   const stLow = rawSt.toLowerCase();
@@ -423,19 +427,19 @@ function resolveCleanStatusLabel(order, isDelivered) {
     !hasPickupRider &&
     /pickup partner|out for pickup/i.test(zsLow)
   ) {
-    return rawSt || 'pending';
+    return humanizeOrderStatus(rawSt || 'pending');
   }
   if (
     stLow === 'ready for delivery' &&
     !hasExplicitDeliveryRider &&
     /delivery partner|out for delivery/i.test(zsLow)
   ) {
-    return rawSt || 'ready for delivery';
+    return humanizeOrderStatus(rawSt || 'ready for delivery');
   }
-  if (rawSt && rawZs) {
-    return lifecycleRank(rawSt) > lifecycleRank(rawZs) ? rawSt : rawZs;
-  }
-  return rawZs || rawSt || 'pending';
+  const chosen = rawSt && rawZs
+    ? (lifecycleRank(rawSt) > lifecycleRank(rawZs) ? rawSt : rawZs)
+    : (rawZs || rawSt || 'pending');
+  return humanizeOrderStatus(chosen);
 }
 
 export function extractActualDeliveredMs(order) {
@@ -530,9 +534,18 @@ export function classifyOrderForDispatch(
     const explicitDelivName = String(order.deliveryRiderName || '').trim();
     const rawGenericId = String(order.riderId || '').trim();
     const pickupId = String(order.pickupRiderId || '').trim();
-    const isReadyOnly = !isDelivered && rawStatus.includes('ready for delivery') && !rawStatus.includes('out for delivery') && !rawStatus.includes('delivery partner');
+    const rawBaseSt = String(order.status || '').toLowerCase().trim();
+    const isStaleReadyOrPartial =
+      rawBaseSt.includes('ready for delivery') ||
+      rawStatus.includes('ready for delivery') ||
+      rawStatus.includes('partial');
+    const isActiveOutForDeliv =
+      !rawBaseSt.includes('ready for delivery') &&
+      (rawStatus.includes('out for delivery') || rawStatus.includes('delivery partner'));
     if (
-      isReadyOnly &&
+      !isDelivered &&
+      isStaleReadyOrPartial &&
+      !isActiveOutForDeliv &&
       !explicitDelivId &&
       !explicitDelivName &&
       !order.deliveryRiderAssignedAt &&
@@ -664,7 +677,7 @@ export function classifyOrderForDispatch(
     bagCodes,
     stillBoundBags,
     stillBoundBagCodes,
-    statusLabel: resolveCleanStatusLabel(order, isDelivered),
+    statusLabel: resolveCleanStatusLabel(order, isDelivered, delayInfo.isCustomerHold),
     phase,
     isDelivered,
     isWalkInDropOff: walkInDropOff,
@@ -781,11 +794,17 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = [], { re
     processingDelayed: 0,
   };
 
+  const isExcludedTestRiderKey = (key) => {
+    if (!key || key === UNASSIGNED_RIDER_KEY) return false;
+    const hit = index.allByKey.get(key);
+    return Boolean(hit?.isTestRider);
+  };
+
   for (const item of classifiedOrders) {
     if (!item || item.isPureStoreWalkIn || item.walkInBucket) continue;
 
-    // Pickup bucket attribution -> ALWAYS pickupRiderKey
-    if (item.pickupBucket) {
+    // Pickup bucket attribution -> ALWAYS pickupRiderKey (skip test riders like Andes Test)
+    if (item.pickupBucket && !isExcludedTestRiderKey(item.pickupRiderKey)) {
       const pRow = ensureRow(item.pickupRiderKey, item.pickupRiderName);
       if (item.pickupBucket === 'pickup_today_pending') pRow.pickupsTodayPending += 1;
       else if (item.pickupBucket === 'pickup_today_done') pRow.pickupsTodayDone += 1;
@@ -793,13 +812,13 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = [], { re
       else if (item.pickupBucket === 'pickup_future') pRow.pickupsFuture += 1;
     }
 
-    // Delivery bucket attribution -> ALWAYS deliveryRiderKey, excluding manual cleanups & unassigned in-store
+    // Delivery bucket attribution -> ALWAYS deliveryRiderKey, excluding manual cleanups, test riders & unassigned in-store
     if (item.deliveryBucket && item.deliveryBucket !== 'delivery_today_cleanup') {
       if (item.isInStoreUnassignedDelivery) {
         if (item.deliveryBucket === 'delivery_today_in_store') inStoreSummary.dueToday += 1;
         else if (item.deliveryBucket === 'delivery_future_in_store') inStoreSummary.future += 1;
         else if (item.deliveryBucket === 'delivery_in_store_delayed') inStoreSummary.processingDelayed += 1;
-      } else {
+      } else if (!isExcludedTestRiderKey(item.deliveryRiderKey)) {
         const dRow = ensureRow(item.deliveryRiderKey, item.deliveryRiderName);
         if (item.deliveryBucket === 'delivery_today_pending') dRow.deliveriesTodayPending += 1;
         else if (item.deliveryBucket === 'delivery_today_done') dRow.deliveriesTodayDone += 1;

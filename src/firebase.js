@@ -3995,7 +3995,7 @@ export function subscribeManagerIssues(callback, onError) {
 }
 
 /** Subscribe to live updates of customer complaints (`normal_complaint`) */
-export function subscribeCustomerComplaints(callback, onError, maxLimit = 200) {
+export function subscribeCustomerComplaints(callback, onError, maxLimit = 500) {
   const q = query(collection(db, 'normal_complaint'), limit(maxLimit));
   const toMs = (v) => {
     if (!v) return 0;

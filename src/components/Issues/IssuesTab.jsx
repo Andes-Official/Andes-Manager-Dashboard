@@ -61,10 +61,13 @@ function normalizeCustomerComplaint(docItem) {
   const rawSev = String(docItem.severity || docItem.priority || 'normal').toLowerCase().trim();
   const severity = rawSev === 'critical' || rawSev === 'urgent' ? 'critical' : rawSev === 'high' ? 'high' : 'normal';
   const custName = String(docItem.userName || docItem.customerName || docItem.name || '').trim();
-  const orderNo = String(docItem.globalOrderNumber || docItem.orderNumber || docItem.orderNo || '').trim().replace(/^#/, '');
+  const rawOrderNo = String(docItem.globalOrderNumber || docItem.orderNumber || docItem.orderNo || '').trim().replace(/^#/, '');
+  const isCleanOrderNo = Boolean(rawOrderNo && (/^\d{1,10}$/.test(rawOrderNo)));
+  const orderNo = isCleanOrderNo ? rawOrderNo : '';
+  const refCode = !isCleanOrderNo && rawOrderNo ? rawOrderNo : '';
   const linkedEntity = custName
-    ? `${custName}${orderNo ? ` (Order #${orderNo})` : ''}`
-    : (orderNo ? `Order #${orderNo}` : 'Customer');
+    ? `${custName}${orderNo ? ` (Order #${orderNo})` : (refCode ? ` (Ref ${refCode})` : '')}`
+    : (orderNo ? `Order #${orderNo}` : (refCode ? `Ref ${refCode}` : 'Customer'));
   const photoUrl = docItem.photoUrl || docItem.imageUrl || (Array.isArray(docItem.photoUrls) ? docItem.photoUrls[0] : '') || (Array.isArray(docItem.images) ? docItem.images[0] : '') || '';
   return {
     ...docItem,
@@ -673,9 +676,12 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                   <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ck-text)', marginBottom: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                     {item.scope === 'b2c' && item.linkedEntity ? (() => {
                       const raw = String(item.linkedEntity);
-                      const ordMatch = raw.match(/^(.*?)\s*\(Order #([^)]+)\)$/);
+                      const ordMatch = raw.match(/^(.*?)\s*\((Order #|Ref )([^)]+)\)$/);
                       const custPart = (ordMatch ? ordMatch[1] : raw).trim();
-                      const orderNo = ordMatch ? ordMatch[2].trim() : '';
+                      const matchKind = ordMatch ? ordMatch[2] : '';
+                      const orderNo = ordMatch ? ordMatch[3].trim() : '';
+                      const cleanNo = String(orderNo || '').replace(/^#/, '');
+                      const isNumericOrder = Boolean(cleanNo && /^\d{1,10}$/.test(cleanNo));
                       const phoneMatch = custPart.match(/(\+?\d{10,13})/);
                       const cleanName = phoneMatch ? custPart.replace(/\(?\+?\d{10,13}\)?/, '').trim() : custPart;
                       return (
@@ -702,10 +708,14 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                               title={item.orderId ? 'Open in Order Editor' : 'Find order in All Orders'}
                               onClick={() => {
                                 if (item.orderId) openOrderEditor(item.orderId);
-                                else openOrderInAllOrders(String(orderNo).replace(/^#/, ''));
+                                else openOrderInAllOrders(cleanNo);
                               }}
                             >
-                              Order #{String(orderNo || '').replace(/^#/, '') || String(item.orderId).slice(-6).toUpperCase()}
+                              {isNumericOrder
+                                ? `Order #${cleanNo}`
+                                : matchKind === 'Ref ' || (cleanNo && !/^\d+$/.test(cleanNo))
+                                  ? `Ref ${cleanNo}`
+                                  : `Ref ${String(item.orderId).slice(-6).toUpperCase()}`}
                             </button>
                           )}
                         </>

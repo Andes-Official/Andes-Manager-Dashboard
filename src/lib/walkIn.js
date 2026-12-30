@@ -74,7 +74,7 @@ export function isTestOrderLike(row) {
   const phone = String(row?.phone || o.userMobile || o.customerNumber || o.phoneNumber || o.phone || '').replace(/\D/g, '');
   const phone10 = phone.length > 10 ? phone.slice(-10) : phone;
   const notes = String(o.customerNote || o.dark_store_note || o.notes || o.note || o.internalNote || '').toLowerCase();
-  if (/^(test|qa|dummy|demo)\b|\b(test order|dummy order|qa test|api[\s_-]*connector)\b/.test(name)) return true;
+  if (/\b(test|qa|dummy|demo)\b|\b(test order|dummy order|qa test|api[\s_-]*connector)\b/.test(name)) return true;
   if (/\[test\]|#test|\btest order\b/.test(notes)) return true;
   if (phone && (/^0{8,}$/.test(phone) || /^9{10}$/.test(phone10) || /^123456789/.test(phone10))) return true;
   return false;

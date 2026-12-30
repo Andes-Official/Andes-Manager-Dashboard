@@ -39,6 +39,7 @@ import {
   isCancelledOrder,
   LEAD_SOURCE_TYPES,
   SERVICE_GROUPS,
+  resolveActiveLegAndRider,
   resolveOrderRiderDisplay,
 } from '../../lib/orders';
 import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
@@ -801,7 +802,8 @@ export default function AllOrdersTab({
         c.active += 1;
         if (isActivePriorityOrder(r)) c.priority += 1;
         if (r._delayInfo?.isOperationalDelay) c.overdue += 1;
-        if (!r._riderInfo?.isAssigned) c.unassigned += 1;
+        const activeLeg = resolveActiveLegAndRider(r.order || {});
+        if (activeLeg.leg && !activeLeg.riderId) c.unassigned += 1;
         if (pStage && c[pStage] !== undefined) c[pStage] += 1;
       }
     });
@@ -847,7 +849,8 @@ export default function AllOrdersTab({
       } else if (['placed', 'picked_up', 'at_store', 'ready', 'out_for_delivery'].includes(statusTab)) {
         if (isCanc || pStage !== statusTab) return false;
       } else if (statusTab === 'unassigned') {
-        if (isCanc || pStage === 'delivered' || r._bucket === 'closed' || r._riderInfo?.isAssigned) return false;
+        const activeLeg = resolveActiveLegAndRider(r.order || {});
+        if (isCanc || pStage === 'delivered' || r._bucket === 'closed' || !activeLeg.leg || activeLeg.riderId) return false;
       } else if (statusTab !== 'all') {
         if (isCanc || r._bucket !== statusTab) return false;
       } else if (hideCancelled && isCanc) {

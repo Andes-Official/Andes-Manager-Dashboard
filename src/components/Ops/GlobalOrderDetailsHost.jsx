@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { arrayRemove, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { arrayRemove, collection, doc, getDoc, getDocs, limit, query, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   auth,
   cancelOrderAsManager,
@@ -57,6 +57,7 @@ export default function GlobalOrderDetailsHost({
   const [loadError, setLoadError] = useState('');
   const [categoriesMap, setCategoriesMap] = useState({});
   const [pricesCatalog, setPricesCatalog] = useState({});
+  const [ridersByKey, setRidersByKey] = useState({});
   const [auditEvents, setAuditEvents] = useState({ bagEvents: [], staffEvents: [] });
   const [loadingAudit, setLoadingAudit] = useState(false);
 
@@ -78,6 +79,20 @@ export default function GlobalOrderDetailsHost({
     let alive = true;
     fetchServiceCategories().then((c) => { if (alive) setCategoriesMap(c || {}); }).catch(() => {});
     fetchPricesCatalog().then((p) => { if (alive) setPricesCatalog(p || {}); }).catch(() => {});
+    getDocs(query(collection(db, 'riders'), limit(200)))
+      .then((snap) => {
+        if (!alive) return;
+        const map = {};
+        snap.docs.forEach((d) => {
+          const data = d.data() || {};
+          const entry = { id: d.id, name: data.name || data.fullName || data.displayName || '' };
+          map[d.id] = entry;
+          if (data.uid) map[String(data.uid)] = entry;
+          if (data.riderId) map[String(data.riderId)] = entry;
+        });
+        setRidersByKey(map);
+      })
+      .catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -307,6 +322,7 @@ export default function GlobalOrderDetailsHost({
     <>
       <OrderDetailsDrawer
         row={row}
+        ridersByKey={ridersByKey}
         bagEvents={auditEvents.bagEvents}
         staffEvents={auditEvents.staffEvents}
         loadingAudit={loadingAudit}

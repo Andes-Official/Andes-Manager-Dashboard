@@ -211,6 +211,7 @@ function KvRow({ k, v, mono = false, last = false }) {
 
 export default function OrderDetailsDrawer({
   row,
+  ridersByKey = null,
   bagEvents = [],
   staffEvents = [],
   loadingAudit = false,
@@ -276,7 +277,19 @@ export default function OrderDetailsDrawer({
   const bill = computeCanonicalOrderBill(row);
   const partialMeta = row.partialMeta || getOrderPartialMeta(order, { verification: row.verification });
   const cancelGuard = canCancelOrDeleteOrder(order);
-  const riderDisplay = resolveOrderRiderDisplay(order);
+  const riderDisplay = resolveOrderRiderDisplay(order, ridersByKey);
+  const lookupRiderName = (rid) => {
+    const k = String(rid || '').trim();
+    if (!k) return '';
+    if (ridersByKey) {
+      const hit = ridersByKey instanceof Map ? ridersByKey.get(k) : ridersByKey[k];
+      if (hit?.name) return String(hit.name).trim();
+    }
+    if (order?.deliveryRiderId === k && order?.deliveryRiderName) return String(order.deliveryRiderName).trim();
+    if (order?.pickupRiderId === k && order?.pickupRiderName) return String(order.pickupRiderName).trim();
+    if (order?.riderId === k && order?.riderName) return String(order.riderName).trim();
+    return /^[A-Za-z0-9_-]{10,}$/.test(k) ? '' : k;
+  };
   const stage = classifyPipelineStage(row);
   const curStep = stepIndexOf(row);
 
@@ -839,7 +852,7 @@ export default function OrderDetailsDrawer({
                           <div style={{ color: 'var(--ck-text-dim)' }}>
                             Paid ₹{fmtInrPlain(trip.amountPaid)} · Left ₹{fmtInrPlain(trip.amountLeft)}
                             {trip.reasonText ? ` · ${trip.reasonText}` : ''}
-                            {trip.riderId ? ` · Rider: ${trip.riderId.slice(0, 12)}` : ''}
+                            {trip.riderName || lookupRiderName(trip.riderId) ? ` · Rider: ${trip.riderName || lookupRiderName(trip.riderId)}` : ''}
                           </div>
                         </div>
                       ))}

@@ -2018,8 +2018,11 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
     const rawSlot = pStage === 'ready' || pStage === 'out_for_delivery' || row.isDelivered
       ? { label: 'Drop', day: row.dropDay || row.pickupDay, slot: row.dropSlot || '' }
       : { label: 'Pickup', day: row.pickupDay, slot: row.pickupSlot || '' };
+    const cancelBadge = cancelAttr.badgeLabel && cancelAttr.badgeLabel.toLowerCase() !== 'cancelled'
+      ? ` · ${cancelAttr.badgeLabel}`
+      : '';
     const slotText = isCancRow
-      ? `Cancelled · ${cancelAttr.badgeLabel}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}`
+      ? `Cancelled${cancelBadge}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}`
       : `${rawSlot.label} · ${formatDispatchSchedule(fmtDay(rawSlot.day), formatSlot24h(rawSlot.slot))}`;
     const riderShort = isPureStoreOnly
       ? 'Store Counter'

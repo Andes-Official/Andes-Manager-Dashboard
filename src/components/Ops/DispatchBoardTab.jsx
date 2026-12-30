@@ -48,6 +48,7 @@ import {
 import {
   cleanServiceName,
   getPriorityMeta,
+  humanizeOrderStatus,
   isActivePriorityOrder,
 } from '../../lib/orders';
 import { getOrderPartialMeta, fmtInrPlain } from '../../lib/partialDelivery';
@@ -159,7 +160,10 @@ function getBucketMeta(item, activeBucket, referenceDay = '', istToday = '') {
     return { label: `${tag} · ${formatShortIstDate(item.dropDay)}`, dotClass: 'ck-dot-blue', fg: 'var(--ck-text-dim)' };
   }
 
-  return { label: item.statusLabel || 'Active', dotClass: 'ck-dot-neutral', fg: 'var(--ck-text-dim)' };
+  if (item.isCustomerHold) {
+    return { label: `Customer Delayed · ${item.holdSubReasonLabel || 'Customer'}`, dotClass: 'ck-dot-violet', fg: 'var(--ck-violet)' };
+  }
+  return { label: humanizeOrderStatus(item.statusLabel || 'Active'), dotClass: 'ck-dot-neutral', fg: 'var(--ck-text-dim)' };
 }
 
 function defaultSubFilterFor(bucketId) {
@@ -815,7 +819,7 @@ export default function DispatchBoardTab({
       );
     }
     if (phaseLabel === 'D' && item.phase === 'processing') {
-      return <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>Pending Ready</span>;
+      return <span style={{ fontSize: 11.5, color: 'var(--ck-text-muted)' }}>In Store (not ready)</span>;
     }
     if (!item.isDelivered && !isViewer) {
       return (
@@ -1822,7 +1826,7 @@ export default function DispatchBoardTab({
                     <tr style={{ background: 'var(--ck-surface-2)' }}>
                       <td style={{ fontWeight: 600, color: 'var(--ck-text-dim)' }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <Store size={12} /> In Store (Unassigned)
+                          <Store size={12} /> In Store (Not Ready)
                         </span>
                       </td>
                       <td style={{ textAlign: 'center', color: 'var(--ck-text-muted)' }}>—</td>
@@ -1933,7 +1937,7 @@ export default function DispatchBoardTab({
               }}
             >
               <span>
-                In Store (Unassigned for Delivery):{' '}
+                In Store (Not Ready for Delivery):{' '}
                 <strong style={{ color: 'var(--ck-text)' }}>{breakdown.inStoreSummary.dueToday}</strong> due {formatShortIstDate(referenceDay)} ·{' '}
                 <strong style={{ color: 'var(--ck-text)' }}>{breakdown.inStoreSummary.future}</strong> upcoming
                 {breakdown.inStoreSummary.processingDelayed > 0 && (

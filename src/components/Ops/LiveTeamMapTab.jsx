@@ -538,7 +538,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         const trackingActive = Boolean(r.trackingActive !== false && isFresh && validCoords);
         const inTransit = trackingActive && (mode === 'transit' || Boolean(activeOrderId));
         const trail = mergeTrailPoints(r.trail, routeHistoryMap.get(r.id));
-        const isOnDuty = Boolean(r.onDuty || profile.onDuty);
+        const isOnDuty = profile.onDuty !== undefined ? Boolean(profile.onDuty) : Boolean(r.onDuty);
         const rShift = activeShifts[r.id] || null;
         const areas = canonicalAreas(profile.assignedAreas);
         const taskBucket = riderTasksMap.get(r.id) || { pickups: [], deliveries: [], total: 0, activeTask: null };

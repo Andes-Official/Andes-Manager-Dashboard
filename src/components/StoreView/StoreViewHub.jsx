@@ -114,7 +114,7 @@ import { getOrderPartialMeta } from '../../lib/partialDelivery';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
-import { buildB2cRow, classifyPipelineStage, isTestOrderLike } from '../../lib/orders';
+import { buildB2cRow, classifyPipelineStage, humanizeOrderStatus, isCancelledOrder, isOrderDelivered, isTestOrderLike } from '../../lib/orders';
 import {
   formatBreakPolicySummary,
   formatHhmm12,
@@ -715,7 +715,7 @@ export default function StoreViewHub({
       },
     ));
     unsubs.push(onSnapshot(
-      query(collection(db, 'normal_complaint'), limit(80)),
+      query(collection(db, 'normal_complaint'), limit(500)),
       (s) => {
         const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
         rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
@@ -1139,9 +1139,9 @@ export default function StoreViewHub({
     return set;
   }, [bags]);
 
-  // Same active B2C store orders split as andes_now_store Dashboard.dart
+  // Same active B2C store orders split as All Orders (includes active 'order placed' orders)
   const inFlightOrders = useMemo(() => {
-    const done = new Set(['delivered', 'delivered_at_next_door', 'delivered at next door', 'completed', 'cancelled', 'canceled', 'archived', 'refunded', 'abandoned', 'order placed']);
+    const done = new Set(['delivered', 'delivered_at_next_door', 'delivered at next door', 'completed', 'cancelled', 'canceled', 'archived', 'refunded', 'abandoned']);
     return orders.filter((o) => {
       if (!o || o.deleted === true || o.isDeleted === true || isTestOrderLike(o)) return false;
       const st = effectiveOrderStatus(o);
@@ -2825,12 +2825,19 @@ export default function StoreViewHub({
         const orderDelay = linkedOrder ? classifyOrderDelay(linkedOrder, { nowMs: now }) : null;
         const meta = computeBagPriorityMeta(b, linkedOrder, siblings, now, { orderDelay });
         const isStale = maxStaleHours > 0 && meta.ageHours > maxStaleHours;
+        const rawSt = String(linkedOrder?.status || linkedOrder?.zoneStatus || '');
         const isCancelledBag =
           b?.order_cancelled === true ||
           linkedOrder?.deleted === true ||
-          /cancel/i.test(String(linkedOrder?.status || linkedOrder?.zoneStatus || ''));
-        return { ...b, ...meta, isStale, isCancelledBag, _order: linkedOrder };
-      });
+          linkedOrder?.isDeleted === true ||
+          Boolean(linkedOrder && isCancelledOrder(linkedOrder)) ||
+          /cancel/i.test(rawSt);
+        const isDeliveredOrderBag = Boolean(
+          linkedOrder && !isCancelledBag && (isOrderDelivered(linkedOrder.status) || isOrderDelivered(linkedOrder.zoneStatus)),
+        );
+        return { ...b, ...meta, isStale, isCancelledBag, isDeliveredOrderBag, _order: linkedOrder };
+      })
+      .filter((b) => !b.isDeliveredOrderBag && !(b.isCancelledBag && (b._order?.deleted === true || b._order?.isDeleted === true)));
 
     const stale = all.filter((b) => b.isStale);
     const base = showStaleOnly ? stale : maxStaleHours === 0 ? all : all.filter((b) => !b.isStale);
@@ -3369,7 +3376,7 @@ export default function StoreViewHub({
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span className="ck-pill ck-pill-xs ck-pill-blue tabular">
-                  {floorSummary.occupiedSlots}/{floorSummary.activeSlots} slots · Racks: {floorSummary.rackBags} · Crates: {floorSummary.crateBags}
+                  {floorSummary.occupiedSlots}/{floorSummary.activeSlots} slots · Racks: {floorSummary.totalRackBags ?? floorSummary.rackBags} · Crates: {floorSummary.crateBags}
                 </span>
                 {!canEditFloorLayout && <span className="ck-pill ck-pill-xs ck-pill-neutral">Layout managed by Admin</span>}
               </div>
@@ -5443,6 +5450,8 @@ export default function StoreViewHub({
                               </button>
                             )}
                           </div>
+                        ) : isConflictBag ? (
+                          <StatusPill tone="violet" size="xs" label="Conflict" />
                         ) : (
                           <span style={{ fontSize: 12, color: 'var(--ck-text-muted)' }}>Ready for pickup</span>
                         )}
@@ -5689,7 +5698,17 @@ export default function StoreViewHub({
                         </button>
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 2 }}>
-                        Stage: <strong style={{ color: 'var(--ck-text)' }}>{o.shoeStage || o.status}</strong> · Age: {ageHrs}h {overdue ? '(OVERDUE > 48h)' : '(2-day SLA)'}
+                        {(() => {
+                          const dInfo = classifyOrderDelay(o, { nowMs });
+                          const stageLabel = o.shoeStage
+                            ? humanizeOrderStatus(o.shoeStage, { isCustomerHold: dInfo.isCustomerHold })
+                            : humanizeOrderStatus(o.status, { isCustomerHold: dInfo.isCustomerHold });
+                          return (
+                            <>
+                              Stage: <strong style={{ color: 'var(--ck-text)' }}>{stageLabel}</strong> · Age: {ageHrs}h {overdue ? '(OVERDUE > 48h)' : '(2-day SLA)'}
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                     <div className="jb-actions" onClick={(e) => e.stopPropagation()}>

@@ -1572,7 +1572,7 @@ export default function RidersTab({
                   color: 'var(--ck-accent-2)',
                 }}
               >
-                {liveStats.liveNow}
+                {liveStats.liveNow} live
               </span>
             </button>
           )}

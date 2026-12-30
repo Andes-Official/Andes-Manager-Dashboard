@@ -31,13 +31,17 @@ import {
   isConfirmedUnpaidDue,
   isPriorityOrder,
   isSubscriptionRow,
+  humanizeOrderStatus,
+  partitionRangeOrders,
+  receiptTotals,
+  resolveActiveLegAndRider,
   resolveOrderRiderDisplay,
 } from '../orders.js';
 import {
   buildRiderRouteChronology,
   formatOrderRefDisplay,
 } from '../riderRouteChronology.js';
-import { isActiveDispatchRider, isTestRiderLike } from '../walkIn.js';
+import { isActiveDispatchRider, isTestOrderLike, isTestRiderLike } from '../walkIn.js';
 import { shouldAnimateLockKey } from '../screenLock.js';
 
 test('#1: unpaid pending unweighed order is NOT split-due or confirmed unpaid UPI due', () => {
@@ -298,4 +302,142 @@ test('isActivePriorityOrder rejects raw terminal, deleted, and test orders', () 
   assert.equal(isActivePriorityOrder({ id: 'r4', status: 'pending', deleted: true, isPriority: true }), false);
   assert.equal(isActivePriorityOrder({ id: 'r5', status: 'pending', isTestOrder: true, isPriority: true }), false);
   assert.equal(isActivePriorityOrder({ id: 'r6', status: 'pending', isPriority: true }), true);
+});
+
+test('31 Dec recheck: isTestOrderLike catches trailing Test names while respecting explicit false', () => {
+  assert.equal(isTestOrderLike({ id: 't1', userName: 'Priya Test' }), true);
+  assert.equal(isTestOrderLike({ id: 't2', userName: 'Aarav Test' }), true);
+  assert.equal(isTestOrderLike({ id: 't3', userName: 'Priya Test', isTestOrder: false }), false);
+  assert.equal(isTestOrderLike({ id: 't4', userName: 'Priya Sharma' }), false);
+});
+
+test('31 Dec recheck: buildRiderBreakdownRows excludes test riders like Andes Test', () => {
+  const riders = [
+    { id: 'r_real', name: 'Maruti1', onDuty: true },
+    { id: 'r_test', name: 'Andes Test', isActive: false },
+  ];
+  const idx = buildCanonicalRiderIndex(riders);
+  const c1 = classifyOrderForDispatch({ id: 'o1', status: 'pending', pickupDate: '2026-12-31', riderId: 'r_real', riderName: 'Maruti1' }, { referenceDay: '2026-12-31', riderIndex: idx });
+  const c2 = classifyOrderForDispatch({ id: 'o2', status: 'order picked up', pickupDate: '2026-12-31', riderId: 'r_test', riderName: 'Andes Test' }, { referenceDay: '2026-12-31', riderIndex: idx });
+  const br = buildRiderBreakdownRows([c1, c2], riders, { referenceDay: '2026-12-31' });
+  assert.equal(br.rows.some((r) => /Andes Test/i.test(r.riderName)), false);
+  assert.equal(br.totalRow.pickupsTodayDone, 0);
+  assert.equal(br.totalRow.pickupsTodayPending, 1);
+});
+
+test('31 Dec recheck: stale pickup riderId is treated as Unassigned on partial and ready orders, while delivered falls back cleanly', () => {
+  const partialStale = {
+    id: 'o3753',
+    status: 'partially_delivered',
+    pickupRiderId: 'vinay_1',
+    riderId: 'vinay_1',
+    riderName: 'Vinay kanojiya',
+    partialDeliveries: [{ bagIds: ['B1', 'B2'], amountPaid: 200, amountLeft: 100 }],
+    juteBagIds: ['B3'],
+  };
+  assert.equal(resolveActiveLegAndRider(partialStale).riderId, '');
+  assert.equal(resolveOrderRiderDisplay(partialStale).deliveryName, '');
+  const dPartial = classifyOrderForDispatch(partialStale, { referenceDay: '2026-12-31', riders: [{ id: 'vinay_1', name: 'Vinay kanojiya' }] });
+  assert.equal(dPartial.deliveryRiderAssigned, false);
+
+  const readyStaleZone = {
+    id: 'o3426',
+    status: 'ready for delivery',
+    zoneStatus: 'delivery partner on the way',
+    pickupRiderId: 'satya_1',
+    riderId: 'satya_1',
+    riderName: 'satya',
+  };
+  assert.equal(resolveActiveLegAndRider(readyStaleZone).riderId, '');
+  const dReady = classifyOrderForDispatch(readyStaleZone, { referenceDay: '2026-12-31', riders: [{ id: 'satya_1', name: 'satya' }] });
+  assert.equal(dReady.deliveryRiderAssigned, false);
+
+  const deliveredFallback = {
+    id: 'o283169',
+    status: 'delivered',
+    riderId: 'aryan_1',
+    riderName: 'Aryan Gupta',
+  };
+  assert.equal(resolveOrderRiderDisplay(deliveredFallback).deliveryName, 'Aryan Gupta');
+});
+
+test('31 Dec recheck: computeCanonicalOrderBill never zeroes a partial-paid subscription order (#3779)', () => {
+  const row = {
+    id: 'o3779',
+    order: {
+      id: 'o3779',
+      usesSubscription: true,
+      totalCost: 0,
+      amountPaid: 472,
+      amountDue: 118,
+      partialDeliveries: [{ bagIds: ['A1'], amountPaid: 472, amountLeft: 118 }],
+      breakdown: { perPiece: { subtotal: 590 }, total: 0 },
+    },
+    lines: [{ name: 'Shirt', group: 'dry_clean', isKg: false, qty: 1, rate: 590, amount: 590 }],
+    payment: { amount: 0, isPaid: false, walletUsed: 0 },
+    isDelivered: false,
+  };
+  const bill = computeCanonicalOrderBill(row);
+  assert.equal(bill.isPlanCovered, false);
+  assert.equal(bill.total, 590);
+  assert.equal(bill.paid, 472);
+  assert.equal(bill.due, 118);
+});
+
+test('31 Dec recheck: partitionRangeOrders separates backdated cleanups and receiptTotals reconciles revenue', () => {
+  const rows = [
+    {
+      id: 'del_normal',
+      order: { id: 'del_normal', status: 'delivered', createdAt: '2026-12-28T10:00:00+05:30', dropDate: '2026-12-30', deliveredAt: '2026-12-30T15:00:00+05:30', totalCost: 400, paymentStatus: 'completed' },
+      status: 'verified', orderStatus: 'delivered', isDelivered: true, pickupDay: '2026-12-28', dropDay: '2026-12-30',
+      lines: [], payment: { amount: 400, isPaid: true },
+    },
+    {
+      id: 'del_cleanup_nov',
+      order: { id: 'del_cleanup_nov', status: 'delivered', createdAt: '2026-11-26T10:00:00+05:30', dropDate: '2026-11-28', deliveredAt: '2026-12-30T15:00:00+05:30', deliverySource: 'manual_cleanup', totalCost: 200, paymentStatus: 'pending' },
+      status: 'verified', orderStatus: 'delivered', isDelivered: true, pickupDay: '2026-11-26', dropDay: '2026-11-28',
+      lines: [], payment: { amount: 200, isPaid: false },
+    },
+    {
+      id: 'ready_due',
+      order: { id: 'ready_due', status: 'ready for delivery', createdAt: '2026-12-29T10:00:00+05:30', dropDate: '2026-12-31', totalCost: 300, paymentStatus: 'pending' },
+      status: 'verified', orderStatus: 'ready for delivery', isDelivered: false, pickupDay: '2026-12-29', dropDay: '2026-12-31',
+      lines: [], payment: { amount: 300, isPaid: false },
+    },
+  ];
+  const range = { from: '2026-12-01', to: '2026-12-31' };
+  const part = partitionRangeOrders(rows, range);
+  const rec = receiptTotals(rows, range);
+  assert.equal(part.stageCounts.delivered, 1);
+  assert.equal(part.deliveredCleanupCount, 1);
+  assert.equal(rec.delivered, 1);
+  assert.equal(rec.revenue, 700);
+  assert.equal(rec.due, 300);
+  assert.equal(rec.revenueCollected + rec.due, rec.revenue);
+});
+
+test('31 Dec recheck: summarizeDarkStoreFloor aligns rackBags with occupied slots and freeBags with Jute Bags', () => {
+  const bags = [
+    { id: 'B1', slot_id: 'A1', current_order_id: 'o1', status: 'in_store' },
+    { id: 'B2', slot_id: 'A2', conflict_flag: true, status: 'free' },
+    { id: 'B3', slot_id: 'CR1', status: 'free' },
+    { id: 'B4', status: 'free' },
+  ];
+  const slots = [
+    { slotId: 'A1', capacity: 3 },
+    { slotId: 'A2', capacity: 3 },
+    { slotId: 'CR1', capacity: 50 },
+  ];
+  const s = summarizeDarkStoreFloor(bags, slots);
+  assert.equal(s.occupiedSlots, 2);
+  assert.equal(s.totalRackBags, 2);
+  assert.equal(s.totalFreeBags, 2);
+  assert.equal(s.conflictBags, 1);
+});
+
+test('31 Dec recheck: humanizeOrderStatus maps raw lowercase statuses and respects Customer Delayed', () => {
+  assert.equal(humanizeOrderStatus('delivery partner on the way'), 'Out for Delivery');
+  assert.equal(humanizeOrderStatus('delivery partner on the way', { isCustomerHold: true }), 'Customer Delayed');
+  assert.equal(humanizeOrderStatus('ready for delivery'), 'Ready for Delivery');
+  assert.equal(humanizeOrderStatus('pending', { isDelivered: true }), 'Delivered');
 });

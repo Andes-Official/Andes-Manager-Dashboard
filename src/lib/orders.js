@@ -16,6 +16,63 @@ import {
 
 export { isWalkInOrder, isPureStoreWalkIn, isTestOrderLike, isTestRiderLike, isActiveDispatchRider };
 
+const RAW_STATUS_DISPLAY_MAP = {
+  pending: 'Pending',
+  'order placed': 'Order Placed',
+  order_placed: 'Order Placed',
+  placed: 'Order Placed',
+  confirmed: 'Confirmed',
+  assigned: 'Assigned',
+  'pickup partner on the way': 'Pickup on the Way',
+  pickup_partner_on_the_way: 'Pickup on the Way',
+  'out for pickup': 'Out for Pickup',
+  out_for_pickup: 'Out for Pickup',
+  'order picked up': 'Picked Up',
+  'picked up': 'Picked Up',
+  picked_up: 'Picked Up',
+  'reached laundry facility': 'At Store',
+  'reached store': 'At Store',
+  reached_store: 'At Store',
+  reached_laundry: 'At Store',
+  at_store: 'At Store',
+  in_store: 'At Store',
+  processing: 'Processing',
+  washing: 'Washing',
+  drying: 'Drying',
+  ironing: 'Ironing',
+  folding: 'Folding',
+  packing: 'Packing',
+  'ready for delivery': 'Ready for Delivery',
+  ready_for_delivery: 'Ready for Delivery',
+  ready: 'Ready for Delivery',
+  'delivery partner on the way': 'Out for Delivery',
+  delivery_partner_on_the_way: 'Out for Delivery',
+  'out for delivery': 'Out for Delivery',
+  out_for_delivery: 'Out for Delivery',
+  partially_delivered: 'Partially Delivered',
+  'partially delivered': 'Partially Delivered',
+  partial_delivery: 'Partially Delivered',
+  delivered: 'Delivered',
+  delivered_at_next_door: 'Delivered',
+  'delivered at next door': 'Delivered',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
+  canceled: 'Cancelled',
+};
+
+/** Converts raw Firestore status strings into clean human-readable labels. */
+export function humanizeOrderStatus(rawStatus, { isCustomerHold = false, isDelivered = false } = {}) {
+  if (isDelivered) return 'Delivered';
+  if (isCustomerHold) return 'Customer Delayed';
+  const raw = String(rawStatus || '').trim();
+  if (!raw) return 'Pending';
+  const key = raw.toLowerCase().replace(/\s+/g, ' ');
+  if (RAW_STATUS_DISPLAY_MAP[key]) return RAW_STATUS_DISPLAY_MAP[key];
+  const under = key.replace(/\s+/g, '_');
+  if (RAW_STATUS_DISPLAY_MAP[under]) return RAW_STATUS_DISPLAY_MAP[under];
+  return raw.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export const SERVICE_GROUPS = [
   { id: 'wash_iron', label: 'Wash & Iron', byKg: true },
   { id: 'wash_fold', label: 'Wash & Fold', byKg: true },
@@ -688,10 +745,18 @@ export function resolveActiveLegAndRider(order) {
     const explicitDelivName = String(order.deliveryRiderName || '').trim();
     const rawGenericId = String(order.riderId || '').trim();
     const pickupId = String(order.pickupRiderId || '').trim();
-    const isReadyOnly = st.includes('ready for delivery') && !st.includes('out for delivery') && !st.includes('delivery partner');
-    // Don't blame a stale pickup-only riderId for an unassigned ready-for-delivery order.
+    const rawBaseSt = String(order.status || '').toLowerCase().trim();
+    const isStaleReadyOrPartial =
+      rawBaseSt.includes('ready for delivery') ||
+      st.includes('ready for delivery') ||
+      st.includes('partial');
+    const isActiveOutForDeliv =
+      !rawBaseSt.includes('ready for delivery') &&
+      (st.includes('out for delivery') || st.includes('delivery partner'));
+    // Never blame a stale pickup-only riderId for an unassigned ready/partial delivery order.
     if (
-      isReadyOnly &&
+      isStaleReadyOrPartial &&
+      !isActiveOutForDeliv &&
       !explicitDelivId &&
       !explicitDelivName &&
       !order.deliveryRiderAssignedAt &&
@@ -731,11 +796,13 @@ export function resolveOrderRiderDisplay(order, ridersByKey = null) {
 
   if (!st.includes('partial') && (CLOSED_STATUSES.has(st) || st.includes('cancel'))) {
     const p = pickupName || genericName;
-    const d = deliveryName;
+    const rawGenId = String(order?.riderId || '').trim();
+    const rawDelId = String(order?.deliveryRiderId || '').trim();
+    const d = deliveryName || (rawDelId ? lookup(rawDelId) : '') || (rawGenId ? (lookup(rawGenId) || genericName) : genericName);
     return {
       leg: null,
       phase: 'closed',
-      riderId: '',
+      riderId: rawDelId || rawGenId || '',
       name: d || p || '',
       label: [p ? `Picked: ${p}` : '', d ? `Delivered: ${d}` : ''].filter(Boolean).join(' · ') || '—',
       pickupName: p,
@@ -769,9 +836,16 @@ export function resolveOrderRiderDisplay(order, ridersByKey = null) {
     st.includes('partial');
   if (isDelivery) {
     const rawDelId = String(order?.deliveryRiderId || '').trim();
+    const rawDelName = String(order?.deliveryRiderName || '').trim();
     const rawGenId = String(order?.riderId || '').trim();
     const rawPickId = String(order?.pickupRiderId || '').trim();
-    const isStalePickupOnly = !rawDelId && Boolean(rawGenId) && Boolean(rawPickId) && rawGenId === rawPickId;
+    const isStalePickupOnly =
+      !rawDelId &&
+      !rawDelName &&
+      !order?.deliveryRiderAssignedAt &&
+      Boolean(rawGenId) &&
+      Boolean(rawPickId) &&
+      rawGenId === rawPickId;
     const rid = rawDelId || (isStalePickupOnly ? '' : rawGenId);
     const nm = deliveryName || (rid && rid === rawGenId ? genericName : '') || lookup(rid);
     return {
@@ -1979,8 +2053,17 @@ export function partitionRangeOrders(mappedRows = [], range = null) {
     ? mappedRows.filter((r) => isRowInDateRange(r, range))
     : [...mappedRows];
   const nonTest = inRangeRows.filter((r) => !isTestOrderLike(r));
+  const isBackdatedCleanup = (r) => {
+    if (!r?.isDelivered) return false;
+    const o = r.order || {};
+    const bDate = toDate(o.createdAt || o.orderTimestamp);
+    const bDay = bDate ? istDay(bDate) : '';
+    return isManualBackdatedCleanupOrder(o, true, actualDeliveredDayOf(r), r.dropDay, bDay);
+  };
   const walkInRows = nonTest.filter((r) => isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
-  const riderRows = nonTest.filter((r) => !isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
+  const riderAllRows = nonTest.filter((r) => !isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
+  const deliveredCleanupRows = riderAllRows.filter(isBackdatedCleanup);
+  const riderRows = riderAllRows.filter((r) => !isBackdatedCleanup(r));
   const subInRangeCheck = (r) => {
     if (!range?.from || !range?.to) return true;
     if (isRowInDateRange(r, range)) return true;
@@ -2036,6 +2119,8 @@ export function partitionRangeOrders(mappedRows = [], range = null) {
   return {
     inRangeRows: nonTest,
     riderRows,
+    deliveredCleanupRows,
+    deliveredCleanupCount: deliveredCleanupRows.length,
     walkInRows,
     subRows,
     pipelineCounts,
@@ -2149,7 +2234,6 @@ export function computeCanonicalOrderBill(row) {
   const fallbackFlatDisc = num(o?.discount ?? o?.discountAmount);
   const discount = Math.round(itemizedDisc > 0 ? itemizedDisc : fallbackFlatDisc);
   const walletUsed = Math.round(num(row?.payment?.walletUsed ?? o?.walletAmountUsed));
-  const isPlanCovered = isSubscriptionRow(row) && num(o?.totalCost ?? row?.payment?.amount ?? 0) <= 0;
   const weightPending = Boolean(row?.weightPending || (!row?.isDelivered && hasUnweighedKg && itemsSubtotal <= 0));
   const hasManualZero =
     o?.manualAmountOverride === true &&
@@ -2162,9 +2246,20 @@ export function computeCanonicalOrderBill(row) {
   const rawCanonicalCandidate = (vPayUsable ? vPayRaw : undefined) ?? o?.totalCost ?? o?.total ?? o?.finalAmount ?? o?.payableAmount ?? o?.breakdown?.total ?? row?.payment?.amount ?? 0;
   const rawCanonical = Math.round(num(rawCanonicalCandidate));
   const computedGross = Math.max(0, itemsSubtotal + deliveryFee + convenienceFee + riderTip - discount - walletUsed);
+  const partialMetaRaw = getOrderPartialMeta(o, { verification: row?.verification });
+  const partialSum = Math.round(num(partialMetaRaw.amountPaid) + num(partialMetaRaw.amountDue));
+  const hasRealPaymentEvidence =
+    num(partialMetaRaw.amountPaid) > 0 ||
+    num(partialMetaRaw.amountDue) > 0 ||
+    partialMetaRaw.hadPartialDeliveries ||
+    num(o?.amountPaid) > 0 ||
+    num(o?.manualPaidAmount) > 0;
+  const isPlanCovered = isSubscriptionRow(row) && !hasRealPaymentEvidence && num(o?.totalCost ?? row?.payment?.amount ?? 0) <= 0;
   const total = hasManualZero
     ? 0
-    : (rawCanonical > 0 ? rawCanonical : (isPlanCovered ? 0 : computedGross));
+    : (rawCanonical > 0
+      ? rawCanonical
+      : (isPlanCovered ? 0 : (partialSum > 0 ? partialSum : computedGross)));
   const isPaid = Boolean(row?.payment?.isPaid && num(row?.amountDue ?? row?.payment?.amountDue) <= 0);
   const partialMeta = getOrderPartialMeta(o, { totalOverride: total, verification: row?.verification });
   const paid = isPaid
@@ -2447,6 +2542,8 @@ export function receiptTotals(rows, range) {
   const collectedUpi = Math.round(paidRows.reduce((t, r) => t + (num(r.collectedAmountInRange ?? r.payment.amount)), 0));
   const collected = collectedUpi;
   const dueRows = live.filter((r) => {
+    if (isSubscriptionRow(r)) return false;
+    if (deliveredCleanups.includes(r)) return false;
     if (!isConfirmedUnpaidDue(r)) return false;
     if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
     return isRowInDateRange(r, range);
@@ -2484,11 +2581,22 @@ export function receiptTotals(rows, range) {
       continue;
     }
     if (!isRevenueEligibleOrder(r)) continue;
+    if (deliveredCleanups.includes(r)) continue;
     if (!inRange(defDay)) continue;
     revenueRaw += amt;
     revenueRows.push(r);
   }
   const revenue = Math.round(revenueRaw);
+  let revDueRaw = 0;
+  for (const r of revenueRows) {
+    if (r.payment?.isPaid === true) continue;
+    const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });
+    const dAmt = meta.hasExplicitSplitDue ? meta.amountDue : num(r.payment?.amount);
+    revDueRaw += Math.max(0, dAmt);
+  }
+  const revenueDue = Math.round(revDueRaw);
+  const revenueCollected = Math.max(0, revenue - revenueDue);
+  const nonRevenueCollected = collected - revenueCollected;
   return {
     pickedUp: picked.length,
     received: received.length,
@@ -2505,6 +2613,9 @@ export function receiptTotals(rows, range) {
     due,
     dueCount: dueRows.length,
     revenue,
+    revenueDue,
+    revenueCollected,
+    nonRevenueCollected,
     revenueCount: revenueRows.length,
   };
 }

@@ -1194,10 +1194,13 @@ export function summarizeDarkStoreFloor(bags = [], slots = []) {
   const bagsBySlot = new Map();
   let totalBags = 0;
   let rackBags = 0;
+  let totalRackBags = 0;
   let crateBags = 0;
+  let activeCrateBags = 0;
   let conflictBags = 0;
   let outBags = 0;
   let freeBags = 0;
+  let totalFreeBags = 0;
   let inCircBags = 0;
 
   for (const b of bags || []) {
@@ -1210,6 +1213,9 @@ export function summarizeDarkStoreFloor(bags = [], slots = []) {
     const isCrate = slot === 'CR1' || slot === 'CR2';
 
     if (inCirc) inCircBags += 1;
+    if (!inCirc && !isConflict) totalFreeBags += 1;
+    if (slot && !isCrate && (inCirc || isConflict)) totalRackBags += 1;
+    if (isCrate && inCirc) activeCrateBags += 1;
 
     if (slot && (isCrate || inCirc || isConflict)) {
       if (!bagsBySlot.has(slot)) bagsBySlot.set(slot, []);
@@ -1247,10 +1253,13 @@ export function summarizeDarkStoreFloor(bags = [], slots = []) {
     totalBags,
     inCircBags,
     rackBags,
+    totalRackBags,
     crateBags,
+    activeCrateBags,
     conflictBags,
     outBags,
     freeBags,
+    totalFreeBags,
     activeSlots,
     occupiedSlots,
     totalCapacity,

@@ -163,7 +163,7 @@ export default function OutletIssuesTeamTab({
         () => setIssuesLoading(false),
       ),
       onSnapshot(
-        query(collection(db, 'normal_complaint'), limit(60)),
+        query(collection(db, 'normal_complaint'), limit(500)),
         (snap) => {
           const rows = snap.docs.map((d) => ({
             id: d.id,

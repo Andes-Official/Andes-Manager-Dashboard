@@ -439,10 +439,13 @@ export default function OverviewTab({
       setPulse((p) => ({
         ...p,
         rackBags: floor.rackBags,
+        totalRackBags: floor.totalRackBags,
         crateBags: floor.crateBags,
+        activeCrateBags: floor.activeCrateBags,
         conflictBags: floor.conflictBags,
         outBags: floor.outBags,
         freeBags: floor.freeBags,
+        totalFreeBags: floor.totalFreeBags,
         totalSlots: floor.activeSlots,
         occupiedSlots: floor.occupiedSlots,
       }));
@@ -924,8 +927,11 @@ export default function OverviewTab({
           formatINR
           dotTone={t.due > 0 ? 'amber' : 'ok'}
           sub={[
-            `Rev ₹${b2cOrderRevenue.toLocaleString('en-IN')}`,
-            t.due > 0 ? `UPI due ₹${t.due.toLocaleString('en-IN')}` : 'Zero unpaid ready/delivered',
+            t.nonRevenueCollected > 0
+              ? `Rev ₹${b2cOrderRevenue.toLocaleString('en-IN')} (₹${(t.revenueCollected ?? 0).toLocaleString('en-IN')} paid · ₹${(t.revenueDue ?? t.due).toLocaleString('en-IN')} due)`
+              : `Rev ₹${b2cOrderRevenue.toLocaleString('en-IN')}`,
+            t.nonRevenueCollected <= 0 && (t.due > 0 ? `UPI due ₹${t.due.toLocaleString('en-IN')}` : 'Zero unpaid ready/delivered'),
+            t.nonRevenueCollected > 0 && `+₹${t.nonRevenueCollected.toLocaleString('en-IN')} prepaid/prior`,
           ].filter(Boolean).join(' · ')}
           subTone={t.due > 0 ? 'warn' : 'ok'}
           formula="Collected = paid UPI orders · Revenue & Due = Ready, Out for Delivery & Delivered orders in selected range"
@@ -1326,13 +1332,13 @@ export default function OverviewTab({
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12, color: 'var(--ck-text-dim)' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span className="ck-dot ck-dot-blue" /> Racks: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.rackBags}</strong>
+                    <span className="ck-dot ck-dot-blue" /> Racks: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.totalRackBags ?? pulse.rackBags}</strong>
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span className="ck-dot ck-dot-violet" /> Crates: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.crateBags}</strong>
+                    <span className="ck-dot ck-dot-violet" /> Crates: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.activeCrateBags ?? pulse.crateBags}</strong>
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span className="ck-dot ck-dot-neutral" /> Free: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.freeBags}</strong>
+                    <span className="ck-dot ck-dot-neutral" /> Free: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.totalFreeBags ?? pulse.freeBags}</strong>
                   </span>
                   {pulse.conflictBags > 0 && (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--ck-danger)' }}>

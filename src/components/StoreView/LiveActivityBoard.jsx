@@ -29,7 +29,10 @@ import { db, maskPhone } from '../../firebase';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { bagDisplayCode, effectiveOrderStatus, isTerminalOrderStatus, stageMeta } from '../../lib/darkStore';
-import { isActiveDispatchRider } from '../../lib/walkIn';
+import { isActiveDispatchRider, isPureStoreWalkIn, isTestOrderLike } from '../../lib/walkIn';
+import { resolveActiveLegAndRider } from '../../lib/orders';
+import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
+import { fmtDay } from '../Ops/shared';
 import { collectRiderPartialTrips, fmtInrPlain } from '../../lib/partialDelivery';
 import {
   MAP_THEME_OPTIONS,
@@ -467,7 +470,7 @@ function WorkerGpsLeafletTrailMap({ trail = [], activePt = null, onSelectPin, se
       >
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 700, color: 'var(--ck-text-dim)' }}>
           <MapPin size={12} style={{ color: 'var(--ck-accent-2)' }} />
-          <span>Interactive Esri Map · {selectedDate}</span>
+          <span>Interactive Esri Map · {fmtDay(selectedDate)}</span>
         </div>
         <div style={{ display: 'inline-flex', gap: 3, padding: 2, borderRadius: 8, background: 'var(--ck-surface-2)', border: '1px solid var(--ck-border)' }}>
           {MAP_THEME_OPTIONS.map((opt) => {
@@ -657,12 +660,15 @@ export default function LiveActivityBoard({
   };
 
   const formatOrderRef = (orderId, orderNumber) => {
-    if (orderNumber) return `#${String(orderNumber).replace(/^#/, '')}`;
+    const cleanNum = String(orderNumber ?? '').trim().replace(/^#/, '');
+    if (cleanNum && /^\d{1,10}$/.test(cleanNum)) return `#${cleanNum}`;
     const oid = String(orderId || '').trim();
-    if (!oid) return '';
+    if (!oid) return cleanNum ? `Ref ${cleanNum}` : '';
     const ord = orderByIdMap.get(oid);
-    if (ord?.globalOrderNumber) return `#${ord.globalOrderNumber}`;
-    return `#${oid.slice(-6).toUpperCase()}`;
+    if (ord?.globalOrderNumber && /^\d{1,10}$/.test(String(ord.globalOrderNumber).trim())) {
+      return `#${String(ord.globalOrderNumber).trim()}`;
+    }
+    return `Ref ${cleanNum || oid.slice(-6).toUpperCase()}`;
   };
 
   const formatRoleLabel = (role) => {
@@ -989,30 +995,35 @@ export default function LiveActivityBoard({
         });
         const partialInfo = collectRiderPartialTrips(r, orders, { dateFrom: selectedDate, dateTo: selectedDate });
 
-        const pendingPickups = myOrders.filter((o) => {
-          const st = effectiveOrderStatus(o);
-          if (isTerminalOrderStatus(st)) return false;
-          return (o.riderId === rid || o.pickupRiderId === rid) && (st.includes('placed') || st.includes('pending') || st.includes('pickup partner') || st === 'assigned');
-        });
-        const activeDeliveries = myOrders.filter((o) => {
-          const st = effectiveOrderStatus(o);
-          if (isTerminalOrderStatus(st)) return false;
-          return (o.deliveryRiderId === rid || (!o.deliveryRiderId && o.riderId === rid)) && (st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery') || st.includes('partial'));
-        });
+        const todayKey = todayIstDay(nowMs);
+        const activeTodayLegEntries = [];
+        for (const o of orders || []) {
+          if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) continue;
+          if (isTestOrderLike(o) || isPureStoreWalkIn(o)) continue;
+          const legInfo = resolveActiveLegAndRider(o);
+          if (!legInfo.leg || legInfo.riderId !== rid) continue;
+          const dInfo = classifyOrderDelay(o, { referenceDay: todayKey, nowMs });
+          const isFuture =
+            (legInfo.leg === 'pickup' && Boolean(dInfo?.pickupDay && dInfo.pickupDay > todayKey)) ||
+            (legInfo.leg === 'delivery' && Boolean(dInfo?.dropDay && dInfo.dropDay > todayKey) && !dInfo?.isOperationalDelay);
+          if (isFuture) continue;
+          activeTodayLegEntries.push({ order: o, leg: legInfo.leg, dInfo });
+        }
+
+        const pendingPickups = activeTodayLegEntries.filter((x) => x.leg === 'pickup').map((x) => x.order);
+        const activeDeliveries = activeTodayLegEntries.filter((x) => x.leg === 'delivery').map((x) => x.order);
         const openAssignedMap = new Map();
-        for (const o of [...pendingPickups, ...activeDeliveries]) {
-          const st = effectiveOrderStatus(o);
-          if (isTerminalOrderStatus(st)) continue;
+        for (const entry of activeTodayLegEntries) {
+          const o = entry.order;
           if (!openAssignedMap.has(o.id)) {
             const ordBags = bagByOrder.get(o.id) || [];
-            const isDel = st.includes('delivery partner') || st.includes('out for delivery') || st.includes('ready for delivery') || st.includes('partial');
             openAssignedMap.set(o.id, {
               order: o,
-              leg: isDel ? 'delivery' : 'pickup',
+              leg: entry.leg,
               bags: ordBags,
               fullAddress: getOrderFullAddress(o, ordBags[0] || null),
               area: getOrderCanonicalArea(o, ordBags[0] || null),
-              isOverdue: Boolean(o.priorityReason === 'sla_overdue' || (String(o.dropDate || o.pickupDate || '') && String(o.dropDate || o.pickupDate || '').slice(0, 10) < selectedDate)),
+              isOverdue: Boolean(entry.dInfo?.isOperationalDelay),
             });
           }
         }
@@ -1051,12 +1062,15 @@ export default function LiveActivityBoard({
         if ((inTransitDeliveries.length > 0 || outBags.length > 0) && !gpsStale) {
           column = 'delivery';
           subStatus = `${inTransitDeliveries.length || outBags.length} Out for Delivery`;
-        } else if (pendingPickups.length > 0) {
+        } else if (pendingPickups.length > 0 && assignedOpenOrders[0]?.leg === 'pickup') {
           column = 'pickup';
           subStatus = `${pendingPickups.length} Pickup Leg${pendingPickups.length === 1 ? '' : 's'}${queuedReadyDeliveries.length > 0 ? ` · ${queuedReadyDeliveries.length} queued` : ''}`;
         } else if (inTransitDeliveries.length > 0 || outBags.length > 0) {
           column = r.onDuty ? 'available' : 'offline';
           subStatus = `${inTransitDeliveries.length || outBags.length} Delivery (GPS stale)`;
+        } else if (pendingPickups.length > 0) {
+          column = 'pickup';
+          subStatus = `${pendingPickups.length} Pickup Leg${pendingPickups.length === 1 ? '' : 's'}`;
         } else if (queuedReadyDeliveries.length > 0) {
           column = 'available';
           subStatus = `${queuedReadyDeliveries.length} Ready (Queued)`;
@@ -1298,7 +1312,7 @@ export default function LiveActivityBoard({
                 </span>
               ) : (
                 <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--ck-warn)' }}>
-                  History · {selectedDate}
+                  History · {fmtDay(selectedDate)}
                 </span>
               )}
               {!canEdit && (
@@ -1330,8 +1344,8 @@ export default function LiveActivityBoard({
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 12, borderTop: '1px solid var(--ck-border)' }}>
           <div style={{ display: 'inline-flex', gap: 2, borderRadius: 10, border: '1px solid var(--ck-border)', background: 'var(--ck-rail)', padding: 3, maxWidth: '100%', overflowX: 'auto' }}>
             {[
-              { id: 'workers', label: 'Workers', count: filteredWorkers.length },
-              { id: 'riders', label: 'Riders', count: filteredRiders.length },
+              { id: 'workers', label: 'Workers', count: loadingHistory ? null : filteredWorkers.length },
+              { id: 'riders', label: 'Riders', count: loadingHistory ? null : filteredRiders.length },
               { id: 'both', label: 'Both', count: null },
               { id: 'audit', label: 'Audit Feed', count: loadingHistory ? null : auditEvents.length },
             ].map((opt) => {
@@ -1780,7 +1794,7 @@ export default function LiveActivityBoard({
                                         openOrderEditor(r.assignedOpenOrders[0].order.id);
                                       }}
                                     >
-                                      #{r.assignedOpenOrders[0].order.globalOrderNumber || r.assignedOpenOrders[0].order.id.slice(-6).toUpperCase()}
+                                      {formatOrderRef(r.assignedOpenOrders[0].order.id, r.assignedOpenOrders[0].order.globalOrderNumber)}
                                     </button>
                                     {' · '}
                                     <button
@@ -1845,12 +1859,12 @@ export default function LiveActivityBoard({
               <MetricFormulaEye {...(getExplainerItem('team_live', 'rack_override_audit') || {})} />
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
-              Rack-full moves, undos, swaps, splits, and QR confirmations on {selectedDate}.
+              Rack-full moves, undos, swaps, splits, and QR confirmations on {fmtDay(selectedDate)}.
             </div>
           </div>
           {auditEvents.length === 0 ? (
             <div style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--ck-text-muted)', fontSize: 12 }}>
-              No rack overrides or bag audit events logged for {selectedDate}.
+              No rack overrides or bag audit events logged for {fmtDay(selectedDate)}.
             </div>
           ) : (
             <div>
@@ -1903,8 +1917,12 @@ export default function LiveActivityBoard({
                         )}
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', paddingLeft: 14 }}>
-                        {formatActorDisplay(ev)}
-                        {formatSourceAppLabel(ev) ? ` (${formatSourceAppLabel(ev)})` : ''}
+                        {(() => {
+                          const actor = formatActorDisplay(ev);
+                          const srcApp = formatSourceAppLabel(ev);
+                          const showSrc = srcApp && !actor.toLowerCase().includes(srcApp.toLowerCase());
+                          return showSrc ? `${actor} (${srcApp})` : actor;
+                        })()}
                         {ev.order_id ? (
                           <>
                             {' · '}
