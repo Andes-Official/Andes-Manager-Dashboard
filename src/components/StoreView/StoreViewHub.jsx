@@ -2835,9 +2835,10 @@ export default function StoreViewHub({
         const isDeliveredOrderBag = Boolean(
           linkedOrder && !isCancelledBag && (isOrderDelivered(linkedOrder.status) || isOrderDelivered(linkedOrder.zoneStatus)),
         );
-        return { ...b, ...meta, isStale, isCancelledBag, isDeliveredOrderBag, _order: linkedOrder };
+        const isOrphanDeletedBag = Boolean(oid && !linkedOrder && missingLinkedOrderIds.has(oid));
+        return { ...b, ...meta, isStale, isCancelledBag, isDeliveredOrderBag, isOrphanDeletedBag, _order: linkedOrder };
       })
-      .filter((b) => !b.isDeliveredOrderBag && !(b.isCancelledBag && (b._order?.deleted === true || b._order?.isDeleted === true)));
+      .filter((b) => !b.isDeliveredOrderBag && !b.isOrphanDeletedBag && !(b.isCancelledBag && (b._order?.deleted === true || b._order?.isDeleted === true)));
 
     const stale = all.filter((b) => b.isStale);
     const base = showStaleOnly ? stale : maxStaleHours === 0 ? all : all.filter((b) => !b.isStale);
@@ -2870,7 +2871,7 @@ export default function StoreViewHub({
     });
 
     return { visiblePriorityQueue: filtered, stalePriorityBags: stale };
-  }, [bags, orders, ordersByIdMap, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
+  }, [bags, orders, ordersByIdMap, missingLinkedOrderIds, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
 
   const executeBulkFreeStale = async () => {
     if (!canEditOrdersBags || !stalePriorityBags.length) return;
@@ -3376,7 +3377,7 @@ export default function StoreViewHub({
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span className="ck-pill ck-pill-xs ck-pill-blue tabular">
-                  {floorSummary.occupiedSlots}/{floorSummary.activeSlots} slots · Racks: {floorSummary.totalRackBags ?? floorSummary.rackBags} · Crates: {floorSummary.crateBags}
+                  {floorSummary.occupiedSlots}/{floorSummary.activeSlots} slots · Racks: {floorSummary.totalRackBags ?? floorSummary.rackBags} · Crates: {floorSummary.activeCrateBags ?? floorSummary.crateBags}
                 </span>
                 {!canEditFloorLayout && <span className="ck-pill ck-pill-xs ck-pill-neutral">Layout managed by Admin</span>}
               </div>

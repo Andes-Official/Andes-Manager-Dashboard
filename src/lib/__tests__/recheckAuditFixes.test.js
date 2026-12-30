@@ -411,9 +411,10 @@ test('31 Dec recheck: partitionRangeOrders separates backdated cleanups and rece
   assert.equal(part.stageCounts.delivered, 1);
   assert.equal(part.deliveredCleanupCount, 1);
   assert.equal(rec.delivered, 1);
-  assert.equal(rec.revenue, 700);
-  assert.equal(rec.due, 300);
-  assert.equal(rec.revenueCollected + rec.due, rec.revenue);
+  assert.equal(rec.revenue, 900);
+  assert.equal(rec.revenueDue, 500);
+  assert.equal(rec.revenueCollected, 400);
+  assert.equal(rec.revenueCollected + rec.revenueDue, rec.revenue);
 });
 
 test('31 Dec recheck: summarizeDarkStoreFloor aligns rackBags with occupied slots and freeBags with Jute Bags', () => {

@@ -45,7 +45,7 @@ import {
   searchOrdersInDatabase,
   maskPhone,
 } from '../../firebase';
-import { IN_STORE_STATUSES, resolveActiveLegAndRider } from '../../lib/orders';
+import { IN_STORE_STATUSES, isTestOrderLike, resolveActiveLegAndRider } from '../../lib/orders';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { classifyOrderDelay, compareDelayedOrders, formatShortIstDate, formatShortIstDateTime } from '../../lib/delayClassification';
@@ -507,7 +507,7 @@ export default function RidersTab({
     let hostelList = [];
     const mergeAndSet = () => {
       const nonClosed = [...cartList, ...hostelList].filter((o) => {
-        if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) return false;
+        if (!o || o.deleted === true || o.isDeleted === true || o.archived === true || isTestOrderLike(o)) return false;
         const st = String(o.rawStatus || o.status || o.zoneStatus || '').toLowerCase().trim();
         return !CLOSED_ORDER_STATUSES.has(st);
       });

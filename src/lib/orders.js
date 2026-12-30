@@ -587,8 +587,14 @@ export function riderLines(order, categories) {
       ? order.services.find((s) => s && typeof s === 'object' && cleanName(s.serviceName || s.service || s.name || '').toLowerCase() === norm)
       : null;
     const rate = num(bdIt?.rate ?? arrItem?.rate ?? arrItem?.price ?? lookupOrderMapRateOrCost(ratesMap, key, norm));
-    const amount = num(bdIt?.subtotal ?? bdIt?.amount ?? lookupOrderMapRateOrCost(costsMap, key, norm)) || (rate > 0 ? Math.round(qty * rate) : 0);
-    return { name, group, isKg: false, kg: 0, qty, rate, amount };
+    const finalQty = Math.max(
+      num(bdIt?.quantity ?? bdIt?.qty ?? bdIt?.pieces),
+      num(arrItem?.quantity ?? arrItem?.qty ?? arrItem?.pieces),
+      num(scMap[key] ?? scMap[name]),
+      num(qty),
+    ) || num(qty);
+    const amount = num(bdIt?.subtotal ?? bdIt?.amount ?? lookupOrderMapRateOrCost(costsMap, key, norm)) || (rate > 0 ? Math.round(finalQty * rate) : 0);
+    return { name, group, isKg: false, kg: 0, qty: finalQty, rate, amount };
   });
 
   // Merge extraServices (e.g. Shirt/Pant added from Manager Web or Rider App)
@@ -2509,8 +2515,8 @@ export function b2bTotals(entries) {
 export function receiptTotals(rows, range) {
   const inRange = (d) => !!d && d >= range.from && d <= range.to;
   const live = rows.filter((r) => r.status !== 'cancelled' && !isCancelledOrder(r.order || {}) && !r.rewash?.isRewash && !isTestOrderLike(r));
-  const riderLive = live.filter((r) => !isPureStoreWalkIn(r.order || r));
-  const walkInLive = live.filter((r) => isPureStoreWalkIn(r.order || r));
+  const riderLive = live.filter((r) => !isWalkInOrder(r.order || r));
+  const walkInLive = live.filter((r) => isWalkInOrder(r.order || r));
   const picked = riderLive.filter((r) => {
     if (!r.pickedUp) return false;
     const o = r.order || {};
@@ -2543,7 +2549,6 @@ export function receiptTotals(rows, range) {
   const collected = collectedUpi;
   const dueRows = live.filter((r) => {
     if (isSubscriptionRow(r)) return false;
-    if (deliveredCleanups.includes(r)) return false;
     if (!isConfirmedUnpaidDue(r)) return false;
     if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
     return isRowInDateRange(r, range);
@@ -2581,7 +2586,6 @@ export function receiptTotals(rows, range) {
       continue;
     }
     if (!isRevenueEligibleOrder(r)) continue;
-    if (deliveredCleanups.includes(r)) continue;
     if (!inRange(defDay)) continue;
     revenueRaw += amt;
     revenueRows.push(r);
