@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, Delete, Lock, LogOut, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Delete, Eye, EyeOff, Lock, LogOut, ShieldCheck } from 'lucide-react';
 import { useScreenLock } from '../context/ScreenLockContext';
 import { readLockCooldown, shouldAnimateLockKey, writeLockCooldown } from '../lib/screenLock';
 import { setScreenLockedFlag } from '../lib/overlayStack';
@@ -123,7 +123,6 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
     isDeveloper,
     unlockWithPin,
     unlockWithDeveloperOverride,
-    developerQuickOverride,
   } = useScreenLock();
 
   const [pin, setPin] = useState('');
@@ -158,9 +157,12 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
 
   const [devEmail, setDevEmail] = useState('');
   const [devPassword, setDevPassword] = useState('');
+  const [showDevPassword, setShowDevPassword] = useState(false);
   const [clearPin, setClearPin] = useState(false);
   const [overrideBusy, setOverrideBusy] = useState(false);
   const [overrideError, setOverrideError] = useState('');
+  const devEmailInputRef = useRef(null);
+  const devPasswordInputRef = useRef(null);
 
   const clearAllKeyTimers = useCallback(() => {
     Object.values(releaseTimersRef.current).forEach((t) => window.clearTimeout(t));
@@ -198,6 +200,7 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
       setShowOverride(false);
       setDevEmail('');
       setDevPassword('');
+      setShowDevPassword(false);
       setClearPin(false);
       setOverrideError('');
       return undefined;
@@ -352,6 +355,18 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
     };
   }, [isLocked, showOverride, cooldownLeft, appendDigit, backspace, clearDigits]);
 
+  useEffect(() => {
+    if (!isLocked || !showOverride) return undefined;
+    const raf = window.requestAnimationFrame(() => {
+      if (isDeveloper && userEmail) {
+        devPasswordInputRef.current?.focus?.();
+      } else {
+        devEmailInputRef.current?.focus?.();
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isLocked, showOverride, isDeveloper, userEmail]);
+
   const handleDevSubmit = async (e) => {
     e.preventDefault();
     if (overrideBusy) return;
@@ -362,6 +377,8 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
       setDevPassword('');
     } catch (err) {
       setOverrideError(err?.message || 'Developer override rejected.');
+      setDevPassword('');
+      devPasswordInputRef.current?.focus?.();
     } finally {
       setOverrideBusy(false);
     }
@@ -655,6 +672,9 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                     onClick={() => {
                       setShowOverride(true);
                       setOverrideError('');
+                      setDevEmail(isDeveloper ? String(userEmail || '').trim() : '');
+                      setDevPassword('');
+                      setShowDevPassword(false);
                     }}
                     style={{
                       display: 'inline-flex',
@@ -706,7 +726,12 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                   </span>
                   <button
                     type="button"
-                    onClick={() => setShowOverride(false)}
+                    onClick={() => {
+                      setShowOverride(false);
+                      setDevPassword('');
+                      setShowDevPassword(false);
+                      setOverrideError('');
+                    }}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -725,64 +750,45 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                   </button>
                 </div>
 
-                {isDeveloper ? (
-                  <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: '#a1a1aa' }}>
-                      Signed in as an active Developer. You can bypass this screen lock immediately.
-                    </p>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#d4d4d8', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={clearPin}
-                        onChange={(e) => setClearPin(e.target.checked)}
-                        style={{ width: 14, height: 14, accentColor: '#1390f1' }}
-                      />
-                      Also remove saved PIN from this browser
+                <form onSubmit={handleDevSubmit} style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.5, color: '#a1a1aa' }}>
+                    {isDeveloper
+                      ? 'Re-enter your Developer authentication password to override this screen lock. Your session stays signed in.'
+                      : 'Only an active Developer account can override this screen lock. Your Manager session stays signed in.'}
+                  </p>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#a1a1aa' }}>
+                      Developer Email
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => developerQuickOverride({ clearPin })}
-                      className="ck-btn-primary"
-                      style={{ width: '100%', padding: '10px 14px' }}
-                    >
-                      Unlock as Developer
-                    </button>
+                    <input
+                      ref={devEmailInputRef}
+                      type="email"
+                      required
+                      autoComplete="off"
+                      value={devEmail}
+                      onChange={(e) => setDevEmail(e.target.value)}
+                      placeholder="developer@andes.co.in"
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        borderRadius: 12,
+                        border: '1px solid rgba(255,255,255,0.15)',
+                        background: '#18181b',
+                        padding: '9px 12px',
+                        fontSize: 14,
+                        color: '#ffffff',
+                        outline: 'none',
+                      }}
+                    />
                   </div>
-                ) : (
-                  <form onSubmit={handleDevSubmit} style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <p style={{ margin: 0, fontSize: 11.5, lineHeight: 1.5, color: '#a1a1aa' }}>
-                      Only an active Developer account can override this screen lock. Your Manager session stays signed in.
-                    </p>
-                    <div>
-                      <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#a1a1aa' }}>
-                        Developer Email
-                      </label>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#a1a1aa' }}>
+                      Developer Password
+                    </label>
+                    <div style={{ position: 'relative' }}>
                       <input
-                        type="email"
-                        required
-                        autoComplete="off"
-                        value={devEmail}
-                        onChange={(e) => setDevEmail(e.target.value)}
-                        placeholder="developer@andes.co.in"
-                        style={{
-                          width: '100%',
-                          boxSizing: 'border-box',
-                          borderRadius: 12,
-                          border: '1px solid rgba(255,255,255,0.15)',
-                          background: '#18181b',
-                          padding: '9px 12px',
-                          fontSize: 13,
-                          color: '#ffffff',
-                          outline: 'none',
-                        }}
-                      />
-                    </div>
-                    <div>
-                      <label style={{ display: 'block', marginBottom: 4, fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#a1a1aa' }}>
-                        Developer Password
-                      </label>
-                      <input
-                        type="password"
+                        ref={devPasswordInputRef}
+                        type={showDevPassword ? 'text' : 'password'}
                         required
                         autoComplete="off"
                         value={devPassword}
@@ -794,46 +800,71 @@ export default function ScreenLockOverlay({ userEmail = '', userRole = '', onSig
                           borderRadius: 12,
                           border: '1px solid rgba(255,255,255,0.15)',
                           background: '#18181b',
-                          padding: '9px 12px',
-                          fontSize: 13,
+                          padding: '9px 38px 9px 12px',
+                          fontSize: 14,
                           color: '#ffffff',
                           outline: 'none',
                         }}
                       />
-                    </div>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#d4d4d8', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={clearPin}
-                        onChange={(e) => setClearPin(e.target.checked)}
-                        style={{ width: 14, height: 14, accentColor: '#1390f1' }}
-                      />
-                      Also clear saved PIN from this browser
-                    </label>
-                    {overrideError && (
-                      <div
+                      <button
+                        type="button"
+                        onClick={() => setShowDevPassword((v) => !v)}
+                        aria-label={showDevPassword ? 'Hide password' : 'Show password'}
                         style={{
-                          borderRadius: 10,
-                          border: '1px solid rgba(244,63,94,0.3)',
-                          background: 'rgba(244,63,94,0.1)',
-                          padding: '8px 12px',
-                          fontSize: 12,
-                          color: '#fda4af',
+                          position: 'absolute',
+                          right: 10,
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#a1a1aa',
+                          cursor: 'pointer',
+                          padding: 2,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
                         }}
                       >
-                        {overrideError}
-                      </div>
-                    )}
-                    <button
-                      type="submit"
-                      disabled={overrideBusy}
-                      className="ck-btn-primary"
-                      style={{ width: '100%', padding: '10px 14px' }}
+                        {showDevPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </div>
+                  </div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#d4d4d8', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={clearPin}
+                      onChange={(e) => setClearPin(e.target.checked)}
+                      style={{ width: 14, height: 14, accentColor: '#1390f1' }}
+                    />
+                    {isDeveloper ? 'Also remove saved PIN from this browser' : 'Also clear saved PIN from this browser'}
+                  </label>
+                  {overrideError && (
+                    <div
+                      style={{
+                        borderRadius: 10,
+                        border: '1px solid rgba(244,63,94,0.3)',
+                        background: 'rgba(244,63,94,0.1)',
+                        padding: '8px 12px',
+                        fontSize: 12,
+                        color: '#fda4af',
+                      }}
                     >
-                      {overrideBusy ? 'Verifying…' : 'Verify & Override Lock'}
-                    </button>
-                  </form>
-                )}
+                      {overrideError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={overrideBusy || !devEmail.trim() || !devPassword}
+                    className="ck-btn-primary"
+                    style={{
+                      width: '100%',
+                      padding: '10px 14px',
+                      opacity: overrideBusy || !devEmail.trim() || !devPassword ? 0.5 : 1,
+                    }}
+                  >
+                    {overrideBusy ? 'Verifying…' : 'Verify & Override Lock'}
+                  </button>
+                </form>
 
                 {onSignOut && (
                   <div style={{ marginTop: 16, borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 12, textAlign: 'center' }}>

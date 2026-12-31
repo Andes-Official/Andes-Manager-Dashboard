@@ -1,6 +1,6 @@
 import { deleteApp, initializeApp } from 'firebase/app';
-import { getAuth, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { doc, getDoc, getFirestore } from 'firebase/firestore';
+import { getAuth, inMemoryPersistence, initializeAuth, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { doc, getDoc, getFirestore, terminate } from 'firebase/firestore';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
 export const SCREEN_LOCK_STORAGE_KEY = 'andes_mgr_screen_lock_v1';
@@ -106,6 +106,20 @@ export function removeUserLockConfig(uid) {
   writeStoreMap(map);
 }
 
+export function clearUserLockedFlag(uid) {
+  if (!uid) return;
+  const map = readStoreMap();
+  const entry = map[uid];
+  if (!entry || !entry.locked) return;
+  map[uid] = { ...entry, locked: false, lockedReason: '' };
+  writeStoreMap(map);
+}
+
+export function canOverrideScreenLock(profile) {
+  if (!profile || profile.disabled === true || profile.active === false) return false;
+  return String(profile.role || '').trim().toLowerCase() === 'developer';
+}
+
 export function listAllSavedBrowserLocks() {
   const map = readStoreMap();
   return Object.entries(map)
@@ -153,10 +167,10 @@ export function writeLockCooldown(uid, { attempts = 0, cooldownUntil = 0 } = {})
 }
 
 /**
- * Verifies a Developer account via an isolated temporary Firebase app so the
- * currently signed-in Manager session is never disturbed.
+ * Verifies a Developer account via an isolated temporary Firebase app with
+ * in-memory auth persistence so the currently signed-in Manager session is never disturbed.
  */
-export async function verifyDeveloperOverrideCredentials({ email, password, firebaseConfig }) {
+export async function verifyDeveloperOverrideCredentials({ email, password, firebaseConfig, _deps = null }) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanPass = String(password || '');
   if (!cleanEmail || !cleanPass) {
@@ -166,15 +180,47 @@ export async function verifyDeveloperOverrideCredentials({ email, password, fire
     throw Object.assign(new Error('Firebase config unavailable.'), { code: 'ANDES-LOCK-403' });
   }
 
+  const deps = {
+    initializeApp,
+    deleteApp,
+    initializeAuth,
+    inMemoryPersistence,
+    getAuth,
+    signInWithEmailAndPassword,
+    signOut,
+    doc,
+    getDoc,
+    getFirestore,
+    terminate,
+    getFunctions,
+    httpsCallable,
+    ...(_deps || {}),
+  };
+
   const tempName = `mgr-dev-override-${Date.now()}`;
-  const tempApp = initializeApp(firebaseConfig, tempName);
-  const tempAuth = getAuth(tempApp);
-  const tempDb = getFirestore(tempApp);
-  const tempFns = getFunctions(tempApp, 'us-central1');
+  let tempApp = null;
+  let tempAuth = null;
+  let tempDb = null;
   try {
+    tempApp = deps.initializeApp(firebaseConfig, tempName);
+    if (typeof deps.initializeAuth === 'function' && deps.inMemoryPersistence) {
+      try {
+        tempAuth = deps.initializeAuth(tempApp, { persistence: deps.inMemoryPersistence });
+      } catch (initErr) {
+        if (initErr?.code === 'auth/already-initialized' && typeof deps.getAuth === 'function') {
+          tempAuth = deps.getAuth(tempApp);
+        } else {
+          throw initErr;
+        }
+      }
+    } else if (typeof deps.getAuth === 'function') {
+      tempAuth = deps.getAuth(tempApp);
+    }
+    tempDb = deps.getFirestore(tempApp);
+    const tempFns = deps.getFunctions(tempApp, 'us-central1');
     let loginEmail = cleanEmail;
     try {
-      const aliasRes = await httpsCallable(tempFns, 'resolveStaffLoginEmail', { timeout: 10000 })({
+      const aliasRes = await deps.httpsCallable(tempFns, 'resolveStaffLoginEmail', { timeout: 10000 })({
         email: cleanEmail,
       });
       const resolved = String(aliasRes?.data?.resolvedEmail || '').trim().toLowerCase();
@@ -182,27 +228,45 @@ export async function verifyDeveloperOverrideCredentials({ email, password, fire
     } catch {
       // Fall back to the entered email if alias lookup is unavailable.
     }
-    const cred = await signInWithEmailAndPassword(tempAuth, loginEmail, cleanPass);
+    const cred = await deps.signInWithEmailAndPassword(tempAuth, loginEmail, cleanPass);
     const uid = cred.user?.uid;
     if (!uid) {
       throw Object.assign(new Error('Authentication failed.'), { code: 'ANDES-LOCK-403' });
     }
-    const snap = await getDoc(doc(tempDb, 'b2b_managers', uid));
+    const snap = await deps.getDoc(deps.doc(tempDb, 'b2b_managers', uid));
     const data = snap.exists() ? snap.data() : null;
-    const isDev =
-      data
-      && data.disabled !== true
-      && data.active !== false
-      && String(data.role || '').toLowerCase() === 'developer';
-    if (!isDev) {
+    if (!canOverrideScreenLock(data)) {
       throw Object.assign(
         new Error('Only active Developer accounts can override a screen lock.'),
         { code: 'ANDES-LOCK-403' },
       );
     }
-    return { ok: true, uid, email: cleanEmail };
+    return { ok: true, uid, email: data.email || cred.user?.email || cleanEmail };
+  } catch (err) {
+    if (err?.code === 'ANDES-LOCK-403') throw err;
+    const code = err?.code || '';
+    if (code === 'auth/invalid-email') {
+      throw Object.assign(new Error('Enter a valid developer email address.'), { code: 'ANDES-LOCK-403' });
+    }
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/user-not-found') {
+      throw Object.assign(new Error('Invalid developer email or password.'), { code: 'ANDES-LOCK-403' });
+    }
+    if (code === 'auth/too-many-requests') {
+      throw Object.assign(new Error('Too many failed attempts. Wait a moment and retry.'), { code: 'ANDES-LOCK-403' });
+    }
+    throw Object.assign(
+      new Error(err?.message || 'Could not verify developer credentials.'),
+      { code: 'ANDES-LOCK-403' },
+    );
   } finally {
-    await signOut(tempAuth).catch(() => {});
-    await deleteApp(tempApp).catch(() => {});
+    if (tempAuth) {
+      await deps.signOut(tempAuth).catch(() => {});
+    }
+    if (tempDb && typeof deps.terminate === 'function') {
+      await deps.terminate(tempDb).catch(() => {});
+    }
+    if (tempApp) {
+      await deps.deleteApp(tempApp).catch(() => {});
+    }
   }
 }

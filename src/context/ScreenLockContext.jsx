@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  clearUserLockedFlag,
   DEFAULT_LOCK_TIMEOUT_SECONDS,
   hashPin,
   isValidPin,
@@ -21,8 +22,14 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
   const [isLocked, setIsLocked] = useState(() => Boolean(uid && readUserLockConfig(uid)?.locked));
   const [lockReason, setLockReason] = useState(() => (uid ? readUserLockConfig(uid)?.lockedReason || '' : ''));
   const idleTimerRef = useRef(null);
+  const prevUidRef = useRef(uid);
 
   useEffect(() => {
+    const prevUid = prevUidRef.current;
+    prevUidRef.current = uid;
+    if (prevUid && prevUid !== uid) {
+      clearUserLockedFlag(prevUid);
+    }
     if (!uid) {
       setConfig(null);
       setIsLocked(false);
@@ -111,15 +118,22 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
   const unlockWithDeveloperOverride = useCallback(
     async ({ devEmail, devPassword, clearPin = false }) => {
       if (!uid) throw new Error('No active session.');
-      await verifyDeveloperOverrideCredentials({
+      const verified = await verifyDeveloperOverrideCredentials({
         email: devEmail,
         password: devPassword,
         firebaseConfig,
       });
       logManagerActivity(db, auth, {
         action: 'screen_lock_developer_override',
-        details: `Developer ${devEmail} overrode screen lock for ${email || uid}${clearPin ? ' (cleared PIN)' : ''}`,
-        metadata: { targetUid: uid, clearPin },
+        details: `Developer ${verified.email} overrode screen lock for ${email || uid}${clearPin ? ' (cleared PIN)' : ''}`,
+        metadata: {
+          developerUid: verified.uid,
+          developerEmail: verified.email,
+          targetUid: uid,
+          targetEmail: email || '',
+          clearPin: Boolean(clearPin),
+          mode: verified.uid === uid ? 'self_credential_override' : 'credential_override',
+        },
       });
       if (clearPin) {
         removeUserLockConfig(uid);
@@ -140,30 +154,6 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
       return true;
     },
     [uid, email, firebaseConfig],
-  );
-
-  const developerQuickOverride = useCallback(
-    ({ clearPin = false } = {}) => {
-      if (!uid || !isDeveloper) return false;
-      if (clearPin) {
-        removeUserLockConfig(uid);
-        setConfig(null);
-      } else {
-        const current = readUserLockConfig(uid);
-        if (current) {
-          const next = saveUserLockConfig(uid, {
-            ...current,
-            locked: false,
-            lockedReason: '',
-          });
-          setConfig({ uid, ...next });
-        }
-      }
-      setIsLocked(false);
-      setLockReason('');
-      return true;
-    },
-    [uid, isDeveloper],
   );
 
   const disablePin = useCallback(
@@ -229,7 +219,6 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
       updateTimeout,
       unlockWithPin,
       unlockWithDeveloperOverride,
-      developerQuickOverride,
       disablePin,
     }),
     [
@@ -244,7 +233,6 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
       updateTimeout,
       unlockWithPin,
       unlockWithDeveloperOverride,
-      developerQuickOverride,
       disablePin,
     ],
   );
@@ -270,7 +258,6 @@ export function useScreenLock() {
       updateTimeout: () => {},
       unlockWithPin: async () => false,
       unlockWithDeveloperOverride: async () => false,
-      developerQuickOverride: () => false,
       disablePin: async () => {},
     };
   }

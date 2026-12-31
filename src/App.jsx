@@ -14,6 +14,7 @@ import { ConsoleNoticeProvider } from './context/ConsoleNoticeContext';
 import { ConsolePreferencesProvider, useConsolePreferences } from './context/ConsolePreferencesContext';
 import { OpsNavigationProvider } from './context/OpsNavigationContext';
 import { ScreenLockProvider, useScreenLock } from './context/ScreenLockContext';
+import { clearUserLockedFlag } from './lib/screenLock';
 import { getShortcutLabels } from './lib/platformShortcuts';
 import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
@@ -867,6 +868,7 @@ export default function App() {
       setAuthError('');
       clearLocalDashboardCaches();
       setLoginPassword('');
+      clearUserLockedFlag(auth.currentUser?.uid);
       signOut({ forced: true });
     } finally {
       window.setTimeout(() => { forcingLogoutRef.current = false; }, 1000);
@@ -1520,6 +1522,7 @@ export default function App() {
     resetAppUiState();
     setMgrForcedLogoutNotice('');
     setForcedNotice('');
+    clearUserLockedFlag(user?.uid || auth.currentUser?.uid);
     signOut();
     clearLocalDashboardCaches();
     setLoginEmail('');
