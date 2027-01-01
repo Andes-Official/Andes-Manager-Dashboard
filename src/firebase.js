@@ -1622,17 +1622,8 @@ export async function changeOrderStatus(orderId, status, reason = '') {
   logMgrStaffActivity('order_status_changed', `Set order ${orderId} status to "${status}"${reason ? ` · ${reason}` : ''}`, '', { orderId, status, reason });
 }
 
-/** Formats callable errors from managerAssignOrder / mass reassignment with crisp cap messages. */
-export function formatAssignError(err) {
-  const code = String(err?.code || '').toLowerCase();
-  const raw = String(err?.message || 'Could not assign the rider.').replace(/^.*?:\s(?=[A-Z])/, '').trim();
-  if (code.includes('failed-precondition') || /cap|limit|full|20/i.test(raw)) {
-    return raw.includes('cap') || raw.includes('limit') || raw.includes('full')
-      ? raw
-      : `Daily rider order cap reached: ${raw}`;
-  }
-  return raw;
-}
+import { formatAssignError } from './lib/errorGuidance';
+export { formatAssignError };
 
 /** Assigns (or reassigns) the order to a rider; the rider is notified, the old rider told. Enforces daily cap. */
 export async function assignRiderToOrder(orderId, riderId, riderName = '', collectionName = 'cartdetails') {
