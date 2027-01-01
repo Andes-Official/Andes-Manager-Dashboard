@@ -33,6 +33,7 @@ import {
   getOrderActiveLeg,
   mergeTrailPoints,
 } from '../../lib/riderRouteChronology';
+import { formatShortIstDate } from '../../lib/timeFormat';
 import { classifyOrderDelay } from '../../lib/delayClassification';
 import { WORKER_ROLE_LABELS } from '../../lib/orderBagDetails';
 import { isActiveDispatchRider } from '../../lib/walkIn';
@@ -1869,7 +1870,13 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
-                    {focusedItem.name} · Route Chronology ({selectedDate})
+                    {focusedItem.name} · Route Chronology ({(() => {
+                      try {
+                        const [y, m, d] = String(selectedDate || '').split('-').map(Number);
+                        if (!y || !m || !d) return selectedDate;
+                        return new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+                      } catch { return selectedDate; }
+                    })()})
                   </span>
                   <span className="ck-pill ck-pill-xs ck-pill-neutral">{focusedChronology.events.length} events</span>
                   <span className="ck-pill ck-pill-xs ck-pill-sky">{focusedChronology.pickupsDone} pickups</span>
@@ -1899,7 +1906,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
               )}
               {focusedChronology.events.length === 0 ? (
                 <div style={{ marginTop: 8, padding: 12, borderRadius: 9, border: '1px dashed var(--ck-border-strong)', background: 'var(--ck-surface)', textAlign: 'center', fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
-                  No GPS pings or order milestones recorded for {focusedItem.name} on {selectedDate}.
+                  No GPS pings or order milestones recorded for {focusedItem.name} on {formatShortIstDate(selectedDate) || selectedDate}.
                 </div>
               ) : (
                 <div style={{ marginTop: 8, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>

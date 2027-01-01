@@ -71,18 +71,20 @@ function useViewportWidth() {
 
 function formatServicesInline(order, verification = null) {
   const out = [];
-  const src = (Array.isArray(verification?.services) && verification.services.length > 0)
-    ? verification.services
-    : (Array.isArray(order?.verifiedServices) && order.verifiedServices.length > 0)
-      ? order.verifiedServices
-      : order?.services;
+  const src = (Array.isArray(verification?.lines) && verification.lines.length > 0)
+    ? verification.lines
+    : (Array.isArray(verification?.services) && verification.services.length > 0)
+      ? verification.services
+      : (Array.isArray(order?.verifiedServices) && order.verifiedServices.length > 0)
+        ? order.verifiedServices
+        : order?.services;
   if (Array.isArray(src) && src.length > 0) {
     for (const s of src) {
       if (typeof s === 'string') out.push(cleanServiceName(s));
       else if (s && typeof s === 'object') {
         const name = cleanServiceName(s.serviceName || s.service || s.name || s.title || 'Service');
-        const qty = s.quantity ?? s.pieces ?? s.count ?? s.weight;
-        out.push(qty ? `${name} (${qty})` : name);
+        const qty = s.quantity ?? s.qty ?? s.pieces ?? s.count ?? s.weight;
+        out.push(qty ? `${name} × ${qty}` : name);
       }
     }
   } else if (src && typeof src === 'object') {
@@ -326,8 +328,14 @@ export default function DispatchBoardTab({
   );
 
   const priorityCount = useMemo(
-    () => summary.baseFiltered.filter((item) => item?.hasRelevantBucket && isActivePriorityOrder(item.order)).length,
-    [summary.baseFiltered],
+    () =>
+      filterDispatchItems(summary.baseFiltered, {
+        bucket: activeBucket,
+        subFilter,
+        riderFilter,
+        includeDoneToday,
+      }).filter((item) => isActivePriorityOrder(item.order)).length,
+    [summary.baseFiltered, activeBucket, subFilter, riderFilter, includeDoneToday],
   );
 
   const visibleItems = useMemo(() => {
@@ -1069,7 +1077,7 @@ export default function DispatchBoardTab({
               .filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY)
               .map((r) => (
                 <option key={r.riderId} value={r.riderId}>
-                  {r.riderName} (P:{r.pickupsTodayTotal} · D:{r.deliveriesTodayTotal} · Done:{r.totalDoneToday} · Del:{r.pickupsDelayed + r.deliveriesDelayed})
+                  {r.riderName} (P:{r.pickupsTodayTotal} · D:{r.deliveriesTodayTotal} · Done:{r.totalDoneToday} · Delayed:{r.pickupsDelayed + r.deliveriesDelayed})
                 </option>
               ))}
           </select>
@@ -1318,7 +1326,7 @@ export default function DispatchBoardTab({
             style={{ borderRadius: 7, padding: '5px 10px', fontSize: 11.5, boxShadow: 'none' }}
             onClick={() => selectBucket('all')}
           >
-            All Matching ({summary.baseFiltered.filter((x) => x.hasRelevantBucket).length})
+            All Matching ({riderFilter === 'all' ? summary.baseFiltered.filter((x) => x.hasRelevantBucket).length : summary.baseFiltered.filter((x) => !x.isPureStoreWalkIn && !x.walkInBucket && ((x.pickupBucket && x.pickupRiderKey === riderFilter) || (x.deliveryBucket && x.deliveryRiderKey === riderFilter))).length})
           </button>
           {subFilters.map((sf) => {
             const active = subFilter === sf.id;
@@ -2161,7 +2169,7 @@ export default function DispatchBoardTab({
                                 }}
                                 title={item.employeeName ? `Employee: ${item.employeeName}` : 'Employee order (low priority)'}
                               >
-                                EMP
+                                Employee
                               </span>
                             )}
                           </div>
@@ -2227,8 +2235,8 @@ export default function DispatchBoardTab({
                           </div>
                           <div style={{ fontSize: 10.5, color: 'var(--ck-text-muted)', marginTop: 2 }}>
                             Booked {formatShortIstDateTime(item.bookedMs)}
-                            {item.actualPickedUpDay ? ` · Pkd ${formatShortIstDate(item.actualPickedUpDay)}` : ''}
-                            {item.actualDeliveredDay ? ` · Del ${formatShortIstDate(item.actualDeliveredDay)}` : ''}
+                            {item.actualPickedUpDay ? ` · Pickup ${formatShortIstDate(item.actualPickedUpDay)}` : ''}
+                            {item.actualDeliveredDay ? ` · Delivery ${formatShortIstDate(item.actualDeliveredDay)}` : ''}
                           </div>
                         </td>
 

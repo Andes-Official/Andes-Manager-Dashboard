@@ -674,7 +674,7 @@ export default function RidersTab({
     return dispatchRiders.filter((r) => {
       const areas = canonicalizeRiderAreas(r.assignedAreas);
       if (filterMode === 'on_duty' && r.onDuty !== true) return false;
-      if (filterMode === 'auto_on' && (r.autoAssignEnabled === false || areas.length === 0)) {
+      if (filterMode === 'auto_on' && (r.onDuty !== true || r.autoAssignEnabled === false || areas.length === 0)) {
         return false;
       }
       if (filterMode === 'no_region' && areas.length > 0) return false;
@@ -1427,9 +1427,9 @@ export default function RidersTab({
 
       {(() => {
         const liveC = liveDelays?.counts || null;
-        const pCount = liveC ? Number(liveC.pickupDelayed || 0) : Number(pastDaysAlert?.openPickups || 0);
-        const procCount = liveC ? Number(liveC.processingDelayed || 0) : 0;
-        const dCount = liveC ? Number(liveC.deliveryDelayed || 0) : Number(pastDaysAlert?.openDeliveries || 0);
+        const pCount = liveC ? Number(liveC.pickup ?? liveC.pickupDelayed ?? 0) : Number(pastDaysAlert?.openPickups || 0);
+        const procCount = liveC ? Number(liveC.processing ?? liveC.processingDelayed ?? 0) : 0;
+        const dCount = liveC ? Number(liveC.delivery ?? liveC.deliveryDelayed ?? 0) : Number(pastDaysAlert?.openDeliveries || 0);
         const totalOverdue = liveC ? (pCount + procCount + dCount) : Number(pastDaysAlert?.total || 0);
         if (totalOverdue <= 0) return null;
         const parts = [

@@ -1096,7 +1096,7 @@ function BusinessTallySidebar({ range, items, grandTotal }) {
                 </div>
                 <div className="tabular" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--ck-text-muted)' }}>
                   <span>
-                    {b.batches}b · {b.kg > 0 ? fmtKg(b.kg) : '—'} · {b.clothes} pcs{b.students > 0 ? ` · ${b.students} st` : ''}
+                    {b.batches}b · {b.kg > 0 ? fmtKg(b.kg) : '—'} · {b.clothes} {b.clothes === 1 ? 'pc' : 'pcs'}{b.students > 0 ? ` · ${b.students} students` : ''}
                   </span>
                   <span style={{ fontWeight: 600, color: 'var(--ck-accent-2)' }}>{share}%</span>
                 </div>
@@ -1440,7 +1440,7 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
             <EmptyState
               title="No B2B entries for these dates"
               sub={lastLoggedDate
-                ? `Last B2B batch logged on ${fmtDay(lastLoggedDate)}. Tap “Add B2B Entry” or import from Store App Records below.`
+                ? `Last B2B batch logged on ${fmtDay(lastLoggedDate)}. Tap “Add B2B Entry” to log a new batch.`
                 : 'Tap “Add B2B Entry” to log a client batch.'}
             />
           ) : list.length === 0 ? (

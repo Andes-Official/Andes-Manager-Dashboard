@@ -131,7 +131,7 @@ const DELAYS_INNER_TABS = [
 
 const B2C_STAGES = [
   { id: 'placed', label: 'Order placed' },
-  { id: 'pickedup', label: 'Picked up' },
+  { id: 'pickedup', label: 'Picked Up (Transit)' },
   { id: 'delivered', label: 'Delivered' },
 ];
 
@@ -415,7 +415,7 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
           ref={inputRef}
           type="text"
           className="b2c-search-input"
-          placeholder="Search orders… or type /all for global search"
+          placeholder="Search orders by #, name, phone, area, or bag…"
           value={value}
           onFocus={() => setOpenHistory(true)}
           onChange={(e) => handleInputChange(e.target.value)}
@@ -1414,7 +1414,7 @@ export default function App() {
     const subLabels = {
       all: 'All Orders',
       placed: 'Placed',
-      pickedup: 'Picked Up',
+      pickedup: 'Picked Up (Transit)',
       delivered: 'Delivered',
       walkins: 'Walk-Ins',
       collected: 'Collected',
@@ -1649,7 +1649,7 @@ export default function App() {
   const current = navTabs.find((t) => t.id === tab) || navTabs[0];
   const isDayTab = !isOutlet && (tab === 'overview' || tab === 'b2b' || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers'));
 
-  const toVerify = data.b2cRows.filter((r) => r.status === 'pending' || r.status === 'changed').length
+  const toVerify = data.b2cRows.filter((r) => !r.isDelivered && r.status !== 'cancelled' && (r.status === 'pending' || r.status === 'changed')).length
     + data.b2bEntries.filter((e) => e.status === 'pending').length;
   const activeOpsDelayCount = liveDelays.counts.opsTotal;
 
@@ -1715,9 +1715,9 @@ export default function App() {
   const subtitle = isOutlet
     ? `${activeStore.label} · Counter & inter-store operations`
     : tab === 'overview'
-      ? `${rangeLabel(range)} · ${data.loading ? 'Loading…' : (toVerify ? `${toVerify} to verify` : 'all verified')}`
+      ? `${rangeLabel(range)} · ${data.loading ? 'Loading…' : (toVerify ? `${toVerify} to verify in range` : 'all verified')}`
       : tab === 'orders'
-        ? `${activeStore.shortLabel} orders · press /all or ${shortcuts.searchText} for global search`
+        ? `${activeStore.shortLabel} orders · Search orders or press ${shortcuts.searchText} for everything`
         : tab === 'dispatch'
           ? 'Today, delayed & upcoming pickups and deliveries'
           : tab === 'floor'
@@ -2952,13 +2952,15 @@ export default function App() {
 
       {/* Camera QR Scanner Modal (Mobile FAB + Topbar + Floor/Scan) */}
       {cameraScannerOpen && (
-        <Suspense fallback={null}>
-          <CameraQrScannerModal
-            open={cameraScannerOpen}
-            onClose={closeCameraScanner}
-            onScan={handleCameraScanResult}
-          />
-        </Suspense>
+        <ErrorBoundary fallbackLabel="QR Scanner" onReset={closeCameraScanner}>
+          <Suspense fallback={null}>
+            <CameraQrScannerModal
+              open={cameraScannerOpen}
+              onClose={closeCameraScanner}
+              onScan={handleCameraScanResult}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Unified Settings Modal (Print/Prefs/Lock: all staff | Security: Admin-only | Maps API: Dev-only) */}

@@ -33,14 +33,19 @@ export const fmtKg = (n) => {
 export const fmtDay = (day) => {
   if (!day) return '—';
   try {
-    const d = new Date(`${day}T00:00:00`);
+    const raw = String(day).trim();
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+      ? new Date(`${raw}T12:00:00+05:30`)
+      : new Date(`${raw}T00:00:00`);
     if (isNaN(d.getTime())) return String(day);
-    const isCurrentYear = d.getFullYear() === new Date().getFullYear();
+    const curYear = Number(new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 4));
+    const dYear = Number(new Date(d.getTime() + 5.5 * 3600e3).toISOString().slice(0, 4));
     return d.toLocaleDateString('en-IN', {
+      timeZone: 'Asia/Kolkata',
       weekday: 'short',
       day: 'numeric',
       month: 'short',
-      ...(isCurrentYear ? {} : { year: 'numeric' }),
+      ...(dYear === curYear ? {} : { year: 'numeric' }),
     });
   } catch (_) {
     return String(day);

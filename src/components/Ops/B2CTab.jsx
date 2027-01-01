@@ -10,7 +10,7 @@ import { ActionMenu, formatStatusLabel, StatusPill } from '../ui';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
-import { resolveOrderRiderDisplay, cleanServiceName, computeCanonicalOrderBill, formatPieces, getPriorityMeta, isActivePriorityOrder, isCancelledOrder, isPlaceholderPhone, resolveCancellationAttribution, resolveOrderNumberDisplay, classifyPipelineStage } from '../../lib/orders';
+import { resolveActiveLegAndRider, resolveOrderRiderDisplay, cleanServiceName, computeCanonicalOrderBill, formatPieces, getPriorityMeta, isActivePriorityOrder, isCancelledOrder, isPlaceholderPhone, resolveCancellationAttribution, resolveOrderNumberDisplay, classifyPipelineStage } from '../../lib/orders';
 import { formatDispatchSchedule } from '../../lib/dispatchTracker';
 import { CANONICAL_SLOT_24H, formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
@@ -2029,7 +2029,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       ? ` · ${cancelAttr.badgeLabel}`
       : '';
     const slotText = isCancRow
-      ? `Cancelled${cancelBadge}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}`
+      ? [cancelBadge.replace(/^\s*·\s*/, ''), cancelAttr.reason].filter(Boolean).join(' · ') || 'No charge'
       : `${rawSlot.label} · ${formatDispatchSchedule(fmtDay(rawSlot.day), formatSlot24h(rawSlot.slot))}`;
     const riderShort = isPureStoreOnly
       ? 'Store Counter'
@@ -3098,9 +3098,10 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
     r.status === 'cancelled' || /cancel/i.test(String(r.orderStatus || r.order?.status || ''));
 
   const hasAssignedRider = (r) => {
+    const leg = resolveActiveLegAndRider(r.order || r);
+    if (leg.leg) return Boolean(leg.riderId);
     const rName = String(r.pickupRider || r.riderName || '').trim();
-    const hasId = Boolean(r.order?.riderId || r.order?.pickupRiderId || r.order?.deliveryRiderId);
-    return hasId || Boolean(rName && rName !== 'Not assigned');
+    return Boolean(rName && rName !== 'Not assigned');
   };
 
   const { list, matchMap, hiddenCancelledMatches } = useMemo(() => {
@@ -3485,7 +3486,10 @@ export default function B2CTab({ rows, allRows = rows, search = '', onClearSearc
       </div>
 
       {allSearchRows.length === 0 && !dbSearch.loading ? (
-        <EmptyState title="No rider orders for these dates" sub="Orders show here by their pickup or delivery date." />
+        <EmptyState
+          title={isWalkInView ? 'No walk-in orders for these dates' : isCollectedView ? 'No delivered orders for these dates' : 'No orders for these dates'}
+          sub={isWalkInView ? 'Counter walk-in orders for the selected dates show here.' : 'Orders show here by their pickup or delivery date.'}
+        />
       ) : dbSearch.loading && list.length === 0 ? (
         <div className="loading-state"><Loader2 size={20} className="spin" /><span>Searching full database for “{trimmedSearch}”…</span></div>
       ) : list.length === 0 ? (

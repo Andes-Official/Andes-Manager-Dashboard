@@ -368,8 +368,8 @@ export default function OverviewTab({
   const b2bKg = Number(b2bSum.kg) || 0;
   const b2bClothes = Number(b2bSum.clothes) || 0;
   const b2bRevenue = Number(b2bSum.totalRevenue) || 0;
-  const overallKg = Math.round((b2bKg + b2cKg) * 100) / 100;
-  const overallClothes = b2bClothes + b2cClothes;
+  const overallKg = Math.round((b2bKg + b2cRetailKg + subKg + passKg) * 100) / 100;
+  const overallClothes = b2bClothes + b2cRetailClothes + subClothes + passClothes;
   const overallRevenue = b2bRevenue + b2cOrderRevenue + subRevenue + passRevenue;
 
   const activePriorityCount = useMemo(() => {
@@ -383,8 +383,11 @@ export default function OverviewTab({
   }, [liveDelays, rows]);
 
   const footwearInRows = useMemo(() => {
-    if (liveDelays?.footwearStats && !liveDelays.loading) {
-      return liveDelays.footwearStats;
+    if (liveDelays?.loading) {
+      return { count: 0, overdue: 0, loading: true };
+    }
+    if (liveDelays?.footwearStats) {
+      return { ...liveDelays.footwearStats, loading: false };
     }
     let count = 0;
     let overdue = 0;
@@ -400,7 +403,7 @@ export default function OverviewTab({
       const d = classifyOrderDelay(r.order || r);
       if (d.isOperationalDelay) overdue += 1;
     }
-    return { count, overdue };
+    return { count, overdue, loading: false };
   }, [liveDelays, rows]);
 
   const unassignedCount = liveDelays?.unassignedCount ?? 0;
@@ -551,7 +554,7 @@ export default function OverviewTab({
   const pipelineChartOption = useMemo(() => {
     const stages = [
       { label: 'Placed', val: pipeline.counts.placed, color: '#2589f5' },
-      { label: 'Picked Up', val: pipeline.counts.picked_up, color: '#38bdf8' },
+      { label: 'Picked Up (Transit)', val: pipeline.counts.picked_up, color: '#38bdf8' },
       { label: 'At Store', val: pipeline.counts.at_store, color: '#a78bfa' },
       { label: 'Ready', val: pipeline.counts.ready, color: '#f59e0b' },
       { label: 'Out for Deliv.', val: pipeline.counts.out_for_delivery, color: '#60a5fa' },
@@ -662,7 +665,7 @@ export default function OverviewTab({
     },
     {
       id: 'picked_up',
-      label: 'Picked Up',
+      label: 'Picked Up (Transit)',
       count: pipeline.counts.picked_up,
       dotClass: 'ck-dot-blue',
       action: () => onGo('b2c', null, 'picked_only'),
@@ -1145,7 +1148,7 @@ export default function OverviewTab({
 
           <ChannelThroughputChart
             metric={chartMetric}
-            b2cVal={chartMetric === 'revenue' ? b2cOrderRevenue : b2cKg}
+            b2cVal={chartMetric === 'revenue' ? b2cOrderRevenue : b2cRetailKg}
             b2bVal={chartMetric === 'revenue' ? b2bRevenue : b2bKg}
             subVal={subRevenue}
             passVal={passRevenue}
@@ -1335,7 +1338,7 @@ export default function OverviewTab({
                     <span className="ck-dot ck-dot-blue" /> Racks: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.totalRackBags ?? pulse.rackBags}</strong>
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span className="ck-dot ck-dot-violet" /> Crates: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.activeCrateBags ?? pulse.crateBags}</strong>
+                    <span className="ck-dot ck-dot-violet" /> Crates: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.crateBags ?? 0}</strong>
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <span className="ck-dot ck-dot-neutral" /> Free: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.totalFreeBags ?? pulse.freeBags}</strong>
@@ -1391,7 +1394,7 @@ export default function OverviewTab({
                   marginTop: 2,
                 }}
               >
-                <RollingNumber value={footwearInRows.count} suffix=" active" />
+                {footwearInRows.loading ? '…' : <RollingNumber value={footwearInRows.count} suffix=" active" />}
               </div>
               <div
                 style={{

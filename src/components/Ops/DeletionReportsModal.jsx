@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import {
   buildReportTable,
+  cleanDeletionActionLabel,
   DELETION_CATEGORIES,
   downloadDeletionReportCsv,
   downloadDeletionReportJson,
@@ -180,12 +181,12 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
               </span>
             </div>
             <h2 style={{ margin: '8px 0 2px', fontSize: 18, fontWeight: 800, color: 'var(--ck-text)' }}>
-              {activeReport ? activeReport.actionLabel : 'Saved Deletion Reports'}
+              {activeReport ? cleanDeletionActionLabel(activeReport.actionLabel) : 'Saved Deletion Reports'}
             </h2>
             <p style={{ margin: 0, fontSize: 12, color: 'var(--ck-text-dim)' }}>
               {activeReport
                 ? `${fmtIstDateTime(activeReport.createdAtMs)} · By ${activeReport.deletedBy?.email || activeReport.deletedBy?.name || 'Manager'} · ID: ${activeReport.id}`
-                : 'Every deleted B2B entry, inventory log, jute bag, issue, or cleared wallet is archived here for reference.'}
+                : 'Every deleted order, B2B entry, inventory log, jute bag, issue, or cleared wallet is archived here for reference.'}
             </p>
           </div>
 
@@ -357,7 +358,7 @@ export default function DeletionReportsModal({ initialReport = null, canExportDa
                 <div style={{ textAlign: 'center', padding: 44, color: 'var(--ck-text-dim)' }}>
                   <Trash2 size={30} style={{ margin: '0 auto 10px', opacity: 0.35 }} />
                   <div style={{ fontWeight: 700, color: 'var(--ck-text)', fontSize: 14 }}>No deletion reports yet</div>
-                  <p style={{ fontSize: 12, marginTop: 4, color: 'var(--ck-text-muted)' }}>Deleted B2B entries, inventory logs, jute bags, issues, and cleared wallets will appear here automatically.</p>
+                  <p style={{ fontSize: 12, marginTop: 4, color: 'var(--ck-text-muted)' }}>Deleted orders, B2B entries, inventory logs, jute bags, issues, and cleared wallets will appear here automatically.</p>
                 </div>
               ) : (
                 filteredReports.map((r) => {

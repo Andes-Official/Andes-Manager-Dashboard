@@ -44,6 +44,15 @@ export default function CameraQrScannerModal({
   title = 'Scan Bag QR',
   subtitle = 'Point camera at a jute bag QR sticker or barcode',
 }) {
+  const [facingMode, setFacingMode] = useState('environment');
+  const [status, setStatus] = useState('idle'); // idle | starting | live | error
+  const [errorMsg, setErrorMsg] = useState('');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [manualCode, setManualCode] = useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState('');
+
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
@@ -56,15 +65,6 @@ export default function CameraQrScannerModal({
   const onCloseRef = useRef(onClose);
   const openRef = useRef(open);
   const facingModeRef = useRef(facingMode);
-
-  const [facingMode, setFacingMode] = useState('environment');
-  const [status, setStatus] = useState('idle'); // idle | starting | live | error
-  const [errorMsg, setErrorMsg] = useState('');
-  const [torchSupported, setTorchSupported] = useState(false);
-  const [torchOn, setTorchOn] = useState(false);
-  const [manualCode, setManualCode] = useState('');
-  const [photoBusy, setPhotoBusy] = useState(false);
-  const [photoError, setPhotoError] = useState('');
 
   useEffect(() => { onScanRef.current = onScan; }, [onScan]);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
@@ -133,7 +133,7 @@ export default function CameraQrScannerModal({
         setStatus('error');
         setErrorMsg(
           window.isSecureContext === false
-            ? 'Camera requires HTTPS. Open preview.manager.andes.co.in over https:// or use Photo / Manual entry.'
+            ? `Camera requires HTTPS. Open ${window.location.host || 'manager.andes.co.in'} over https:// or use Photo / Manual entry.`
             : 'Camera access is not available in this browser. Use Photo capture or enter the code below.',
         );
         return;
@@ -224,7 +224,10 @@ export default function CameraQrScannerModal({
                 if (ctx) {
                   ctx.drawImage(el, 0, 0, w, h);
                   const imageData = ctx.getImageData(0, 0, w, h);
-                  const hit = jsQR(imageData.data, w, h, { inversionAttempts: 'dontInvert' });
+                  const decodeQr = typeof jsQR === 'function' ? jsQR : jsQR?.default;
+                  const hit = typeof decodeQr === 'function'
+                    ? decodeQr(imageData.data, w, h, { inversionAttempts: 'dontInvert' })
+                    : null;
                   if (hit?.data) {
                     handleDecoded(hit.data);
                     return;
@@ -322,7 +325,10 @@ export default function CameraQrScannerModal({
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(img, 0, 0, w, h);
         const imageData = ctx.getImageData(0, 0, w, h);
-        const hit = jsQR(imageData.data, w, h, { inversionAttempts: 'attemptBoth' });
+        const decodeQr = typeof jsQR === 'function' ? jsQR : jsQR?.default;
+        const hit = typeof decodeQr === 'function'
+          ? decodeQr(imageData.data, w, h, { inversionAttempts: 'attemptBoth' })
+          : null;
         if (hit?.data) {
           handleDecoded(hit.data);
           return;

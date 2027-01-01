@@ -176,21 +176,20 @@ function resolveDelayRacks(order, bags = []) {
       if (s) out.add(s);
     }
   }
-  const ordSlot = String(order?.conflictSlotId || '').trim();
-  if (ordSlot) out.add(ordSlot);
+  for (const b of Array.isArray(order?.bags) ? order.bags : []) {
+    const s = String(b?.slot_id || b?.rackSlot || b?.slotId || '').trim();
+    if (s) out.add(s);
+  }
+  for (const cand of [order?.conflictSlotId, order?.rackSlot, order?.slotId, order?.deliveryRackSlot]) {
+    const s = String(cand || '').trim();
+    if (s) out.add(s);
+  }
   return [...out];
 }
 
 function formatOverdueHours(order, delayInfo) {
-  const now = Date.now();
-  const dueStr = delayInfo?.category === 'pickup_delay' ? delayInfo?.pickupDay : (delayInfo?.dropDay || delayInfo?.pickupDay);
-  if (dueStr && /^\d{4}-\d{2}-\d{2}$/.test(dueStr)) {
-    const dueMs = Date.parse(`${dueStr}T23:59:59+05:30`);
-    if (Number.isFinite(dueMs) && now > dueMs) {
-      const hrs = Math.max(1, Math.round((now - dueMs) / 3600000));
-      return `+${hrs}h`;
-    }
-  }
+  const hrs = Number(delayInfo?.delayHours || 0);
+  if (hrs > 0) return `+${Math.round(hrs)}h`;
   const days = Number(delayInfo?.delayDays || 0);
   return days >= 1 ? `+${days * 24}h` : '';
 }

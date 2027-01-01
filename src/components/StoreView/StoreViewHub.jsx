@@ -2726,14 +2726,17 @@ export default function StoreViewHub({
       const inCirc = bagIsInCirculation(b);
       const isConflict = Boolean(b.conflict_flag);
       if (inCirc) circulation += 1;
-      else if (!isConflict) free += 1;
+      else if (isConflict) {
+        // counted separately in conflicts so circulation + free + conflicts === all
+      } else free += 1;
       const activeShort = isShortCode(b.id) || Boolean(b.short_code && b.pasted_confirmed_at);
       const isPendingPaste = Boolean(b.pending_short_code && !b.pasted_confirmed_at);
       if (isPendingPaste) pending += 1;
       else if (activeShort) migrated += 1;
       else legacy += 1;
     }
-    return { all, circulation, free, migrated, pending, legacy };
+    const conflicts = Math.max(0, all - circulation - free);
+    return { all, circulation, free, conflicts, migrated, pending, legacy };
   }, [bags]);
 
   const { filteredBags, staleBagsCount } = useMemo(() => {
@@ -3085,7 +3088,7 @@ export default function StoreViewHub({
           { label: 'Bags In Circulation', val: floorSummary.inCircBags, loaded: coreLoaded.bags, dot: 'ck-dot-amber', color: 'var(--ck-text)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
           { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-violet', color: 'var(--ck-text)', onClick: () => setSection('footwear') },
           { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => setSection('ops') },
-          { label: 'Complaints', val: complaintsLoaded ? complaints.length : 0, loaded: complaintsLoaded, dot: complaints.length > 0 ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.length > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
+          { label: 'Open Complaints', val: complaintsLoaded ? complaints.filter((c) => !['resolved', 'closed'].includes(String(c.status || c.resolveStatus || '').toLowerCase())).length : 0, loaded: complaintsLoaded, dot: complaints.some((c) => !['resolved', 'closed'].includes(String(c.status || c.resolveStatus || '').toLowerCase())) ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.some((c) => !['resolved', 'closed'].includes(String(c.status || c.resolveStatus || '').toLowerCase())) ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}
@@ -3377,7 +3380,7 @@ export default function StoreViewHub({
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span className="ck-pill ck-pill-xs ck-pill-blue tabular">
-                  {floorSummary.occupiedSlots}/{floorSummary.activeSlots} slots · Racks: {floorSummary.totalRackBags ?? floorSummary.rackBags} · Crates: {floorSummary.activeCrateBags ?? floorSummary.crateBags}
+                  {floorSummary.occupiedSlots}/{floorSummary.activeSlots} slots · Racks: {floorSummary.totalRackBags ?? floorSummary.rackBags} · Crates: {floorSummary.crateBags ?? 0}
                 </span>
                 {!canEditFloorLayout && <span className="ck-pill ck-pill-xs ck-pill-neutral">Layout managed by Admin</span>}
               </div>

@@ -321,7 +321,7 @@ function singleStatusPhase(rawInput) {
 export function resolveOrderPhase(order) {
   if (!order) return 'pickup';
   if (order.isDelivered === true) return 'terminal';
-  const rawSt = String(order.status || '').toLowerCase().trim();
+    const rawSt = String(order.status || '').toLowerCase().trim();
   const rawZs = String(order.zoneStatus || '').toLowerCase().trim();
   const isPart = rawSt.includes('partial') || rawZs.includes('partial');
   if (
@@ -331,12 +331,10 @@ export function resolveOrderPhase(order) {
     !rawZs.includes('cancel') &&
     (
       order.partialDeliveryReady === true ||
+      order.readyOnRack === true ||
       (Array.isArray(order.readyBagIds) && order.readyBagIds.length > 0 && isPart)
     )
   ) {
-    return 'delivery';
-  }
-  if (isPart && order.readyOnRack === true) {
     return 'delivery';
   }
   const phases = [
@@ -465,10 +463,11 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
     const pastPickupDay = Boolean(pickupDay && pickupDay < referenceDay);
     const pastSlaNow = Boolean(slaMs && effectiveNowMs > slaMs && (!pickupDay || pickupDay === referenceDay));
     if (pastPickupDay || pastSlaNow) {
-      const delayDays = pastPickupDay ? Math.max(1, diffIstDays(pickupDay, referenceDay)) : 0;
+      const rawDelayDays = pastPickupDay ? Math.max(1, diffIstDays(pickupDay, referenceDay)) : 0;
       const delayHours = slaMs && effectiveNowMs > slaMs
         ? Math.max(1, Math.floor((effectiveNowMs - slaMs) / 3600e3))
-        : delayDays * 24;
+        : rawDelayDays * 24;
+      const delayDays = delayHours >= 24 ? Math.floor(delayHours / 24) : 0;
       const dayWord = delayDays === 1 ? 'day' : 'days';
       const isStuck = delayDays >= 3 || delayHours >= 72;
       const tier = (isStuck || delayHours >= 48) ? 'P0' : delayHours >= 24 ? 'P1' : 'P2';
