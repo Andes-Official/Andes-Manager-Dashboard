@@ -102,7 +102,18 @@ export function classifyError(err, contextLabel = '') {
     };
   }
 
-  if (s.includes('failed-precondition') || s.includes('requires an index')) {
+  const cleanRaw = raw
+    .replace(/^functions\/[a-z-]+:\s*/i, '')
+    .replace(/^firebaseerror:\s*/i, '')
+    .trim();
+  const isIndexError =
+    s.includes('requires an index') ||
+    s.includes('create_composite') ||
+    (s.includes('failed-precondition') &&
+      !code.startsWith('functions/') &&
+      (s.includes('index') || !cleanRaw || cleanRaw.toLowerCase() === 'failed-precondition'));
+
+  if (isIndexError) {
     return {
       kind: 'index',
       title: 'Query setup needed',
@@ -111,6 +122,17 @@ export function classifyError(err, contextLabel = '') {
         'Refresh the page and try again.',
         'Share the technical detail below with an admin if this repeats.',
       ],
+      raw,
+    };
+  }
+
+  if (code.includes('failed-precondition') || s.includes('failed-precondition')) {
+    const msg = cleanRaw || 'This action cannot be completed right now.';
+    return {
+      kind: 'precondition',
+      title: contextLabel ? `${contextLabel} blocked` : 'Action blocked',
+      explanation: msg,
+      suggestions: [],
       raw,
     };
   }
@@ -145,4 +167,17 @@ export function formatActionableError(err, contextLabel = '') {
   const info = classifyError(err, contextLabel);
   const tip = info.suggestions?.[0] ? ` Try: ${info.suggestions[0]}` : '';
   return `${info.title}. ${info.explanation}${tip}`;
+}
+
+/** Formats callable errors from managerAssignOrder / mass reassignment without mislabelling non-cap errors. */
+export function formatAssignError(err) {
+  const raw = String(err?.message || 'Could not assign the rider.')
+    .replace(/^functions\/[a-z-]+:\s*/i, '')
+    .replace(/^FirebaseError:\s*/i, '')
+    .trim();
+  if (!raw) return 'Could not assign the rider.';
+  if (/daily\s*(limit|cap)|orders\/day|daily\s*rider\s*order\s*cap/i.test(raw)) {
+    return raw;
+  }
+  return raw;
 }

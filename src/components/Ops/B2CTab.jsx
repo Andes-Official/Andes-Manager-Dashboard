@@ -430,7 +430,14 @@ export function AssignRiderSheet({ row, onClose }) {
           </div>
         )}
         <div className="ops-muted" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span>Now with: <strong>{typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'}</strong></span>
+          <span>
+            Now with:{' '}
+            <strong>
+              {activeLegRider.phase === 'delivery'
+                ? (activeLegRider.name || 'Not assigned')
+                : (activeLegRider.name || (typeof row.pickupRider === 'string' ? row.pickupRider : typeof row.riderName === 'string' ? row.riderName : 'Not assigned'))}
+            </strong>
+          </span>
           {orderArea && (
             <span style={{ borderRadius: 6, background: 'var(--ck-accent-soft)', border: '1px solid var(--ck-accent-border)', color: 'var(--ck-accent-2)', padding: '1px 7px', fontSize: 11, fontWeight: 800 }}>
               Area: {orderArea}
