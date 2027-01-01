@@ -33,6 +33,7 @@ import {
   getOrderActiveLeg,
   mergeTrailPoints,
 } from '../../lib/riderRouteChronology';
+import { formatShortIstDate } from '../../lib/timeFormat';
 import { classifyOrderDelay } from '../../lib/delayClassification';
 import { WORKER_ROLE_LABELS } from '../../lib/orderBagDetails';
 import { isActiveDispatchRider } from '../../lib/walkIn';

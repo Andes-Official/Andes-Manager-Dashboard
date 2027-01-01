@@ -31,6 +31,7 @@ import {
   isRowInDateRange,
   isSubscriptionRow,
   isTestOrderLike,
+  isTestRiderLike,
   isPaymentCollected,
   isWalkInOrder,
   resolveCancellationAttribution,

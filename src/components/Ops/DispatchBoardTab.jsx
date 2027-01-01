@@ -1077,7 +1077,7 @@ export default function DispatchBoardTab({
               .filter((r) => r.riderId !== UNASSIGNED_RIDER_KEY)
               .map((r) => (
                 <option key={r.riderId} value={r.riderId}>
-                  {r.riderName} (P:{r.pickupsTodayTotal} · D:{r.deliveriesTodayTotal} · Done:{r.totalDoneToday} · Del:{r.pickupsDelayed + r.deliveriesDelayed})
+                  {r.riderName} (P:{r.pickupsTodayTotal} · D:{r.deliveriesTodayTotal} · Done:{r.totalDoneToday} · Delayed:{r.pickupsDelayed + r.deliveriesDelayed})
                 </option>
               ))}
           </select>
