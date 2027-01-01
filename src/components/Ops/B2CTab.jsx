@@ -2022,7 +2022,7 @@ export function OrderRow({ row, highlight, isJustEdited, searchMatch, searchToke
       ? ` · ${cancelAttr.badgeLabel}`
       : '';
     const slotText = isCancRow
-      ? `Cancelled${cancelBadge}${cancelAttr.reason ? ` · ${cancelAttr.reason}` : ''}`
+      ? [cancelBadge.replace(/^\s*·\s*/, ''), cancelAttr.reason].filter(Boolean).join(' · ') || 'No charge'
       : `${rawSlot.label} · ${formatDispatchSchedule(fmtDay(rawSlot.day), formatSlot24h(rawSlot.slot))}`;
     const riderShort = isPureStoreOnly
       ? 'Store Counter'

@@ -551,7 +551,7 @@ export default function OverviewTab({
   const pipelineChartOption = useMemo(() => {
     const stages = [
       { label: 'Placed', val: pipeline.counts.placed, color: '#2589f5' },
-      { label: 'Picked Up', val: pipeline.counts.picked_up, color: '#38bdf8' },
+      { label: 'Picked Up (Transit)', val: pipeline.counts.picked_up, color: '#38bdf8' },
       { label: 'At Store', val: pipeline.counts.at_store, color: '#a78bfa' },
       { label: 'Ready', val: pipeline.counts.ready, color: '#f59e0b' },
       { label: 'Out for Deliv.', val: pipeline.counts.out_for_delivery, color: '#60a5fa' },
@@ -1335,7 +1335,7 @@ export default function OverviewTab({
                     <span className="ck-dot ck-dot-blue" /> Racks: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.totalRackBags ?? pulse.rackBags}</strong>
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span className="ck-dot ck-dot-violet" /> Crates: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.activeCrateBags ?? pulse.crateBags}</strong>
+                    <span className="ck-dot ck-dot-violet" /> Crates: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.crateBags ?? 0}</strong>
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                     <span className="ck-dot ck-dot-neutral" /> Free: <strong className="tabular" style={{ color: 'var(--ck-text)' }}>{pulse.totalFreeBags ?? pulse.freeBags}</strong>

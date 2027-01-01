@@ -1715,9 +1715,9 @@ export default function App() {
   const subtitle = isOutlet
     ? `${activeStore.label} · Counter & inter-store operations`
     : tab === 'overview'
-      ? `${rangeLabel(range)} · ${data.loading ? 'Loading…' : (toVerify ? `${toVerify} to verify` : 'all verified')}`
+      ? `${rangeLabel(range)} · ${data.loading ? 'Loading…' : (toVerify ? `${toVerify} to verify in range` : 'all verified')}`
       : tab === 'orders'
-        ? `${activeStore.shortLabel} orders · press /all or ${shortcuts.searchText} for global search`
+        ? `${activeStore.shortLabel} orders · Search orders or press ${shortcuts.searchText} for everything`
         : tab === 'dispatch'
           ? 'Today, delayed & upcoming pickups and deliveries'
           : tab === 'floor'
@@ -2952,13 +2952,15 @@ export default function App() {
 
       {/* Camera QR Scanner Modal (Mobile FAB + Topbar + Floor/Scan) */}
       {cameraScannerOpen && (
-        <Suspense fallback={null}>
-          <CameraQrScannerModal
-            open={cameraScannerOpen}
-            onClose={closeCameraScanner}
-            onScan={handleCameraScanResult}
-          />
-        </Suspense>
+        <ErrorBoundary fallbackLabel="QR Scanner" onReset={closeCameraScanner}>
+          <Suspense fallback={null}>
+            <CameraQrScannerModal
+              open={cameraScannerOpen}
+              onClose={closeCameraScanner}
+              onScan={handleCameraScanResult}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Unified Settings Modal (Print/Prefs/Lock: all staff | Security: Admin-only | Maps API: Dev-only) */}

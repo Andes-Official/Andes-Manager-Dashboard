@@ -1420,14 +1420,19 @@ html.ck-theme-switching *::after {
 /* ---- Preview Environment Badge (Pure Carbon #121214 + Amber Pulse) ---- */
 .preview-env-badge {
   position: fixed;
-  bottom: 16px;
-  right: 16px;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 45;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
   font-family: var(--ck-font);
+  pointer-events: none;
+}
+.preview-env-badge > * {
+  pointer-events: auto;
 }
 .preview-env-pill {
   display: inline-flex;

@@ -1869,7 +1869,13 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-text)' }}>
-                    {focusedItem.name} · Route Chronology ({selectedDate})
+                    {focusedItem.name} · Route Chronology ({(() => {
+                      try {
+                        const [y, m, d] = String(selectedDate || '').split('-').map(Number);
+                        if (!y || !m || !d) return selectedDate;
+                        return new Date(Date.UTC(y, m - 1, d, 12)).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+                      } catch { return selectedDate; }
+                    })()})
                   </span>
                   <span className="ck-pill ck-pill-xs ck-pill-neutral">{focusedChronology.events.length} events</span>
                   <span className="ck-pill ck-pill-xs ck-pill-sky">{focusedChronology.pickupsDone} pickups</span>

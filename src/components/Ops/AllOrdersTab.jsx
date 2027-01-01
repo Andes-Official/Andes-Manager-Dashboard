@@ -1677,7 +1677,7 @@ export default function AllOrdersTab({
           title={isSearching ? `No orders matched “${trimmedSearch}”` : 'No orders match these filters'}
           sub={
             isSearching
-              ? 'Searched live and historical orders in Firestore. Try clearing stage, source, or rider filters or changing your query.'
+              ? 'Searched live and historical orders. Try clearing stage, source, or rider filters or changing your query.'
               : hasMore
                 ? 'Try clearing filters or loading older orders below.'
                 : 'Try adjusting the stage, source, or rider filters.'

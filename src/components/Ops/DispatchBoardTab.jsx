@@ -326,8 +326,14 @@ export default function DispatchBoardTab({
   );
 
   const priorityCount = useMemo(
-    () => summary.baseFiltered.filter((item) => item?.hasRelevantBucket && isActivePriorityOrder(item.order)).length,
-    [summary.baseFiltered],
+    () =>
+      filterDispatchItems(summary.baseFiltered, {
+        bucket: activeBucket,
+        subFilter,
+        riderFilter,
+        includeDoneToday,
+      }).filter((item) => isActivePriorityOrder(item.order)).length,
+    [summary.baseFiltered, activeBucket, subFilter, riderFilter, includeDoneToday],
   );
 
   const visibleItems = useMemo(() => {

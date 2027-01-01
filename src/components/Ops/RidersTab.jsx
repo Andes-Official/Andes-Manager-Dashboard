@@ -674,7 +674,7 @@ export default function RidersTab({
     return dispatchRiders.filter((r) => {
       const areas = canonicalizeRiderAreas(r.assignedAreas);
       if (filterMode === 'on_duty' && r.onDuty !== true) return false;
-      if (filterMode === 'auto_on' && (r.autoAssignEnabled === false || areas.length === 0)) {
+      if (filterMode === 'auto_on' && (r.onDuty !== true || r.autoAssignEnabled === false || areas.length === 0)) {
         return false;
       }
       if (filterMode === 'no_region' && areas.length > 0) return false;

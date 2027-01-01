@@ -2278,7 +2278,12 @@ export function computeCanonicalOrderBill(row) {
     : (partialMeta.hasExplicitSplitDue
       ? Math.max(0, Math.round(partialMeta.amountDue))
       : Math.max(0, total - paid));
-  const hasSubtotalMismatch = !weightPending && itemsSubtotal > 0 && rawCanonical > 0 && Math.abs(computedGross - rawCanonical) > 2;
+  const hasSubtotalMismatch =
+    !weightPending &&
+    itemsSubtotal > 0 &&
+    rawCanonical > 0 &&
+    Math.abs(itemsSubtotal - rawCanonical) > 2 &&
+    Math.abs(computedGross - rawCanonical) > 2;
   return {
     itemsSubtotal,
     deliveryFee,
@@ -2437,6 +2442,7 @@ export function b2cTotals(rows, range = null) {
   const subRowsLive = live.filter(isSubscriptionRow);
   const passRowsLive = live.filter(isAndesPassOrderRow);
   const retailRowsLive = live.filter((r) => !isSubscriptionRow(r) && !isAndesPassOrderRow(r));
+  const retailRowsRev = revEligible.filter((r) => !isSubscriptionRow(r) && !isAndesPassOrderRow(r));
   const round2Kg = (arr) => Math.round(arr.reduce((s, r) => s + r.kg, 0) * 100) / 100;
   const sumClothes = (arr) => arr.reduce((s, r) => s + r.clothes, 0);
 
@@ -2446,8 +2452,10 @@ export function b2cTotals(rows, range = null) {
     kg: round2Kg(live),
     clothes: sumClothes(live),
     retailOrders: retailRowsLive.length,
-    retailKg: round2Kg(retailRowsLive),
-    retailClothes: sumClothes(retailRowsLive),
+    retailKg: round2Kg(retailRowsRev),
+    retailClothes: sumClothes(retailRowsRev),
+    retailAllKg: round2Kg(retailRowsLive),
+    retailAllClothes: sumClothes(retailRowsLive),
     subOrders: subRowsLive.length,
     subKg: round2Kg(subRowsLive),
     subClothes: sumClothes(subRowsLive),

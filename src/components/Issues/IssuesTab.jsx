@@ -634,7 +634,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
       ) : filteredIssues.length === 0 ? (
         <EmptyState
           title="No issues found"
-          sub={filter === 'all' ? 'No issues have been reported by the managers yet.' : `No issues match the "${filter}" filter.`}
+          sub={filter === 'all' ? 'No issues have been reported by the managers yet.' : `No issues match the "${filter === 'b2b' ? 'B2B' : filter === 'b2c' ? 'B2C' : filter}" filter.`}
         />
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: 12 }}>
