@@ -153,7 +153,6 @@ export function ConsoleNoticeProvider({ children, actorRole = '', actorEmail = '
       const msg = event?.message || event?.error?.message || '';
       if (!msg || isBenignRuntimeNoise(msg)) return;
       notify.error(event.error || msg, {
-        code: 'ANDES-UI-500',
         action: 'window.error',
         stack: event?.error?.stack || '',
       });
