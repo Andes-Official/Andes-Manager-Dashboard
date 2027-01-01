@@ -368,8 +368,8 @@ export default function OverviewTab({
   const b2bKg = Number(b2bSum.kg) || 0;
   const b2bClothes = Number(b2bSum.clothes) || 0;
   const b2bRevenue = Number(b2bSum.totalRevenue) || 0;
-  const overallKg = Math.round((b2bKg + b2cKg) * 100) / 100;
-  const overallClothes = b2bClothes + b2cClothes;
+  const overallKg = Math.round((b2bKg + b2cRetailKg + subKg + passKg) * 100) / 100;
+  const overallClothes = b2bClothes + b2cRetailClothes + subClothes + passClothes;
   const overallRevenue = b2bRevenue + b2cOrderRevenue + subRevenue + passRevenue;
 
   const activePriorityCount = useMemo(() => {
@@ -1145,7 +1145,7 @@ export default function OverviewTab({
 
           <ChannelThroughputChart
             metric={chartMetric}
-            b2cVal={chartMetric === 'revenue' ? b2cOrderRevenue : b2cKg}
+            b2cVal={chartMetric === 'revenue' ? b2cOrderRevenue : b2cRetailKg}
             b2bVal={chartMetric === 'revenue' ? b2bRevenue : b2bKg}
             subVal={subRevenue}
             passVal={passRevenue}
