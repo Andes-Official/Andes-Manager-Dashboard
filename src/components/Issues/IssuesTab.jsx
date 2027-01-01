@@ -78,7 +78,7 @@ function normalizeCustomerComplaint(docItem) {
     linkedEntity,
     issueType: String(docItem.category || docItem.issueType || docItem.subject || docItem.type || 'Customer Complaint').trim(),
     description: String(docItem.description || docItem.complaint || docItem.message || docItem.reason || '').trim(),
-    date: docItem.date || normalizeComplaintDate(docItem.createdAt || docItem.updatedAt || docItem.timestamp) || 'Recent',
+    date: docItem.date || normalizeComplaintDate(docItem.createdAt || docItem.updatedAt || docItem.timestamp) || '',
     reportedBy: docItem.reportedBy || docItem.userEmail || 'Customer App',
     photoUrl,
     orderId: docItem.orderId || docItem.order_id || '',

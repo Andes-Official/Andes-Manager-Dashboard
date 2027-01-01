@@ -176,8 +176,14 @@ function resolveDelayRacks(order, bags = []) {
       if (s) out.add(s);
     }
   }
-  const ordSlot = String(order?.conflictSlotId || '').trim();
-  if (ordSlot) out.add(ordSlot);
+  for (const b of Array.isArray(order?.bags) ? order.bags : []) {
+    const s = String(b?.slot_id || b?.rackSlot || b?.slotId || '').trim();
+    if (s) out.add(s);
+  }
+  for (const cand of [order?.conflictSlotId, order?.rackSlot, order?.slotId, order?.deliveryRackSlot]) {
+    const s = String(cand || '').trim();
+    if (s) out.add(s);
+  }
   return [...out];
 }
 

@@ -131,7 +131,7 @@ const DELAYS_INNER_TABS = [
 
 const B2C_STAGES = [
   { id: 'placed', label: 'Order placed' },
-  { id: 'pickedup', label: 'Picked up' },
+  { id: 'pickedup', label: 'Picked Up (Transit)' },
   { id: 'delivered', label: 'Delivered' },
 ];
 
@@ -415,7 +415,7 @@ function B2cSearchBar({ value, onChange, loading, totalLoaded, onOpenGlobalSearc
           ref={inputRef}
           type="text"
           className="b2c-search-input"
-          placeholder="Search orders… or type /all for global search"
+          placeholder="Search orders by #, name, phone, area, or bag…"
           value={value}
           onFocus={() => setOpenHistory(true)}
           onChange={(e) => handleInputChange(e.target.value)}
@@ -1414,7 +1414,7 @@ export default function App() {
     const subLabels = {
       all: 'All Orders',
       placed: 'Placed',
-      pickedup: 'Picked Up',
+      pickedup: 'Picked Up (Transit)',
       delivered: 'Delivered',
       walkins: 'Walk-Ins',
       collected: 'Collected',
@@ -1649,7 +1649,7 @@ export default function App() {
   const current = navTabs.find((t) => t.id === tab) || navTabs[0];
   const isDayTab = !isOutlet && (tab === 'overview' || tab === 'b2b' || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers'));
 
-  const toVerify = data.b2cRows.filter((r) => r.status === 'pending' || r.status === 'changed').length
+  const toVerify = data.b2cRows.filter((r) => !r.isDelivered && r.status !== 'cancelled' && (r.status === 'pending' || r.status === 'changed')).length
     + data.b2bEntries.filter((e) => e.status === 'pending').length;
   const activeOpsDelayCount = liveDelays.counts.opsTotal;
 

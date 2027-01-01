@@ -27,9 +27,9 @@ const RAW_STATUS_DISPLAY_MAP = {
   pickup_partner_on_the_way: 'Pickup on the Way',
   'out for pickup': 'Out for Pickup',
   out_for_pickup: 'Out for Pickup',
-  'order picked up': 'Picked Up',
-  'picked up': 'Picked Up',
-  picked_up: 'Picked Up',
+  'order picked up': 'Picked Up (Transit)',
+  'picked up': 'Picked Up (Transit)',
+  picked_up: 'Picked Up (Transit)',
   'reached laundry facility': 'At Store',
   'reached store': 'At Store',
   reached_store: 'At Store',
@@ -266,6 +266,19 @@ const toDate = (v) => {
   if (typeof v === 'string') {
     const trimmed = v.trim();
     if (!trimmed || /^\d{1,9}$/.test(trimmed)) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const d = new Date(`${trimmed}T12:00:00+05:30`);
+      return isNaN(d.getTime()) ? null : d;
+    }
+    const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);
+    if (dmy) {
+      const hh = (dmy[4] || '12').padStart(2, '0');
+      const mm = (dmy[5] || '00').padStart(2, '0');
+      const d = new Date(`${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}T${hh}:${mm}:00+05:30`);
+      return isNaN(d.getTime()) ? null : d;
+    }
+    // Never pass yearless "DD Mon" strings (e.g. "29 Dec") to Date.parse(): V8 defaults to year 2001.
+    if (!/\b20\d{2}\b/.test(trimmed) && /\b\d{1,2}\s+[A-Za-z]{3}\b/.test(trimmed)) return null;
     const parsed = Date.parse(trimmed);
     if (!isNaN(parsed)) return new Date(parsed);
   }
@@ -1868,8 +1881,15 @@ export function isAndesPassOrderRow(r) {
   return Boolean(
     o.passApplied ||
     o.andesPassApplied ||
+    o.hasAndesPass ||
+    o.passActive ||
+    o.freeDeliveryByPass ||
+    o.deliveryFeeWaivedByPass ||
     o.passPlanId ||
-    num(o.passSteamIroningDiscount) > 0,
+    o.passTier ||
+    num(o.passSteamIroningDiscount) > 0 ||
+    num(o.passDiscount) > 0 ||
+    num(o.andesPassDiscount) > 0,
   );
 }
 
@@ -2046,6 +2066,8 @@ export function isRowInDateRange(row, range) {
   const st = stageOf(row);
   if (st === 'delivered') return inRange(actualDeliveredDayOf(row));
   if (st === 'cancelled') return inRange(row.pickupDay);
+  const todayRef = istDay(new Date());
+  if (range.from > todayRef && inRange(row.dropDay)) return true;
   if (st === 'placed') return inRange(row.pickupDay);
   return row.pickupDay ? inRange(row.pickupDay) : inRange(row.dropDay);
 }
@@ -2282,6 +2304,7 @@ export function computeCanonicalOrderBill(row) {
     !weightPending &&
     itemsSubtotal > 0 &&
     rawCanonical > 0 &&
+    Math.abs(itemsSubtotal - total) > 2 &&
     Math.abs(itemsSubtotal - rawCanonical) > 2 &&
     Math.abs(computedGross - rawCanonical) > 2;
   return {
@@ -2439,8 +2462,14 @@ export function b2cTotals(rows, range = null) {
     ), 0)
   );
 
-  const subRowsLive = live.filter(isSubscriptionRow);
-  const passRowsLive = live.filter(isAndesPassOrderRow);
+  const subInRangeCheck = (r) => {
+    if (!hasRange) return true;
+    if (isRowInDateRange(r, range)) return true;
+    if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
+    return false;
+  };
+  const subRowsLive = allLive.filter((r) => isSubscriptionRow(r) && subInRangeCheck(r));
+  const passRowsLive = allLive.filter((r) => isAndesPassOrderRow(r) && subInRangeCheck(r));
   const retailRowsLive = live.filter((r) => !isSubscriptionRow(r) && !isAndesPassOrderRow(r));
   const retailRowsRev = revEligible.filter((r) => !isSubscriptionRow(r) && !isAndesPassOrderRow(r));
   const round2Kg = (arr) => Math.round(arr.reduce((s, r) => s + r.kg, 0) * 100) / 100;
@@ -2667,7 +2696,7 @@ export function formatCompactStage(rawStage) {
   if (low.includes('sun drying')) return 'Sun Drying';
   if (low.includes('pickup partner assigned')) return 'Pickup · Assigned';
   if (low.includes('pickup partner') || low.includes('out for pickup')) return 'Pickup · On way';
-  if (low.includes('picked up') || low.includes('order picked')) return 'Picked Up';
+  if (low.includes('picked up') || low.includes('order picked')) return 'Picked Up (Transit)';
   if (low.includes('washing')) return 'Washing';
   if (low.includes('drying')) return 'Drying';
   if (low.includes('ironing')) return 'Ironing';
@@ -2887,15 +2916,22 @@ export function buildOrderActivityTimeline(row, extra = {}) {
   }
 
   // 2. Picked up
-  const pickedMs = anyTsToMs(o.pickedUpAt || o.actualPickedUpAt);
+  const zt = o.zoneTimes && typeof o.zoneTimes === 'object' ? o.zoneTimes : null;
+  const pickedFromZone = zt
+    ? (zt['order picked up'] || zt['Order Picked Up'] || zt['picked up'] || zt.picked_up)
+    : null;
+  const pickedMs = anyTsToMs(
+    o.pickedUpAt || o.actualPickedUpAt || o.pickupCompletedAt || o.picked_up_at || pickedFromZone,
+  );
   if (pickedMs > 0) {
+    const pickupRiderActor = String(o.pickupRiderName || o.riderName || 'Pickup rider').trim();
     pushEvent({
       id: 'milestone_picked',
       atMs: pickedMs,
       title: 'Order picked up',
-      detail: o.pickupRiderName ? `Rider: ${o.pickupRiderName}` : '',
+      detail: o.pickupRiderName ? `Rider: ${o.pickupRiderName}` : (pickupRiderActor !== 'Pickup rider' ? `Rider: ${pickupRiderActor}` : ''),
       actorRole: 'Rider',
-      actorLabel: String(o.pickupRiderName || o.riderName || 'Pickup rider'),
+      actorLabel: pickupRiderActor,
       tone: 'blue',
     });
   }

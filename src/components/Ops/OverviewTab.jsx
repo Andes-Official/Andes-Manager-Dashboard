@@ -383,8 +383,11 @@ export default function OverviewTab({
   }, [liveDelays, rows]);
 
   const footwearInRows = useMemo(() => {
-    if (liveDelays?.footwearStats && !liveDelays.loading) {
-      return liveDelays.footwearStats;
+    if (liveDelays?.loading) {
+      return { count: 0, overdue: 0, loading: true };
+    }
+    if (liveDelays?.footwearStats) {
+      return { ...liveDelays.footwearStats, loading: false };
     }
     let count = 0;
     let overdue = 0;
@@ -400,7 +403,7 @@ export default function OverviewTab({
       const d = classifyOrderDelay(r.order || r);
       if (d.isOperationalDelay) overdue += 1;
     }
-    return { count, overdue };
+    return { count, overdue, loading: false };
   }, [liveDelays, rows]);
 
   const unassignedCount = liveDelays?.unassignedCount ?? 0;
@@ -662,7 +665,7 @@ export default function OverviewTab({
     },
     {
       id: 'picked_up',
-      label: 'Picked Up',
+      label: 'Picked Up (Transit)',
       count: pipeline.counts.picked_up,
       dotClass: 'ck-dot-blue',
       action: () => onGo('b2c', null, 'picked_only'),
@@ -1391,7 +1394,7 @@ export default function OverviewTab({
                   marginTop: 2,
                 }}
               >
-                <RollingNumber value={footwearInRows.count} suffix=" active" />
+                {footwearInRows.loading ? '…' : <RollingNumber value={footwearInRows.count} suffix=" active" />}
               </div>
               <div
                 style={{

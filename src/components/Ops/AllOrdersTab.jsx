@@ -674,10 +674,11 @@ export default function AllOrdersTab({
   const riderFilterOptions = useMemo(() => {
     const map = new Map();
     riders.forEach((r) => {
-      if (r.name) map.set(r.name, r.name);
+      if (r.name && !isTestRiderLike(r)) map.set(r.name, r.name);
     });
     enrichedRows.forEach((r) => {
-      if (r._riderInfo?.name) map.set(r._riderInfo.name, r._riderInfo.name);
+      const nm = r._riderInfo?.name;
+      if (nm && !isTestRiderLike({ name: nm })) map.set(nm, nm);
     });
     return [...map.values()].sort((a, b) => a.localeCompare(b));
   }, [riders, enrichedRows]);
@@ -906,8 +907,9 @@ export default function AllOrdersTab({
           || scheduleFilter === 'delivery_future'
         ) {
           if (r._dispatch?.deliveryRiderAssigned || r._dispatch?.isInStoreUnassignedDelivery) return false;
-        } else if (r._riderInfo?.isAssigned) {
-          return false;
+        } else {
+          const activeLeg = resolveActiveLegAndRider(r.order || r);
+          if (!activeLeg.leg || activeLeg.riderId) return false;
         }
         if (statusTab !== 'cancelled' && isCanc) return false;
         if (statusTab !== 'completed' && r._bucket === 'closed') return false;
@@ -1088,7 +1090,7 @@ export default function AllOrdersTab({
               source="dispatchTracker.js"
             />
             <span className="tabular" style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', fontWeight: 500 }}>
-              {statusCounts.all} orders{hideTestOrders ? ' (tests hidden)' : ''} · {statusCounts.active} active · {statusCounts.unassigned} unassigned
+              {loadingInitial ? 'Loading orders…' : `${statusCounts.all} orders${hideTestOrders ? ' (tests hidden)' : ''} · ${statusCounts.active} active · ${statusCounts.unassigned} unassigned`}
             </span>
           </div>
           {(onOpenDispatch || navOpenDispatch) && (
@@ -1117,7 +1119,7 @@ export default function AllOrdersTab({
             { id: 'delivery_in_store_delayed', label: 'Processing Delayed', val: dispatchKpis.processingDelayed, sub: 'Overdue in store', color: dispatchKpis.processingDelayed > 0 ? 'var(--ck-warn)' : 'var(--ck-text-dim)', dot: dispatchKpis.processingDelayed > 0 ? 'ck-dot-amber' : 'ck-dot-neutral' },
             { id: 'delivery_delayed', label: 'Deliveries Delayed', val: dispatchKpis.deliveryDelayed, sub: 'Overdue deliveries', color: dispatchKpis.deliveryDelayed > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', dot: dispatchKpis.deliveryDelayed > 0 ? 'ck-dot-rose' : 'ck-dot-neutral' },
             { id: 'pickup_future', label: 'Upcoming Pickups', val: dispatchKpis.pickupFuture, sub: 'After today', color: 'var(--ck-text)', dot: 'ck-dot-violet' },
-            { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} rdy · ${dispatchKpis.deliveryFutureInStore} store`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
+            { id: 'delivery_future', label: 'Upcoming Deliveries', val: dispatchKpis.deliveryFutureTotal, sub: `${dispatchKpis.deliveryFuture} ready · ${dispatchKpis.deliveryFutureInStore} store`, color: 'var(--ck-text)', dot: 'ck-dot-blue' },
           ].map((b) => {
             const active = scheduleFilter === b.id;
             return (
@@ -1209,7 +1211,7 @@ export default function AllOrdersTab({
                     color: active ? (isConflictTab ? 'var(--ck-danger)' : 'var(--ck-accent-2)') : 'var(--ck-text-muted)',
                   }}
                 >
-                  {statusCounts[t.id] ?? 0}
+                  {loadingInitial ? '…' : (statusCounts[t.id] ?? 0)}
                 </span>
               </button>
             );
@@ -1231,7 +1233,7 @@ export default function AllOrdersTab({
               <input
                 type="text"
                 className="b2c-search-input"
-                placeholder="Search #order, customer, phone, area, rider, bag… or /all"
+                placeholder="Search #order, customer, phone, area, rider, or bag…"
                 value={search}
                 onChange={(e) => {
                   const nextVal = e.target.value;
@@ -1262,7 +1264,7 @@ export default function AllOrdersTab({
                 />
                 {dbLookup.loading ? (
                   <span className="b2c-search-pill">
-                    <Loader2 size={12} className="spin" /> Searching DB…
+                    <Loader2 size={12} className="spin" /> Searching…
                   </span>
                 ) : (
                   !search && onOpenGlobalSearch && (

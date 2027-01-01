@@ -107,13 +107,18 @@ function fmtTs(raw) {
   else if (typeof raw === 'number') ms = raw < 1e12 ? raw * 1000 : raw;
   else ms = Date.parse(raw);
   if (!Number.isFinite(ms) || ms <= 0) return '';
-  return new Date(ms).toLocaleString('en-IN', {
+  const d = new Date(ms);
+  const curYear = Number(new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 4));
+  const dYear = Number(new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 4));
+  return d.toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
     day: 'numeric',
     month: 'short',
+    ...(dYear === curYear ? {} : { year: 'numeric' }),
     hour: '2-digit',
     minute: '2-digit',
-    hour12: true,
+    hour12: false,
+    hourCycle: 'h23',
   });
 }
 
@@ -128,10 +133,13 @@ function fmtShortTs(raw) {
   else if (typeof raw === 'number') ms = raw < 1e12 ? raw * 1000 : raw;
   else ms = Date.parse(raw);
   if (!Number.isFinite(ms) || ms <= 0) return '';
+  const curYear = Number(new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 4));
+  const dYear = Number(new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 4));
   return new Date(ms).toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
     day: 'numeric',
     month: 'short',
+    ...(dYear === curYear ? {} : { year: 'numeric' }),
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,

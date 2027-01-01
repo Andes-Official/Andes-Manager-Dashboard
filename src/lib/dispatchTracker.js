@@ -55,11 +55,15 @@ export function formatDispatchSchedule(dayStr, slotStr = '') {
   if (!cleanDay) return cleanSlot;
   const escaped = cleanDay.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const dayNoWeekday = cleanDay.replace(/^(?:Today|Tomorrow|Yesterday|Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s*/i, '').trim();
+  const dayNoYear = dayNoWeekday.replace(/,?\s*\b20\d{2}\b$/, '').trim();
   const escShort = dayNoWeekday.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escNoYear = dayNoYear.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const stripped = cleanSlot
     .replace(/^\d{4}-\d{2}-\d{2}\s*[·•,-]?\s*/i, '')
+    .replace(/^(?:Today|Tomorrow|Yesterday),?\s+\d{1,2}\s+[A-Za-z]{3}(?:,?\s*20\d{2})?\s*[·•,-]?\s*/i, '')
     .replace(new RegExp(`^(?:(?:Today|Tomorrow|Yesterday|[A-Za-z]{3,9}),?\\s*)?${escaped}\\s*[·•,-]?\\s*`, 'i'), '')
     .replace(new RegExp(`^(?:(?:Today|Tomorrow|Yesterday|[A-Za-z]{3,9}),?\\s*)?${escShort}\\s*[·•,-]?\\s*`, 'i'), '')
+    .replace(new RegExp(`^(?:(?:Today|Tomorrow|Yesterday|[A-Za-z]{3,9}),?\\s*)?${escNoYear}\\s*[·•,-]?\\s*`, 'i'), '')
     .replace(/^(?:Today|Tomorrow|Yesterday)\s*$/i, '')
     .trim();
   if (!stripped) return cleanDay;
@@ -614,7 +618,7 @@ export function classifyOrderForDispatch(
         deliveryBucket = isManualBackdatedCleanup ? 'delivery_today_cleanup' : 'delivery_today_done';
       }
     } else if (phase === 'delivery' || rawStatus.includes('partial')) {
-      if (!isFutureView && delayInfo.category === 'delivery_delay') {
+      if (!isFutureView && (delayInfo.category === 'delivery_delay' || (dropDay && dropDay < referenceDay && !delayInfo.isCustomerHold))) {
         deliveryBucket = 'delivery_delayed';
       } else if (dropDay && dropDay > referenceDay) {
         deliveryBucket = 'delivery_future';
@@ -1239,6 +1243,7 @@ export function filterDispatchItems(
 
   const out = baseFiltered.filter((item) => {
     if (bucket === 'store_walkins') {
+      if (hasRiderFilter) return false;
       if (!item.isPureStoreWalkIn && !item.walkInBucket) return false;
       if (subFilter === 'ready') return item.walkInBucket === 'walkin_ready';
       if (subFilter === 'in_store') return item.walkInBucket === 'walkin_in_store';

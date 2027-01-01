@@ -12,7 +12,7 @@ export const DELETION_CATEGORIES = {
   jute_bag_delete: { label: 'Jute Bag Deleted', bg: '#f0fdfa', fg: '#115e59' },
   manager_issue_delete: { label: 'Ops Issue Deleted', bg: '#fdf2f8', fg: '#9d174d' },
   wallet_clear: { label: 'Wallet Clear', bg: '#fef2f2', fg: '#b91c1c' },
-  wallet_deduct: { label: 'Wallet Deduct', bg: '#fffbeb', fg: '#92400e' },
+  wallet_deduct: { label: 'Wallet Deduction', bg: '#fffbeb', fg: '#92400e' },
   order_delete: { label: 'Order Deleted', bg: '#fff7ed', fg: '#c2410c' },
   issue_delete: { label: 'Issue Deleted', bg: '#fff1f2', fg: '#be123c' },
   coupon_delete: { label: 'Coupon Deleted', bg: '#faf5ff', fg: '#6b21a8' },
@@ -60,7 +60,18 @@ export function fmtIstDateTime(ms) {
 
 export function fmtInr(n) {
   if (n === null || n === undefined || String(n).trim() === '' || !Number.isFinite(Number(n))) return '—';
-  return `₹${(Math.round(Number(n) * 100) / 100).toLocaleString('en-IN')}`;
+  const rounded = Math.round(Number(n) * 100) / 100;
+  const hasDecimals = !Number.isInteger(rounded);
+  if (rounded < 0) {
+    return `-₹${Math.abs(rounded).toLocaleString('en-IN', hasDecimals ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`;
+  }
+  return `₹${rounded.toLocaleString('en-IN', hasDecimals ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {})}`;
+}
+
+export function cleanDeletionActionLabel(label) {
+  return String(label || '')
+    .replace(/Cleared\s+(\d+)\s+wallets\s*\(\1\s+selected\s+wallets\)/i, 'Cleared $1 wallets')
+    .trim();
 }
 
 function sanitizeVal(v, depth = 0) {

@@ -3088,7 +3088,7 @@ export default function StoreViewHub({
           { label: 'Bags In Circulation', val: floorSummary.inCircBags, loaded: coreLoaded.bags, dot: 'ck-dot-amber', color: 'var(--ck-text)', onClick: () => { setSection('bags'); setBagFilter('circulation'); } },
           { label: 'Footwear / 2-Day', val: footwearOrders.length, loaded: coreLoaded.orders, dot: 'ck-dot-violet', color: 'var(--ck-text)', onClick: () => setSection('footwear') },
           { label: 'Workers On Floor', val: todayShifts.filter((s) => s.check_in_at && !s.check_out_at && s.status !== 'reopened' && s.status !== 'between_blocks').length, loaded: coreLoaded.shifts, dot: 'ck-dot-blue', color: 'var(--ck-text)', onClick: () => setSection('ops') },
-          { label: 'Complaints', val: complaintsLoaded ? complaints.length : 0, loaded: complaintsLoaded, dot: complaints.length > 0 ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.length > 0 ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
+          { label: 'Open Complaints', val: complaintsLoaded ? complaints.filter((c) => !['resolved', 'closed'].includes(String(c.status || c.resolveStatus || '').toLowerCase())).length : 0, loaded: complaintsLoaded, dot: complaints.some((c) => !['resolved', 'closed'].includes(String(c.status || c.resolveStatus || '').toLowerCase())) ? 'ck-dot-rose' : 'ck-dot-neutral', color: complaints.some((c) => !['resolved', 'closed'].includes(String(c.status || c.resolveStatus || '').toLowerCase())) ? 'var(--ck-danger)' : 'var(--ck-text-dim)', onClick: () => setSection('ops') },
         ].map((k) => (
           <button
             key={k.label}

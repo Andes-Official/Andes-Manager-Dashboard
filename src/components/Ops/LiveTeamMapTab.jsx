@@ -1905,7 +1905,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
               )}
               {focusedChronology.events.length === 0 ? (
                 <div style={{ marginTop: 8, padding: 12, borderRadius: 9, border: '1px dashed var(--ck-border-strong)', background: 'var(--ck-surface)', textAlign: 'center', fontSize: 11.5, color: 'var(--ck-text-muted)' }}>
-                  No GPS pings or order milestones recorded for {focusedItem.name} on {selectedDate}.
+                  No GPS pings or order milestones recorded for {focusedItem.name} on {formatShortIstDate(selectedDate) || selectedDate}.
                 </div>
               ) : (
                 <div style={{ marginTop: 8, maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>

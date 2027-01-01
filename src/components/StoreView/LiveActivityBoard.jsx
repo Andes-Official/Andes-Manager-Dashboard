@@ -823,7 +823,7 @@ export default function LiveActivityBoard({
           subStatus = bagsDone > 0 ? 'Active Floor Work' : 'Checked In';
         } else {
           column = 'idle';
-          subStatus = `Idle (${minsSinceLast}m)`;
+          subStatus = minsSinceLast >= 120 ? `Idle (${Math.round(minsSinceLast / 60)}h+)` : `Idle (${minsSinceLast}m)`;
         }
       } else if (betweenBlocks || reopened) {
         column = 'idle';
@@ -987,10 +987,8 @@ export default function LiveActivityBoard({
 
         const completedOrders = myOrders.filter((o) => {
           const st = effectiveOrderStatus(o);
-          const doneDay = toIstDay(o.deliveredAt || o.updatedAt);
-          const pickedDay = toIstDay(o.pickedUpAt || o.updatedAt);
+          const doneDay = toIstDay(o.deliveredAt || o.deliveryCompletedAt || o.completedAt);
           if (isDeliveredDone(st) && doneDay === selectedDate) return true;
-          if (pickedDay === selectedDate && (o.riderId === rid || o.pickupRiderId === rid) && ['picked up', 'reached laundry facility', 'processing', 'ready for delivery'].some((k) => st.includes(k))) return true;
           return false;
         });
         const partialInfo = collectRiderPartialTrips(r, orders, { dateFrom: selectedDate, dateTo: selectedDate });
@@ -1065,15 +1063,14 @@ export default function LiveActivityBoard({
         } else if (pendingPickups.length > 0 && assignedOpenOrders[0]?.leg === 'pickup') {
           column = 'pickup';
           subStatus = `${pendingPickups.length} Pickup Leg${pendingPickups.length === 1 ? '' : 's'}${queuedReadyDeliveries.length > 0 ? ` · ${queuedReadyDeliveries.length} queued` : ''}`;
-        } else if (inTransitDeliveries.length > 0 || outBags.length > 0) {
-          column = r.onDuty ? 'available' : 'offline';
-          subStatus = `${inTransitDeliveries.length || outBags.length} Delivery (GPS stale)`;
         } else if (pendingPickups.length > 0) {
           column = 'pickup';
           subStatus = `${pendingPickups.length} Pickup Leg${pendingPickups.length === 1 ? '' : 's'}`;
         } else if (queuedReadyDeliveries.length > 0) {
-          column = 'available';
-          subStatus = `${queuedReadyDeliveries.length} Ready (Queued)`;
+          column = 'delivery';
+          subStatus = `${queuedReadyDeliveries.length} Ready (Queued)${gpsStale ? ' (GPS stale)' : ''}`;
+        } else if (r.onDuty && gpsStale) {
+          subStatus = 'Online · Stale GPS';
         }
 
         const timeline = [

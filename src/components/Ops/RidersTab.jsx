@@ -1427,9 +1427,9 @@ export default function RidersTab({
 
       {(() => {
         const liveC = liveDelays?.counts || null;
-        const pCount = liveC ? Number(liveC.pickupDelayed || 0) : Number(pastDaysAlert?.openPickups || 0);
-        const procCount = liveC ? Number(liveC.processingDelayed || 0) : 0;
-        const dCount = liveC ? Number(liveC.deliveryDelayed || 0) : Number(pastDaysAlert?.openDeliveries || 0);
+        const pCount = liveC ? Number(liveC.pickup ?? liveC.pickupDelayed ?? 0) : Number(pastDaysAlert?.openPickups || 0);
+        const procCount = liveC ? Number(liveC.processing ?? liveC.processingDelayed ?? 0) : 0;
+        const dCount = liveC ? Number(liveC.delivery ?? liveC.deliveryDelayed ?? 0) : Number(pastDaysAlert?.openDeliveries || 0);
         const totalOverdue = liveC ? (pCount + procCount + dCount) : Number(pastDaysAlert?.total || 0);
         if (totalOverdue <= 0) return null;
         const parts = [
