@@ -1059,9 +1059,9 @@ export default function LiveActivityBoard({
 
         let column = r.onDuty ? 'available' : 'offline';
         let subStatus = r.onDuty ? 'Online / Ready' : 'Off Duty';
-        if ((inTransitDeliveries.length > 0 || outBags.length > 0) && !gpsStale) {
+        if (inTransitDeliveries.length > 0 || outBags.length > 0) {
           column = 'delivery';
-          subStatus = `${inTransitDeliveries.length || outBags.length} Out for Delivery`;
+          subStatus = `${inTransitDeliveries.length || outBags.length} Out for Delivery${gpsStale ? ' (GPS stale)' : ''}`;
         } else if (pendingPickups.length > 0 && assignedOpenOrders[0]?.leg === 'pickup') {
           column = 'pickup';
           subStatus = `${pendingPickups.length} Pickup Leg${pendingPickups.length === 1 ? '' : 's'}${queuedReadyDeliveries.length > 0 ? ` · ${queuedReadyDeliveries.length} queued` : ''}`;
@@ -1653,8 +1653,8 @@ export default function LiveActivityBoard({
                                 )}
                               </span>
                               {c.gpsTrail?.length > 0 && (
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--ck-text-dim)', fontWeight: 500, flexShrink: 0, fontSize: 10.5 }}>
-                                  <MapPin size={10} /> {c.lastPingMs ? fmtAgo(c.lastPingMs, nowMs) : c.gpsTrail.length}
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--ck-text-dim)', fontWeight: 500, flexShrink: 0, fontSize: 10.5 }} title="Last GPS ping age">
+                                  <MapPin size={10} /> {c.lastPingMs ? `GPS ${fmtAgo(c.lastPingMs, nowMs)}` : c.gpsTrail.length}
                                 </span>
                               )}
                             </div>

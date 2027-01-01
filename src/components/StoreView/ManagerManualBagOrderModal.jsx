@@ -3442,11 +3442,11 @@ export default function ManagerManualBagOrderModal({
                   </span>
                 )}
               </div>
-              {bagNotes.length === 0 ? (
+              {bagNotes.length === 0 && !activeBag?.latest_bag_note ? (
                 <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
                   No notes on this bag yet. Add instructions for store staff or the delivery rider.
                 </div>
-              ) : (
+              ) : bagNotes.length === 0 ? null : (
                 <div style={{ maxHeight: 135, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {[...bagNotes]
                     .sort((a, b) => Number(b?.createdAtMs || 0) - Number(a?.createdAtMs || 0))
