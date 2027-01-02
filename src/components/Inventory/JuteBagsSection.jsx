@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { Suspense, useDeferredValue, useState, useEffect, useMemo } from 'react';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { Plus, Trash2, Unlink, Loader2, ShoppingBag } from 'lucide-react';
 import { auth, db, subscribeJuteBags, addJuteBag, unassignJuteBag, deleteJuteBag } from '../../firebase';
 import { bagDisplayCode, bagIsInCirculation } from '../../lib/darkStore';
+import { lazyWithRetry } from '../../lib/lazyWithRetry';
+import useRenderWindow from '../../hooks/useRenderWindow';
 import { ConfirmDeleteSheet } from '../Ops/shared';
-import ManagerManualBagOrderModal from '../StoreView/ManagerManualBagOrderModal';
+const ManagerManualBagOrderModal = lazyWithRetry(() => import('../StoreView/ManagerManualBagOrderModal'));
 
 const FILTERS = [
   { key: 'all', label: 'In the system' },
@@ -28,6 +30,7 @@ export default function JuteBagsSection({ canEdit = false, isViewer = false }) {
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [newId, setNewId] = useState('');
   const [busy, setBusy] = useState(''); // bag id (or 'add') being worked on
   const [pendingAction, setPendingAction] = useState(null); // { kind: 'unassign' | 'delete', bag }
@@ -60,14 +63,15 @@ export default function JuteBagsSection({ canEdit = false, isViewer = false }) {
   const counts = { all: bags?.length || 0, used: used.length, free: (bags?.length || 0) - used.length };
 
   const shown = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return (bags || []).filter((b) => {
       if (filter === 'used' && !bagIsInCirculation(b)) return false;
       if (filter === 'free' && bagIsInCirculation(b)) return false;
       if (!q) return true;
       return [b.id, bagDisplayCode(b), b.current_order_id, b.current_customer_name].some((v) => String(v || '').toLowerCase().includes(q));
     });
-  }, [bags, filter, search]);
+  }, [bags, filter, deferredSearch]);
+  const bagsWin = useRenderWindow(shown, { initialCount: 60, step: 60, resetKey: `${filter}|${deferredSearch}` });
 
   const run = async (key, fn, { rethrow = false } = {}) => {
     if (!allowEdit) return;
@@ -126,7 +130,7 @@ export default function JuteBagsSection({ canEdit = false, isViewer = false }) {
 
           <div className="jb-list">
             {shown.length === 0 && <div className="inv-hint" style={{ padding: 10 }}>No bags here.</div>}
-            {shown.map((b) => {
+            {bagsWin.visible.map((b) => {
               const inUse = bagIsInCirculation(b);
               const displayCode = bagDisplayCode(b);
               return (
@@ -174,6 +178,19 @@ export default function JuteBagsSection({ canEdit = false, isViewer = false }) {
               );
             })}
           </div>
+          {bagsWin.hasMore && (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, paddingTop: 10 }}>
+              <div ref={bagsWin.sentinelRef} style={{ height: 1, width: '100%' }} aria-hidden="true" />
+              <button
+                type="button"
+                className="ck-btn-secondary"
+                style={{ fontSize: 12, padding: '6px 14px' }}
+                onClick={bagsWin.showMore}
+              >
+                Show more ({bagsWin.visible.length} of {bagsWin.total})
+              </button>
+            </div>
+          )}
         </>
       )}
       {pendingAction && (
@@ -201,18 +218,20 @@ export default function JuteBagsSection({ canEdit = false, isViewer = false }) {
         />
       )}
       {inspectedBag && (
-        <ManagerManualBagOrderModal
-          bag={(bags || []).find((x) => x.id === inspectedBag.id) || inspectedBag}
-          bags={bags || []}
-          slots={storeSlots}
-          racks={storeRacks}
-          user={auth.currentUser}
-          canEdit={allowEdit}
-          canDeleteBag={allowEdit}
-          onSelectBag={(nb) => nb && setInspectedBag(nb)}
-          onClose={() => setInspectedBag(null)}
-          onSaved={() => {}}
-        />
+        <Suspense fallback={null}>
+          <ManagerManualBagOrderModal
+            bag={(bags || []).find((x) => x.id === inspectedBag.id) || inspectedBag}
+            bags={bags || []}
+            slots={storeSlots}
+            racks={storeRacks}
+            user={auth.currentUser}
+            canEdit={allowEdit}
+            canDeleteBag={allowEdit}
+            onSelectBag={(nb) => nb && setInspectedBag(nb)}
+            onClose={() => setInspectedBag(null)}
+            onSaved={() => {}}
+          />
+        </Suspense>
       )}
     </section>
   );

@@ -1,4 +1,3 @@
-import QRCode from 'qrcode';
 import { areaMatches, directActivatedMatch, extractOrderCoordinates, resolveActivatedArea } from './puneAreas';
 
 export const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -124,12 +123,15 @@ export const BAG_STAGES = [
   { id: 'rescheduled_return', label: 'Rescheduled · Back on Delivery Rack', color: '#b91c1c' },
 ];
 
+const WORKFLOW_LANE_MAP = new Map(WORKFLOW_LANES.map((l) => [l.id, l]));
+const BAG_STAGE_MAP = new Map(BAG_STAGES.map((s) => [s.id, s]));
+
 export function laneMeta(id) {
-  return WORKFLOW_LANES.find((l) => l.id === id) || WORKFLOW_LANES[0];
+  return WORKFLOW_LANE_MAP.get(id) || WORKFLOW_LANES[0];
 }
 
 export function stageMeta(id) {
-  return BAG_STAGES.find((s) => s.id === id) || { id: id || 'unknown', label: id || 'In System', color: '#64748b' };
+  return BAG_STAGE_MAP.get(id) || { id: id || 'unknown', label: id || 'In System', color: '#64748b' };
 }
 
 const SHOES_AND_BAGS_RX =
@@ -323,12 +325,12 @@ export function extractOrderDeliveryArea(order, bag) {
 
 export function matchDeliveryRackForArea(racks = [], deliveryLocation = '', opts = {}) {
   const cleanLoc = String(deliveryLocation || '').trim();
-  const { order = null, bag = null, allowStoreHqFallback = false } = opts || {};
+  const { order = null, bag = null, allowStoreHqFallback = false, preResolvedArea = null } = opts || {};
   const areaKey = String(order?.areaKey || '').trim();
-  const coords = extractOrderCoordinates(order, bag);
-  if ((!cleanLoc && !areaKey && !coords) || !Array.isArray(racks)) return null;
+  const coords = preResolvedArea ? null : extractOrderCoordinates(order, bag);
+  if ((!cleanLoc && !areaKey && !coords && !preResolvedArea) || !Array.isArray(racks)) return null;
 
-  const resolvedCanonical = resolveActivatedArea({
+  const resolvedCanonical = preResolvedArea || resolveActivatedArea({
     areaKey,
     text: cleanLoc,
     lat: coords?.lat ?? null,
@@ -371,12 +373,12 @@ export function matchDeliveryRackForArea(racks = [], deliveryLocation = '', opts
   return null;
 }
 
-export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeUnits = 1, preferBottom = false, strictAreaRack = false, order = null, bag = null }) {
+export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeUnits = 1, preferBottom = false, strictAreaRack = false, order = null, bag = null, preResolvedArea = null }) {
   const rackMap = new Map((racks || []).map((r) => [String(r.code || '').toUpperCase(), r]));
   const areaClean = String(area || '').trim();
   const areaKey = String(order?.areaKey || '').trim();
-  const coords = extractOrderCoordinates(order, bag);
-  const resolvedCanonical = resolveActivatedArea({
+  const coords = preResolvedArea ? null : extractOrderCoordinates(order, bag);
+  const resolvedCanonical = preResolvedArea || resolveActivatedArea({
     areaKey,
     text: areaClean,
     lat: coords?.lat ?? null,
@@ -397,7 +399,7 @@ export function pickBestSlot({ slots = [], racks = [], purpose, area = '', sizeU
   let anyConfiguredAreaMatch = Boolean(
     strictAreaRack &&
       (effectiveAreaQuery || coords) &&
-      matchDeliveryRackForArea(racks, effectiveAreaQuery, { order, bag })
+      matchDeliveryRackForArea(racks, effectiveAreaQuery, { order, bag, preResolvedArea: resolvedCanonical })
   );
 
   const findForPurpose = (targetPurpose) => {
@@ -503,7 +505,12 @@ export function recommendBagPlacement({
     allowStoreHqFallback: Boolean(rawDeliveryArea || coords || order),
   });
   const deliveryArea = resolvedCanonicalArea || rawDeliveryArea;
-  const deliveryMatch = matchDeliveryRackForArea(racks, deliveryArea, { order, bag, allowStoreHqFallback: true });
+  const deliveryMatch = matchDeliveryRackForArea(racks, deliveryArea, {
+    order,
+    bag,
+    allowStoreHqFallback: true,
+    preResolvedArea: resolvedCanonicalArea,
+  });
   const deliveryRack = deliveryMatch?.rackCode || '';
   const deliveryAreaMatched = deliveryMatch?.matchedArea || '';
 
@@ -575,7 +582,7 @@ export function recommendBagPlacement({
     reason = 'Rack D · Iron Finishing';
   }
 
-  let best = pickBestSlot({ slots, racks, purpose, area: deliveryArea, strictAreaRack, order, bag });
+  let best = pickBestSlot({ slots, racks, purpose, area: deliveryArea, strictAreaRack, order, bag, preResolvedArea: resolvedCanonicalArea });
   if (!best && purpose === 'dispatch_ready' && deliveryMatch) {
     return {
       slotId: '',
@@ -593,8 +600,8 @@ export function recommendBagPlacement({
     };
   }
   if (!best && purpose !== 'dispatch_ready') {
-    best = pickBestSlot({ slots, racks, purpose: 'intake_overflow', area: deliveryArea, order, bag }) ||
-      pickBestSlot({ slots, racks, purpose: 'washing_intake', area: deliveryArea, order, bag });
+    best = pickBestSlot({ slots, racks, purpose: 'intake_overflow', area: deliveryArea, order, bag, preResolvedArea: resolvedCanonicalArea }) ||
+      pickBestSlot({ slots, racks, purpose: 'washing_intake', area: deliveryArea, order, bag, preResolvedArea: resolvedCanonicalArea });
   }
 
   const slotId = best?.slotId || '';
@@ -615,6 +622,7 @@ export function recommendBagPlacement({
 }
 
 export async function generateQrDataUrl(text, size = 360) {
+  const { default: QRCode } = await import('qrcode');
   return QRCode.toDataURL(String(text || ''), {
     errorCorrectionLevel: 'M',
     margin: 1,
@@ -960,23 +968,25 @@ export function computeBagPriorityMeta(bag, order = null, siblingBags = [], nowM
   };
 }
 
+const TERMINAL_STATUS_SET = new Set([
+  'delivered',
+  'delivered_at_next_door',
+  'delivered at next door',
+  'completed',
+  'cancelled',
+  'canceled',
+  'archived',
+  'abandoned',
+  'rejected',
+  'refunded',
+]);
+
 export function isTerminalOrderStatus(status) {
   const s = String(status || '').trim().toLowerCase();
   if (!s) return false;
   if (/\b(not|never|un)\s*cancel/i.test(s) || /\buncancell?ed\b/i.test(s)) return false;
   if (s.includes('cancel')) return true;
-  return [
-    'delivered',
-    'delivered_at_next_door',
-    'delivered at next door',
-    'completed',
-    'cancelled',
-    'canceled',
-    'archived',
-    'abandoned',
-    'rejected',
-    'refunded',
-  ].includes(s);
+  return TERMINAL_STATUS_SET.has(s);
 }
 
 export function effectiveOrderStatus(order) {

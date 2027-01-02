@@ -8,6 +8,7 @@ import {
   getFirestore,
   collection,
   doc,
+  documentId,
   addDoc,
   onSnapshot,
   query,
@@ -38,13 +39,6 @@ import {
   browserLocalPersistence,
 } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
-import {
-  getStorage,
-  ref,
-  uploadBytes,
-  getDownloadURL,
-  listAll,
-} from 'firebase/storage';
 import { recordManagerDeletionReport } from './lib/deletionReports';
 import {
   buildBagSyncFieldsFromOrder,
@@ -56,6 +50,29 @@ import {
   washBucketFromHint,
 } from './lib/orderBagDetails';
 import { expandBagAliasSet } from './lib/darkStore';
+import {
+  getSharedActiveOrders,
+  getSharedDarkStoreSlots,
+  getSharedJuteBags,
+  getSharedRecentOrders,
+  getSharedRiders,
+  getSharedStoreConfig,
+  registerLiveCollectionsDb,
+  subscribeSharedB2bProperties,
+  subscribeSharedComplaints,
+  subscribeSharedHostels,
+  subscribeSharedJuteBags,
+  subscribeSharedManagerIssues,
+  subscribeSharedOutletShelf,
+  subscribeSharedRiderShifts,
+  subscribeSharedStoreConfig,
+  subscribeSharedStoreTransfers,
+} from './lib/liveCollections';
+import {
+  clearUnifiedSubscribersCache,
+  loadUnifiedSubscribers,
+  readUnifiedSubscribersCache,
+} from './lib/subscribersCache';
 import { calculateB2cPrice, cleanName as cleanOrderServiceName, isActiveDispatchRider, isPlaceholderPhone, istDay, pickupDay, resolveActiveLegAndRider } from './lib/orders';
 import { resolveActivatedArea } from './lib/puneAreas';
 
@@ -79,13 +96,29 @@ try {
   dbInstance = getFirestore(app);
 }
 export const db = dbInstance;
+registerLiveCollectionsDb(db);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
 export const functions = getFunctions(app, 'us-central1');
 
-/** Upload a B2B order photo (challan/clothes) to Firebase Storage */
+let _storageModPromise = null;
+let _storageInstance = null;
+async function loadStorageApi() {
+  if (!_storageModPromise) {
+    _storageModPromise = import('firebase/storage').then((mod) => {
+      if (!_storageInstance) _storageInstance = mod.getStorage(app);
+      return { ...mod, storage: _storageInstance };
+    }).catch((err) => {
+      _storageModPromise = null;
+      throw err;
+    });
+  }
+  return _storageModPromise;
+}
+
+/** Upload a B2B order photo (challan/clothes) to Firebase Storage (lazy-loads firebase/storage) */
 export async function uploadB2bPhoto(file, folder = 'manager_b2b_photos') {
   if (!file) throw new Error('No file provided for upload.');
+  const { storage, ref, uploadBytes, getDownloadURL } = await loadStorageApi();
   const safeName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
   const path = `${folder}/${Date.now()}_${safeName}`;
   const fileRef = ref(storage, path);
@@ -158,7 +191,13 @@ let isSigningInMgr = false;
 
 export async function resolveStaffLoginEmail(rawEmail) {
   const clean = String(rawEmail || '').trim().toLowerCase();
-  if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) || clean.endsWith('@laundry.app')) {
+  if (
+    !clean
+    || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)
+    || clean.endsWith('@laundry.app')
+    || ALLOWED_EMAILS.includes(clean)
+    || MANAGER_EMAILS.includes(clean)
+  ) {
     return { resolvedEmail: clean, isAlias: false };
   }
   try {
@@ -228,7 +267,20 @@ export function subscribeStaffSession(user, { onRevoked, onAccessChange } = {}) 
   if (!user?.uid) return () => {};
   const uid = user.uid;
   let active = true;
+  let cachedClaims = null;
+  let lastAccessKey = '';
   const staffRef = doc(db, 'b2b_managers', uid);
+
+  const ensureClaims = async () => {
+    if (cachedClaims !== null) return cachedClaims;
+    try {
+      const tokenRes = await user.getIdTokenResult();
+      cachedClaims = tokenRes?.claims || {};
+    } catch {
+      cachedClaims = {};
+    }
+    return cachedClaims;
+  };
 
   const checkDoc = async (d) => {
     if (!active || auth.currentUser?.uid !== uid) return;
@@ -245,7 +297,8 @@ export function subscribeStaffSession(user, { onRevoked, onAccessChange } = {}) 
     if (revokedAt > 0) {
       if (ack === null) {
         try {
-          await user.getIdTokenResult(true);
+          const fresh = await user.getIdTokenResult(true);
+          cachedClaims = fresh?.claims || cachedClaims;
           writeMgrAuthAck(uid, revokedAt);
         } catch (err) {
           const code = String(err?.code || '');
@@ -258,7 +311,6 @@ export function subscribeStaffSession(user, { onRevoked, onAccessChange } = {}) 
             onRevoked?.(mgrRevokeReasonMessage(code === 'auth/user-disabled' ? 'account_disabled' : d.session_revoke_reason));
             return;
           }
-          // Transient network/deploy blip: do not boot an active session.
         }
       } else if (revokedAt > ack) {
         onRevoked?.(mgrRevokeReasonMessage(d.session_revoke_reason));
@@ -269,8 +321,15 @@ export function subscribeStaffSession(user, { onRevoked, onAccessChange } = {}) 
     }
 
     if (onAccessChange) {
-      const nextAccess = await resolveManagerAccess(user);
-      if (active) onAccessChange(nextAccess);
+      const claims = await ensureClaims();
+      const nextAccess = resolveAccessFromStaffData(user, d, claims);
+      if (active && nextAccess) {
+        const key = JSON.stringify(nextAccess);
+        if (key !== lastAccessKey) {
+          lastAccessKey = key;
+          onAccessChange(nextAccess);
+        }
+      }
     }
   };
 
@@ -497,12 +556,8 @@ function mergePermissions(role, adminPermissions, rawPerms, claims = {}) {
   return merged;
 }
 
-/**
- * Resolves access for both legacy hardcoded emails AND individual staff accounts
- * created via B2B Portal -> Staff Accounts (b2b_managers/{uid} + custom claims).
- */
-export async function resolveManagerAccess(user) {
-  const denied = (role = '') => ({
+function deniedAccess(role = '') {
+  return {
     allowed: false,
     isAdmin: false,
     isDeveloper: false,
@@ -512,11 +567,12 @@ export async function resolveManagerAccess(user) {
     portals: [],
     allowedTabs: [],
     permissions: buildDefaultPermissions('client', false),
-  });
-  if (!user) return denied('');
+  };
+}
 
+function resolveAccessFromStaffData(user, d, claims = {}) {
+  if (!user) return deniedAccess('');
   if (ALLOWED_EMAILS.includes(user.email)) {
-    setManagerActivityContext({ role: 'admin', name: user.displayName || '', email: user.email || '' });
     return {
       allowed: true,
       isAdmin: true,
@@ -530,7 +586,6 @@ export async function resolveManagerAccess(user) {
     };
   }
   if (MANAGER_EMAILS.includes(user.email)) {
-    setManagerActivityContext({ role: 'manager', name: user.displayName || 'Manager', email: user.email || '' });
     return {
       allowed: true,
       isAdmin: false,
@@ -542,6 +597,54 @@ export async function resolveManagerAccess(user) {
       allowedTabs: null,
       permissions: buildDefaultPermissions('manager', false),
     };
+  }
+  if (!d || typeof d !== 'object') return null;
+  if (d.disabled === true) return deniedAccess('disabled');
+  const role = String(d.role || claims.staffRole || claims.role || '').trim();
+  const isDeveloper = role === 'developer';
+  const adminPermissions = role === 'admin' || role === 'dashboardAdmin' || Boolean(d.adminPermissions);
+  const isFull = role === 'admin' || role === 'dashboardAdmin' || isDeveloper || adminPermissions;
+  const portals = Array.isArray(d.portals)
+    ? d.portals
+    : (isFull || role === 'ops' ? ['b2b', 'manager'] : role === 'manager' ? ['manager'] : []);
+
+  const hasManagerPortal = isFull || portals.includes('manager') || (!Array.isArray(d.portals) && (role === 'manager' || role === 'ops'));
+  if (!hasManagerPortal) {
+    return deniedAccess(role);
+  }
+  setManagerActivityContext({
+    role: role || 'manager',
+    name: d.name || user.displayName || '',
+    email: d.email || user.email || '',
+  });
+  return {
+    allowed: true,
+    isAdmin: adminPermissions,
+    isDeveloper,
+    role: role || 'manager',
+    storeId: d.storeId || claims.storeId || 'kothrud-dark-store',
+    storeType: d.storeType || claims.storeType || 'dark_store',
+    portals,
+    allowedTabs: Array.isArray(d.allowedTabs) ? d.allowedTabs : null,
+    permissions: mergePermissions(role, adminPermissions, d.permissions, claims),
+  };
+}
+
+/**
+ * Resolves access for both legacy hardcoded emails AND individual staff accounts
+ * created via B2B Portal -> Staff Accounts (b2b_managers/{uid} + custom claims).
+ */
+export async function resolveManagerAccess(user) {
+  const denied = deniedAccess;
+  if (!user) return denied('');
+
+  if (ALLOWED_EMAILS.includes(user.email)) {
+    setManagerActivityContext({ role: 'admin', name: user.displayName || '', email: user.email || '' });
+    return resolveAccessFromStaffData(user, null, {});
+  }
+  if (MANAGER_EMAILS.includes(user.email)) {
+    setManagerActivityContext({ role: 'manager', name: user.displayName || 'Manager', email: user.email || '' });
+    return resolveAccessFromStaffData(user, null, {});
   }
 
   let claims = {};
@@ -567,37 +670,7 @@ export async function resolveManagerAccess(user) {
       }
     }
     if (snap && snap.exists()) {
-      const d = snap.data() || {};
-      if (d.disabled === true) return denied('disabled');
-      const role = String(d.role || claims.staffRole || claims.role || '').trim();
-      const isDeveloper = role === 'developer';
-      const adminPermissions = role === 'admin' || role === 'dashboardAdmin' || Boolean(d.adminPermissions);
-      const isFull = role === 'admin' || role === 'dashboardAdmin' || isDeveloper || adminPermissions;
-      const portals = Array.isArray(d.portals)
-        ? d.portals
-        : (isFull || role === 'ops' ? ['b2b', 'manager'] : role === 'manager' ? ['manager'] : []);
-
-      const hasManagerPortal = isFull || portals.includes('manager') || (!Array.isArray(d.portals) && (role === 'manager' || role === 'ops'));
-      if (!hasManagerPortal) {
-        return denied(role);
-      }
-
-      setManagerActivityContext({
-        role: role || 'manager',
-        name: d.name || user.displayName || '',
-        email: d.email || user.email || '',
-      });
-      return {
-        allowed: true,
-        isAdmin: adminPermissions,
-        isDeveloper,
-        role: role || 'manager',
-        storeId: d.storeId || claims.storeId || 'kothrud-dark-store',
-        storeType: d.storeType || claims.storeType || 'dark_store',
-        portals,
-        allowedTabs: Array.isArray(d.allowedTabs) ? d.allowedTabs : null,
-        permissions: mergePermissions(role, adminPermissions, d.permissions, claims),
-      };
+      return resolveAccessFromStaffData(user, snap.data() || {}, claims);
     }
   } catch {
     // fall through to claims fallback
@@ -632,53 +705,71 @@ export async function resolveManagerAccess(user) {
 
 /* ---- archived hand-typed records (read-only, kept for history) ---- */
 
-function subscribeArchive(name, callback, onError) {
-  return onSnapshot(query(collection(db, name), orderBy('createdAt', 'desc')), (snap) => {
+function subscribeArchive(name, callback, onError, maxLimit = 150) {
+  return onSnapshot(query(collection(db, name), orderBy('createdAt', 'desc'), limit(maxLimit)), (snap) => {
     callback(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
   }, onError);
 }
-export const subscribeB2bArchive = (cb, onError) => subscribeArchive('b2bBatches', cb, onError);
-export const subscribeB2cArchive = (cb, onError) => subscribeArchive('b2cOrders', cb, onError);
+export const subscribeB2bArchive = (cb, onError, maxLimit = 150) => subscribeArchive('b2bBatches', cb, onError, maxLimit);
+export const subscribeB2cArchive = (cb, onError, maxLimit = 150) => subscribeArchive('b2cOrders', cb, onError, maxLimit);
 
-/* ---- service categories (names only — no prices reach the manager site) ---- */
+/* ---- service categories & price catalog (single unified SWR cache — 1 read instead of 2) ---- */
 
-let _serviceCategoriesPromise = null;
+const PRICES_CATALOG_CACHE_KEY = 'andes_mgr_prices_catalog_v1';
+const PRICES_CATALOG_TTL_MS = 4 * 60 * 60 * 1000;
+let _serviceCategoriesCache = null;
 let _pricesCatalogPromise = null;
 
-// { 'kurta/kurti': 'Dry Cleaning', ... } keyed by lower-case service name.
-// Cached per session so switching date filters doesn't re-read the `prices` collection.
-export async function fetchServiceCategories() {
-  if (!_serviceCategoriesPromise) {
-    _serviceCategoriesPromise = getDocs(collection(db, 'prices')).then((snap) => {
-      const map = {};
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        const name = String(data.serviceName || '').trim().toLowerCase();
-        if (name) map[name] = data.category || '';
-      });
-      return map;
-    }).catch((err) => {
-      _serviceCategoriesPromise = null;
-      throw err;
-    });
-  }
-  return _serviceCategoriesPromise;
+function readCachedPricesCatalog() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(PRICES_CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.data && typeof parsed.data === 'object' && Date.now() - (parsed.at || 0) < PRICES_CATALOG_TTL_MS) {
+      return parsed.data;
+    }
+  } catch { /* ignore */ }
+  return null;
 }
 
-/** Full price catalog with rates, categories and units for client-side price calculation (cached per session). */
+function writeCachedPricesCatalog(map) {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(PRICES_CATALOG_CACHE_KEY, JSON.stringify({ at: Date.now(), data: map }));
+  } catch { /* ignore */ }
+}
+
+/** { 'kurta/kurti': 'Dry Cleaning', ... } derived from the single cached `prices` catalog fetch. */
+export async function fetchServiceCategories() {
+  if (_serviceCategoriesCache) return _serviceCategoriesCache;
+  const catalog = await fetchPricesCatalog();
+  const map = {};
+  for (const [key, entry] of Object.entries(catalog || {})) {
+    if (key && entry && typeof entry === 'object') {
+      map[key] = entry.category || '';
+    }
+  }
+  _serviceCategoriesCache = map;
+  return map;
+}
+
+/** Full price catalog with rates, categories and units for client-side price calculation (cached per session + 4h localStorage SWR). */
 export async function fetchPricesCatalog() {
   if (!_pricesCatalogPromise) {
+    const cached = readCachedPricesCatalog();
+    if (cached) {
+      _pricesCatalogPromise = Promise.resolve(cached);
+      return _pricesCatalogPromise;
+    }
     _pricesCatalogPromise = getDocs(collection(db, 'prices')).then((snap) => {
       const map = {};
       snap.docs.forEach((d) => {
         const data = d.data();
         const name = String(data.serviceName || '').trim().toLowerCase();
         if (name) {
-          // Same field names the server reads when it prices an order: the price list stores the
-          // regular rate as rateByPiece / rateByPair (per piece) and rateByKg (per kg).
           const status = String(data.status || '').toLowerCase();
           const active = data.isActive !== false && status !== 'hidden' && status !== 'archived';
-          // An active entry is never replaced by an old hidden/archived one with the same name.
           if (map[name]?.active && !active) return;
           map[name] = {
             name: data.serviceName,
@@ -711,6 +802,8 @@ export async function fetchPricesCatalog() {
           }
         }
       });
+      writeCachedPricesCatalog(map);
+      _serviceCategoriesCache = null;
       return map;
     }).catch((err) => {
       _pricesCatalogPromise = null;
@@ -758,8 +851,16 @@ const historyEntry = (action, reason = '', changes = [], editId = '') => ({
 let _deliveryPolicyCache = null;
 let _deliveryPolicyFetchedAt = 0;
 export async function fetchDeliveryPolicy(forceRefresh = false) {
-  if (!forceRefresh && _deliveryPolicyCache && Date.now() - _deliveryPolicyFetchedAt < 5 * 60 * 1000) {
-    return _deliveryPolicyCache;
+  if (!forceRefresh) {
+    const shared = getSharedStoreConfig();
+    if (shared?.delivery_fee_policy && typeof shared.delivery_fee_policy === 'object') {
+      _deliveryPolicyCache = shared.delivery_fee_policy;
+      _deliveryPolicyFetchedAt = Date.now();
+      return _deliveryPolicyCache;
+    }
+    if (_deliveryPolicyCache && Date.now() - _deliveryPolicyFetchedAt < 5 * 60 * 1000) {
+      return _deliveryPolicyCache;
+    }
   }
   try {
     const snap = await getDoc(doc(db, 'store_settings', 'config'));
@@ -868,21 +969,30 @@ export function subscribeRecentVerifications(pageSize = 250, callback, onError) 
 
 /**
  * Hydrates verification documents for historical orders not in the recent live window.
+ * Batches with `documentId() in [...]` (1 query per 30 IDs instead of 30 RPCs), falling back to `getDoc`.
  */
 export async function fetchVerificationsByIds(orderIds = []) {
-  const uniqueIds = [...new Set(orderIds.map((id) => String(id || '').trim()).filter(Boolean))];
+  const uniqueIds = [...new Set(orderIds.map((id) => String(id || '').trim()).filter((id) => id && !id.includes('/')))];
   if (!uniqueIds.length) return {};
   const out = {};
-  const chunkSize = 25;
+  const chunkSize = 30;
+  const chunks = [];
   for (let i = 0; i < uniqueIds.length; i += chunkSize) {
-    const chunk = uniqueIds.slice(i, i + chunkSize);
-    const snaps = await Promise.all(
-      chunk.map((id) => getDoc(doc(verCol, id)).catch(() => null)),
-    );
-    snaps.forEach((s) => {
-      if (s?.exists()) out[s.id] = s.data();
-    });
+    chunks.push(uniqueIds.slice(i, i + chunkSize));
   }
+  await Promise.all(chunks.map(async (chunk) => {
+    try {
+      const snap = await getDocs(query(verCol, where(documentId(), 'in', chunk)));
+      snap.docs.forEach((d) => { out[d.id] = d.data(); });
+    } catch {
+      const snaps = await Promise.all(
+        chunk.map((id) => getDoc(doc(verCol, id)).catch(() => null)),
+      );
+      snaps.forEach((s) => {
+        if (s?.exists()) out[s.id] = s.data();
+      });
+    }
+  }));
   return out;
 }
 
@@ -1573,30 +1683,38 @@ const isPerksPassEntry = (entry) => {
   return pid.includes('andes_pass') || label.includes('andes pass') || label.includes('andes_pass');
 };
 
-/** Everyone who bought a monthly subscription or Andes Pass (managerSubscribers), strictly separated. */
-export async function fetchSubscribersAndPasses({ light = false } = {}) {
-  const res = await httpsCallable(functions, 'managerSubscribers')({ light });
-  const rawSubs = Array.isArray(res.data?.subscribers) ? res.data.subscribers : [];
-  const rawPasses = Array.isArray(res.data?.passHolders) ? res.data.passHolders : [];
-  const subscribers = rawSubs.filter((s) => !isPerksPassEntry(s));
-  const passByUid = new Map();
-  rawPasses.forEach((p) => {
-    if (p?.uid) passByUid.set(p.uid, p);
-  });
-  // Defensive migration fallback if backend hasn't separated a legacy perks row yet
-  rawSubs.filter(isPerksPassEntry).forEach((s) => {
-    if (s?.uid && !passByUid.has(s.uid)) {
-      passByUid.set(s.uid, {
-        ...s,
-        planLabel: s.planLabel || 'Andes Pass',
-        legacyFromSubscription: true,
-      });
-    }
-  });
-  return {
-    subscribers,
-    passHolders: Array.from(passByUid.values()).sort((a, b) => (b.startMs ?? 0) - (a.startMs ?? 0)),
-  };
+export { clearUnifiedSubscribersCache };
+
+export function readCachedSubscribersAndPasses(opts = {}) {
+  return readUnifiedSubscribersCache(opts)?.data ?? null;
+}
+
+/** Everyone who bought a monthly subscription or Andes Pass (managerSubscribers), strictly separated + unified 15m dedupe cache. */
+export async function fetchSubscribersAndPasses({ light = false, force = false } = {}) {
+  return loadUnifiedSubscribers(async ({ light: reqLight }) => {
+    const res = await httpsCallable(functions, 'managerSubscribers')({ light: reqLight });
+    const rawSubs = Array.isArray(res.data?.subscribers) ? res.data.subscribers : [];
+    const rawPasses = Array.isArray(res.data?.passHolders) ? res.data.passHolders : [];
+    const subscribers = rawSubs.filter((s) => !isPerksPassEntry(s));
+    const passByUid = new Map();
+    rawPasses.forEach((p) => {
+      if (p?.uid) passByUid.set(p.uid, p);
+    });
+    // Defensive migration fallback if backend hasn't separated a legacy perks row yet
+    rawSubs.filter(isPerksPassEntry).forEach((s) => {
+      if (s?.uid && !passByUid.has(s.uid)) {
+        passByUid.set(s.uid, {
+          ...s,
+          planLabel: s.planLabel || 'Andes Pass',
+          legacyFromSubscription: true,
+        });
+      }
+    });
+    return {
+      subscribers,
+      passHolders: Array.from(passByUid.values()).sort((a, b) => (b.startMs ?? 0) - (a.startMs ?? 0)),
+    };
+  }, { light, force });
 }
 
 /** Everyone who bought a monthly laundry subscription (excludes Andes Pass perks). */
@@ -1801,22 +1919,9 @@ export async function adminUpdateRiderShift({
   return res?.data || {};
 }
 
-/** Real-time subscription to `store_settings/config` (riderDailyOrderCap, autoAssignmentEnabled, etc.). */
+/** Real-time subscription to `store_settings/config` (shared ref-counted channel). */
 export function subscribeStoreConfig(callback, onError) {
-  return onSnapshot(
-    doc(db, 'store_settings', 'config'),
-    (snap) => {
-      const data = snap.exists() ? snap.data() || {} : {};
-      const rawCap = Number(data.riderDailyOrderCap);
-      callback({
-        ...data,
-        riderDailyOrderCap: Number.isFinite(rawCap) && rawCap > 0 ? Math.round(rawCap) : 20,
-      });
-    },
-    (err) => {
-      if (onError) onError(err);
-    },
-  );
+  return subscribeSharedStoreConfig(callback, onError);
 }
 
 /** Real-time subscription to `rider_shifts` for a specific IST date ('YYYY-MM-DD'). */
@@ -1826,21 +1931,7 @@ export function subscribeRiderShifts(date, callback, onError) {
     callback({});
     return () => {};
   }
-  return onSnapshot(
-    query(collection(db, 'rider_shifts'), where('date', '==', day)),
-    (snap) => {
-      const byRider = {};
-      snap.docs.forEach((d) => {
-        const data = { id: d.id, ...(d.data() || {}) };
-        const rid = String(data.rider_id || d.id.split('_')[0] || '').trim();
-        if (rid) byRider[rid] = data;
-      });
-      callback(byRider);
-    },
-    (err) => {
-      if (onError) onError(err);
-    },
-  );
+  return subscribeSharedRiderShifts(day, callback, onError);
 }
 
 /** Real-time subscription to today's past-days open orders alert doc (`alerts/past_days_open_orders_{date}`). */
@@ -1859,17 +1950,17 @@ export function subscribePastDaysAlert(date, callback, onError) {
   );
 }
 
-/** One-shot count of open/assigned orders per rider today (used inside AssignRiderSheet). */
+/** One-shot count of open/assigned orders per rider today (reuses warm shared active orders = 0 reads). */
 export async function fetchOpenRiderOrderCounts(max = 500) {
-  const snap = await getDocs(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(max))).catch(() => null);
+  const shared = getSharedActiveOrders();
+  const docs = shared || (await getDocs(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(max))).catch(() => null))?.docs?.map((d) => d.data() || {});
   const counts = {};
-  if (!snap) return counts;
-  snap.docs.forEach((d) => {
-    const o = d.data() || {};
+  if (!docs) return counts;
+  for (const o of docs) {
     const { riderId } = resolveActiveLegAndRider(o);
-    if (!ridOrEmpty(riderId)) return;
+    if (!ridOrEmpty(riderId)) continue;
     counts[riderId] = (counts[riderId] || 0) + 1;
-  });
+  }
   return counts;
 }
 function ridOrEmpty(v) { return String(v || '').trim(); }
@@ -2158,36 +2249,51 @@ export async function setOrderTestFlag(orderId, isTest, reason = '') {
   );
 }
 
+let _activeRidersFetchCache = { at: 0, list: null, promise: null };
+
 /**
  * Fetch active riders from `riders` collection for manager assignment.
- * Excludes managers and admins, returns active riders sorted by name.
+ * Reuses the warm shared riders listener (0 reads) or a 60s cached query.
  */
 export async function fetchActiveRiders() {
-  try {
-    const snap = await getDocs(collection(db, 'riders'));
-    return snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          ...data,
-          name: data.name || data.riderName || 'Rider',
-          phone: data.phone || data.mobile || '',
-          onDuty: data.onDuty === true,
-          isActive: data.isActive !== false,
-          activeCount: Number(data.activeOrderCount) || 0,
-        };
-      })
-      .filter((r) => isActiveDispatchRider(r))
-      .sort((a, b) => {
-        // Sort on-duty riders first, then by name
-        if (a.onDuty !== b.onDuty) return a.onDuty ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
-  } catch (err) {
-    console.error('fetchActiveRiders error:', err);
-    return [];
+  const shared = getSharedRiders();
+  if (shared?.activeRiders) return shared.activeRiders;
+  if (_activeRidersFetchCache.list && Date.now() - _activeRidersFetchCache.at < 60000) {
+    return _activeRidersFetchCache.list;
   }
+  if (_activeRidersFetchCache.promise) return _activeRidersFetchCache.promise;
+  _activeRidersFetchCache.promise = getDocs(collection(db, 'riders'))
+    .then((snap) => {
+      const list = snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ...data,
+            name: data.name || data.riderName || 'Rider',
+            phone: data.phone || data.mobile || '',
+            onDuty: data.onDuty === true,
+            isActive: data.isActive !== false,
+            activeCount: Number(data.activeOrderCount) || 0,
+          };
+        })
+        .filter((r) => isActiveDispatchRider(r))
+        .sort((a, b) => {
+          if (a.onDuty !== b.onDuty) return a.onDuty ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+      _activeRidersFetchCache.list = list;
+      _activeRidersFetchCache.at = Date.now();
+      return list;
+    })
+    .catch((err) => {
+      console.error('fetchActiveRiders error:', err);
+      return _activeRidersFetchCache.list || [];
+    })
+    .finally(() => {
+      _activeRidersFetchCache.promise = null;
+    });
+  return _activeRidersFetchCache.promise;
 }
 
 const ORDER_CHANNEL_META = {
@@ -2256,8 +2362,11 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
         try {
           let subOk = false;
           let userOk = false;
+          const cachedSubs = readUnifiedSubscribersCache({ requireFull: false })?.data;
           const [subList, userSnap] = await Promise.all([
-            fetchSubscribers({ light: false }).then((res) => { subOk = true; return res; }).catch(() => []),
+            cachedSubs?.subscribers
+              ? Promise.resolve(cachedSubs.subscribers).then((res) => { subOk = true; return res; })
+              : fetchSubscribers({ light: true }).then((res) => { subOk = true; return res; }).catch(() => []),
             getDocs(query(collection(db, 'users'), limit(400))).then((res) => { userOk = true; return res; }).catch(() => null),
           ]);
           const merged = new Map();
@@ -2390,14 +2499,19 @@ export async function searchCustomersAndSubscriptions(rawQuery, recentRows = [])
   return matches.slice(0, 20);
 }
 
-/** Fetches Free / all jute bags + dark_store_slots when Create Order is opened outside Store View. */
+/** Fetches Free / all jute bags + dark_store_slots (reuses warm shared live stores = 0 reads). */
 export async function fetchCreateOrderBagContext() {
+  const sharedBags = getSharedJuteBags();
+  const sharedSlots = getSharedDarkStoreSlots();
+  if (sharedBags?.bags && sharedSlots) {
+    return { bags: sharedBags.bags, slots: sharedSlots };
+  }
   const [bagSnap, slotSnap] = await Promise.all([
-    getDocs(collection(db, 'jute_bags')).catch(() => null),
-    getDocs(collection(db, 'dark_store_slots')).catch(() => null),
+    sharedBags?.bags ? Promise.resolve(null) : getDocs(collection(db, 'jute_bags')).catch(() => null),
+    sharedSlots ? Promise.resolve(null) : getDocs(collection(db, 'dark_store_slots')).catch(() => null),
   ]);
-  const bags = (bagSnap?.docs || []).map((d) => ({ id: d.id, ...d.data() }));
-  const slots = (slotSnap?.docs || []).map((d) => ({ slotId: d.id, ...d.data() }));
+  const bags = sharedBags?.bags || (bagSnap?.docs || []).map((d) => ({ id: d.id, ...d.data() }));
+  const slots = sharedSlots || (slotSnap?.docs || []).map((d) => ({ slotId: d.id, ...d.data() }));
   return { bags, slots };
 }
 
@@ -3631,30 +3745,13 @@ export async function fetchStoreB2bReference(from, to) {
 /* ---- B2B properties added by admin (`b2bProperties`): name, area, location ---- */
 
 export function subscribeB2bProperties(callback) {
-  return onSnapshot(collection(db, 'b2bProperties'), (snap) => {
-    callback(snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-      .filter((p) => p.active !== false && p.name)
-      .sort((a, b) => String(a.area || '').localeCompare(String(b.area || '')) || a.name.localeCompare(b.name)));
-  }, () => callback([]));
+  return subscribeSharedB2bProperties(callback);
 }
 
 /* ---- hostel names from b2b_partner ---- */
 
-const b2bPartnerCol = collection(db, 'b2b_partner');
-
 export function subscribeHostels(callback) {
-  return onSnapshot(b2bPartnerCol, (snap) => {
-    const names = [];
-    snap.docs.forEach((d) => {
-      const data = d.data();
-      if (Array.isArray(data.hostels_name)) {
-        data.hostels_name.forEach((name) => {
-          if (name && !names.includes(name)) names.push(name);
-        });
-      }
-    });
-    callback(names);
-  });
+  return subscribeSharedHostels(callback);
 }
 
 /* ---- daily inventory log: one doc per day, id = YYYY-MM-DD ---- */
@@ -3674,7 +3771,7 @@ export async function getInventoryLog(date) {
 }
 
 export async function saveInventoryLog(date, data) {
-  const { id, createdAt, updatedAt, ...rest } = data;
+  const { id: _id, createdAt, updatedAt: _updatedAt, ...rest } = data;
   await setDoc(doc(db, 'inventoryLogs', date), {
     ...rest,
     date,
@@ -3740,9 +3837,7 @@ const BAG_IN_USE = ['assigned', 'at_store', 'out_for_delivery'];
 export const bagInUse = (bag) => BAG_IN_USE.includes(String(bag.status || '').toLowerCase().trim());
 
 export function subscribeJuteBags(callback, onError) {
-    return onSnapshot(collection(db, 'jute_bags'), (snap) => {
-        callback(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    }, onError);
+    return subscribeSharedJuteBags((payload) => callback(payload?.bags || []), onError);
 }
 
 function bagHistory(tx, bagId, event, orderId = null) {
@@ -3799,33 +3894,34 @@ export async function unassignJuteBag(bagId) {
         const preferredCols = bData.current_collection
           ? [bData.current_collection]
           : ['cartdetails', 'hostels_orders'];
-        if (orderId) {
-            for (const c of preferredCols) {
-                const oRef = doc(db, c, orderId);
-                const oSnap = await tx.get(oRef);
-                if (oSnap.exists()) orders.push([oRef, oSnap.data()]);
-            }
-            if (orders.length === 0 && preferredCols.length === 1) {
-                const fallbackCol = preferredCols[0] === 'cartdetails' ? 'hostels_orders' : 'cartdetails';
-                const fRef = doc(db, fallbackCol, orderId);
-                const fSnap = await tx.get(fRef);
-                if (fSnap.exists()) orders.push([fRef, fSnap.data()]);
-            }
-        }
         const conflictOrderId = String(bData.conflict_order_id || '').trim();
-        if (conflictOrderId && conflictOrderId !== orderId) {
-            for (const c of ['cartdetails', 'hostels_orders']) {
-                const cRef = doc(db, c, conflictOrderId);
-                const cSnap = await tx.get(cRef);
-                if (cSnap.exists()) orders.push([cRef, cSnap.data()]);
-            }
+        const [primaryOrderSnaps, conflictOrderSnaps, rawSlotSnaps] = await Promise.all([
+            orderId
+                ? Promise.all(preferredCols.map((c) => {
+                    const oRef = doc(db, c, orderId);
+                    return tx.get(oRef).then((s) => (s.exists() ? [oRef, s.data()] : null));
+                }))
+                : Promise.resolve([]),
+            conflictOrderId && conflictOrderId !== orderId
+                ? Promise.all(['cartdetails', 'hostels_orders'].map((c) => {
+                    const cRef = doc(db, c, conflictOrderId);
+                    return tx.get(cRef).then((s) => (s.exists() ? [cRef, s.data()] : null));
+                }))
+                : Promise.resolve([]),
+            Promise.all(slotIds.map((sid) => {
+                const sRef = doc(db, 'dark_store_slots', sid);
+                return tx.get(sRef).then((s) => (s.exists() ? [sRef, s.data()] : null));
+            })),
+        ]);
+        primaryOrderSnaps.filter(Boolean).forEach((entry) => orders.push(entry));
+        if (orderId && primaryOrderSnaps.every((x) => !x) && preferredCols.length === 1) {
+            const fallbackCol = preferredCols[0] === 'cartdetails' ? 'hostels_orders' : 'cartdetails';
+            const fRef = doc(db, fallbackCol, orderId);
+            const fSnap = await tx.get(fRef);
+            if (fSnap.exists()) orders.push([fRef, fSnap.data()]);
         }
-        const slotSnaps = [];
-        for (const sid of slotIds) {
-            const sRef = doc(db, 'dark_store_slots', sid);
-            const sSnap = await tx.get(sRef);
-            if (sSnap.exists()) slotSnaps.push([sRef, sSnap.data()]);
-        }
+        conflictOrderSnaps.filter(Boolean).forEach((entry) => orders.push(entry));
+        const slotSnaps = rawSlotSnaps.filter(Boolean);
 
         const aliases = Array.from(expandBagAliasSet([cleanBagId, bData.short_code, bData.pending_short_code, ...(Array.isArray(bData.legacy_ids) ? bData.legacy_ids : [])]));
         const upperSet = new Set(aliases.map((a) => String(a).trim().toUpperCase()));
@@ -3919,12 +4015,12 @@ export async function deleteJuteBag(bagId) {
         const slotIds = Array.from(
             new Set([bagData.slot_id, bagData.conflict_slot_id].map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)),
         );
-        const slotSnaps = [];
-        for (const sid of slotIds) {
-            const sRef = doc(db, 'dark_store_slots', sid);
-            const sSnap = await tx.get(sRef);
-            if (sSnap.exists()) slotSnaps.push([sRef, sSnap.data()]);
-        }
+        const slotSnaps = (await Promise.all(
+            slotIds.map((sid) => {
+                const sRef = doc(db, 'dark_store_slots', sid);
+                return tx.get(sRef).then((s) => (s.exists() ? [sRef, s.data()] : null));
+            }),
+        )).filter(Boolean);
         const aliases = expandBagAliasSet([cleanBagId, bagData.short_code, bagData.pending_short_code, ...(Array.isArray(bagData.legacy_ids) ? bagData.legacy_ids : [])]);
         const upperSet = new Set(Array.from(aliases).map((a) => String(a).trim().toUpperCase()));
         for (const [sRef, sData] of slotSnaps) {
@@ -3953,40 +4049,16 @@ export async function deleteJuteBag(bagId) {
 
 const managerIssuesCol = collection(db, 'manager_issues');
 
-// Issues registered before this moment are hidden from the page. The records stay
-// in the database; only issues registered after this time are shown.
-// To show the old ones again, set this to 0.
-const ISSUES_HIDDEN_BEFORE_MS = Date.parse('2026-11-30T09:27:00Z');
-
-/** Subscribe to live updates of manager issues */
+/** Subscribe to live updates of manager issues (shared ref-counted channel). */
 export function subscribeManagerIssues(callback, onError) {
-  const toDateSafe = (v) => {
-    if (!v) return new Date();
-    if (typeof v?.toDate === 'function') return v.toDate();
-    if (typeof v?.seconds === 'number' && Number.isFinite(v.seconds)) return new Date(v.seconds * 1000);
-    if (typeof v?._seconds === 'number' && Number.isFinite(v._seconds)) return new Date(v._seconds * 1000);
-    const d = new Date(v);
-    return Number.isNaN(d.getTime()) ? new Date() : d;
-  };
-  const q = query(managerIssuesCol, orderBy('createdAt', 'desc'), limit(300));
-  return onSnapshot(q, (snap) => {
-    const list = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ...data,
-        createdAtDate: toDateSafe(data.createdAt),
-      };
-    })
-      // A just-saved issue has no server time yet and counts as new.
-      .filter((i) => !i.createdAt || i.createdAtDate.getTime() >= ISSUES_HIDDEN_BEFORE_MS)
-      .sort((a, b) => b.createdAtDate - a.createdAtDate);
-    callback(list);
-  }, onError);
+  return subscribeSharedManagerIssues(callback, onError);
 }
 
-/** Subscribe to live updates of customer complaints (`normal_complaint`) */
+/** Subscribe to live updates of customer complaints (`normal_complaint`, shared ref-counted channel). */
 export function subscribeCustomerComplaints(callback, onError, maxLimit = 500) {
+  if (maxLimit === 500) {
+    return subscribeSharedComplaints(callback, onError);
+  }
   const q = query(collection(db, 'normal_complaint'), limit(maxLimit));
   const toMs = (v) => {
     if (!v) return 0;
@@ -4211,6 +4283,7 @@ export async function fetchOrderPhotoUrls(order) {
   const prefixes = [`order_photos/${order.id}`, `order_photos/${safeFolder}/${order.id}`];
   for (const prefix of prefixes) {
     try {
+      const { storage, ref, listAll, getDownloadURL } = await loadStorageApi();
       const listed = await listAll(ref(storage, prefix));
       if (listed.items.length > 0) {
         const urls = await Promise.all(listed.items.slice(0, 12).map((item) => getDownloadURL(item)));
@@ -4242,7 +4315,19 @@ const _recentB2bCache = { list: null, ts: 0, promise: null };
 const _ridersSearchCache = { list: null, ts: 0, promise: null };
 const _bagsSearchCache = { list: null, ts: 0, promise: null };
 
+export function clearFirebaseSearchCaches() {
+  _recentOrdersCache.list = null; _recentOrdersCache.ts = 0; _recentOrdersCache.promise = null;
+  _recentB2bCache.list = null; _recentB2bCache.ts = 0; _recentB2bCache.promise = null;
+  _ridersSearchCache.list = null; _ridersSearchCache.ts = 0; _ridersSearchCache.promise = null;
+  _bagsSearchCache.list = null; _bagsSearchCache.ts = 0; _bagsSearchCache.promise = null;
+  _activeRidersFetchCache.list = null; _activeRidersFetchCache.at = 0; _activeRidersFetchCache.promise = null;
+  subscribersSearchCache.list = null; subscribersSearchCache.ts = 0; subscribersSearchCache.promise = null;
+  _deliveryPolicyCache = null; _deliveryPolicyFetchedAt = 0;
+}
+
 async function getRecentOrdersCache() {
+  const shared = getSharedRecentOrders();
+  if (Array.isArray(shared) && shared.length >= 150) return shared;
   const now = Date.now();
   if (_recentOrdersCache.list && now - _recentOrdersCache.ts < FULL_DB_CACHE_TTL_MS) {
     return _recentOrdersCache.list;
@@ -4288,6 +4373,8 @@ async function getRecentB2bCache() {
 }
 
 async function getRidersCache() {
+  const shared = getSharedRiders();
+  if (shared?.activeRiders) return shared.activeRiders;
   const now = Date.now();
   if (_ridersSearchCache.list && now - _ridersSearchCache.ts < FULL_DB_CACHE_TTL_MS) {
     return _ridersSearchCache.list;
@@ -4306,6 +4393,8 @@ async function getRidersCache() {
 }
 
 async function getBagsCache() {
+  const shared = getSharedJuteBags();
+  if (shared?.bags) return shared.bags;
   const now = Date.now();
   if (_bagsSearchCache.list && now - _bagsSearchCache.ts < FULL_DB_CACHE_TTL_MS) {
     return _bagsSearchCache.list;
@@ -4644,47 +4733,10 @@ export function subscribeStores(cb) {
   }
 }
 
-function docMs(value) {
-  if (!value) return 0;
-  if (typeof value.toMillis === 'function') {
-    try { return value.toMillis(); } catch { return 0; }
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  const parsed = Date.parse(String(value));
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-/** Subscribes to inter-store transfer batches (`store_transfers`), sorted client-side (no composite index). */
+/** Subscribes to inter-store transfer batches (`store_transfers`, shared ref-counted channel). */
 export function subscribeStoreTransfers(storeId, cb) {
   const safeCb = typeof cb === 'function' ? cb : () => {};
-  const target = String(storeId || '').trim();
-  try {
-    return onSnapshot(
-      collection(db, 'store_transfers'),
-      (snap) => {
-        let rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        if (target && target !== 'all') {
-          rows = rows.filter((r) => (
-            r.fromStoreId === target
-            || r.toStoreId === target
-            || r.storeId === target
-          ));
-        }
-        rows.sort((a, b) => {
-          const bMs = Math.max(docMs(b.updatedAt), docMs(b.createdAt), Number(b.createdAtMs) || 0);
-          const aMs = Math.max(docMs(a.updatedAt), docMs(a.createdAt), Number(a.createdAtMs) || 0);
-          return bMs - aMs;
-        });
-        safeCb(rows);
-      },
-      () => {
-        safeCb([]);
-      },
-    );
-  } catch {
-    safeCb([]);
-    return () => {};
-  }
+  return subscribeSharedStoreTransfers(storeId, safeCb, () => safeCb([]));
 }
 
 export async function createStoreTransferBatch(payload = {}) {
@@ -4732,57 +4784,10 @@ export async function updateStoreTransferBatch(id, patch = {}) {
 
 export const OUTLET_SHELF_SLOTS = Array.from({ length: 20 }, (_, i) => `S-${String(i + 1).padStart(2, '0')}`);
 
-function buildDefaultOutletShelf(storeId) {
-  return OUTLET_SHELF_SLOTS.map((slotId, idx) => ({
-    id: `${storeId}__${slotId}`,
-    storeId,
-    slotId,
-    index: idx + 1,
-    occupied: false,
-    orderId: '',
-    orderNumber: '',
-    bagCode: '',
-    customerName: '',
-    status: 'empty',
-  }));
-}
-
-/** Subscribes to `outlet_shelf_slots` for an outlet, always returning S-01..S-20 merged with live docs. */
+/** Subscribes to `outlet_shelf_slots` for an outlet (shared ref-counted channel). */
 export function subscribeOutletShelf(storeId, cb) {
   const safeCb = typeof cb === 'function' ? cb : () => {};
-  const target = String(storeId || 'bhugaon-outlet').trim() || 'bhugaon-outlet';
-  const mergeShelf = (docs = []) => {
-    const bySlot = new Map();
-    buildDefaultOutletShelf(target).forEach((s) => bySlot.set(s.slotId, s));
-    docs.forEach((raw) => {
-      if (raw.storeId && raw.storeId !== target) return;
-      const slotId = String(raw.slotId || raw.id?.split('__')[1] || '').trim().toUpperCase();
-      if (!slotId) return;
-      const base = bySlot.get(slotId) || { id: `${target}__${slotId}`, storeId: target, slotId };
-      bySlot.set(slotId, {
-        ...base,
-        ...raw,
-        storeId: target,
-        slotId,
-      });
-    });
-    return [...bySlot.values()].sort((a, b) => a.slotId.localeCompare(b.slotId, undefined, { numeric: true }));
-  };
-  try {
-    return onSnapshot(
-      collection(db, 'outlet_shelf_slots'),
-      (snap) => {
-        const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        safeCb(mergeShelf(docs));
-      },
-      () => {
-        safeCb(buildDefaultOutletShelf(target));
-      },
-    );
-  } catch {
-    safeCb(buildDefaultOutletShelf(target));
-    return () => {};
-  }
+  return subscribeSharedOutletShelf(storeId, safeCb, () => {});
 }
 
 export async function upsertOutletShelfSlot(storeId, slotId, patch = {}) {

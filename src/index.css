@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @import './styles/cockpitTokens.css';
 
 :root {
@@ -131,7 +130,7 @@ html, body {
   gap: 4px;
   background: transparent;
   color: var(--ck-text-dim);
-  transition: all 0.16s ease;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
 }
 
 .sidebar-mode-btn:hover {
@@ -164,7 +163,7 @@ html, body {
 }
 
 .sidebar-title {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 700;
   font-size: 20px;
   line-height: 1;
@@ -198,7 +197,7 @@ html, body {
   border: none;
   width: 100%;
   text-align: left;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 
 .menu-item:hover {
@@ -336,7 +335,7 @@ html, body {
 }
 
 .main-title-wrap h1 {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-size: 24px;
   font-weight: 700;
   color: var(--ck-text);
@@ -368,7 +367,7 @@ html, body {
   gap: 8px;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2);
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 
 .btn-action-primary:hover {
@@ -405,7 +404,7 @@ html, body {
   flex-direction: column;
   position: relative;
   box-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.02);
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), color 0.25s cubic-bezier(0.4, 0, 0.2, 1), transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
   overflow: hidden;
 }
 
@@ -431,7 +430,7 @@ html, body {
 }
 
 .widget-label {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-size: 10px;
   font-weight: 700;
   color: var(--ck-text-muted);
@@ -454,7 +453,7 @@ html, body {
 .icon-red { background: var(--ck-danger-soft); color: var(--ck-danger); }
 
 .widget-value {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-size: 28px;
   font-weight: 800;
   color: var(--ck-text);
@@ -546,7 +545,7 @@ html, body {
 }
 
 .panel-title {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 700;
   font-size: 15px;
   margin-bottom: 16px;
@@ -602,7 +601,7 @@ html, body {
   font-family: inherit;
   font-weight: 500;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.01);
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 .search-input:focus {
   outline: none;
@@ -638,7 +637,7 @@ html, body {
   cursor: pointer;
   white-space: nowrap;
   font-family: inherit;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 .chip:hover {
   border-color: var(--ck-border-strong);
@@ -688,7 +687,7 @@ html, body {
   padding: 18px;
   cursor: pointer;
   position: relative;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), color 0.25s cubic-bezier(0.4, 0, 0.2, 1), transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
   box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.02);
   overflow: hidden;
 }
@@ -711,12 +710,12 @@ html, body {
   background: var(--ck-accent);
 }
 .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.card-name { font-family: 'Outfit', sans-serif; font-weight: 600; font-size: 14.5px; color: var(--navy); }
+.card-name { font-family: var(--ck-font); font-weight: 600; font-size: 14.5px; color: var(--navy); }
 .edit-hint {
   color: var(--ink-soft);
   opacity: 0;
   transform: translateX(4px);
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
   flex-shrink: 0;
 }
 .card:hover .edit-hint {
@@ -724,7 +723,7 @@ html, body {
   transform: translateX(0);
 }
 .card-kg {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 800;
   font-size: 16px;
   margin-top: 8px;
@@ -789,7 +788,7 @@ html, body {
   margin-top: 20px;
   background: var(--ck-surface-2);
 }
-.empty-title { font-family: 'Outfit', sans-serif; font-weight: 700; font-size: 15px; color: var(--navy); }
+.empty-title { font-family: var(--ck-font); font-weight: 700; font-size: 15px; color: var(--navy); }
 .empty-sub { font-size: 13px; color: var(--ink-soft); margin-top: 6px; }
 .loading-state {
   display: flex;
@@ -838,7 +837,7 @@ html, body {
 }
 
 .modal-title {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 700;
   font-size: 16px;
   color: var(--navy);
@@ -890,7 +889,7 @@ html, body {
 }
 
 .modal-head h3 {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 800;
   font-size: 15.5px;
   color: var(--navy);
@@ -909,7 +908,7 @@ html, body {
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 
 .modal-close:hover {
@@ -954,7 +953,7 @@ html, body {
   font-family: inherit;
   background: var(--ck-surface);
   color: var(--ink);
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 .form-input:focus {
   outline: none;
@@ -972,7 +971,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   border: none;
   border-radius: 12px;
   padding: 13px;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 700;
   font-size: 14px;
   cursor: pointer;
@@ -980,7 +979,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.15);
 }
 .btn-primary:hover {
@@ -996,14 +995,14 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   border: 1px solid var(--red-border);
   border-radius: 12px;
   padding: 13px 18px;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 700;
   font-size: 14px;
   cursor: pointer;
   display: flex;
   align-items: center;
   gap: 6px;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 .btn-danger:hover {
   background: var(--ck-danger-soft);
@@ -1031,7 +1030,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 
 .quick-process-btn:hover {
@@ -1177,7 +1176,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
     border-radius: 9px;
     border: none;
     background: transparent;
-    font-family: 'Outfit', sans-serif;
+    font-family: var(--ck-font);
     font-size: 12.5px;
     font-weight: 700;
     color: var(--ink-soft);
@@ -1215,7 +1214,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
     align-items: center;
     justify-content: center;
     gap: 2px;
-    font-family: 'Outfit', sans-serif;
+    font-family: var(--ck-font);
     font-size: 10.5px;
     font-weight: 800;
     cursor: pointer;
@@ -1250,7 +1249,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
     border: none;
     border-radius: 999px;
     padding: 11px 16px;
-    font-family: 'Outfit', sans-serif;
+    font-family: var(--ck-font);
     font-weight: 800;
     font-size: 13px;
     align-items: center;
@@ -1428,7 +1427,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
 .ops-overview .overview-widgets-grid { margin-bottom: 0; }
 .ops-grid-3 { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
 .ops-grid-4 { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
-.ops-h2 { display: flex; align-items: center; gap: 8px; font-family: 'Outfit', sans-serif; font-size: 18px; font-weight: 800; margin: 0; }
+.ops-h2 { display: flex; align-items: center; gap: 8px; font-family: var(--ck-font); font-size: 18px; font-weight: 800; margin: 0; }
 .ops-subhead { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--ink-soft); margin: 20px 0 10px; }
 .ops-tile .widget-value { margin-bottom: 4px; }
 .ops-tile-sub { font-size: 12px; color: var(--ink-soft); }
@@ -1478,7 +1477,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   border-radius: 12px;
   cursor: pointer;
   text-align: center;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
 }
 .b2b-photo-dropzone:hover {
   background: var(--ck-surface-2);
@@ -1528,7 +1527,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   color: var(--ck-accent-2);
   border: 1px solid var(--ck-accent-border);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 .b2b-photo-pill:hover {
   background: var(--ck-accent-soft);
@@ -1582,7 +1581,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   color: var(--ink);
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 .btn-payment-edit:hover {
   background: var(--ck-surface-2);
@@ -1640,7 +1639,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   border-radius: 16px;
   padding: 16px;
   position: relative;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
 }
 .b2c-card:hover {
@@ -1667,7 +1666,7 @@ textarea.form-input { resize: vertical; min-height: 80px; }
   border-radius: 6px;
   cursor: pointer;
   border: 1px solid var(--ck-border);
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 .b2c-id-pill:hover {
   background: var(--ck-border);
@@ -1889,7 +1888,7 @@ select.channel-select {
   color: var(--ck-accent-2);
 }
 .b2b-tally-total-val {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-size: 24px;
   font-weight: 800;
   color: var(--ck-text);
@@ -1916,7 +1915,7 @@ select.channel-select {
   gap: 8px;
 }
 .b2b-tally-name {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 700;
   font-size: 14px;
   color: var(--navy);
@@ -1924,7 +1923,7 @@ select.channel-select {
   word-break: break-word;
 }
 .b2b-tally-amt {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 800;
   font-size: 14.5px;
   color: var(--ck-accent-2);
@@ -2045,7 +2044,7 @@ select.channel-select {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 .b2c-search-clear:hover {
   background: var(--ck-border);
@@ -2180,7 +2179,7 @@ mark.search-hl {
   flex-shrink: 0;
 }
 .cd-name {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-size: 19px;
   font-weight: 800;
   color: var(--navy);
@@ -2228,7 +2227,7 @@ mark.search-hl {
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 .cd-tab:hover {
   color: var(--navy);
@@ -2298,7 +2297,7 @@ mark.search-hl {
   flex-shrink: 0;
 }
 .cd-order-amt {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 800;
   font-size: 15px;
   color: var(--ck-accent-2);
@@ -2337,7 +2336,7 @@ mark.search-hl {
   color: var(--ck-violet);
 }
 .cd-wallet-bal {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-size: 28px;
   font-weight: 800;
   color: var(--ck-text);
@@ -2355,7 +2354,7 @@ mark.search-hl {
   line-height: 1.45;
 }
 .cd-section-title {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
@@ -2405,7 +2404,7 @@ mark.search-hl {
   word-break: break-word;
 }
 .cd-tx-amt {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ck-font);
   font-weight: 800;
   font-size: 14px;
   white-space: nowrap;
@@ -2591,3 +2590,6 @@ mark.search-hl {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }
 }
+
+@keyframes ckDrawerSlideIn { from { transform: translate3d(100%, 0, 0); } to { transform: translate3d(0, 0, 0); } }
+@keyframes ckFadeIn { from { opacity: 0; } to { opacity: 1; } }

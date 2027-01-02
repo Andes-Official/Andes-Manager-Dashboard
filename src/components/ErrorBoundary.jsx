@@ -14,6 +14,12 @@ export default class ErrorBoundary extends React.Component {
     return { hasError: true, error, showDetails: false, copied: false };
   }
 
+  componentDidUpdate(prevProps) {
+    if (this.state.hasError && this.props.resetKey !== undefined && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, error: null, showDetails: false, copied: false });
+    }
+  }
+
   componentDidCatch(error, info) {
     console.error('[ErrorBoundary] Tab render error:', error, info);
     if (isChunkLoadError(error)) {

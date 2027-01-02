@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { ClipboardList, Eye, EyeOff, Hammer, Search } from 'lucide-react';
 import { maskPhone } from '../../firebase';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
+import useMediaQuery from '../../hooks/useMediaQuery';
 import { formatIst24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, SlidingTabs, StatusPill } from '../ui';
 import {
@@ -48,6 +49,8 @@ export default function OutletOrdersTab({
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
+  const isMobile = useMediaQuery('(max-width: 720px)', false);
   const [stageFilter, setStageFilter] = useState('all');
   const [hideTests, setHideTests] = useState(true);
 
@@ -96,7 +99,7 @@ export default function OutletOrdersTab({
   }, [baseRows]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase().replace(/^#/, '');
+    const q = deferredSearch.trim().toLowerCase().replace(/^#/, '');
     return baseRows.filter((o) => {
       if (stageFilter !== 'all' && classifyOutletStage(o) !== stageFilter) return false;
       if (!q) return true;
@@ -113,7 +116,7 @@ export default function OutletOrdersTab({
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [baseRows, stageFilter, search]);
+  }, [baseRows, stageFilter, deferredSearch]);
 
   const hiddenTestCount = orders.length - orders.filter((o) => !isTestOrder(o)).length;
 
@@ -232,8 +235,9 @@ export default function OutletOrdersTab({
         </div>
       ) : (
         <>
-          {/* Desktop / Tablet crisp hairline table */}
-          <div className="ol-or-desktop ck-table-wrap">
+          {/* Mount ONLY desktop table OR mobile cards */}
+          {!isMobile ? (
+          <div className="ck-table-wrap">
             <table className="ck-table">
               <thead>
                 <tr>
@@ -327,9 +331,8 @@ export default function OutletOrdersTab({
               </tbody>
             </table>
           </div>
-
-          {/* Mobile 390px near-native cards */}
-          <div className="ol-or-mobile">
+          ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {filtered.map((o) => {
               const stage = stagePillMeta(classifyOutletStage(o));
               const pay = resolveOrderPaymentMeta(o);
@@ -405,6 +408,7 @@ export default function OutletOrdersTab({
               );
             })}
           </div>
+          )}
 
           <div style={{ fontSize: 12, color: 'var(--ck-text-muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 4px' }}>
             <span className="tabular">Showing {filtered.length} of {baseRows.length} outlet orders</span>

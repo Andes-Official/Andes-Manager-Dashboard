@@ -412,6 +412,33 @@ const EXTENDED_PINCODE_TO_ACTIVATED = Object.freeze({
   '411048': 'Sadashiv Peth',
 });
 
+const AREA_BY_NAME = new Map(ALL_PUNE_AREAS.map((a) => [a.name, a]));
+const AREA_BY_LOWER = new Map(ALL_PUNE_AREAS.map((a) => [a.name.toLowerCase(), a]));
+const DEFAULT_ACTIVE_AREA_SET = new Set(ALL_PUNE_AREAS.map((a) => a.name.toLowerCase()));
+
+const EXTENDED_PINCODE_ENTRIES = Object.entries(EXTENDED_PINCODE_TO_ACTIVATED).map(([pin, target]) => ({
+  pin,
+  target,
+  rx: new RegExp(`(?:^|\\D)${pin}(?:\\D|$)`),
+}));
+
+const CORE_PIN_ENTRIES = Object.entries({
+  '411038': 'kothrud',
+  '411052': 'karve nagar',
+  '411058': 'warje',
+  '411021': 'bavdhan',
+  '411004': 'deccan',
+  '411005': 'shivajinagar',
+  '411016': 'sb road',
+  '411041': 'nanded',
+  '411023': 'shivane',
+  '411030': 'sadashiv peth',
+}).map(([pin, canon]) => ({
+  pin,
+  canon,
+  rx: new RegExp(`(?:^|\\D)${pin}(?:\\D|$)`),
+}));
+
 function normWords(raw) {
   return String(raw || '')
     .toLowerCase()
@@ -420,14 +447,9 @@ function normWords(raw) {
     .trim();
 }
 
-function escapeRx(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function hasWordAlias(normText, alias) {
-  const a = normWords(alias);
-  if (!a || !normText) return false;
-  return new RegExp(`(?:^|\\s)${escapeRx(a)}(?:\\s|$)`).test(normText);
+function hasWordInPadded(paddedText, preNormAlias) {
+  if (!preNormAlias || !paddedText) return false;
+  return paddedText.includes(` ${preNormAlias} `);
 }
 
 const SORTED_ALIAS_ENTRIES = (() => {
@@ -437,7 +459,14 @@ const SORTED_ALIAS_ENTRIES = (() => {
     for (const term of terms) {
       const norm = normWords(term);
       if (!norm) continue;
-      list.push({ name: area.name, norm, len: norm.length });
+      list.push({
+        name: area.name,
+        lowerName: area.name.toLowerCase(),
+        norm,
+        padded: ` ${norm} `,
+        len: norm.length,
+        isArterial: false,
+      });
     }
   }
   list.sort((a, b) => b.len - a.len);
@@ -447,7 +476,7 @@ const SORTED_ALIAS_ENTRIES = (() => {
 const SORTED_NEARBY_ENTRIES = Object.entries(NEARBY_LOCALITY_TO_ACTIVATED)
   .map(([k, target]) => {
     const alias = normWords(k);
-    return { alias, target, len: alias.length };
+    return { alias, padded: ` ${alias} `, target, targetLower: target.toLowerCase(), len: alias.length };
   })
   .filter((x) => x.alias.length > 0)
   .sort((a, b) => b.len - a.len);
@@ -533,30 +562,39 @@ const UNICODE_AREA_ALIASES = Object.freeze({
 });
 
 const ARTERIAL_ROAD_AREAS = new Set(['Sinhagad Road', 'SB Road', 'FC Road', 'JM Road', 'NDA Road']);
+for (let i = 0; i < SORTED_ALIAS_ENTRIES.length; i += 1) {
+  SORTED_ALIAS_ENTRIES[i].isArterial = ARTERIAL_ROAD_AREAS.has(SORTED_ALIAS_ENTRIES[i].name);
+}
+
+const UNICODE_AREA_ENTRIES = Object.entries(UNICODE_AREA_ALIASES).map(([uKey, canonical]) => ({
+  uKey,
+  canonical,
+  lowerCanonical: canonical.toLowerCase(),
+}));
 
 export function directActivatedMatch(rawText, activeSet = null) {
   const raw = String(rawText || '').trim();
   if (!raw) return null;
-  for (const [uKey, canonical] of Object.entries(UNICODE_AREA_ALIASES)) {
-    if (raw.includes(uKey) && (!activeSet || activeSet.has(canonical.toLowerCase()))) {
-      return canonical;
+  for (let i = 0; i < UNICODE_AREA_ENTRIES.length; i += 1) {
+    const u = UNICODE_AREA_ENTRIES[i];
+    if (raw.includes(u.uKey) && (!activeSet || activeSet.has(u.lowerCanonical))) {
+      return u.canonical;
     }
   }
   const clean = normWords(raw);
   if (!clean) return null;
-  const matched = new Set();
+  const padded = ` ${clean} `;
   let firstMatch = null;
-  for (const entry of SORTED_ALIAS_ENTRIES) {
-    if (activeSet && !activeSet.has(entry.name.toLowerCase())) continue;
-    if (hasWordAlias(clean, entry.norm)) {
-      if (!firstMatch) firstMatch = entry.name;
-      matched.add(entry.name);
-    }
-  }
-  if (!firstMatch) return null;
-  if (matched.size > 1 && ARTERIAL_ROAD_AREAS.has(firstMatch)) {
-    for (const c of matched) {
-      if (!ARTERIAL_ROAD_AREAS.has(c)) return c;
+  for (let i = 0; i < SORTED_ALIAS_ENTRIES.length; i += 1) {
+    const entry = SORTED_ALIAS_ENTRIES[i];
+    if (activeSet && !activeSet.has(entry.lowerName)) continue;
+    if (padded.includes(entry.padded)) {
+      if (!firstMatch) {
+        if (!entry.isArterial) return entry.name;
+        firstMatch = entry.name;
+      } else if (!entry.isArterial) {
+        return entry.name;
+      }
     }
   }
   return firstMatch;
@@ -605,7 +643,7 @@ export function resolveActivatedArea({
       ? new Set(activeAreaNames.map((a) => (directActivatedMatch(a) || String(a || '').trim()).toLowerCase()).filter(Boolean))
       : Array.isArray(racks) && racks.length > 0
         ? extractActiveAreaNamesFromRacks(racks)
-        : new Set(ALL_PUNE_AREAS.map((a) => a.name.toLowerCase()));
+        : DEFAULT_ACTIVE_AREA_SET;
 
   const cleanKey = String(areaKey || '').trim();
   const cleanText = String(text || '').trim();
@@ -627,8 +665,8 @@ export function resolveActivatedArea({
     const byGps = nearestActiveAreaByCoords(Number(lat), Number(lng), Array.from(activeSet));
     if (byGps) {
       if (textMatch && textMatch !== byGps) {
-        const nearestDef = ALL_PUNE_AREAS.find((a) => a.name === byGps);
-        const textDef = ALL_PUNE_AREAS.find((a) => a.name === textMatch);
+        const nearestDef = AREA_BY_NAME.get(byGps);
+        const textDef = AREA_BY_NAME.get(textMatch);
         if (nearestDef && textDef) {
           const nearestDist = haversineKm(Number(lat), Number(lng), nearestDef.lat, nearestDef.lng);
           const textDist = haversineKm(Number(lat), Number(lng), textDef.lat, textDef.lng);
@@ -647,21 +685,25 @@ export function resolveActivatedArea({
   // Tier 3: Non-activated nearby Pune locality & extended pincode
   const normCombined = normWords(cleanText);
   if (normCombined) {
+    const paddedCombined = ` ${normCombined} `;
     const mapTargetToActive = (targetName) => {
-      if (activeSet.has(targetName.toLowerCase())) return targetName;
-      const def = ALL_PUNE_AREAS.find((a) => a.name.toLowerCase() === targetName.toLowerCase());
+      const targetLower = targetName.toLowerCase();
+      if (activeSet.has(targetLower)) return targetName;
+      const def = AREA_BY_LOWER.get(targetLower);
       return def ? nearestActiveAreaByCoords(def.lat, def.lng, Array.from(activeSet)) : null;
     };
 
-    for (const item of SORTED_NEARBY_ENTRIES) {
-      if (hasWordAlias(normCombined, item.alias)) {
+    for (let i = 0; i < SORTED_NEARBY_ENTRIES.length; i += 1) {
+      const item = SORTED_NEARBY_ENTRIES[i];
+      if (paddedCombined.includes(item.padded)) {
         const mapped = mapTargetToActive(item.target);
         if (mapped) return mapped;
       }
     }
 
-    for (const [pin, defaultTarget] of Object.entries(EXTENDED_PINCODE_TO_ACTIVATED)) {
-      if (new RegExp(`(?:^|\\D)${pin}(?:\\D|$)`).test(cleanText)) {
+    for (let i = 0; i < EXTENDED_PINCODE_ENTRIES.length; i += 1) {
+      const { pin, target: defaultTarget, rx } = EXTENDED_PINCODE_ENTRIES[i];
+      if (rx.test(cleanText)) {
         let target = defaultTarget;
         if (
           pin === '411041' &&
@@ -675,7 +717,7 @@ export function resolveActivatedArea({
           target = 'Sinhagad Road';
         } else if (
           pin === '411023' &&
-          (hasWordAlias(normCombined, 'nda') ||
+          (hasWordInPadded(paddedCombined, 'nda') ||
             normCombined.includes('uttam') ||
             normCombined.includes('khadakwasla'))
         ) {
@@ -693,9 +735,11 @@ export function resolveActivatedArea({
     if (mKey) return mKey;
     const normKey = normWords(cleanKey);
     if (normKey) {
-      for (const item of SORTED_NEARBY_ENTRIES) {
-        if (hasWordAlias(normKey, item.alias)) {
-          if (activeSet.has(item.target.toLowerCase())) return item.target;
+      const paddedKey = ` ${normKey} `;
+      for (let i = 0; i < SORTED_NEARBY_ENTRIES.length; i += 1) {
+        const item = SORTED_NEARBY_ENTRIES[i];
+        if (paddedKey.includes(item.padded)) {
+          if (activeSet.has(item.targetLower)) return item.target;
         }
       }
     }
@@ -714,20 +758,9 @@ export function normalizeAreaKey(raw) {
   const direct = directActivatedMatch(clean);
   if (direct) return direct.toLowerCase();
   const rawPinText = String(raw || '');
-  const corePins = {
-    '411038': 'kothrud',
-    '411052': 'karve nagar',
-    '411058': 'warje',
-    '411021': 'bavdhan',
-    '411004': 'deccan',
-    '411005': 'shivajinagar',
-    '411016': 'sb road',
-    '411041': 'nanded',
-    '411023': 'shivane',
-    '411030': 'sadashiv peth',
-  };
-  for (const [pin, canon] of Object.entries(corePins)) {
-    if (new RegExp(`(?:^|\\D)${pin}(?:\\D|$)`).test(rawPinText)) return canon;
+  for (let i = 0; i < CORE_PIN_ENTRIES.length; i += 1) {
+    const entry = CORE_PIN_ENTRIES[i];
+    if (entry.rx.test(rawPinText)) return entry.canon;
   }
   return clean;
 }
@@ -742,5 +775,5 @@ export function areaMatches(a, b) {
 export function getAreaInfo(name) {
   const key = normalizeAreaKey(name);
   if (!key) return null;
-  return ALL_PUNE_AREAS.find((a) => a.name.toLowerCase() === key) || null;
+  return AREA_BY_LOWER.get(key) || null;
 }

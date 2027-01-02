@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
-import * as echarts from 'echarts';
+import {
+  subscribeSharedDarkStoreSlots,
+  subscribeSharedJuteBags,
+  subscribeSharedRiders,
+  subscribeSharedSalaryWorkers,
+  subscribeSharedWorkerShifts,
+} from '../../lib/liveCollections';
 import {
   AlertTriangle,
   ArrowRight,
@@ -15,48 +20,17 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { db } from '../../firebase';
 import { fmtKg } from './shared';
 import { isActiveDispatchRider, isActivePriorityOrder, partitionRangeOrders, receiptTotals } from '../../lib/orders';
 import { classifyOrderDelay, summarizeLiveDelays } from '../../lib/delayClassification';
 import { summarizeDarkStoreFloor } from '../../lib/darkStore';
-import { CockpitChart, CockpitSkeleton, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { CockpitSkeleton, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import CockpitChart from '../ui/CockpitChart';
+import { loadEcharts } from '../../lib/loadEcharts';
+import { useConsoleTheme } from '../../lib/themeStore';
+import useMediaQuery from '../../hooks/useMediaQuery';
 
 const todayIst = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-
-function useViewportWidth() {
-  const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onResize = () => setWidth(window.innerWidth);
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-  return width;
-}
-
-function useConsoleTheme() {
-  const readTheme = () => {
-    if (typeof document === 'undefined') return 'dark';
-    return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-  };
-  const [theme, setTheme] = useState(readTheme);
-
-  useEffect(() => {
-    if (typeof document === 'undefined') return undefined;
-    setTheme(readTheme());
-    const observer = new MutationObserver(() => {
-      setTheme(readTheme());
-    });
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme'],
-    });
-    return () => observer.disconnect();
-  }, []);
-
-  return theme;
-}
 
 const DOT_CLASS = {
   blue: 'ck-dot-blue',
@@ -157,35 +131,52 @@ function KpiCard({
 function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, passVal, theme, onBarClick }) {
   const hostRef = useRef(null);
   const chartRef = useRef(null);
+  const lastOptionRef = useRef(null);
   const onBarClickRef = useRef(onBarClick);
-  onBarClickRef.current = onBarClick;
+  useEffect(() => {
+    onBarClickRef.current = onBarClick;
+  }, [onBarClick]);
 
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return undefined;
-    const chart = echarts.init(el, undefined, { renderer: 'canvas' });
-    chartRef.current = chart;
+    let cancelled = false;
+    let chart = null;
+    let ro = null;
+    let rafId = 0;
 
-    chart.on('click', (params) => {
-      const target = params?.data?.target;
-      if (target) onBarClickRef.current?.(target);
-    });
-
-    const ro = new ResizeObserver(() => {
-      try { chart.resize(); } catch { /* ignore */ }
-    });
-    ro.observe(el);
+    loadEcharts()
+      .then((echartsLib) => {
+        if (cancelled || !hostRef.current) return;
+        chart = echartsLib.init(hostRef.current, undefined, { renderer: 'canvas' });
+        chartRef.current = chart;
+        chart.on('click', (params) => {
+          const target = params?.data?.target;
+          if (target) onBarClickRef.current?.(target);
+        });
+        ro = new ResizeObserver(() => {
+          if (rafId) return;
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            try { if (chart && !chart.isDisposed()) chart.resize(); } catch { /* ignore */ }
+          });
+        });
+        ro.observe(hostRef.current);
+        if (lastOptionRef.current) chart.setOption(lastOptionRef.current, true);
+      })
+      .catch(() => {});
 
     return () => {
-      ro.disconnect();
+      cancelled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      ro?.disconnect();
       chartRef.current = null;
-      try { chart.dispose(); } catch { /* ignore */ }
+      try { chart?.dispose(); } catch { /* ignore */ }
     };
   }, []);
 
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart) return;
 
     const isLight = theme === 'light';
     const textPrimary = isLight ? '#111318' : '#f0f1f4';
@@ -217,7 +208,7 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, passVal, theme
         : `${fmtKg(v)}`
     );
 
-    chart.setOption({
+    const optionObj = {
       animationDuration: 320,
       animationEasing: 'cubicOut',
       backgroundColor: 'transparent',
@@ -298,7 +289,9 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, passVal, theme
           data: values,
         },
       ],
-    }, true);
+    };
+    lastOptionRef.current = optionObj;
+    if (chart && !chart.isDisposed()) chart.setOption(optionObj, true);
   }, [metric, b2cVal, b2bVal, subVal, passVal, theme]);
 
   return (
@@ -327,10 +320,9 @@ export default function OverviewTab({
   andesPass = { amount: 0, count: 0, loaded: true },
 }) {
   const theme = useConsoleTheme();
-  const vpWidth = useViewportWidth();
-  const isDesktopDeck = vpWidth >= 980;
-  const isWidePipeline = vpWidth >= 1020;
-  const isMediumPipeline = vpWidth >= 600 && vpWidth < 1020;
+  const isDesktopDeck = useMediaQuery('(min-width: 980px)', true);
+  const isWidePipeline = useMediaQuery('(min-width: 1020px)', true);
+  const isMediumPipeline = useMediaQuery('(min-width: 600px) and (max-width: 1019px)', false);
   const [chartMetric, setChartMetric] = useState('revenue');
   const [pipelineView, setPipelineView] = useState('grid'); // 'grid' | 'chart'
 
@@ -363,8 +355,6 @@ export default function OverviewTab({
   const passKg = Number(b2c.passKg) || 0;
   const passClothes = Number(b2c.passClothes) || 0;
   const passOrderCount = Number(b2c.passOrders) || 0;
-  const b2cKg = Number(b2c.kg) || 0;
-  const b2cClothes = Number(b2c.clothes) || 0;
   const b2bKg = Number(b2bSum.kg) || 0;
   const b2bClothes = Number(b2bSum.clothes) || 0;
   const b2bRevenue = Number(b2bSum.totalRevenue) || 0;
@@ -456,11 +446,9 @@ export default function OverviewTab({
 
     try {
       unsubs.push(
-        onSnapshot(
-          collection(db, 'jute_bags'),
-          (snap) => {
-            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
-            pulseBagsRef.current = snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }));
+        subscribeSharedJuteBags(
+          (payload) => {
+            pulseBagsRef.current = payload?.bags || [];
             syncFloorPulse();
             markReady('bags');
           },
@@ -471,11 +459,9 @@ export default function OverviewTab({
 
     try {
       unsubs.push(
-        onSnapshot(
-          collection(db, 'dark_store_slots'),
-          (snap) => {
-            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
-            pulseSlotsRef.current = snap.docs.map((d) => ({ slotId: d.id, ...(d.data() || {}) }));
+        subscribeSharedDarkStoreSlots(
+          (list) => {
+            pulseSlotsRef.current = list || [];
             syncFloorPulse();
             markReady('slots');
           },
@@ -486,11 +472,9 @@ export default function OverviewTab({
 
     try {
       unsubs.push(
-        onSnapshot(
-          collection(db, 'salary_workers'),
-          (snap) => {
-            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
-            const active = snap.docs.filter((d) => d.data()?.active !== false).length;
+        subscribeSharedSalaryWorkers(
+          (list) => {
+            const active = (list || []).filter((w) => w?.active !== false).length;
             setPulse((p) => ({ ...p, workersTotal: active }));
             markReady('workers');
           },
@@ -501,14 +485,13 @@ export default function OverviewTab({
 
     try {
       unsubs.push(
-        onSnapshot(
-          query(collection(db, 'worker_shifts'), where('date', '==', today), limit(100)),
-          (snap) => {
-            const onFloor = snap.docs.filter((d) => {
-              const s = d.data() || {};
-              const st = String(s.status || '').toLowerCase();
+        subscribeSharedWorkerShifts(
+          today,
+          (list) => {
+            const onFloor = (list || []).filter((s) => {
+              const st = String(s?.status || '').toLowerCase();
               if (st === 'on_break' || st === 'between_blocks' || st === 'checked_out' || st === 'completed') return false;
-              return st === 'checked_in' || st === 'active' || st === 'working' || (!s.check_out_at && Boolean(s.check_in_at));
+              return st === 'checked_in' || st === 'active' || st === 'working' || (!s?.check_out_at && Boolean(s?.check_in_at));
             }).length;
             setPulse((p) => ({ ...p, workersActive: onFloor }));
             markReady('shifts');
@@ -520,14 +503,12 @@ export default function OverviewTab({
 
     try {
       unsubs.push(
-        onSnapshot(
-          collection(db, 'riders'),
-          (snap) => {
-            if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
+        subscribeSharedRiders(
+          (payload) => {
+            const list = payload?.riders || [];
             let ridersTotal = 0;
             let ridersOnDuty = 0;
-            snap.docs.forEach((d) => {
-              const r = { id: d.id, ...(d.data() || {}) };
+            list.forEach((r) => {
               if (!isActiveDispatchRider(r)) return;
               ridersTotal += 1;
               if (r.onDuty === true || r.isOnline === true || String(r.dutyStatus || '').toLowerCase() === 'on_duty') {

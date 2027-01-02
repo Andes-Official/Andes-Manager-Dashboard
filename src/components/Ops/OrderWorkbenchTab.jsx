@@ -51,6 +51,11 @@ import {
   maskPhone,
 } from '../../firebase';
 import { pickupDay, resolveDeliveryFeeForOrder } from '../../lib/orders';
+import {
+  subscribeSharedDarkStoreSlots,
+  subscribeSharedJuteBags,
+  subscribeSharedRecentOrders,
+} from '../../lib/liveCollections';
 import { HistoryList } from './shared';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ConfirmDeleteModal, MetricFormulaEye, StatusPill, formatStatusLabel } from '../ui';
@@ -569,15 +574,15 @@ export default function OrderWorkbenchTab({
     }).catch(() => {});
     fetchActiveRiders().then(setRiders).catch(() => {});
     fetchDeliveryPolicy().then((p) => { if (p) setDeliveryPolicy(p); }).catch(() => {});
-    const u1 = onSnapshot(query(collection(db, 'dark_store_slots'), limit(500)), (snap) => setSlots(snap.docs.map((d) => ({ slotId: d.id, ...d.data() }))), () => {});
-    const u2 = onSnapshot(query(collection(db, 'jute_bags'), limit(600)), (snap) => {
-      const all = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const u1 = subscribeSharedDarkStoreSlots((list) => setSlots(list || []), () => {});
+    const u2 = subscribeSharedJuteBags((payload) => {
+      const all = payload?.bags || [];
       setAllJuteBags(all);
       const free = all.filter((b) => !b.retired_legacy_bag && !bagIsInCirculation(b));
       setFreeBags(free.sort((a, b) => bagDisplayCode(a).localeCompare(bagDisplayCode(b))));
     }, () => {});
-    const u3 = onSnapshot(query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(15)), (snap) => {
-      setRecentOrders(snap.docs.map((d) => ({ id: d.id, _collection: 'cartdetails', ...d.data() })));
+    const u3 = subscribeSharedRecentOrders(150, (res) => {
+      setRecentOrders((res?.orders || []).slice(0, 15).map((d) => ({ ...d, _collection: 'cartdetails' })));
     }, () => {});
     return () => { u1(); u2(); u3(); };
   }, []);

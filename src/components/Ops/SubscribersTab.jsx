@@ -1,9 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   Search, Loader2, Phone, MapPin, RefreshCw, Users,
   Sparkles, Table2, LayoutGrid, EyeOff, Eye, Layers, Calendar, X,
 } from 'lucide-react';
-import { fetchSubscribersAndPasses, maskPhone } from '../../firebase';
+import {
+  clearUnifiedSubscribersCache,
+  fetchSubscribersAndPasses,
+  maskPhone,
+  readCachedSubscribersAndPasses,
+} from '../../firebase';
+import useRenderWindow from '../../hooks/useRenderWindow';
+import useMediaQuery from '../../hooks/useMediaQuery';
 import { EmptyState } from './shared';
 import { MetricFormulaEye, RollingNumber, SlidingTabs, StatusPill } from '../ui';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
@@ -79,52 +86,16 @@ function isExpiringSoon(row) {
   return d >= 0 && d <= 7;
 }
 
-const SUBS_CACHE_KEY = 'andes_mgr_subscribers_full_v2';
-const SUBS_CACHE_TTL_MS = 5 * 60 * 1000;
-let memDataCache = null;
-let memDataAt = 0;
-
 export function clearSubscribersCache() {
-  memDataCache = null;
-  memDataAt = 0;
-  try {
-    window.sessionStorage.removeItem(SUBS_CACHE_KEY);
-    window.sessionStorage.removeItem('andes_mgr_subscribers_cache_v1');
-  } catch {
-    // ignore storage errors
-  }
+  clearUnifiedSubscribersCache();
 }
 
 function readCachedData() {
-  if (memDataCache && Date.now() - memDataAt < SUBS_CACHE_TTL_MS) return memDataCache;
-  try {
-    const raw = window.sessionStorage.getItem(SUBS_CACHE_KEY);
-    const parsed = raw ? JSON.parse(raw) : null;
-    if (
-      parsed?.data &&
-      Array.isArray(parsed.data.subscribers) &&
-      Array.isArray(parsed.data.passHolders) &&
-      Date.now() - (parsed.savedAt || 0) < SUBS_CACHE_TTL_MS
-    ) {
-      memDataCache = parsed.data;
-      memDataAt = parsed.savedAt || Date.now();
-      return parsed.data;
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return null;
+  return readCachedSubscribersAndPasses({ requireFull: true });
 }
 
-function writeCachedData(data) {
-  const now = Date.now();
-  memDataCache = data;
-  memDataAt = now;
-  try {
-    window.sessionStorage.setItem(SUBS_CACHE_KEY, JSON.stringify({ data, savedAt: now }));
-  } catch {
-    // ignore storage errors
-  }
+function writeCachedData() {
+  // Unified cache is written automatically inside fetchSubscribersAndPasses.
 }
 
 export default function SubscribersTab({ initialView = 'subscriptions', onViewChange, isAdmin = false, isDeveloper = false }) {
@@ -136,8 +107,12 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
   const [view, setView] = useState(initialView === 'andes_pass' ? 'andes_pass' : 'subscriptions');
   const [statusFilter, setStatusFilter] = useState('all'); // all | active | expired | expiring
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [showInternal, setShowInternal] = useState(false);
-  const [displayMode, setDisplayMode] = useState(() => (typeof window !== 'undefined' && window.innerWidth >= 860 ? 'table' : 'cards'));
+  const isWide = useMediaQuery('(min-width: 860px)', true);
+  const [userDisplayMode, setUserDisplayMode] = useState(null);
+  const displayMode = userDisplayMode ?? (isWide ? 'table' : 'cards');
+  const setDisplayMode = setUserDisplayMode;
 
   useEffect(() => {
     if (initialView === 'andes_pass' || initialView === 'subscriptions') {
@@ -149,7 +124,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
     if (!force && data !== null) return;
     setRefreshing(true);
     setError('');
-    fetchSubscribersAndPasses({ light: false })
+    fetchSubscribersAndPasses({ light: false, force })
       .then((res) => {
         writeCachedData(res);
         setData(res);
@@ -184,7 +159,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
   const activeList = isPassView ? scopedPasses : scopedSubs;
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return activeList.filter((row) => {
       const effActive = isEffectiveActive(row);
       if (statusFilter === 'active' && !effActive) return false;
@@ -204,7 +179,13 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
         row.subscriptionLabel,
       ].some((v) => String(v || '').toLowerCase().includes(q));
     });
-  }, [activeList, statusFilter, search]);
+  }, [activeList, statusFilter, deferredSearch]);
+
+  const subsWin = useRenderWindow(filtered.length, {
+    initialCount: 60,
+    step: 60,
+    resetKey: `${view}|${statusFilter}|${deferredSearch}|${showInternal}`,
+  });
 
   const subKpis = useMemo(() => {
     const active = scopedSubs.filter(isEffectiveActive).length;
@@ -483,12 +464,12 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
               </tr>
             </thead>
             <tbody>
-              {filtered.map((row) => {
+              {filtered.slice(0, subsWin.visibleCount).map((row) => {
                 const { tone: statusTone, label: statusLabel } = expiryBadgeOf(row);
+                const place = [row.society, row.room].filter(Boolean).join(', ') || row.area || row.address || 'Location not set';
                 const usagePct = !isPassView && Number(row.planKg) > 0
                   ? Math.min(100, Math.round(((Number(row.usedKg) || 0) / Number(row.planKg)) * 100))
                   : null;
-                const place = [row.society, row.room].filter(Boolean).join(', ') || row.area || row.address || 'Location not set';
                 const priceTag = isPassView && Number(row.amount) > 0 && Number(row.amount) < 200 ? 'Promo' : (isPassView && Number(row.amount) >= 200 ? 'Standard' : '');
 
                 return (
@@ -593,10 +574,17 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
               })}
             </tbody>
           </table>
+          {subsWin.hasMore && (
+            <div ref={subsWin.sentinelRef} style={{ padding: '12px', textAlign: 'center', fontSize: 12, color: 'var(--ck-text-muted)', borderTop: '1px solid var(--ck-border)' }}>
+              <button type="button" className="ck-btn-secondary" style={{ fontSize: 12, padding: '5px 12px' }} onClick={subsWin.showMore}>
+                Show more ({subsWin.remaining} remaining)
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 310px), 1fr))', gap: 10 }}>
-          {filtered.map((row) => {
+          {filtered.slice(0, subsWin.visibleCount).map((row) => {
             const { tone: statusTone, label: statusLabel } = expiryBadgeOf(row);
             const place = [row.society, row.room, row.area].filter(Boolean).join(' · ') || row.address || 'Location not set';
             const usagePct = !isPassView && Number(row.planKg) > 0
@@ -719,6 +707,20 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
               </div>
             );
           })}
+        </div>
+      )}
+
+      {subsWin.hasMore && (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '14px 0 4px' }}>
+          <div ref={subsWin.sentinelRef} style={{ height: 1, width: '100%' }} aria-hidden="true" />
+          <button
+            type="button"
+            className="ck-btn-secondary"
+            onClick={subsWin.showMore}
+            style={{ fontSize: 12, padding: '6px 14px' }}
+          >
+            Show more ({subsWin.visibleCount} of {filtered.length})
+          </button>
         </div>
       )}
     </div>

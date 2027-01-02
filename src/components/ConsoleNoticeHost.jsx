@@ -10,7 +10,7 @@ import {
   Info,
   X,
 } from 'lucide-react';
-import { useConsoleNotice } from '../context/ConsoleNoticeContext';
+import { useConsoleNotice, useConsoleNoticeList } from '../context/ConsoleNoticeContext';
 
 const SEVERITY_META = {
   error: {
@@ -315,7 +315,8 @@ function NoticeCard({ notice, onDismiss }) {
 }
 
 export default function ConsoleNoticeHost() {
-  const { notices, dismiss } = useConsoleNotice();
+  const notices = useConsoleNoticeList();
+  const { dismiss } = useConsoleNotice();
   if (!notices.length) return null;
 
   return (

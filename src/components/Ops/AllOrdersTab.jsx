@@ -1,23 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState, useDeferredValue } from 'react';
 import {
-  Search, Loader2, Radio, Bike, MapPin, Package, Phone, Clock,
-  User, SlidersHorizontal, X, ChevronDown, Star, ArrowRight, MoreHorizontal, Edit3, EyeOff, FlaskConical, LayoutGrid, Table2,
+  Search, Loader2, Bike, SlidersHorizontal, X, ChevronDown, ArrowRight, MoreHorizontal, Edit3, EyeOff, FlaskConical, LayoutGrid, Table2,
 } from 'lucide-react';
 import {
-  subscribeRecentB2cOrders,
   fetchOlderB2cOrders,
-  subscribeRecentVerifications,
   fetchVerificationsByIds,
   subscribeSingleB2cOrder,
   searchOrdersInDatabase,
   fetchServiceCategories,
   fetchPricesCatalog,
-  fetchActiveRiders,
-  saveB2cVerification,
   cancelOrderAsManager,
   maskPhone,
 } from '../../firebase';
-import { ActionMenu, MetricFormulaEye, RollingNumber, SlideOverDrawer, StatusPill, formatStatusLabel } from '../ui';
+import { ActionMenu, MetricFormulaEye, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
@@ -52,14 +47,17 @@ import {
   UNASSIGNED_RIDER_KEY,
 } from '../../lib/dispatchTracker';
 import useDispatchData from '../../hooks/useDispatchData';
-import { formatSlot24h } from '../../lib/timeFormat';
+import {
+  subscribeSharedRecentOrders,
+  subscribeSharedRecentVerifications,
+} from '../../lib/liveCollections';
+import useRenderWindow from '../../hooks/useRenderWindow';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery } from '../../lib/b2cSearch';
 import { ALL_AREA_NAMES, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { getShortcutLabels } from '../../lib/platformShortcuts';
-import { fmtDay, fmtKg, EmptyState, ReasonSheet, StatusBadge } from './shared';
-import CustomerAvatar from './CustomerAvatar';
+import { fmtDay, fmtKg, EmptyState, ReasonSheet } from './shared';
+import { OrderRow } from './B2CTab';
 import {
-  OrderRow,
   EditSheet,
   UpgradeSheet,
   EditPaymentSheet,
@@ -70,9 +68,10 @@ import {
   DelaySheet,
   PriorityConfirmSheet,
   TestOrderConfirmSheet,
-} from './B2CTab';
+} from './OrderActionSheets';
 
 const PAGE_SIZE = 150;
+const EMPTY_RIDERS = [];
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 const leadLabels = Object.fromEntries(LEAD_SOURCE_TYPES.map((l) => [l.id, l.label]));
@@ -131,18 +130,20 @@ function timestampMsOf(order) {
   return 0;
 }
 
+const FMT_CREATED_IST = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: '2-digit',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
 function fmtCreatedIst(order) {
   const ms = timestampMsOf(order);
   if (!ms) return '';
   try {
-    return new Intl.DateTimeFormat('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date(ms));
+    return FMT_CREATED_IST.format(new Date(ms));
   } catch {
     return '';
   }
@@ -369,7 +370,7 @@ export default function AllOrdersTab({
   };
   const showRawPhone = Boolean(isAdmin || isDeveloper);
   const istToday = todayIstDay();
-  const dispatchFeed = useDispatchData({ referenceDay: istToday, enabled: true });
+  const dispatchFeed = useDispatchData({ referenceDay: istToday, enabled: true, includeVerifications: false });
   const [recentOrders, setRecentOrders] = useState([]);
   const [olderOrders, setOlderOrders] = useState([]);
   const [dbExtraOrders, setDbExtraOrders] = useState([]);
@@ -385,7 +386,7 @@ export default function AllOrdersTab({
 
   const [categoriesMap, setCategoriesMap] = useState({});
   const [pricesCatalog, setPricesCatalog] = useState({});
-  const [riders, setRiders] = useState([]);
+  const riders = dispatchFeed.riders || EMPTY_RIDERS;
 
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -454,13 +455,10 @@ export default function AllOrdersTab({
     fetchPricesCatalog()
       .then((p) => setPricesCatalog(p || {}))
       .catch((err) => console.error('fetchPricesCatalog error:', err));
-    fetchActiveRiders()
-      .then((list) => setRiders(list || []))
-      .catch((err) => console.error('fetchActiveRiders error:', err));
   }, []);
 
   useEffect(() => {
-    const unsubOrders = subscribeRecentB2cOrders(
+    const unsubOrders = subscribeSharedRecentOrders(
       PAGE_SIZE,
       ({ orders, lastDoc, hasMore: more }) => {
         if (seenIdsRef.current === null) {
@@ -501,7 +499,7 @@ export default function AllOrdersTab({
       },
     );
 
-    const unsubVers = subscribeRecentVerifications(
+    const unsubVers = subscribeSharedRecentVerifications(
       250,
       (vMap) => setLiveVerifications(vMap || {}),
       (err) => console.error('AllOrders subscribeRecentVerifications error:', err),
@@ -562,31 +560,37 @@ export default function AllOrdersTab({
 
   const dispatchRiderIndex = useMemo(() => buildCanonicalRiderIndex(riders), [riders]);
 
-  const dispatchKpis = useMemo(() => {
-    const idx = buildCanonicalRiderIndex(dispatchFeed.riders.length ? dispatchFeed.riders : riders);
-    const classified = [];
+  // Share one classifyOrderForDispatch pass across dispatchKpis and enrichedRows.
+  const dispatchByOrderId = useMemo(() => {
+    const map = new Map();
     for (const o of dispatchFeed.orders) {
+      if (!o?.id) continue;
       const c = classifyOrderForDispatch(o, {
         referenceDay: istToday,
-        riderIndex: idx,
+        riderIndex: dispatchRiderIndex,
         liveBagsByOrderId: dispatchFeed.liveBagsByOrderId,
       });
-      if (c) classified.push(c);
+      if (c) map.set(o.id, c);
     }
+    return map;
+  }, [dispatchFeed.orders, dispatchRiderIndex, dispatchFeed.liveBagsByOrderId, istToday]);
+
+  const dispatchKpis = useMemo(() => {
+    const classified = [...dispatchByOrderId.values()];
     let rf = 'all';
     if (riderFilter === 'unassigned') rf = UNASSIGNED_RIDER_KEY;
     else if (riderFilter !== 'all') {
-      const hit = idx.byName.get(String(riderFilter).toLowerCase().trim());
+      const hit = dispatchRiderIndex.byName.get(String(riderFilter).toLowerCase().trim());
       rf = hit ? hit.id : '__nomatch__';
     }
     return summarizeDispatch(classified, {
-      riders: dispatchFeed.riders.length ? dispatchFeed.riders : riders,
+      riders,
       riderFilter: rf,
       areaFilter,
       search: '',
       includeDoneToday: true,
     }).counts;
-  }, [dispatchFeed.orders, dispatchFeed.riders, dispatchFeed.liveBagsByOrderId, riders, riderFilter, areaFilter, istToday]);
+  }, [dispatchByOrderId, dispatchRiderIndex, riders, riderFilter, areaFilter]);
 
   const activeLiveOrder = selectedOrderId && selectedLiveOrder.orderId === selectedOrderId
     ? selectedLiveOrder.data
@@ -656,19 +660,18 @@ export default function AllOrdersTab({
         _lineSummaries: lineSummaries,
         _bagTags: bagTags,
         _area: area,
-        _delayInfo: classifyOrderDelay(order),
-        _dispatch: classifyOrderForDispatch(order, {
-          referenceDay: todayIstDay(),
+        _delayInfo: classifyOrderDelay(order, { referenceDay: istToday }),
+        _dispatch: dispatchByOrderId.get(order.id) || classifyOrderForDispatch(order, {
+          referenceDay: istToday,
           riderIndex: dispatchRiderIndex,
           liveBagsByOrderId: dispatchFeed.liveBagsByOrderId,
         }),
         _isReady: String(row.orderStatus || '').toLowerCase().includes('ready for delivery'),
         _hasPass: Boolean(order.passApplied || order.andesPassApplied || order.passPlanId),
         _createdLabel: fmtCreatedIst(order),
-        _isNew: newArrivalIds.has(order.id),
       };
     }),
-    [mergedOrders, mergedVerifications, categoriesMap, ridersById, dispatchRiderIndex, dispatchFeed.liveBagsByOrderId, newArrivalIds],
+    [mergedOrders, mergedVerifications, categoriesMap, ridersById, dispatchByOrderId, dispatchRiderIndex, dispatchFeed.liveBagsByOrderId, istToday],
   );
 
   // Rider options for dropdown filter
@@ -950,6 +953,12 @@ export default function AllOrdersTab({
       return b[1].length - a[1].length || a[0].localeCompare(b[0]);
     });
   }, [groupByRider, filteredRows]);
+
+  const flatWin = useRenderWindow(filteredRows, {
+    initialCount: 60,
+    step: 60,
+    resetKey: `${statusTab}|${channelFilter}|${riderFilter}|${areaFilter}|${categoryFilter}|${scheduleFilter}|${dateFilter}|${datePreset}|${planFilter}|${paymentFilter}|${hideCancelled}|${hideTestOrders}|${deferredSearch}|${groupByRider}`,
+  });
 
   const selectedRow = useMemo(
     () => (selectedOrderId ? enrichedRows.find((r) => r.id === selectedOrderId) || null : null),
@@ -1688,7 +1697,7 @@ export default function AllOrdersTab({
         />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {(groupByRider ? groupedByRider : [['', filteredRows]]).map(([groupLabelName, groupItems]) => (
+          {(groupByRider ? groupedByRider : [['', flatWin.visible]]).map(([groupLabelName, groupItems]) => (
             <div key={groupLabelName || '__flat__'} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {groupByRider && (
                 <div
@@ -2033,7 +2042,7 @@ export default function AllOrdersTab({
                               )}
                             </div>
 
-                            {hasAnyMenuAction && (
+                            {hasAnyMenuAction && menuOpen && (
                               <ActionMenu
                                 open={menuOpen}
                                 onClose={() => setOpenMenuRowId(null)}
@@ -2140,6 +2149,20 @@ export default function AllOrdersTab({
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {!groupByRider && flatWin.hasMore && (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '12px 0 4px' }}>
+          <div ref={flatWin.sentinelRef} style={{ height: 1, width: '100%' }} aria-hidden="true" />
+          <button
+            type="button"
+            className="ck-btn-secondary"
+            onClick={flatWin.showMore}
+            style={{ fontSize: 12, padding: '6px 14px' }}
+          >
+            Show more ({flatWin.remaining} remaining)
+          </button>
         </div>
       )}
 

@@ -1,14 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   arrayUnion,
-  collection,
   doc,
   getDoc,
   increment,
-  limit,
-  onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -37,6 +33,8 @@ import {
   X,
 } from 'lucide-react';
 import { cancelOrderAsManager, db, maskPhone } from '../../firebase';
+import { subscribeSharedRiders } from '../../lib/liveCollections';
+import useRenderWindow from '../../hooks/useRenderWindow';
 import { bagDisplayCode, effectiveOrderStatus } from '../../lib/darkStore';
 import {
   formatShortIstDate,
@@ -49,10 +47,11 @@ import { isPureStoreWalkIn } from '../../lib/walkIn';
 import useLiveDelayData from '../../hooks/useLiveDelayData';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ErrorAlertCard from '../ErrorAlertCard';
-import { ActionMenu, CockpitChart, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { ActionMenu, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import CockpitChart from '../ui/CockpitChart';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
-import { AssignRiderSheet } from './B2CTab';
+import { AssignRiderSheet } from './OrderActionSheets';
 
 const DELAY_CATEGORY_FILTERS = [
   { id: 'all', label: 'All Ops Delays' },
@@ -226,6 +225,7 @@ export default function DelayedOnHoldTab({
   const [holdFilter, setHoldFilter] = useState('all');
   const [walkInFilter, setWalkInFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [openDispMenuId, setOpenDispMenuId] = useState(null);
   const dispAnchorRefs = useRef(new Map());
@@ -240,9 +240,8 @@ export default function DelayedOnHoldTab({
   const [contactText, setContactText] = useState('');
 
   useEffect(() => {
-    const unsub = onSnapshot(
-      query(collection(db, 'riders'), limit(300)),
-      (snap) => setRidersList(snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))),
+    const unsub = subscribeSharedRiders(
+      (payload) => setRidersList(payload?.riders || []),
       () => {},
     );
     return () => unsub();
@@ -342,7 +341,7 @@ export default function DelayedOnHoldTab({
 
   const visibleList = useMemo(() => {
     const base = tab === 'delayed' ? opsDelayedList : tab === 'stuck' ? stuckList : tab === 'denied' ? customerDelayedList : walkInList;
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return base.filter(({ order: o, bags, delayInfo }) => {
       if (tab === 'delayed' && delayCatFilter !== 'all' && delayInfo.category !== delayCatFilter) {
         return false;
@@ -360,7 +359,13 @@ export default function DelayedOnHoldTab({
       const hay = `${orderLabel(o)} ${o.id} ${o.userName || ''} ${o.userMobile || o.phone || ''} ${o.area || ''} ${o.deliveryRiderName || o.riderName || ''} ${delayInfo.delayText} ${bagText}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [tab, opsDelayedList, stuckList, customerDelayedList, walkInList, delayCatFilter, holdFilter, walkInFilter, search]);
+  }, [tab, opsDelayedList, stuckList, customerDelayedList, walkInList, delayCatFilter, holdFilter, walkInFilter, deferredSearch]);
+
+  const listWin = useRenderWindow(visibleList.length, {
+    initialCount: 60,
+    step: 60,
+    resetKey: `${tab}|${delayCatFilter}|${holdFilter}|${walkInFilter}|${deferredSearch}`,
+  });
 
   const escalatePriority = async (order, bags, delayInfo) => {
     if (isViewer) return;
@@ -369,7 +374,8 @@ export default function DelayedOnHoldTab({
     setBusyId(oid);
     try {
       const now = serverTimestamp();
-      await setDoc(
+      const batch = writeBatch(db);
+      batch.set(
         doc(db, 'cartdetails', oid),
         {
           priorityPinned: true,
@@ -381,7 +387,7 @@ export default function DelayedOnHoldTab({
         { merge: true },
       );
       for (const b of bags) {
-        await setDoc(
+        batch.set(
           doc(db, 'jute_bags', b.id),
           {
             priority_pinned: true,
@@ -391,6 +397,7 @@ export default function DelayedOnHoldTab({
           { merge: true },
         );
       }
+      await batch.commit();
       showToast(`Escalated ${orderLabel(order)} (${delayInfo.priorityTier} · ${delayInfo.categoryLabel})`);
     } catch (err) {
       setActionError(err);
@@ -439,14 +446,18 @@ export default function DelayedOnHoldTab({
             affectedSlots.get(sid).add(b.id);
           }
         }
-        for (const [sid, rem] of affectedSlots.entries()) {
-          const sSnap = await getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null);
+        const slotEntries = [...affectedSlots.entries()];
+        const slotSnaps = await Promise.all(
+          slotEntries.map(([sid]) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+        );
+        slotEntries.forEach(([sid, rem], idx) => {
+          const sSnap = slotSnaps[idx];
           if (sSnap?.exists()) {
             const cur = Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : [];
             const next = cur.filter((id) => !rem.has(id));
             batch.set(doc(db, 'dark_store_slots', sid), { bagIds: next, usedUnits: next.length, updatedAt: now }, { merge: true });
           }
-        }
+        });
         batch.set(doc(db, 'cartdetails', oid), {
           status: 'delivered',
           zoneStatus: 'delivered',
@@ -482,14 +493,17 @@ export default function DelayedOnHoldTab({
               dropDate: tomorrowIst,
               updatedAt: now,
             };
-        await setDoc(doc(db, 'cartdetails', oid), patch, { merge: true });
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'cartdetails', oid), patch, { merge: true });
         if (phase !== 'pickup') {
           for (const b of bags) {
-            await setDoc(doc(db, 'jute_bags', b.id), { bag_stage: 'rescheduled_return', updated_at: now }, { merge: true });
+            batch.set(doc(db, 'jute_bags', b.id), { bag_stage: 'rescheduled_return', updated_at: now }, { merge: true });
           }
         }
+        await batch.commit();
       } else if (action === 'rewash') {
-        await setDoc(
+        const batch = writeBatch(db);
+        batch.set(
           doc(db, 'cartdetails', oid),
           {
             isRewash: true,
@@ -502,8 +516,9 @@ export default function DelayedOnHoldTab({
           { merge: true },
         );
         for (const b of bags) {
-          await setDoc(doc(db, 'jute_bags', b.id), { bag_stage: 'at_store_intake', updated_at: now }, { merge: true });
+          batch.set(doc(db, 'jute_bags', b.id), { bag_stage: 'at_store_intake', updated_at: now }, { merge: true });
         }
+        await batch.commit();
       } else if (action === 'not_at_location') {
         const nextCheck = Timestamp.fromDate(new Date(Date.now() + 7 * 86400e3));
         await setDoc(
@@ -898,7 +913,7 @@ export default function DelayedOnHoldTab({
               </tr>
             </thead>
             <tbody>
-              {visibleList.map(({ order: o, bags, delayInfo }) => {
+              {visibleList.slice(0, listWin.visibleCount).map(({ order: o, bags, delayInfo }) => {
                 const label = orderLabel(o);
                 const rawPhone = o.userMobile || o.phone || o.mobile || '';
                 const phoneDigits = String(rawPhone).replace(/\D/g, '');
@@ -987,6 +1002,7 @@ export default function DelayedOnHoldTab({
                             >
                               Disposition <ChevronDown size={11} />
                             </button>
+                            {dispOpen && (
                             <ActionMenu
                               open={dispOpen}
                               onClose={() => setOpenDispMenuId(null)}
@@ -1008,6 +1024,7 @@ export default function DelayedOnHoldTab({
                               <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rider_denied', title: `Mark ${label} Rider Denied / Issue?`, body: 'Moves this order out of operational delays into Customer Delayed for review.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><AlertTriangle size={12} /> Rider Denied / Issue</span></button>
                               <button type="button" className="ck-store-opt" onClick={() => { setOpenDispMenuId(null); setConfirmModal({ order: o, phase: delayInfo.phase, action: 'rewash', title: `Send ${label} for Rewash?`, body: 'Flags order as Rewash and moves linked bags back to at_store_intake.' }); }}><span style={{ display: 'inline-flex', gap: 7, alignItems: 'center' }}><RotateCcw size={12} /> Rewash</span></button>
                             </ActionMenu>
+                            )}
                           </>
                         )}
                       </div>
@@ -1026,7 +1043,7 @@ export default function DelayedOnHoldTab({
             gap: 12,
           }}
         >
-          {visibleList.map(({ order: o, bags, delayInfo }) => {
+          {visibleList.slice(0, listWin.visibleCount).map(({ order: o, bags, delayInfo }) => {
             const label = orderLabel(o);
             const rawPhone = o.userMobile || o.phone || o.mobile || '';
             const phoneDigits = String(rawPhone).replace(/\D/g, '');
@@ -1219,6 +1236,7 @@ export default function DelayedOnHoldTab({
                       >
                         Disposition <ChevronDown size={12} />
                       </button>
+                      {openDispMenuId === o.id && (
                       <ActionMenu
                         open={openDispMenuId === o.id}
                         onClose={() => setOpenDispMenuId(null)}
@@ -1278,6 +1296,7 @@ export default function DelayedOnHoldTab({
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><RotateCcw size={12} /> Rewash</span>
                         </button>
                       </ActionMenu>
+                      )}
                     </div>
                   )}
                 </div>

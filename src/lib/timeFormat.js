@@ -2,6 +2,40 @@
 
 const IST_TZ = 'Asia/Kolkata';
 
+const FMT_IST_24H = new Intl.DateTimeFormat('en-IN', {
+  timeZone: IST_TZ,
+  day: '2-digit',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  hourCycle: 'h23',
+});
+
+const FMT_IST_TIME_24H = new Intl.DateTimeFormat('en-IN', {
+  timeZone: IST_TZ,
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  hourCycle: 'h23',
+});
+
+const FMT_SHORT_IST_DATE = new Intl.DateTimeFormat('en-IN', {
+  timeZone: IST_TZ,
+  day: 'numeric',
+  month: 'short',
+});
+
+const FMT_SHORT_IST_DATE_WD = new Intl.DateTimeFormat('en-IN', {
+  timeZone: IST_TZ,
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+});
+
+const SHORT_ISO_CACHE_MAX = 512;
+const shortIsoCache = new Map();
+
 export function toDateObj(val) {
   if (!val) return null;
   if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
@@ -29,9 +63,12 @@ export function toDateObj(val) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-export function formatIst24h(val, opts = {}) {
+export function formatIst24h(val, opts = null) {
   const d = toDateObj(val);
   if (!d) return '—';
+  if (!opts || Object.keys(opts).length === 0) {
+    return FMT_IST_24H.format(d);
+  }
   return d.toLocaleString('en-IN', {
     timeZone: IST_TZ,
     day: '2-digit',
@@ -47,13 +84,7 @@ export function formatIst24h(val, opts = {}) {
 export function formatIstTime24h(val) {
   const d = toDateObj(val);
   if (!d) return '—';
-  return d.toLocaleTimeString('en-IN', {
-    timeZone: IST_TZ,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    hourCycle: 'h23',
-  });
+  return FMT_IST_TIME_24H.format(d);
 }
 
 export function formatHhmm24(hhmm) {
@@ -84,39 +115,33 @@ export const CANONICAL_SLOT_24H = '18:00 - 22:00';
 /** Formats an ISO YYYY-MM-DD string, Date, or Timestamp into concise IST date like "29 Dec". */
 export function formatShortIstDate(val, { weekday = false } = {}) {
   if (!val) return '';
+  const fmt = weekday ? FMT_SHORT_IST_DATE_WD : FMT_SHORT_IST_DATE;
   if (typeof val === 'string') {
     const trimmed = val.trim();
     if (!trimmed) return '';
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const ck = `${weekday ? 'w' : 'd'}|${trimmed}`;
+      const hit = shortIsoCache.get(ck);
+      if (hit !== undefined) return hit;
       const d = new Date(`${trimmed}T12:00:00+05:30`);
       if (!Number.isNaN(d.getTime())) {
-        return d.toLocaleDateString('en-IN', {
-          timeZone: IST_TZ,
-          ...(weekday ? { weekday: 'short' } : {}),
-          day: 'numeric',
-          month: 'short',
-        });
+        const res = fmt.format(d);
+        if (shortIsoCache.size >= SHORT_ISO_CACHE_MAX) {
+          shortIsoCache.delete(shortIsoCache.keys().next().value);
+        }
+        shortIsoCache.set(ck, res);
+        return res;
       }
     }
     if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
       const d = new Date(trimmed);
       if (!Number.isNaN(d.getTime())) {
-        return d.toLocaleDateString('en-IN', {
-          timeZone: IST_TZ,
-          ...(weekday ? { weekday: 'short' } : {}),
-          day: 'numeric',
-          month: 'short',
-        });
+        return fmt.format(d);
       }
     }
     return trimmed;
   }
   const d = toDateObj(val);
   if (!d) return '';
-  return d.toLocaleDateString('en-IN', {
-    timeZone: IST_TZ,
-    ...(weekday ? { weekday: 'short' } : {}),
-    day: 'numeric',
-    month: 'short',
-  });
+  return fmt.format(d);
 }

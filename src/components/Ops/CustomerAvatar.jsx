@@ -14,6 +14,19 @@ function isValidHttpUrl(v) {
   return /^https?:\/\//i.test(s);
 }
 
+export function seedAvatarPhotoCache(uid, url = '', phone = '') {
+  const cleanUid = String(uid || '').trim();
+  const cleanUrl = isValidHttpUrl(url) ? String(url).trim() : '';
+  if (cleanUid) uidCache.set(cleanUid, cleanUrl);
+  const key10 = last10Digits(phone);
+  if (key10.length === 10 && cleanUrl) phoneCache.set(key10, cleanUrl);
+}
+
+export function clearAvatarPhotoCache() {
+  uidCache.clear();
+  phoneCache.clear();
+}
+
 export function extractCustomerPhotoUrl(data) {
   if (!data || typeof data !== 'object') return '';
   if (data.profilePhotoRemoved === true) return '';

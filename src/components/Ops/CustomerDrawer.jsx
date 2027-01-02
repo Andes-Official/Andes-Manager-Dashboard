@@ -37,7 +37,7 @@ import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { buildB2cRow, isCancelledOrder, isPlaceholderPhone, isTestOrderLike, num, SERVICE_GROUPS } from '../../lib/orders';
 import { fmtDay, fmtKg } from './shared';
 import { SlidingTabs, StatusPill } from '../ui';
-import CustomerAvatar from './CustomerAvatar';
+import CustomerAvatar, { clearAvatarPhotoCache, seedAvatarPhotoCache } from './CustomerAvatar';
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
 const isKgLine = (l) => l.group === 'wash_fold' || l.group === 'wash_iron';
@@ -53,6 +53,7 @@ export function clearCustomerDrawerCaches() {
   walletCache.clear();
   profileCache.clear();
   txCache.clear();
+  clearAvatarPhotoCache();
 }
 
 function fmtTimestamp(ts) {
@@ -503,6 +504,9 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
         setProfileState({ loading: true, profile: null });
         fetchUserProfile(uid).then((res) => {
           if (!alive) return;
+          if (res?.profile) {
+            seedAvatarPhotoCache(uid, res.profile.profilePhotoUrl || '', res.profile.mobile || phone || '');
+          }
           profileCache.set(uid, res);
           setProfileState({ loading: false, ...res });
         });

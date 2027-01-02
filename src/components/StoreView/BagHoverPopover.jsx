@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Clock, MapPin, Package, Phone, User } from 'lucide-react';
 import { maskPhone } from '../../firebase';
@@ -9,6 +9,9 @@ import {
   formatShortIstDate,
   formatShortIstDateTime,
 } from '../../lib/delayClassification';
+
+const EMPTY_SIBLINGS = [];
+const EMPTY_STALE = { isStale: false, dwellLabel: '', warningText: '' };
 
 function isTouchOnlyDevice() {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
@@ -37,15 +40,29 @@ export default function BagHoverPopover({ data, showRawPhone = false }) {
     return undefined;
   }, [data?.bag, data?.x, data?.y]);
 
-  if (!data?.bag || isTouchOnlyDevice()) return null;
-  const { bag, order = null, siblingBags = [] } = data;
+  const bag = data?.bag || null;
+  const order = data?.order || null;
+  const siblingBags = data?.siblingBags || EMPTY_SIBLINGS;
+
+  const stale = useMemo(
+    () => (bag ? evaluateStaleRackBag(bag, order) : EMPTY_STALE),
+    [bag, order],
+  );
+  const delay = useMemo(
+    () => (order ? classifyOrderDelay(order, { bags: bag ? [bag, ...siblingBags] : siblingBags }) : null),
+    [order, bag, siblingBags],
+  );
+  const others = useMemo(
+    () => (bag ? siblingBags.filter((sb) => sb && sb.id !== bag.id) : EMPTY_SIBLINGS),
+    [bag, siblingBags],
+  );
+
+  if (!bag || isTouchOnlyDevice()) return null;
 
   const code = bagDisplayCode(bag);
   const slot = bag.slot_id || bag.slotId || '—';
   const stage = stageMeta(bag.bag_stage);
   const lane = laneMeta(bag.service_lane);
-  const stale = evaluateStaleRackBag(bag, order);
-  const delay = order ? classifyOrderDelay(order, { bags: [bag, ...siblingBags] }) : null;
   const isCancelledBag =
     bag?.order_cancelled === true ||
     order?.deleted === true ||
@@ -73,7 +90,6 @@ export default function BagHoverPopover({ data, showRawPhone = false }) {
   }
 
   const cardWidth = 310;
-  const others = siblingBags.filter((sb) => sb && sb.id !== bag.id);
 
   return createPortal(
     <div

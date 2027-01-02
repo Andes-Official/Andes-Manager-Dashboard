@@ -8,7 +8,7 @@ import {
   setPwaBannerOpen,
   subscribePwa,
 } from '../lib/pwa';
-import { isScreenLocked } from '../lib/overlayStack';
+import { useScreenLock } from '../context/ScreenLockContext';
 
 function useIsMobile(maxWidth = 768) {
   const [isMobile, setIsMobile] = useState(() => {
@@ -35,18 +35,10 @@ function useIsMobile(maxWidth = 768) {
 function PwaStatusInner() {
   const [snap, setSnap] = useState(() => getPwaSnapshot());
   const [showIosGuide, setShowIosGuide] = useState(false);
-  const [locked, setLocked] = useState(() => isScreenLocked());
+  const { isLocked: locked } = useScreenLock();
   const isMobile = useIsMobile(768);
 
   useEffect(() => subscribePwa(setSnap), []);
-
-  useEffect(() => {
-    if (!isMobile || snap.installed || snap.dismissed) return undefined;
-    const timer = window.setInterval(() => {
-      setLocked(isScreenLocked());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isMobile, snap.installed, snap.dismissed]);
 
   const showInstallBanner = Boolean(
     isMobile &&

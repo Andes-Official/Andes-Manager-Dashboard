@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
 import { Loader2, ShieldAlert, X } from 'lucide-react';
 import { useOverlayEscape } from '../../lib/overlayStack';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 
 const MIN_REASON_LEN = 15;
 
@@ -70,42 +70,39 @@ export default function ConfirmDeleteModal({
     }
   };
 
+  const { mounted, visible } = useAnimatedMount(open, 180);
   const displayError = error || localError;
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || !mounted) return null;
 
   return createPortal(
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          key="ck-del-wrap"
-          className="ck-modal-wrap"
-          style={{ zIndex: 9920 }}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
-        >
-          <motion.div
-            key="ck-del-overlay"
-            className="ck-overlay"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            onClick={() => !busy && onClose?.()}
-          />
-          <motion.div
-            key="ck-del-card"
-            role="alertdialog"
-            aria-modal="true"
-            aria-label={title}
-            className="ck-modal-card"
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.18, ease: [0.22, 0.8, 0.2, 1] }}
-            onClick={(e) => e.stopPropagation()}
-          >
+    <div
+      className="ck-modal-wrap"
+      style={{
+        zIndex: 9920,
+        opacity: visible ? 1 : 0,
+        transition: 'opacity 140ms ease',
+      }}
+    >
+      <div
+        className="ck-overlay"
+        style={{
+          opacity: visible ? 1 : 0,
+          transition: 'opacity 150ms ease',
+        }}
+        onClick={() => !busy && onClose?.()}
+      />
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title}
+        className="ck-modal-card"
+        style={{
+          opacity: visible ? 1 : 0,
+          transform: visible ? 'translate3d(0, 0, 0) scale(1)' : 'translate3d(0, 8px, 0) scale(0.96)',
+          transition: 'opacity 180ms cubic-bezier(0.22, 0.8, 0.2, 1), transform 180ms cubic-bezier(0.22, 0.8, 0.2, 1)',
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
             <div
               style={{
                 display: 'flex',
@@ -228,10 +225,8 @@ export default function ConfirmDeleteModal({
                 </button>
               </div>
             </form>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>,
+      </div>
+    </div>,
     document.body,
   );
 }

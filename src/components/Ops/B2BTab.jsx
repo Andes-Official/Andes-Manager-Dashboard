@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 import {
@@ -7,13 +7,15 @@ import {
 } from 'lucide-react';
 import { addB2bEntry, updateB2bEntry, deleteB2bEntry, fetchStoreB2bReference, uploadB2bPhoto, db } from '../../firebase';
 import { useOverlayEscape } from '../../lib/overlayStack';
-import { CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import CockpitChart from '../ui/CockpitChart';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { num, round1, calculateB2bBatchRevenue, hasManualB2bAmount, calculateBatchWeight, isHostel99Client, isAalayClient, getAalayCycleRange } from '../../lib/orders';
 import {
   fmtKg, fmtDay, todayStr, rangeLabel, EmptyState, Sheet, StatusBadge, RowActions, ReasonSheet, HistoryList,
   STATUS_FILTERS, matchesFilter,
 } from './shared';
+import useRenderWindow from '../../hooks/useRenderWindow';
 
 // Same four status chips as the B2C page.
 const B2B_STATUS_FILTERS = STATUS_FILTERS.filter((f) => ['all', 'todo', 'verified', 'cancelled'].includes(f.id));
@@ -709,7 +711,7 @@ function B2bPaymentSheet({ entry, countOnDate = 1, onClose }) {
   );
 }
 
-function EntryRow({ entry, countOnDate = 1, isViewer = false, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
+const EntryRow = React.memo(function EntryRow({ entry, countOnDate = 1, isViewer = false, onEdit, onEditPayment, onCancel, onDelete, onZoomPhoto }) {
   const { notify } = useConsoleNotice();
   const [busy, setBusy] = useState(false);
   const [pendingAction, setPendingAction] = useState(null);
@@ -883,7 +885,7 @@ function EntryRow({ entry, countOnDate = 1, isViewer = false, onEdit, onEditPaym
       )}
     </div>
   );
-}
+});
 
 function StoreReference({ range, entries, isViewer = false, onImportRow = null }) {
   const [rows, setRows] = useState(null);
@@ -893,9 +895,17 @@ function StoreReference({ range, entries, isViewer = false, onImportRow = null }
     fetchStoreB2bReference(range.from, range.to).then((r) => alive && setRows(r)).catch(() => alive && setRows([]));
     return () => { alive = false; };
   }, [range.from, range.to]);
+  const clothesByClient = useMemo(() => {
+    const map = new Map();
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (e.status === 'cancelled') continue;
+      map.set(e.client, (map.get(e.client) || 0) + num(e.clothes));
+    }
+    return map;
+  }, [entries]);
   if (!rows?.length) return null;
-  const entered = (client) => entries.filter((e) => e.client === client && e.status !== 'cancelled')
-    .reduce((s, e) => s + num(e.clothes), 0);
+  const entered = (client) => clothesByClient.get(client) || 0;
   return (
     <div className="ck-bento" style={{ overflow: 'hidden', padding: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '11px 14px', borderBottom: '1px solid var(--ck-border)', fontSize: 12.5, fontWeight: 700, color: 'var(--ck-text)' }}>
@@ -1117,6 +1127,7 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
   const [lastLoggedDate, setLastLoggedDate] = useState('');
   const [filter, setFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [editing, setEditing] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
@@ -1162,16 +1173,28 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
     return counts;
   }, [entries]);
 
-  const counts = useMemo(() => Object.fromEntries(B2B_STATUS_FILTERS.map((f) => [f.id, entries.filter((e) => matchesFilter(e.status, f.id)).length])), [entries]);
+  const counts = useMemo(() => {
+    const out = {};
+    for (let i = 0; i < B2B_STATUS_FILTERS.length; i += 1) out[B2B_STATUS_FILTERS[i].id] = 0;
+    for (let i = 0; i < entries.length; i += 1) {
+      const st = entries[i].status;
+      for (let j = 0; j < B2B_STATUS_FILTERS.length; j += 1) {
+        const fid = B2B_STATUS_FILTERS[j].id;
+        if (matchesFilter(st, fid)) out[fid] += 1;
+      }
+    }
+    return out;
+  }, [entries]);
   const list = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return entries.filter((e) => {
       if (!matchesFilter(e.status, filter)) return false;
       if (!q) return true;
       const hay = `${e.client || ''} ${displayB2bClientName(e.client)} ${e.batchNo || ''} ${e.date || ''} ${e.note || ''} ${(e.items || []).map((i) => i.name).join(' ')}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [entries, filter, searchQuery]);
+  }, [entries, filter, deferredSearchQuery]);
+  const listWin = useRenderWindow(list, { initialCount: 60, step: 60, resetKey: `${filter}|${deferredSearchQuery}|${range?.from}|${range?.to}` });
 
   const businessTally = useMemo(() => {
     const byClient = {};
@@ -1460,7 +1483,7 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
                   </tr>
                 </thead>
                 <tbody>
-                  {list.map((e) => {
+                  {listWin.visible.map((e) => {
                     const countOnDate = isHostel99Client(e.client) ? (h99CountsByDate[e.date] || 1) : 1;
                     const displayKg = num(e.kg) > 0 ? num(e.kg) : calculateBatchWeight(e.items);
                     const displayAmount = calculateB2bBatchRevenue(e, countOnDate);
@@ -1516,7 +1539,7 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {list.map((e) => (
+              {listWin.visible.map((e) => (
                 <EntryRow
                   key={e.id}
                   entry={e}
@@ -1529,6 +1552,20 @@ export default function B2BTab({ range, entries = [], clients = [], properties =
                   onZoomPhoto={(url, title) => setZoomPhoto({ url, title })}
                 />
               ))}
+            </div>
+          )}
+
+          {listWin.hasMore && (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '12px 0 4px' }}>
+              <div ref={listWin.sentinelRef} style={{ height: 1, width: '100%' }} aria-hidden="true" />
+              <button
+                type="button"
+                className="ck-btn-secondary"
+                onClick={listWin.showMore}
+                style={{ fontSize: 12, padding: '6px 14px' }}
+              >
+                Show more ({listWin.remaining} remaining)
+              </button>
             </div>
           )}
 

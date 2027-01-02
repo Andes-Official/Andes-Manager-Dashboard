@@ -27,18 +27,19 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined
-          if (id.includes('/react/') || id.includes('\\react\\') || id.includes('react-dom') || id.includes('scheduler')) {
+          const norm = id.replace(/\\/g, '/')
+          if (!norm.includes('/node_modules/')) return undefined
+          if (norm.includes('/node_modules/react/') || norm.includes('/node_modules/react-dom/') || norm.includes('/node_modules/scheduler/')) {
             return 'vendor-react'
           }
-          if (id.includes('firebase') || id.includes('@firebase')) {
+          if ((norm.includes('/firebase/') || norm.includes('/@firebase/')) && !norm.includes('storage')) {
             return 'vendor-firebase'
           }
-          if (id.includes('leaflet')) {
-            return 'vendor-leaflet'
+          if (norm.includes('/echarts/') || norm.includes('/zrender/')) {
+            return 'vendor-echarts'
           }
-          if (id.includes('lucide-react')) {
-            return 'vendor-ui'
+          if (norm.includes('/leaflet/')) {
+            return 'vendor-leaflet'
           }
           return undefined
         },

@@ -1,11 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import * as echarts from 'echarts';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { loadEcharts } from '../../lib/loadEcharts';
+import { useConsoleTheme } from '../../lib/themeStore';
 import MetricFormulaEye from './MetricFormulaEye';
-
-function readTheme() {
-  if (typeof document === 'undefined') return 'dark';
-  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-}
 
 function mergeAxis(axis, palette) {
   if (!axis) return axis;
@@ -34,9 +30,9 @@ function mergeAxis(axis, palette) {
 }
 
 /**
- * Theme-aware reusable ECharts surface for Andes Manager Cockpit.
+ * Theme-aware reusable ECharts surface (lazily loads tree-shaken echarts/core).
  */
-export default function CockpitChart({
+function CockpitChartInner({
   title,
   subtitle,
   option,
@@ -51,15 +47,23 @@ export default function CockpitChart({
   const hostRef = useRef(null);
   const chartRef = useRef(null);
   const onClickRef = useRef(onChartClick);
-  onClickRef.current = onChartClick;
-  const [theme, setTheme] = useState(readTheme);
+  useEffect(() => {
+    onClickRef.current = onChartClick;
+  }, [onChartClick]);
+  const theme = useConsoleTheme();
+  const [echartsLib, setEchartsLib] = useState(null);
+  const hasOption = Boolean(option);
 
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
-    const obs = new MutationObserver(() => setTheme(readTheme()));
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => obs.disconnect();
-  }, []);
+    if (empty || !hasOption) return undefined;
+    let cancelled = false;
+    loadEcharts()
+      .then((lib) => {
+        if (!cancelled) setEchartsLib(() => lib);
+      })
+      .catch(() => { /* ignore transient chunk errors */ });
+    return () => { cancelled = true; };
+  }, [empty, hasOption]);
 
   const themedOption = useMemo(() => {
     if (!option || typeof option !== 'object') return null;
@@ -119,8 +123,8 @@ export default function CockpitChart({
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || empty || !themedOption) {
-      if (chartRef.current && !chartRef.current.isDisposed()) {
+    if (!el || empty || !themedOption || !echartsLib) {
+      if (empty && chartRef.current && !chartRef.current.isDisposed()) {
         chartRef.current.dispose();
         chartRef.current = null;
       }
@@ -129,24 +133,35 @@ export default function CockpitChart({
     let chart = chartRef.current;
     if (!chart || chart.isDisposed() || (typeof chart.getDom === 'function' && chart.getDom() !== el)) {
       if (chart && !chart.isDisposed()) chart.dispose();
-      chart = echarts.init(el, undefined, { renderer: 'canvas' });
+      chart = echartsLib.init(el, undefined, { renderer: 'canvas' });
       chartRef.current = chart;
+      if (typeof chart.on === 'function') {
+        chart.on('click', (params) => onClickRef.current?.(params));
+      }
     }
     chart.setOption(themedOption, { notMerge: true });
-    if (typeof chart.off === 'function') chart.off('click');
-    if (typeof chart.on === 'function') chart.on('click', (params) => onClickRef.current?.(params));
     return undefined;
-  }, [themedOption, empty]);
+  }, [themedOption, empty, echartsLib]);
 
   useEffect(() => {
     const el = hostRef.current;
-    if (!el || empty || typeof ResizeObserver === 'undefined') return undefined;
+    if (!el || empty || !echartsLib || typeof ResizeObserver === 'undefined') return undefined;
+    let rafId = 0;
     const ro = new ResizeObserver(() => {
-      try { if (chartRef.current && !chartRef.current.isDisposed()) chartRef.current.resize(); } catch { /* ignore */ }
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        try {
+          if (chartRef.current && !chartRef.current.isDisposed()) chartRef.current.resize();
+        } catch { /* ignore */ }
+      });
     });
     ro.observe(el);
-    return () => { ro.disconnect(); };
-  }, [empty]);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
+  }, [empty, echartsLib]);
 
   useEffect(() => () => {
     if (chartRef.current && !chartRef.current.isDisposed()) {
@@ -211,3 +226,6 @@ export default function CockpitChart({
     </div>
   );
 }
+
+const CockpitChart = memo(CockpitChartInner);
+export default CockpitChart;

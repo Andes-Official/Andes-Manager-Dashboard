@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useDeferredValue, useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import {
-  AlertCircle, Plus, Camera, Image as ImageIcon, Trash2, CheckCircle2,
-  Clock, AlertTriangle, Building2, Users, ExternalLink, X, Loader2, MessageSquare, Edit2, Search
+  Plus, Camera, Image as ImageIcon, Trash2, CheckCircle2,
+  Building2, Users, ExternalLink, X, Loader2, Edit2, Search
 } from 'lucide-react';
 import {
   subscribeManagerIssues, subscribeCustomerComplaints, addManagerIssue, updateManagerIssue, deleteManagerIssue, uploadIssuePhoto, db,
@@ -97,6 +97,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
   const [sourceFilter, setSourceFilter] = useState('all'); // 'all' | 'ops' | 'customer'
   const [filter, setFilter] = useState('all'); // 'all' | 'b2b' | 'b2c' | 'pending' | 'critical' | 'resolved'
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [reporting, setReporting] = useState(false);
   const [viewingPhoto, setViewingPhoto] = useState(null);
   const [busyIssueIds, setBusyIssueIds] = useState(() => new Set());
@@ -438,18 +439,30 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
     setSubmitting(false);
   };
 
-  // Metrics
+  // Metrics (single pass)
   const metrics = useMemo(() => {
-    const total = issues.length;
-    const pending = issues.filter((i) => i.status !== 'resolved').length;
-    const critical = issues.filter((i) => (i.severity === 'critical' || i.severity === 'high') && i.status !== 'resolved').length;
-    const resolved = issues.filter((i) => i.status === 'resolved').length;
-    return { total, pending, critical, resolved };
+    let pending = 0;
+    let critical = 0;
+    let resolved = 0;
+    let b2b = 0;
+    let b2c = 0;
+    for (let i = 0; i < issues.length; i += 1) {
+      const item = issues[i];
+      if (item.scope === 'b2b') b2b += 1;
+      else if (item.scope === 'b2c') b2c += 1;
+      if (item.status === 'resolved') {
+        resolved += 1;
+      } else {
+        pending += 1;
+        if (item.severity === 'critical' || item.severity === 'high') critical += 1;
+      }
+    }
+    return { total: issues.length, pending, critical, resolved, b2b, b2c };
   }, [issues]);
 
   // Filtered List
   const filteredIssues = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return issues.filter((item) => {
       if (filter === 'b2b' && item.scope !== 'b2b') return false;
       if (filter === 'b2c' && item.scope !== 'b2c') return false;
@@ -460,7 +473,7 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
       const hay = `${item.linkedEntity || ''} ${item.issueType || ''} ${item.title || ''} ${item.description || ''} ${item.reportedBy || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [issues, filter, searchQuery]);
+  }, [issues, filter, deferredSearchQuery]);
 
   return (
     <div className="issues-container" style={{ display: 'flex', flexDirection: 'column', gap: 14, color: 'var(--ck-text)' }}>
@@ -574,8 +587,8 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
               { id: 'all', label: `All (${metrics.total})` },
               { id: 'pending', label: `Pending (${metrics.pending})` },
               { id: 'critical', label: `Critical (${metrics.critical})` },
-              { id: 'b2b', label: `B2B (${issues.filter((i) => i.scope === 'b2b').length})` },
-              { id: 'b2c', label: `B2C (${issues.filter((i) => i.scope === 'b2c').length})` },
+              { id: 'b2b', label: `B2B (${metrics.b2b})` },
+              { id: 'b2c', label: `B2C (${metrics.b2c})` },
               { id: 'resolved', label: `Resolved (${metrics.resolved})` },
             ].map((f) => (
               <button
@@ -745,6 +758,8 @@ export default function IssuesTab({ clients = [], canDelete = false, permissions
                     <img
                       src={item.photoUrl || item.photoUrls[0]}
                       alt="Proof"
+                      loading="lazy"
+                      decoding="async"
                       style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--ck-border-strong)', cursor: 'pointer' }}
                       onClick={() => setViewingPhoto(item.photoUrl || item.photoUrls[0])}
                     />

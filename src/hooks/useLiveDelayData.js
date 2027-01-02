@@ -1,34 +1,48 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { db } from '../firebase';
-import { bagIsInCirculation } from '../lib/darkStore';
-import { resolveOrderPhase, summarizeLiveDelays, classifyOrderDelay, todayIstDay } from '../lib/delayClassification';
+import {
+  subscribeSharedActiveOrders,
+  subscribeSharedJuteBags,
+} from '../lib/liveCollections';
+import { resolveOrderPhase, summarizeLiveDelays, todayIstDay } from '../lib/delayClassification';
 import { classifyOrderForDispatch, countCanonicalUnassigned } from '../lib/dispatchTracker';
 import { isTestOrderLike } from '../lib/walkIn';
 
-const CLOSED_QUERY_STATUSES = [
-  'delivered',
-  'Delivered',
-  'completed',
-  'Completed',
-  'cancelled',
-  'Cancelled',
-  'canceled',
-  'delivered_at_next_door',
-  'archived',
-];
+const FOOTWEAR_RE = /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/i;
+
+function hasFootwearInOrder(o) {
+  if (!o) return false;
+  if (o.hasShoes || o.shoeStage || (o.shoePairs && o.shoePairs > 0)) return true;
+  const checkVal = (val) => {
+    if (!val) return false;
+    if (typeof val === 'string') return FOOTWEAR_RE.test(val);
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) {
+        if (checkVal(val[i])) return true;
+      }
+      return false;
+    }
+    if (typeof val === 'object') {
+      for (const k in val) {
+        if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
+        if (FOOTWEAR_RE.test(k)) return true;
+        const v = val[k];
+        if (typeof v === 'string' && FOOTWEAR_RE.test(v)) return true;
+      }
+    }
+    return false;
+  };
+  return checkVal(o.services) || checkVal(o.bags);
+}
 
 /**
- * Single live Firestore subscription for active non-terminal orders and active jute bags.
- * Shared across App.jsx sidebar badge, OverviewTab alert bar, and DelayedOnHoldTab so all three
- * always display identical live numbers with zero duplicate reads.
+ * Shared live Firestore subscription for active non-terminal orders and active jute bags.
+ * Powered by `liveCollections` ref-counted channels so ALL tabs share ONE underlying listener each.
  */
 export default function useLiveDelayData(enabled = true) {
   const [reloadTick, setReloadTick] = useState(0);
-  const [ordersState, setOrdersState] = useState({ tick: -1, list: [] });
-  const [bagsReadyTick, setBagsReadyTick] = useState(-1);
-  const [bagsByOrder, setBagsByOrder] = useState({});
-  const [errorState, setErrorState] = useState({ tick: -1, value: null });
+  const [ordersState, setOrdersState] = useState({ ready: false, list: [] });
+  const [bagsState, setBagsState] = useState({ ready: false, bags: [], bagsByOrder: {}, liveBagsByOrderId: new Map() });
+  const [errorState, setErrorState] = useState(null);
   const [dayKey, setDayKey] = useState(() => todayIstDay());
 
   useEffect(() => {
@@ -46,49 +60,30 @@ export default function useLiveDelayData(enabled = true) {
 
   useEffect(() => {
     if (!enabled) return undefined;
-    const currentTick = reloadTick;
 
-    const unsubOrders = onSnapshot(
-      query(
-        collection(db, 'cartdetails'),
-        where('status', 'not-in', CLOSED_QUERY_STATUSES),
-        limit(400),
-      ),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .filter((r) => resolveOrderPhase(r) !== 'terminal');
-        setOrdersState({ tick: currentTick, list });
-        setErrorState({ tick: currentTick, value: null });
+    const unsubOrders = subscribeSharedActiveOrders(
+      (rawList) => {
+        const list = (rawList || []).filter((r) => resolveOrderPhase(r) !== 'terminal');
+        setOrdersState({ ready: true, list });
+        setErrorState(null);
       },
       (err) => {
-        setOrdersState((prev) => ({ tick: currentTick, list: prev.list }));
-        setErrorState({ tick: currentTick, value: err });
+        setOrdersState((prev) => ({ ready: true, list: prev.list }));
+        setErrorState(err);
       },
     );
 
-    const unsubBags = onSnapshot(
-      collection(db, 'jute_bags'),
-      (snap) => {
-        const map = {};
-        const pushBag = (oid, data) => {
-          const clean = String(oid || '').trim();
-          if (!clean) return;
-          if (!map[clean]) map[clean] = [];
-          if (!map[clean].some((b) => b.id === data.id)) map[clean].push(data);
-        };
-        snap.docs.forEach((d) => {
-          const data = { id: d.id, ...d.data() };
-          if (!bagIsInCirculation(data) && !data.conflict_flag) return;
-          pushBag(data.current_order_id, data);
-          pushBag(data.conflict_order_id, data);
-          pushBag(data.order_id, data);
+    const unsubBags = subscribeSharedJuteBags(
+      (payload) => {
+        setBagsState({
+          ready: true,
+          bags: payload?.bags || [],
+          bagsByOrder: payload?.bagsByOrder || {},
+          liveBagsByOrderId: payload?.liveBagsByOrderId || new Map(),
         });
-        setBagsByOrder(map);
-        setBagsReadyTick(currentTick);
       },
       () => {
-        setBagsReadyTick(currentTick);
+        setBagsState((prev) => ({ ...prev, ready: true }));
       },
     );
 
@@ -99,8 +94,10 @@ export default function useLiveDelayData(enabled = true) {
   }, [enabled, reloadTick]);
 
   const orders = ordersState.list;
-  const loading = enabled && (ordersState.tick !== reloadTick || bagsReadyTick !== reloadTick);
-  const error = errorState.tick === reloadTick ? errorState.value : null;
+  const bagsByOrder = bagsState.bagsByOrder;
+  const juteBags = bagsState.bags;
+  const loading = enabled && (!ordersState.ready || !bagsState.ready);
+  const error = errorState;
 
   const summary = useMemo(
     () => summarizeLiveDelays(orders, { bagsByOrder, referenceDay: dayKey }),
@@ -109,17 +106,20 @@ export default function useLiveDelayData(enabled = true) {
 
   const unassignedCount = useMemo(() => {
     const classified = [];
-    const bagMap = new Map(Object.entries(bagsByOrder || {}));
+    const bagMap = bagsState.liveBagsByOrderId instanceof Map
+      ? bagsState.liveBagsByOrderId
+      : new Map(Object.entries(bagsByOrder || {}));
     for (const o of orders) {
       if (!o || isTestOrderLike(o)) continue;
       const item = classifyOrderForDispatch(o, {
         bags: bagsByOrder[o.id] || [],
         liveBagsByOrderId: bagMap,
+        referenceDay: dayKey,
       });
       if (item) classified.push(item);
     }
     return countCanonicalUnassigned(classified);
-  }, [orders, bagsByOrder]);
+  }, [orders, bagsByOrder, bagsState.liveBagsByOrderId, dayKey]);
 
   const footwearStats = useMemo(() => {
     const shoeBagOrderIds = new Set();
@@ -133,32 +133,33 @@ export default function useLiveDelayData(enabled = true) {
         }
       }
     }
+    const delayByOrderId = new Map();
+    for (const entry of summary.classifiedOrders) {
+      if (entry?.order?.id) delayByOrderId.set(entry.order.id, entry.delayInfo);
+    }
     let count = 0;
     let overdue = 0;
     for (const o of orders) {
       if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) continue;
       if (resolveOrderPhase(o) === 'terminal' || isTestOrderLike(o)) continue;
-      const isShoe = shoeBagOrderIds.has(o.id)
-        || o.hasShoes
-        || o.shoeStage
-        || (o.shoePairs && o.shoePairs > 0)
-        || /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/.test(JSON.stringify([o.services, o.bags]).toLowerCase());
+      const isShoe = shoeBagOrderIds.has(o.id) || hasFootwearInOrder(o);
       if (!isShoe) continue;
       count += 1;
-      const d = classifyOrderDelay(o, { bags: bagsByOrder[o.id] || [] });
-      if (d.isOperationalDelay) overdue += 1;
+      const d = delayByOrderId.get(o.id);
+      if (d?.isOperationalDelay) overdue += 1;
     }
     return { count, overdue };
-  }, [orders, bagsByOrder]);
+  }, [orders, bagsByOrder, summary.classifiedOrders]);
 
-  return {
+  return useMemo(() => ({
     loading,
     error,
     refresh,
     orders,
     bagsByOrder,
+    juteBags,
     unassignedCount,
     footwearStats,
     ...summary,
-  };
+  }), [loading, error, refresh, orders, bagsByOrder, juteBags, unassignedCount, footwearStats, summary]);
 }

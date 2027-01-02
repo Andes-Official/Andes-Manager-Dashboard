@@ -28,10 +28,23 @@ function escapeRegExp(str) {
 const isNumericToken = (t) => /^#?₹?\d+([.,]\d+)?$/.test(t);
 const hasLetter = (t) => /[a-z]/i.test(t);
 
+let _edPrev2 = new Int32Array(64);
+let _edPrev1 = new Int32Array(64);
+let _edCurr = new Int32Array(64);
+
+function ensureEdRows(len) {
+  if (_edCurr.length < len) {
+    const nextCap = Math.max(len, _edCurr.length * 2);
+    _edPrev2 = new Int32Array(nextCap);
+    _edPrev1 = new Int32Array(nextCap);
+    _edCurr = new Int32Array(nextCap);
+  }
+}
+
 /**
  * Bounded Damerau-Levenshtein distance (supports insertions, deletions,
  * substitutions, and adjacent transpositions like "shrit" <-> "shirt").
- * Returns `maxDist + 1` early if exceeded.
+ * Returns `maxDist + 1` early if exceeded. Uses 3 reusable Int32Array scratch rows.
  */
 function editDistance(a, b, maxDist) {
   const al = a.length;
@@ -41,28 +54,39 @@ function editDistance(a, b, maxDist) {
   if (al === 0) return bl;
   if (bl === 0) return al;
 
-  const d = Array.from({ length: al + 1 }, () => new Array(bl + 1).fill(0));
-  for (let i = 0; i <= al; i += 1) d[i][0] = i;
-  for (let j = 0; j <= bl; j += 1) d[0][j] = j;
+  ensureEdRows(bl + 1);
+  let prev2 = _edPrev2;
+  let prev1 = _edPrev1;
+  let curr = _edCurr;
+  for (let j = 0; j <= bl; j += 1) prev1[j] = j;
 
   for (let i = 1; i <= al; i += 1) {
-    let rowMin = maxDist + 1;
+    curr[0] = i;
+    let rowMin = i;
+    const aChar = a.charCodeAt(i - 1);
+    const aPrevChar = i > 1 ? a.charCodeAt(i - 2) : -1;
     for (let j = 1; j <= bl; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let val = Math.min(
-        d[i - 1][j] + 1,
-        d[i][j - 1] + 1,
-        d[i - 1][j - 1] + cost,
-      );
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        val = Math.min(val, d[i - 2][j - 2] + 1);
+      const bChar = b.charCodeAt(j - 1);
+      const cost = aChar === bChar ? 0 : 1;
+      let val = prev1[j] + 1;
+      const ins = curr[j - 1] + 1;
+      if (ins < val) val = ins;
+      const sub = prev1[j - 1] + cost;
+      if (sub < val) val = sub;
+      if (i > 1 && j > 1 && aChar === b.charCodeAt(j - 2) && aPrevChar === bChar) {
+        const trans = prev2[j - 2] + 1;
+        if (trans < val) val = trans;
       }
-      d[i][j] = val;
+      curr[j] = val;
       if (val < rowMin) rowMin = val;
     }
     if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev2;
+    prev2 = prev1;
+    prev1 = curr;
+    curr = tmp;
   }
-  return d[al][bl];
+  return prev1[bl];
 }
 
 function maxFuzzyDistance(token) {
@@ -104,10 +128,28 @@ function scoreTokenInField(field, token) {
     }
     if (dist <= maxDist) {
       const s = dist === 1 ? 75 : 55;
+      if (s === 75) return 75;
       if (s > best) best = s;
     }
   }
   return best;
+}
+
+const EXACT_RX_CACHE = new Map();
+const EXACT_RX_CACHE_MAX = 128;
+
+function getExactHighlightMeta(tokens) {
+  const key = tokens.join('\0');
+  const hit = EXACT_RX_CACHE.get(key);
+  if (hit) return hit;
+  const sorted = [...tokens].sort((a, b) => b.length - a.length);
+  const pattern = sorted.map(escapeRegExp).filter(Boolean).join('|');
+  const meta = pattern ? { re: new RegExp(`(${pattern})`, 'gi'), termSet: new Set(sorted) } : null;
+  if (EXACT_RX_CACHE.size >= EXACT_RX_CACHE_MAX) {
+    EXACT_RX_CACHE.delete(EXACT_RX_CACHE.keys().next().value);
+  }
+  if (meta) EXACT_RX_CACHE.set(key, meta);
+  return meta;
 }
 
 /** Splits `text` into plain / highlighted segments (supports both exact & fuzzy word hits). */
@@ -118,21 +160,25 @@ export function splitHighlightParts(text, tokens) {
   // Collect exact tokens + any fuzzy-matched words present in this text
   const highlightTerms = new Set();
   const strLower = str.toLowerCase();
-  const words = str.match(/[a-z0-9]+/gi) || [];
+  let words = null;
+  let hasFuzzy = false;
 
-  for (const t of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
     if (strLower.includes(t)) {
       highlightTerms.add(t);
     } else {
       const maxDist = maxFuzzyDistance(t);
       if (maxDist > 0) {
-        for (const w of words) {
-          const wl = w.toLowerCase();
+        if (words === null) words = str.match(/[a-z0-9]+/gi) || [];
+        for (let j = 0; j < words.length; j += 1) {
+          const wl = words[j].toLowerCase();
           if (wl.length < 3) continue;
           const dFull = editDistance(t, wl, maxDist);
           const dPre = wl.length > t.length ? editDistance(t, wl.slice(0, t.length), maxDist) : maxDist + 1;
           if (dFull <= maxDist || dPre <= maxDist) {
             highlightTerms.add(wl);
+            hasFuzzy = true;
           }
         }
       }
@@ -141,12 +187,21 @@ export function splitHighlightParts(text, tokens) {
 
   if (highlightTerms.size === 0) return [{ text: str, hit: false }];
 
-  const sorted = [...highlightTerms].sort((a, b) => b.length - a.length);
-  const pattern = sorted.map(escapeRegExp).filter(Boolean).join('|');
-  if (!pattern) return [{ text: str, hit: false }];
+  let re;
+  let termSet;
+  if (!hasFuzzy) {
+    const cached = getExactHighlightMeta(tokens);
+    if (!cached) return [{ text: str, hit: false }];
+    re = cached.re;
+    termSet = cached.termSet;
+  } else {
+    const sorted = [...highlightTerms].sort((a, b) => b.length - a.length);
+    const pattern = sorted.map(escapeRegExp).filter(Boolean).join('|');
+    if (!pattern) return [{ text: str, hit: false }];
+    re = new RegExp(`(${pattern})`, 'gi');
+    termSet = new Set(sorted);
+  }
 
-  const re = new RegExp(`(${pattern})`, 'gi');
-  const termSet = new Set(sorted);
   return str
     .split(re)
     .filter((p) => p.length > 0)

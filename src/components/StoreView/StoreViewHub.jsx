@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import {
@@ -30,7 +30,6 @@ import {
   Camera,
   CheckCircle2,
   Clock,
-  Coffee,
   Columns3,
   Edit3,
   ExternalLink,
@@ -38,7 +37,6 @@ import {
   EyeOff,
   Footprints,
   Grid3X3,
-  KeyRound,
   Layers,
   MapPin,
   MessageSquareWarning,
@@ -68,20 +66,27 @@ import {
   fetchCustomerWalletSummary,
   fetchUserProfile,
   maskPhone,
-  subscribeRiderShifts,
-  subscribeStoreConfig,
 } from '../../firebase';
-import { ActionMenu, CockpitChart, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import { ActionMenu, ConfirmDeleteModal, MetricFormulaEye, RollingNumber, StatusPill } from '../ui';
+import CockpitChart from '../ui/CockpitChart';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useScreenLock } from '../../context/ScreenLockContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
 
+let _scanAudioCtx = null;
+
 function playScanChime(kind = 'ok') {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!_scanAudioCtx || _scanAudioCtx.state === 'closed') {
+      _scanAudioCtx = new AudioCtx();
+    }
+    const ctx = _scanAudioCtx;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
@@ -114,7 +119,7 @@ import { getOrderPartialMeta } from '../../lib/partialDelivery';
 import { formatActionableError } from '../../lib/errorGuidance';
 import ManagerAreaPickerModal from './ManagerAreaPickerModal';
 import { recordManagerDeletionReport } from '../../lib/deletionReports';
-import { buildB2cRow, classifyPipelineStage, humanizeOrderStatus, isCancelledOrder, isOrderDelivered, isTestOrderLike } from '../../lib/orders';
+import { classifyPipelineStage, humanizeOrderStatus, isCancelledOrder, isOrderDelivered, isTestOrderLike } from '../../lib/orders';
 import {
   formatBreakPolicySummary,
   formatHhmm12,
@@ -124,14 +129,85 @@ import {
   resolveWorkerSchedule,
   WORKER_ROLE_LABELS,
 } from '../../lib/orderBagDetails';
-import CustomerDrawer from '../Ops/CustomerDrawer';
+import { lazyWithRetry } from '../../lib/lazyWithRetry';
+import {
+  subscribeSharedActiveOrders,
+  subscribeSharedComplaints,
+  subscribeSharedDarkStoreConfig,
+  subscribeSharedDarkStoreSlots,
+  subscribeSharedJuteBags,
+  subscribeSharedRecentOrders,
+  subscribeSharedRiderLiveLocations,
+  subscribeSharedRiders,
+  subscribeSharedRiderShifts,
+  subscribeSharedSalaryWorkers,
+  subscribeSharedStoreConfig,
+  subscribeSharedWorkerShifts,
+} from '../../lib/liveCollections';
 import { ConfirmDeleteSheet } from '../Ops/shared';
 import BagHoverPopover from './BagHoverPopover';
+import { clearBagHover, moveBagHover, setBagHover, subscribeBagHover, getBagHover } from './bagHoverStore';
+
+const FOOTWEAR_KW_RX = /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/i;
+
+function orderHasFootwearKw(o) {
+  if (!o) return false;
+  const check = (val) => {
+    if (!val) return false;
+    if (typeof val === 'string') return FOOTWEAR_KW_RX.test(val);
+    if (Array.isArray(val)) {
+      for (let i = 0; i < val.length; i += 1) {
+        if (check(val[i])) return true;
+      }
+      return false;
+    }
+    if (typeof val === 'object') {
+      for (const k in val) {
+        if (!Object.prototype.hasOwnProperty.call(val, k)) continue;
+        if (FOOTWEAR_KW_RX.test(k)) return true;
+        const v = val[k];
+        if (typeof v === 'string' && FOOTWEAR_KW_RX.test(v)) return true;
+      }
+    }
+    return false;
+  };
+  return check(o.services) || check(o.bags);
+}
+
+const BagHoverHost = React.memo(function BagHoverHost({ ordersByIdMap, bagsByOrderIdMap, showRawPhone }) {
+  const [hover, setHover] = useState(() => getBagHover());
+
+  useEffect(() => subscribeBagHover(setHover), []);
+
+  useEffect(() => {
+    if (!hover) return undefined;
+    const clear = () => clearBagHover();
+    window.addEventListener('scroll', clear, true);
+    window.addEventListener('blur', clear);
+    return () => {
+      window.removeEventListener('scroll', clear, true);
+      window.removeEventListener('blur', clear);
+    };
+  }, [hover]);
+
+  const popoverData = useMemo(() => {
+    if (!hover?.bag) return null;
+    const b = hover.bag;
+    const oid = String(b?.current_order_id || '').trim();
+    const order = oid ? ordersByIdMap.get(oid) || null : null;
+    const siblingBags = oid ? bagsByOrderIdMap.get(oid) || [b] : [b];
+    return { bag: b, order, siblingBags, x: hover.x, y: hover.y };
+  }, [hover, ordersByIdMap, bagsByOrderIdMap]);
+
+  return <BagHoverPopover data={popoverData} showRawPhone={showRawPhone} />;
+});
 import { evaluateStaleRackBag, classifyOrderDelay, resolveOrderPhase } from '../../lib/delayClassification';
-import LiveActivityBoard from './LiveActivityBoard';
-import LiveTeamMapTab from '../Ops/LiveTeamMapTab';
-import ManagerManualBagOrderModal from './ManagerManualBagOrderModal';
-import WorkerBreakPolicyModal from './WorkerBreakPolicyModal';
+
+const CustomerDrawer = lazyWithRetry(() => import('../Ops/CustomerDrawer'));
+const LiveActivityBoard = lazyWithRetry(() => import('./LiveActivityBoard'));
+const LiveTeamMapTab = lazyWithRetry(() => import('../Ops/LiveTeamMapTab'));
+const ManagerManualBagOrderModal = lazyWithRetry(() => import('./ManagerManualBagOrderModal'));
+const WorkerBreakPolicyModal = lazyWithRetry(() => import('./WorkerBreakPolicyModal'));
 import {
   BAG_STAGES,
   bagDisplayCode,
@@ -185,18 +261,6 @@ const storeViewCache = {
   slots: [],
   bags: [],
 };
-
-const CLOSED_QUERY_STATUSES = [
-  'delivered',
-  'Delivered',
-  'completed',
-  'Completed',
-  'cancelled',
-  'Cancelled',
-  'canceled',
-  'delivered_at_next_door',
-  'archived',
-];
 
 function istDayBounds(dateStr) {
   const startMs = Date.parse(`${dateStr}T00:00:00.000+05:30`);
@@ -457,6 +521,7 @@ export default function StoreViewHub({
 
   // Live Priority Queue sort & filter state
   const [pqSearch, setPqSearch] = useState('');
+  const deferredPqSearch = useDeferredValue(pqSearch);
   const [pqSortBy, setPqSortBy] = useState('score'); // score | age | code | slot | customer | lane | stage
   const [pqSortDir, setPqSortDir] = useState('desc'); // desc | asc
   const [pqStatusFilter, setPqStatusFilter] = useState('all'); // all | pinned | delayed | on_time
@@ -465,6 +530,7 @@ export default function StoreViewHub({
   // Store Orders filter & sort
   const [orderView, setOrderView] = useState('unprocessed'); // unprocessed | ready
   const [orderSearch, setOrderSearch] = useState('');
+  const deferredOrderSearch = useDeferredValue(orderSearch);
   const [orderSortBy, setOrderSortBy] = useState('created'); // created | orderNumber | customer | status
   const [orderSortDir, setOrderSortDir] = useState('desc');
   const [maxStaleHours, setMaxStaleHours] = useState(200);
@@ -477,7 +543,6 @@ export default function StoreViewHub({
   const [lookedUpOrderFallback, setLookedUpOrderFallback] = useState(null);
   const [showCustomerHover, setShowCustomerHover] = useState(false);
   const [hoverPreview, setHoverPreview] = useState(null);
-  const [bagHover, setBagHover] = useState(null);
   const [drawerRow, setDrawerRow] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pinResetModal, setPinResetModal] = useState(null); // { worker, pin }
@@ -489,6 +554,7 @@ export default function StoreViewHub({
   // Bag Migration / Sticker Studio state
   const [bagFilter, setBagFilter] = useState('all');
   const [bagSearch, setBagSearch] = useState('');
+  const deferredBagSearch = useDeferredValue(bagSearch);
   useEffect(() => {
     const seed = String(initialBagSearch || '').trim();
     if (!seed) return;
@@ -513,6 +579,10 @@ export default function StoreViewHub({
   const [scannedBagRowId, setScannedBagRowId] = useState('');
   const [scanNotice, setScanNotice] = useState(null);
   const [undoToast, setUndoToast] = useState(null);
+  const undoToastTimerRef = useRef(null);
+  useEffect(() => () => {
+    if (undoToastTimerRef.current) window.clearTimeout(undoToastTimerRef.current);
+  }, []);
   const [recentBagTimes, setRecentBagTimes] = useState(() => ({}));
   const [replacingOldBag, setReplacingOldBag] = useState(null);
   const [replaceNewCode, setReplaceNewCode] = useState('');
@@ -554,24 +624,13 @@ export default function StoreViewHub({
       pinResetModal || moveBagModal || pinBagModal || createBagsModal ||
       reassignQrModal || areaPickerState || breakModalWorker || historyModalWorker
     ) {
-      setBagHover(null);
+      clearBagHover();
     }
   }, [
     overrideTarget, actionModal, stickerModal, confirmStoreAction,
     pinResetModal, moveBagModal, pinBagModal, createBagsModal,
     reassignQrModal, areaPickerState, breakModalWorker, historyModalWorker,
   ]);
-
-  useEffect(() => {
-    if (!bagHover) return undefined;
-    const clearHover = () => setBagHover(null);
-    window.addEventListener('scroll', clearHover, true);
-    window.addEventListener('blur', clearHover);
-    return () => {
-      window.removeEventListener('scroll', clearHover, true);
-      window.removeEventListener('blur', clearHover);
-    };
-  }, [bagHover]);
 
   useOverlayEscape(Boolean(stickerModal), () => setStickerModal(null));
   useOverlayEscape(Boolean(historyModalWorker), () => setHistoryModalWorker(null));
@@ -606,11 +665,9 @@ export default function StoreViewHub({
     onPendingOrderHandled?.();
   }, [pendingOrderTarget, coreLoaded.bags, bags, onPendingOrderHandled]);
 
-  // Core listeners: floor layout, slots, bags + top KPI counts (orders, today shifts)
+  // Core listeners: floor layout, slots, bags + top KPI counts (shared ref-counted channels = 0 duplicate reads!)
   useEffect(() => {
     const unsubs = [];
-    let active = true;
-    let cartFallbackUnsub = null;
     let tokenRetried = false;
 
     const onSubErr = (label) => (err) => {
@@ -624,24 +681,22 @@ export default function StoreViewHub({
       notify(formatActionableError(err, label));
     };
 
-    unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'layout'), (s) => {
-      if (s.exists()) {
-        const data = s.data();
+    unsubs.push(subscribeSharedDarkStoreConfig('layout', (data) => {
+      if (data) {
         storeViewCache.layout = data;
         setLayout(data);
       }
     }, onSubErr('floor layout')));
-    unsubs.push(onSnapshot(doc(db, 'dark_store_config', 'queue_policy'), (s) => {
-      if (s.exists()) setQueuePolicy({ ...DEFAULT_QUEUE_POLICY, ...s.data() });
+    unsubs.push(subscribeSharedDarkStoreConfig('queue_policy', (data) => {
+      if (data) setQueuePolicy({ ...DEFAULT_QUEUE_POLICY, ...data });
     }, () => {}));
-    unsubs.push(onSnapshot(collection(db, 'dark_store_slots'), (s) => {
-      const list = s.docs.map((d) => ({ slotId: d.id, ...d.data() }));
-      storeViewCache.slots = list;
-      setSlots(list);
+    unsubs.push(subscribeSharedDarkStoreSlots((list) => {
+      const safeList = list || [];
+      storeViewCache.slots = safeList;
+      setSlots(safeList);
     }, onSubErr('slots')));
-    unsubs.push(onSnapshot(collection(db, 'jute_bags'), (s) => {
-      const list = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-      list.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: 'base' }));
+    unsubs.push(subscribeSharedJuteBags((payload) => {
+      const list = payload?.bags || [];
       storeViewCache.bags = list;
       setBags(list);
       setCoreLoaded((prev) => (prev.bags ? prev : { ...prev, bags: true }));
@@ -649,10 +704,10 @@ export default function StoreViewHub({
       setCoreLoaded((prev) => (prev.bags ? prev : { ...prev, bags: true }));
       onSubErr('jute bags')(err);
     }));
-    unsubs.push(onSnapshot(
-      query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
-      (s) => {
-        setTodayShifts(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+    unsubs.push(subscribeSharedWorkerShifts(
+      todayIst(),
+      (list) => {
+        setTodayShifts(list || []);
         setCoreLoaded((prev) => (prev.shifts ? prev : { ...prev, shifts: true }));
       },
       (err) => {
@@ -660,8 +715,8 @@ export default function StoreViewHub({
         onSubErr('worker shifts')(err);
       },
     ));
-    unsubs.push(onSnapshot(collection(db, 'salary_workers'), (s) => {
-      setWorkers(s.docs.map((d) => ({ id: d.id, ...d.data() })));
+    unsubs.push(subscribeSharedSalaryWorkers((list) => {
+      setWorkers(list || []);
     }, () => {}));
     let recentOrdersRef = null;
     let activeOrdersRef = null;
@@ -677,36 +732,21 @@ export default function StoreViewHub({
       setOrders(Array.from(byId.values()));
       setCoreLoaded((prev) => (prev.orders ? prev : { ...prev, orders: true }));
     };
-    const normComplaintMs = (c) => tsToMs(c?.createdAt) ?? tsToMs(c?.updatedAt) ?? tsToMs(c?.timestamp) ?? 0;
-    unsubs.push(onSnapshot(
-      query(collection(db, 'cartdetails'), orderBy('createdAt', 'desc'), limit(300)),
-      (s) => {
-        if (s.metadata?.fromCache && s.empty && navigator.onLine !== false) return;
-        recentOrdersRef = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+    unsubs.push(subscribeSharedRecentOrders(
+      300,
+      (res) => {
+        recentOrdersRef = res?.orders || [];
         commitOrders();
       },
-      () => {
-        if (!active || cartFallbackUnsub) return;
-        cartFallbackUnsub = onSnapshot(
-          query(collection(db, 'cartdetails'), limit(300)),
-          (s) => {
-            if (s.metadata?.fromCache && s.empty && navigator.onLine !== false) return;
-            recentOrdersRef = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-            commitOrders();
-          },
-          (err) => {
-            recentOrdersRef = [];
-            commitOrders();
-            onSubErr('orders')(err);
-          },
-        );
+      (err) => {
+        recentOrdersRef = [];
+        commitOrders();
+        onSubErr('orders')(err);
       },
     ));
-    unsubs.push(onSnapshot(
-      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES), limit(400)),
-      (s) => {
-        if (s.metadata?.fromCache && s.empty && navigator.onLine !== false) return;
-        activeOrdersRef = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+    unsubs.push(subscribeSharedActiveOrders(
+      (list) => {
+        activeOrdersRef = list || [];
         commitOrders();
       },
       () => {
@@ -714,12 +754,9 @@ export default function StoreViewHub({
         commitOrders();
       },
     ));
-    unsubs.push(onSnapshot(
-      query(collection(db, 'normal_complaint'), limit(500)),
-      (s) => {
-        const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
-        rows.sort((a, b) => normComplaintMs(b) - normComplaintMs(a));
-        setComplaints(rows);
+    unsubs.push(subscribeSharedComplaints(
+      (rows) => {
+        setComplaints(rows || []);
         setComplaintsLoaded(true);
       },
       (err) => {
@@ -728,15 +765,13 @@ export default function StoreViewHub({
       },
     ));
     return () => {
-      active = false;
-      if (cartFallbackUnsub) cartFallbackUnsub();
       unsubs.forEach((u) => u());
     };
   }, []);
 
   // Lazy-attach machine logs & activity logs on Ops or Live Activity Board tab
   useEffect(() => {
-    setBagHover(null);
+    clearBagHover();
     if (section !== 'ops' && section !== 'live_board') return undefined;
     const unsubs = [
       onSnapshot(
@@ -761,49 +796,42 @@ export default function StoreViewHub({
     return () => unsubs.forEach((u) => u());
   }, [section]);
 
-  // Lazy-load riders, bag_assignment_history, and optional historical date data for Trello Live Board
+  // Date-independent live board feeds (kept warm across boardDate changes!)
+  useEffect(() => {
+    if (section !== 'live_board') return undefined;
+    const unsubRiders = subscribeSharedRiders(
+      (payload) => setBoardRiders(payload?.riders || []),
+      () => {},
+    );
+    const unsubRiderLocs = subscribeSharedRiderLiveLocations(
+      (rows) => {
+        const m = {};
+        (rows || []).forEach((d) => { m[d.id] = d; });
+        setBoardRiderLocations(m);
+      },
+      () => {},
+    );
+    const unsubStoreCfg = subscribeSharedStoreConfig(
+      (cfg) => setRiderDailyOrderCap(cfg?.riderDailyOrderCap || 20),
+      () => {},
+    );
+    return () => {
+      unsubRiders();
+      unsubRiderLocs();
+      unsubStoreCfg();
+    };
+  }, [section]);
+
+  // Date-scoped live board data (rider shifts, bag history, optional past day snapshot)
   useEffect(() => {
     if (section !== 'live_board') return undefined;
     let alive = true;
     const viewingToday = boardDate === todayIst();
     const { startTs, endTs } = istDayBounds(boardDate);
     setBoardLoading(true);
-    const boardReady = { riders: false, riderLocs: false, bagHistory: false };
-    const markBoardReady = (key) => {
-      boardReady[key] = true;
-      if (alive && boardReady.riders && boardReady.riderLocs && boardReady.bagHistory) {
-        setBoardLoading(false);
-      }
-    };
-
-    const unsubRiders = onSnapshot(
-      query(collection(db, 'riders'), limit(300)),
-      (snap) => {
-        if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
-        if (alive) setBoardRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        markBoardReady('riders');
-      },
-      () => { markBoardReady('riders'); },
-    );
-    const unsubRiderLocs = onSnapshot(
-      query(collection(db, 'rider_live_locations'), limit(300)),
-      (snap) => {
-        if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
-        if (!alive) return;
-        const m = {};
-        snap.docs.forEach((d) => { m[d.id] = { id: d.id, ...d.data() }; });
-        setBoardRiderLocations(m);
-        markBoardReady('riderLocs');
-      },
-      () => { markBoardReady('riderLocs'); },
-    );
-    const unsubRiderShifts = subscribeRiderShifts(
+    const unsubRiderShifts = subscribeSharedRiderShifts(
       boardDate,
       (byRider) => { if (alive) setBoardRiderShifts(byRider || {}); },
-      () => {},
-    );
-    const unsubStoreCfg = subscribeStoreConfig(
-      (cfg) => { if (alive) setRiderDailyOrderCap(cfg?.riderDailyOrderCap || 20); },
       () => {},
     );
 
@@ -814,16 +842,17 @@ export default function StoreViewHub({
           collection(db, 'bag_assignment_history'),
           where('timestamp', '>=', startTs),
           where('timestamp', '<=', endTs),
+          orderBy('timestamp', 'desc'),
           limit(250),
         ),
         (snap) => {
           if (snap.metadata?.fromCache && snap.empty && navigator.onLine !== false) return;
           if (alive) {
             setBoardBagHistory(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+            setBoardLoading(false);
           }
-          markBoardReady('bagHistory');
         },
-        () => { markBoardReady('bagHistory'); },
+        () => { if (alive) setBoardLoading(false); },
       );
     } else {
       Promise.all([
@@ -834,6 +863,7 @@ export default function StoreViewHub({
             collection(db, 'bag_assignment_history'),
             where('timestamp', '>=', startTs),
             where('timestamp', '<=', endTs),
+            orderBy('timestamp', 'desc'),
             limit(250),
           ),
         ).catch(() => ({ docs: [] })),
@@ -852,10 +882,7 @@ export default function StoreViewHub({
 
     return () => {
       alive = false;
-      unsubRiders();
-      unsubRiderLocs();
       unsubRiderShifts();
-      unsubStoreCfg();
       unsubBagHist();
     };
   }, [section, boardDate]);
@@ -963,6 +990,9 @@ export default function StoreViewHub({
   }, [slots]);
 
   const floorRackChartData = useMemo(() => {
+    if (section !== 'floor') {
+      return { rackBars: [], rackEmpty: true, rackOption: {}, laneData: [], laneTotal: 0, laneEmpty: true };
+    }
     const rackBars = racks
       .filter((r) => !r.excluded)
       .map((r) => {
@@ -1014,7 +1044,7 @@ export default function StoreViewHub({
         ],
       },
     };
-  }, [racks, slots, slotsByRack, bagsBySlot, bags]);
+  }, [section, racks, slots, slotsByRack, bagsBySlot, bags]);
 
   const archivedSlotSet = useMemo(
     () => new Set(slots.filter((s) => s?.archivedLegacy).map((s) => s.slotId)),
@@ -1149,20 +1179,20 @@ export default function StoreViewHub({
     });
   }, [orders]);
 
-  const unprocessedOrders = useMemo(
-    () => inFlightOrders.filter((o) => {
+  const { unprocessedOrders, readyOrders } = useMemo(() => {
+    const unproc = [];
+    const ready = [];
+    for (let i = 0; i < inFlightOrders.length; i += 1) {
+      const o = inFlightOrders[i];
       const pm = getOrderPartialMeta(o);
-      return classifyPipelineStage({ ...o, status: effectiveOrderStatus(o) }) !== 'ready' && !pm.isPartReady && o.partialDeliveryReady !== true;
-    }),
-    [inFlightOrders],
-  );
-  const readyOrders = useMemo(
-    () => inFlightOrders.filter((o) => {
-      const pm = getOrderPartialMeta(o);
-      return classifyPipelineStage({ ...o, status: effectiveOrderStatus(o) }) === 'ready' || pm.isPartReady || o.partialDeliveryReady === true;
-    }),
-    [inFlightOrders],
-  );
+      if (classifyPipelineStage({ ...o, status: effectiveOrderStatus(o) }) === 'ready' || pm.isPartReady || o.partialDeliveryReady === true) {
+        ready.push(o);
+      } else {
+        unproc.push(o);
+      }
+    }
+    return { unprocessedOrders: unproc, readyOrders: ready };
+  }, [inFlightOrders]);
 
   const footwearOrders = useMemo(() => {
     const shoeBagOrderIds = new Set();
@@ -1189,8 +1219,7 @@ export default function StoreViewHub({
       if (['delivered', 'delivered_at_next_door', 'delivered at next door', 'completed', 'cancelled', 'canceled', 'archived', 'refunded', 'abandoned'].includes(st)) return false;
       if (shoeBagOrderIds.has(o.id)) return true;
       if (o.hasShoes || o.shoeStage || (o.shoePairs && o.shoePairs > 0)) return true;
-      const raw = JSON.stringify(o.services || o.bags || '').toLowerCase();
-      return /shoe|sneaker|loafer|sandal|crocs|birkenstock|backpack|trolley|hand bag|laptop bag|leather bag|duffle/.test(raw);
+      return orderHasFootwearKw(o);
     });
   }, [orders, bags]);
 
@@ -1325,18 +1354,17 @@ export default function StoreViewHub({
   }, [bags]);
   const bindBagHover = (b) => {
     if (!b) return {};
-    const updateHover = (e) => {
-      if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return;
-      const oid = String(b?.current_order_id || '').trim();
-      const order = oid ? ordersByIdMap.get(oid) || null : null;
-      const siblingBags = oid ? bagsByOrderIdMap.get(oid) || [b] : [b];
-      setBagHover({ bag: b, order, siblingBags, x: e.clientX, y: e.clientY });
-    };
     return {
-      onMouseEnter: updateHover,
-      onMouseMove: updateHover,
-      onMouseLeave: () => setBagHover(null),
-      onMouseDown: () => setBagHover(null),
+      onMouseEnter: (e) => {
+        if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return;
+        setBagHover(b, null, e.clientX, e.clientY);
+      },
+      onMouseMove: (e) => {
+        if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return;
+        moveBagHover(e.clientX, e.clientY);
+      },
+      onMouseLeave: clearBagHover,
+      onMouseDown: clearBagHover,
     };
   };
   const bagOrderTag = (b) => {
@@ -1360,7 +1388,7 @@ export default function StoreViewHub({
   useEffect(() => {
     let active = true;
     const oid = String(lookedUpBag?.current_order_id || '').trim();
-    if (!oid || orders.some((o) => o.id === oid)) {
+    if (!oid || ordersByIdMap.has(oid)) {
       setLookedUpOrderFallback(null);
       return undefined;
     }
@@ -1376,7 +1404,7 @@ export default function StoreViewHub({
         if (active) setLookedUpOrderFallback(null);
       });
     return () => { active = false; };
-  }, [lookedUpBag?.current_order_id, lookedUpBag?.current_collection, orders]);
+  }, [lookedUpBag?.current_order_id, lookedUpBag?.current_collection, ordersByIdMap]);
 
   const triggerGlobalQrLookup = (raw) => {
     const clean = String(raw || '').trim();
@@ -1407,6 +1435,20 @@ export default function StoreViewHub({
     scanFlashTimerRef.current = window.setTimeout(() => setScanFlash(null), 3200);
   };
 
+  const scannerStateRef = useRef({});
+  useEffect(() => {
+    scannerStateRef.current = {
+      triggerGlobalQrLookup,
+      section,
+      hasModal: Boolean(
+        pinResetModal || moveBagModal || pinBagModal || createBagsModal ||
+        overrideTarget || drawerRow || stickerModal || actionModal ||
+        confirmStoreAction || reassignQrModal || areaPickerState ||
+        breakModalWorker || historyModalWorker || showDimSettings
+      ),
+    };
+  });
+
   // Global "/" focus + rapid <60ms/char USB/BT HID scanner burst detection across Floor/Bags/Priority/Footwear
   useEffect(() => {
     if (screenLocked || section === 'live_board' || section === 'live_map' || section === 'ops') return undefined;
@@ -1415,12 +1457,8 @@ export default function StoreViewHub({
     let burstFastCount = 0;
     const onGlobalKeyDown = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (
-        pinResetModal || moveBagModal || pinBagModal || createBagsModal ||
-        overrideTarget || drawerRow || stickerModal || actionModal ||
-        confirmStoreAction || reassignQrModal || areaPickerState ||
-        breakModalWorker || historyModalWorker || showDimSettings
-      ) return;
+      const st = scannerStateRef.current;
+      if (st.hasModal) return;
       const tag = String(document.activeElement?.tagName || '').toLowerCase();
       if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
         e.preventDefault();
@@ -1437,12 +1475,12 @@ export default function StoreViewHub({
       } else if (delta > 0 && delta < 60) {
         burstFastCount += 1;
       }
-      if (e.key === 'Enter' && burstBuf.trim().length >= 3 && (burstFastCount >= 2 || section === 'scan')) {
+      if (e.key === 'Enter' && burstBuf.trim().length >= 3 && (burstFastCount >= 2 || st.section === 'scan')) {
         e.preventDefault();
         const code = burstBuf.trim();
         burstBuf = '';
         burstFastCount = 0;
-        triggerGlobalQrLookup(code);
+        st.triggerGlobalQrLookup(code);
         return;
       }
       if (e.key.length === 1) {
@@ -1451,11 +1489,7 @@ export default function StoreViewHub({
     };
     window.addEventListener('keydown', onGlobalKeyDown);
     return () => window.removeEventListener('keydown', onGlobalKeyDown);
-  }, [
-    screenLocked, section, bags, pinResetModal, moveBagModal, pinBagModal, createBagsModal,
-    overrideTarget, drawerRow, stickerModal, actionModal, confirmStoreAction,
-    reassignQrModal, areaPickerState, breakModalWorker, historyModalWorker, showDimSettings,
-  ]);
+  }, [screenLocked, section]);
 
   useEffect(() => {
     if (section !== 'scan') return undefined;
@@ -1714,8 +1748,9 @@ export default function StoreViewHub({
       setRecentBagTimes((prev) => ({ ...prev, [bag.id]: Date.now() }));
       setScannedBagRowId(bag.id);
       if (skipConfirm) {
-        if (undoToast?.timerId) window.clearTimeout(undoToast.timerId);
+        if (undoToastTimerRef.current) window.clearTimeout(undoToastTimerRef.current);
         const timerId = window.setTimeout(() => setUndoToast(null), 3500);
+        undoToastTimerRef.current = timerId;
         setUndoToast({ bag, prevCode: code, timerId });
       }
       notify(`Activated ${code} as primary QR`);
@@ -1744,7 +1779,10 @@ export default function StoreViewHub({
         portal: 'manager',
         timestamp: serverTimestamp(),
       }).catch(() => {});
-      if (undoToast?.timerId) window.clearTimeout(undoToast.timerId);
+      if (undoToastTimerRef.current) {
+        window.clearTimeout(undoToastTimerRef.current);
+        undoToastTimerRef.current = null;
+      }
       setUndoToast(null);
       setScanNotice({ type: 'amber', text: `Undid paste for ${prevCode}` });
       notify(`Reverted paste confirmation on ${prevCode}`);
@@ -2740,8 +2778,9 @@ export default function StoreViewHub({
   }, [bags]);
 
   const { filteredBags, staleBagsCount } = useMemo(() => {
-    const q = bagSearch.trim().toLowerCase();
-    const qCompact = parseBagCode(bagSearch).replace(/\s+/g, '').toLowerCase();
+    if (section !== 'bags') return { filteredBags: [], staleBagsCount: 0 };
+    const q = deferredBagSearch.trim().toLowerCase();
+    const qCompact = parseBagCode(deferredBagSearch).replace(/\s+/g, '').toLowerCase();
     const now = Date.now();
     let staleCount = 0;
     const out = bags.filter((b) => {
@@ -2802,9 +2841,10 @@ export default function StoreViewHub({
       return cmp * mult;
     });
     return { filteredBags: out, staleBagsCount: staleCount };
-  }, [bags, bagFilter, bagSearch, maxStaleHours, showStaleOnly, bagSortBy, bagSortDir, recentBagTimes]);
+  }, [section, bags, bagFilter, deferredBagSearch, maxStaleHours, showStaleOnly, bagSortBy, bagSortDir, recentBagTimes]);
 
   const { visiblePriorityQueue, stalePriorityBags } = useMemo(() => {
+    if (section !== 'priority') return { visiblePriorityQueue: [], stalePriorityBags: [] };
     const now = Date.now();
     const ordersById = new Map();
     for (const o of orders || []) {
@@ -2845,7 +2885,7 @@ export default function StoreViewHub({
 
     const stale = all.filter((b) => b.isStale);
     const base = showStaleOnly ? stale : maxStaleHours === 0 ? all : all.filter((b) => !b.isStale);
-    const q = pqSearch.trim().toLowerCase();
+    const q = deferredPqSearch.trim().toLowerCase();
     const filtered = base.filter((b) => {
       if (pqStatusFilter === 'pinned' && !b.priority_pinned) return false;
       if (pqStatusFilter === 'auto_sla' && !b.isAutoSla) return false;
@@ -2874,7 +2914,7 @@ export default function StoreViewHub({
     });
 
     return { visiblePriorityQueue: filtered, stalePriorityBags: stale };
-  }, [bags, orders, ordersByIdMap, missingLinkedOrderIds, maxStaleHours, showStaleOnly, pqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
+  }, [section, bags, orders, ordersByIdMap, missingLinkedOrderIds, maxStaleHours, showStaleOnly, deferredPqSearch, pqStatusFilter, pqLaneFilter, pqSortBy, pqSortDir]);
 
   const executeBulkFreeStale = async () => {
     if (!canEditOrdersBags || !stalePriorityBags.length) return;
@@ -2911,8 +2951,9 @@ export default function StoreViewHub({
   };
 
   const { displayedOrders, staleOrdersCount } = useMemo(() => {
+    if (section !== 'orders') return { displayedOrders: [], staleOrdersCount: 0 };
     const list = orderView === 'unprocessed' ? unprocessedOrders : readyOrders;
-    const q = orderSearch.trim().toLowerCase();
+    const q = deferredOrderSearch.trim().toLowerCase();
     const now = Date.now();
     let staleCount = 0;
     const out = list.filter((o) => {
@@ -2943,7 +2984,7 @@ export default function StoreViewHub({
       return cmp * mult;
     });
     return { displayedOrders: out, staleOrdersCount: staleCount };
-  }, [orderView, unprocessedOrders, readyOrders, orderSearch, maxStaleHours, showStaleOnly, orderSortBy, orderSortDir]);
+  }, [section, orderView, unprocessedOrders, readyOrders, deferredOrderSearch, maxStaleHours, showStaleOnly, orderSortBy, orderSortDir]);
 
   const shiftByWorker = useMemo(() => {
     const m = new Map();
@@ -5738,35 +5779,39 @@ export default function StoreViewHub({
             Loading live team activity, orders, and bag audit feed…
           </div>
         ) : (
-        <LiveActivityBoard
-          workers={workers}
-          shifts={boardDate === todayIst() ? todayShifts : boardShifts}
-          activityLogs={boardDate === todayIst() ? workerActivityLogs : boardLogs}
-          bagHistory={boardBagHistory}
-          riders={boardRiders}
-          riderLiveLocations={boardRiderLocations}
-          riderShifts={boardRiderShifts}
-          riderDailyOrderCap={riderDailyOrderCap}
-          orders={orders}
-          bags={bags}
-          selectedDate={boardDate}
-          onDateChange={setBoardDate}
-          isToday={boardDate === todayIst()}
-          loadingHistory={boardLoading}
-          canEdit={canEditEmployeeLogs}
-          isAdmin={isAdmin}
-          isDeveloper={isDeveloper}
-          onEditWorkerBreak={(w) => setBreakModalWorker(w)}
-          onReopenShift={reopenWorkerShift}
-          onDismissSignOutWarning={dismissSignOutWarning}
-          onInspectBag={(b) => setOverrideTarget({ bag: b })}
-        />
+        <Suspense fallback={<div className="ck-bento" style={{ padding: 28, textAlign: 'center', color: 'var(--ck-text-dim)', fontSize: 13 }}>Loading live team activity…</div>}>
+          <LiveActivityBoard
+            workers={workers}
+            shifts={boardDate === todayIst() ? todayShifts : boardShifts}
+            activityLogs={boardDate === todayIst() ? workerActivityLogs : boardLogs}
+            bagHistory={boardBagHistory}
+            riders={boardRiders}
+            riderLiveLocations={boardRiderLocations}
+            riderShifts={boardRiderShifts}
+            riderDailyOrderCap={riderDailyOrderCap}
+            orders={orders}
+            bags={bags}
+            selectedDate={boardDate}
+            onDateChange={setBoardDate}
+            isToday={boardDate === todayIst()}
+            loadingHistory={boardLoading}
+            canEdit={canEditEmployeeLogs}
+            isAdmin={isAdmin}
+            isDeveloper={isDeveloper}
+            onEditWorkerBreak={(w) => setBreakModalWorker(w)}
+            onReopenShift={reopenWorkerShift}
+            onDismissSignOutWarning={dismissSignOutWarning}
+            onInspectBag={(b) => setOverrideTarget({ bag: b })}
+          />
+        </Suspense>
         )
       )}
 
       {/* 5C. LIVE TEAM MAP (RIDERS & WORKERS) */}
       {section === 'live_map' && (
-        <LiveTeamMapTab />
+        <Suspense fallback={<div className="ck-bento" style={{ padding: 28, textAlign: 'center', color: 'var(--ck-text-dim)', fontSize: 13 }}>Loading live team map…</div>}>
+          <LiveTeamMapTab />
+        </Suspense>
       )}
 
       {/* 6. COMPLAINTS, MACHINES & WORKER SHIFTS */}
@@ -5958,7 +6003,7 @@ export default function StoreViewHub({
                                   setHistoryModalWorker(w);
                                   setHistoryModalLoading(true);
                                   try {
-                                    const snap = await getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', w.id)));
+                                    const snap = await getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', w.id), limit(60)));
                                     if (reqId !== historyReqIdRef.current) return;
                                     const rows = snap.docs
                                       .map((d) => ({ id: d.id, ...(d.data() || {}) }))
@@ -6173,48 +6218,52 @@ export default function StoreViewHub({
       })()}
 
       {overrideTarget && (
-        <ManagerManualBagOrderModal
-          bag={liveOverrideBag}
-          order={overrideTarget.order || null}
-          bags={bags}
-          slots={slots}
-          racks={racks}
-          orders={orders}
-          workers={workers}
-          todayShifts={todayShifts}
-          user={user}
-          canEdit={canEditOrdersBags}
-          canDeleteBag={canDeleteBags}
-          showRawPhone={showRawPhone}
-          initialBagOpMode={overrideTarget.initialBagOpMode || ''}
-          onBagsPatched={patchLocalBags}
-          onClose={() => setOverrideTarget(null)}
-          onSaved={(msg) => notify(msg)}
-          onSelectBag={(nb) => setOverrideTarget({ bag: nb })}
-          onCreateOrderForBag={(bObj) => {
-            setOverrideTarget(null);
-            onOpenCreateOrder?.({ initialBag: bObj, bags, slots });
-          }}
-          onOpenOrderEditor={onOpenOrderEditor ? (orderId) => {
-            setOverrideTarget(null);
-            onOpenOrderEditor(orderId);
-          } : null}
-          onRequestDeleteBag={(bObj) => {
-            setOverrideTarget(null);
-            deleteBag(bObj);
-          }}
-          onMarkOrderDelivered={handleMarkOrderDelivered}
-          onMarkBagConflict={handleMarkBagConflict}
-          onClearBagConflict={handleClearBagConflict}
-        />
+        <Suspense fallback={null}>
+          <ManagerManualBagOrderModal
+            bag={liveOverrideBag}
+            order={overrideTarget.order || null}
+            bags={bags}
+            slots={slots}
+            racks={racks}
+            orders={orders}
+            workers={workers}
+            todayShifts={todayShifts}
+            user={user}
+            canEdit={canEditOrdersBags}
+            canDeleteBag={canDeleteBags}
+            showRawPhone={showRawPhone}
+            initialBagOpMode={overrideTarget.initialBagOpMode || ''}
+            onBagsPatched={patchLocalBags}
+            onClose={() => setOverrideTarget(null)}
+            onSaved={(msg) => notify(msg)}
+            onSelectBag={(nb) => setOverrideTarget({ bag: nb })}
+            onCreateOrderForBag={(bObj) => {
+              setOverrideTarget(null);
+              onOpenCreateOrder?.({ initialBag: bObj, bags, slots });
+            }}
+            onOpenOrderEditor={onOpenOrderEditor ? (orderId) => {
+              setOverrideTarget(null);
+              onOpenOrderEditor(orderId);
+            } : null}
+            onRequestDeleteBag={(bObj) => {
+              setOverrideTarget(null);
+              deleteBag(bObj);
+            }}
+            onMarkOrderDelivered={handleMarkOrderDelivered}
+            onMarkBagConflict={handleMarkBagConflict}
+            onClearBagConflict={handleClearBagConflict}
+          />
+        </Suspense>
       )}
 
       {breakModalWorker && canEditWorkerPolicies && (
-        <WorkerBreakPolicyModal
-          worker={breakModalWorker}
-          onClose={() => setBreakModalWorker(null)}
-          onSave={saveWorkerBreakPolicy}
-        />
+        <Suspense fallback={null}>
+          <WorkerBreakPolicyModal
+            worker={breakModalWorker}
+            onClose={() => setBreakModalWorker(null)}
+            onSave={saveWorkerBreakPolicy}
+          />
+        </Suspense>
       )}
 
       {historyModalWorker && createPortal(
@@ -6592,10 +6641,12 @@ export default function StoreViewHub({
       )}
 
       {drawerRow && (
-        <CustomerDrawer
-          customer={drawerRow}
-          onClose={() => setDrawerRow(null)}
-        />
+        <Suspense fallback={null}>
+          <CustomerDrawer
+            customer={drawerRow}
+            onClose={() => setDrawerRow(null)}
+          />
+        </Suspense>
       )}
 
       <ConfirmDeleteModal
@@ -6705,7 +6756,7 @@ export default function StoreViewHub({
         onClose={() => setAreaPickerState(null)}
       />
 
-      <BagHoverPopover data={bagHover} showRawPhone={showRawPhone} />
+      <BagHoverHost ordersByIdMap={ordersByIdMap} bagsByOrderIdMap={bagsByOrderIdMap} showRawPhone={showRawPhone} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../firebase';
@@ -30,23 +30,41 @@ export const fmtKg = (n) => {
   const v = Number(n) || 0;
   return `${Number.isInteger(v * 10) ? v.toFixed(1) : v.toFixed(2)} kg`;
 };
+const FMT_DAY_SAME_YEAR = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+});
+const FMT_DAY_WITH_YEAR = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+});
+const FMT_DAY_CACHE = new Map();
+const FMT_DAY_CACHE_MAX = 512;
+
 export const fmtDay = (day) => {
   if (!day) return '—';
   try {
     const raw = String(day).trim();
+    const curYear = Number(new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 4));
+    const cacheKey = `${curYear}|${raw}`;
+    const hit = FMT_DAY_CACHE.get(cacheKey);
+    if (hit !== undefined) return hit;
     const d = /^\d{4}-\d{2}-\d{2}$/.test(raw)
       ? new Date(`${raw}T12:00:00+05:30`)
       : new Date(`${raw}T00:00:00`);
     if (isNaN(d.getTime())) return String(day);
-    const curYear = Number(new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 4));
     const dYear = Number(new Date(d.getTime() + 5.5 * 3600e3).toISOString().slice(0, 4));
-    return d.toLocaleDateString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      weekday: 'short',
-      day: 'numeric',
-      month: 'short',
-      ...(dYear === curYear ? {} : { year: 'numeric' }),
-    });
+    const res = (dYear === curYear ? FMT_DAY_SAME_YEAR : FMT_DAY_WITH_YEAR).format(d);
+    if (FMT_DAY_CACHE.size >= FMT_DAY_CACHE_MAX) {
+      FMT_DAY_CACHE.delete(FMT_DAY_CACHE.keys().next().value);
+    }
+    FMT_DAY_CACHE.set(cacheKey, res);
+    return res;
   } catch (_) {
     return String(day);
   }

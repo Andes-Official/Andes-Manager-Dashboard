@@ -1,5 +1,4 @@
 import React, { Suspense, useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import {
   Plus, Loader2, Users, LogOut, LayoutDashboard, Building2, AlertCircle, AlertTriangle,
   Search, X, Clock, ShieldAlert, Settings, Download, Store, Grid3X3, Star,
@@ -9,18 +8,13 @@ import {
 } from 'lucide-react';
 import AndesLogo from './components/AndesLogo';
 import ConsoleNoticeHost from './components/ConsoleNoticeHost';
-import ScreenLockOverlay from './components/ScreenLockOverlay';
 import { ConsoleNoticeProvider } from './context/ConsoleNoticeContext';
 import { ConsolePreferencesProvider, useConsolePreferences } from './context/ConsolePreferencesContext';
 import { OpsNavigationProvider } from './context/OpsNavigationContext';
 import { ScreenLockProvider, useScreenLock } from './context/ScreenLockContext';
 import { clearUserLockedFlag } from './lib/screenLock';
 import { getShortcutLabels } from './lib/platformShortcuts';
-import OverviewTab from './components/Ops/OverviewTab';
 import { stageOf, isSubscriptionRow } from './lib/orders';
-import DeletionReportsModal from './components/Ops/DeletionReportsModal';
-import ManagerSettingsModal from './components/ManagerSettingsModal';
-import ManagerLogicGuideDrawer from './components/Ops/ManagerLogicGuideDrawer';
 import DeployUpdateBanner from './components/DeployUpdateBanner';
 import VoiceSearchButton from './components/ui/VoiceSearchButton';
 import PreviewEnvBadge from './components/PreviewEnvBadge';
@@ -31,13 +25,19 @@ import { lazyWithRetry } from './lib/lazyWithRetry';
 import { isPortalPreviewHost } from './lib/portalEnv';
 import { RangeBar, todayStr, rangeLabel } from './components/Ops/shared';
 import useRangeData, { clearRangeCache } from './hooks/useDayData';
+import { clearDispatchDayCache } from './hooks/useDispatchData';
 import useLiveDelayData from './hooks/useLiveDelayData';
+import { useAnimatedMount } from './hooks/useAnimatedMount';
+import { clearAllLiveCollections } from './lib/liveCollections';
+import { clearUnifiedSubscribersCache } from './lib/subscribersCache';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill, ActionMenu } from './components/ui';
 import { hasOpenOverlays, isScreenLocked, useOverlayEscape } from './lib/overlayStack';
 import {
   DEFAULT_STORES,
   firebaseConfig,
   fetchSubscribersAndPasses,
+  readCachedSubscribersAndPasses,
+  clearFirebaseSearchCaches,
   subscribeStores,
   subscribeHostels,
   subscribeB2bProperties,
@@ -54,7 +54,12 @@ import {
   mgrRevokeReasonMessage,
 } from './firebase';
 
-// Lazy-load heavy tabs & Store View so initial load stays tiny and switching stays fast.
+// Lazy-load heavy tabs, charts, modals, and motion-powered lock screen so initial boot stays tiny.
+const OverviewTab = lazyWithRetry(() => import('./components/Ops/OverviewTab'));
+const DeletionReportsModal = lazyWithRetry(() => import('./components/Ops/DeletionReportsModal'));
+const ManagerSettingsModal = lazyWithRetry(() => import('./components/ManagerSettingsModal'));
+const ManagerLogicGuideDrawer = lazyWithRetry(() => import('./components/Ops/ManagerLogicGuideDrawer'));
+const ScreenLockOverlay = lazyWithRetry(() => import('./components/ScreenLockOverlay'));
 const StoreViewHub = lazyWithRetry(() => import('./components/StoreView/StoreViewHub'));
 const CameraQrScannerModal = lazyWithRetry(() => import('./components/StoreView/CameraQrScannerModal'));
 const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/CreateWalkInOrderSheet'));
@@ -676,6 +681,16 @@ function TopbarUtilityControls({ onOpenSearch, onOpenScanner, onOpenGuide, onTog
   );
 }
 
+function ScreenLockGate({ userEmail, userRole, onSignOut }) {
+  const { isLocked } = useScreenLock();
+  if (!isLocked) return null;
+  return (
+    <Suspense fallback={null}>
+      <ScreenLockOverlay userEmail={userEmail} userRole={userRole} onSignOut={onSignOut} />
+    </Suspense>
+  );
+}
+
 function MobileMoreUtilityButtons({ onClose }) {
   const { showMetricFormulas, toggleMetricFormulas } = useConsolePreferences();
   const { isEnabled: isLockEnabled, lockNow } = useScreenLock();
@@ -781,7 +796,7 @@ export default function App() {
   const [b2cFilter, setB2cFilter] = useState(initialUrl.filter);
   const [b2cStage, setB2cStage] = useState(initialUrl.stage);
   const [b2cSearch, setB2cSearch] = useState('');
-  const [subsLight, setSubsLight] = useState(null);
+  const [subsLight, setSubsLight] = useState(() => readCachedSubscribersAndPasses()?.data ?? null);
   const [subscribersTabView, setSubscribersTabView] = useState(initialUrl.subscribersView || 'subscriptions');
   const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState('print');
@@ -819,15 +834,13 @@ export default function App() {
 
   const clearLocalDashboardCaches = () => {
     clearRangeCache();
-    import('./components/Ops/SubscribersTab').then((m) => m.clearSubscribersCache?.()).catch(() => {});
+    clearAllLiveCollections();
+    clearDispatchDayCache();
+    clearFirebaseSearchCaches();
+    clearUnifiedSubscribersCache();
     import('./components/Ops/CustomerDrawer').then((m) => m.clearCustomerDrawerCaches?.()).catch(() => {});
-    try {
-      window.sessionStorage.removeItem('andes_mgr_subs_light_v1');
-      window.sessionStorage.removeItem('andes_mgr_subs_pass_light_v2');
-      window.localStorage.removeItem('andes_mgr_subscribers_cache_v1');
-    } catch {
-      // ignore storage clear failures
-    }
+    import('./components/Ops/LiveTeamMapTab').then((m) => m.clearLiveTeamMapCache?.()).catch(() => {});
+    import('./components/Ops/RidersTab').then((m) => m.clearRidersDrawerCache?.()).catch(() => {});
     setSubsLight(null);
   };
 
@@ -968,10 +981,13 @@ export default function App() {
   const needsRangeData = canUseApp && !isOutlet && (
     tab === 'overview'
     || tab === 'b2b'
-    || (tab === 'orders' && ordersSub !== 'subscribers')
+    || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers')
   );
-  const data = useRangeData(range, needsRangeData);
+  const needB2bRange = tab === 'overview' || tab === 'b2b';
+  const data = useRangeData(range, needsRangeData, { needB2b: needB2bRange });
   const liveDelays = useLiveDelayData(canUseApp && !isOutlet);
+  const b2cRowsRef = useRef(data.b2cRows);
+  useEffect(() => { b2cRowsRef.current = data.b2cRows; }, [data.b2cRows]);
 
   /* auth listener + real-time session revocation watcher */
   useEffect(() => {
@@ -1086,48 +1102,39 @@ export default function App() {
     };
   }, [handleForcedLogout]);
 
-  /* B2B client names */
-  const needB2bProps = canUseApp && !isOutlet && (tab === 'b2b' || tab === 'overview' || tab === 'delays_issues' || adding);
-  useEffect(() => (needB2bProps ? subscribeHostels(setHostels) : undefined), [needB2bProps]);
-  useEffect(() => (needB2bProps ? subscribeB2bProperties(setProperties) : undefined), [needB2bProps]);
+  /* B2B client names — strictly gated to screens that consume them */
+  const needHostels = canUseApp && !isOutlet && (tab === 'b2b' || (tab === 'delays_issues' && delaysSub === 'issues') || adding);
+  const needProperties = canUseApp && !isOutlet && (tab === 'b2b' || adding);
+  useEffect(() => (needHostels ? subscribeHostels(setHostels) : undefined), [needHostels]);
+  useEffect(() => (needProperties ? subscribeB2bProperties(setProperties) : undefined), [needProperties]);
 
-  /* subscription & Andes Pass purchases (strictly separated), cached 5 mins in sessionStorage */
+  /* subscription & Andes Pass purchases via unified cache, gated to overview / orders */
+  const needSubsLight = canUseApp && !isOutlet && (tab === 'overview' || tab === 'orders');
   useEffect(() => {
-    if (!canUseApp || isOutlet) return;
-    const cacheKey = 'andes_mgr_subs_pass_light_v2';
-    try {
-      const raw = window.sessionStorage.getItem(cacheKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.data && Array.isArray(parsed.data.subscribers) && Array.isArray(parsed.data.passHolders)) {
-          setSubsLight(parsed.data);
-          if (Date.now() - (parsed.at || 0) < 5 * 60 * 1000) return;
-        }
-      }
-    } catch {
-      // ignore cache errors
+    if (!needSubsLight) return undefined;
+    const hit = readCachedSubscribersAndPasses();
+    if (hit?.data) {
+      setSubsLight(hit.data);
+      return undefined;
     }
+    let alive = true;
     fetchSubscribersAndPasses({ light: true })
       .then((res) => {
-        setSubsLight(res);
-        try {
-          window.sessionStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), data: res }));
-        } catch {
-          // ignore
-        }
+        if (alive) setSubsLight(res);
       })
       .catch((err) => {
         console.error(err);
-        setSubsLight((prev) => prev ?? { subscribers: [], passHolders: [] });
+        if (alive) setSubsLight((prev) => prev ?? { subscribers: [], passHolders: [] });
       });
-  }, [canUseApp, isOutlet]);
+    return () => { alive = false; };
+  }, [needSubsLight]);
 
   /* Navigation helper (supports legacy tab names from child components like OverviewTab) */
   const go = useCallback((rawTarget, id = null, filter = 'all') => {
     if (rawTarget === 'b2c') {
       setTab('orders');
       setFocusId(id);
-      const target = id && data.b2cRows.find((r) => r.id === id);
+      const target = id && b2cRowsRef.current.find((r) => r.id === id);
       const st = target ? stageOf(target) : null;
       const filterStageMap = {
         pickedup: 'pickedup',
@@ -1241,7 +1248,7 @@ export default function App() {
     setTab(rawTarget);
     setFocusId(id);
     setB2cFilter(filter);
-  }, [data.b2cRows]);
+  }, []);
 
   const handleStoreSectionChange = (sec) => {
     if (sec === 'orders') {
@@ -1530,6 +1537,7 @@ export default function App() {
   };
 
   useOverlayEscape(mobileMoreOpen, () => setMobileMoreOpen(false));
+  const moreSheet = useAnimatedMount(mobileMoreOpen, 200);
   const orderBannerTimerRef = useRef(null);
   const closeGlobalOrderDetails = useCallback(() => setGlobalOrderDetails(null), []);
   const closeSettingsModal = useCallback(() => {
@@ -1540,6 +1548,47 @@ export default function App() {
   useEffect(() => () => {
     if (orderBannerTimerRef.current) window.clearTimeout(orderBannerTimerRef.current);
   }, []);
+
+  const toVerify = useMemo(
+    () => data.b2cRows.filter((r) => !r.isDelivered && r.status !== 'cancelled' && (r.status === 'pending' || r.status === 'changed')).length
+      + data.b2bEntries.filter((e) => e.status === 'pending').length,
+    [data.b2cRows, data.b2bEntries],
+  );
+  const activeOpsDelayCount = liveDelays.counts.opsTotal;
+
+  const { riderRows, walkInRows, subRows, stageCounts, walkInActiveCount, subActiveCount, subStageCounts } = data.partition;
+
+  const subsList = useMemo(() => (Array.isArray(subsLight?.subscribers) ? subsLight.subscribers : []), [subsLight]);
+  const passList = useMemo(() => (Array.isArray(subsLight?.passHolders) ? subsLight.passHolders : []), [subsLight]);
+
+  const subscriptionRevenue = useMemo(() => {
+    const isPerks = (x) => {
+      const kind = String(x?.planKind || '').trim().toLowerCase();
+      const pid = String(x?.planId || '').trim().toLowerCase();
+      const lbl = String(x?.planLabel || '').trim().toLowerCase();
+      if (kind === 'perks') return true;
+      if (pid.includes('premium_pass')) return false;
+      return pid.includes('andes_pass') || lbl.includes('andes pass') || lbl.includes('andes_pass');
+    };
+    const inRange = subsList.filter((s) => !s.isInternal && !isPerks(s) && s.startMs && istDay(s.startMs) >= range.from && istDay(s.startMs) <= range.to);
+    return { amount: Math.round(inRange.reduce((t, s) => t + (Number(s.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
+  }, [subsList, subsLight, range.from, range.to]);
+
+  const andesPassRevenue = useMemo(() => {
+    const inRange = passList.filter((p) => !p.isInternal && !p.inheritedFromEmployeeBenefit && !p.revoked && p.startMs && istDay(p.startMs) >= range.from && istDay(p.startMs) <= range.to);
+    return { amount: Math.round(inRange.reduce((t, p) => t + (Number(p.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
+  }, [passList, subsLight, range.from, range.to]);
+
+  const hasOrderCounts = needsRangeData || data.allMappedRows.length > 0;
+  const ordersTabs = useMemo(() => [
+    { id: 'all', label: 'All Orders' },
+    { id: 'placed', label: 'Placed & Pickup', count: hasOrderCounts ? stageCounts.placed : undefined },
+    { id: 'pickedup', label: 'In Progress', count: hasOrderCounts ? stageCounts.pickedup : undefined },
+    { id: 'delivered', label: 'Delivered', count: hasOrderCounts ? stageCounts.delivered : undefined },
+    { id: 'walkins', label: 'Walk-Ins', count: hasOrderCounts ? walkInActiveCount : undefined },
+    { id: 'sub_orders', label: 'Subscriptions', count: hasOrderCounts ? subActiveCount : undefined },
+    { id: 'subscribers', label: 'Subscribers & Pass', count: subsLight ? subsList.filter((s) => !s.isInternal).length + passList.filter((p) => !p.isInternal).length : undefined },
+  ], [hasOrderCounts, stageCounts.placed, stageCounts.pickedup, stageCounts.delivered, walkInActiveCount, subActiveCount, subsLight, subsList, passList]);
 
   if (user === undefined || (user && !accessState.checked)) {
     return (
@@ -1648,44 +1697,10 @@ export default function App() {
   const navTabs = isOutlet ? OUTLET_TABS : DARK_STORE_TABS;
   const current = navTabs.find((t) => t.id === tab) || navTabs[0];
   const isDayTab = !isOutlet && (tab === 'overview' || tab === 'b2b' || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers'));
-
-  const toVerify = data.b2cRows.filter((r) => !r.isDelivered && r.status !== 'cancelled' && (r.status === 'pending' || r.status === 'changed')).length
-    + data.b2bEntries.filter((e) => e.status === 'pending').length;
-  const activeOpsDelayCount = liveDelays.counts.opsTotal;
-
-  const { riderRows, walkInRows, subRows, stageCounts, walkInActiveCount, subActiveCount, subStageCounts } = data.partition;
-
-  const isPerksEntry = (x) => {
-    const kind = String(x?.planKind || '').trim().toLowerCase();
-    const pid = String(x?.planId || '').trim().toLowerCase();
-    const lbl = String(x?.planLabel || '').trim().toLowerCase();
-    if (kind === 'perks') return true;
-    if (pid.includes('premium_pass')) return false;
-    return pid.includes('andes_pass') || lbl.includes('andes pass') || lbl.includes('andes_pass');
-  };
-
-  const subsList = Array.isArray(subsLight?.subscribers) ? subsLight.subscribers : [];
-  const passList = Array.isArray(subsLight?.passHolders) ? subsLight.passHolders : [];
-
-  const subscriptionRevenue = (() => {
-    const inRange = subsList.filter((s) => !s.isInternal && !isPerksEntry(s) && s.startMs && istDay(s.startMs) >= range.from && istDay(s.startMs) <= range.to);
-    return { amount: Math.round(inRange.reduce((t, s) => t + (Number(s.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
-  })();
-
-  const andesPassRevenue = (() => {
-    const inRange = passList.filter((p) => !p.isInternal && !p.inheritedFromEmployeeBenefit && !p.revoked && p.startMs && istDay(p.startMs) >= range.from && istDay(p.startMs) <= range.to);
-    return { amount: Math.round(inRange.reduce((t, p) => t + (Number(p.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
-  })();
-
-  const ordersTabs = [
-    { id: 'all', label: 'All Orders' },
-    { id: 'placed', label: 'Placed & Pickup', count: stageCounts.placed },
-    { id: 'pickedup', label: 'In Progress', count: stageCounts.pickedup },
-    { id: 'delivered', label: 'Delivered', count: stageCounts.delivered },
-    { id: 'walkins', label: 'Walk-Ins', count: walkInActiveCount },
-    { id: 'sub_orders', label: 'Subscriptions', count: subActiveCount },
-    { id: 'subscribers', label: 'Subscribers & Pass', count: subsLight ? subsList.filter((s) => !s.isInternal).length + passList.filter((p) => !p.isInternal).length : undefined },
-  ];
+  const showStoreViewHub = !isOutlet && (tab === 'floor' || (tab === 'team_live' && teamSub !== 'riders' && teamSub !== 'live_map'));
+  const activeStoreViewSection = tab === 'floor'
+    ? (FLOOR_SECTION_IDS.has(svSection) ? svSection : 'floor')
+    : (teamSub === 'ops' ? 'ops' : 'live_board');
 
   const handleOrdersSubChange = (nextSub) => {
     setOrdersSub(nextSub);
@@ -1767,7 +1782,7 @@ export default function App() {
           >
           <div className={`ck-shell ${railCollapsed ? 'is-rail-collapsed' : ''}`}>
             <ConsoleNoticeHost />
-            <ScreenLockOverlay userEmail={user?.email || ''} userRole={roleLabel} onSignOut={handleSignOut} />
+            <ScreenLockGate userEmail={user?.email || ''} userRole={roleLabel} onSignOut={handleSignOut} />
             <PwaStatusHost />
             <DeployUpdateBanner />
             <PreviewEnvBadge />
@@ -2080,7 +2095,7 @@ export default function App() {
 
         {/* Active View Panel */}
         <div className="tab-content-panel">
-          <ErrorBoundary key={`${activeStore.id}-${tab}`}>
+          <ErrorBoundary key={activeStore.id} resetKey={tab}>
             <Suspense fallback={<CockpitSkeleton variant="page" rows={6} />}>
               {/* ---- OUTLET ROUTES ---- */}
               {isOutlet ? (
@@ -2295,7 +2310,6 @@ export default function App() {
                         />
                       ) : (
                         <B2CTab
-                          key={`${ordersSub}_${ordersSub === 'sub_orders' ? b2cStage : 'std'}`}
                           rows={ordersSub === 'sub_orders' ? subRows : riderRows}
                           allRows={data.b2cRows}
                           search={b2cSearch}
@@ -2338,7 +2352,7 @@ export default function App() {
                         isDeveloper={isDeveloper}
                         isViewer={isViewer}
                       />
-                    ) : tab === 'floor' ? (
+                    ) : showStoreViewHub ? (
                       <StoreViewHub
                         isAdmin={isAdmin}
                         isViewer={isViewer}
@@ -2346,8 +2360,8 @@ export default function App() {
                         permissions={effectivePerms}
                         isDeveloper={isDeveloper}
                         activeStore={activeStore}
-                        section={FLOOR_SECTION_IDS.has(svSection) ? svSection : 'floor'}
-                        storeModeSection={FLOOR_SECTION_IDS.has(svSection) ? svSection : 'floor'}
+                        section={activeStoreViewSection}
+                        storeModeSection={activeStoreViewSection}
                         onSectionChange={handleStoreSectionChange}
                         selectedRack={svRack}
                         onRackChange={setSvRack}
@@ -2398,32 +2412,13 @@ export default function App() {
                           onOpenRiderDispatch={(riderId) => openDispatch('pickup_today', riderId)}
                           onOpenLiveMap={() => setTeamSub('live_map')}
                         />
-                      ) : teamSub === 'live_map' ? (
+                      ) : (
                         <LiveTeamMapTab
                           activeStore={activeStore}
                           permissions={effectivePerms}
                           isAdmin={isAdmin}
                           isDeveloper={isDeveloper}
                           isViewer={isViewer}
-                        />
-                      ) : (
-                        <StoreViewHub
-                          isAdmin={isAdmin}
-                          isViewer={isViewer}
-                          user={user}
-                          permissions={effectivePerms}
-                          isDeveloper={isDeveloper}
-                          activeStore={activeStore}
-                          section={teamSub === 'ops' ? 'ops' : 'live_board'}
-                          storeModeSection={teamSub === 'ops' ? 'ops' : 'live_board'}
-                          onSectionChange={handleStoreSectionChange}
-                          selectedRack={svRack}
-                          onRackChange={setSvRack}
-                          onOpenCreateOrder={isViewer ? undefined : (({ initialBag = null, bags = null, slots = null } = {}) =>
-                            setCreateOrderModal({ open: true, initialBag, bags, slots })
-                          )}
-                          onOpenOrderEditor={openOrderEditor}
-                          onOpenCameraScanner={() => setCameraScannerOpen(true)}
                         />
                       )
                     ) : tab === 'b2b' ? (
@@ -2574,46 +2569,42 @@ export default function App() {
         )}
       </nav>
 
-      {/* Mobile More Sheet */}
-      <AnimatePresence>
-        {mobileMoreOpen && (
-          <motion.div
-            key="ck-mobile-more-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={() => setMobileMoreOpen(false)}
+      {/* Mobile More Sheet (CSS animated, zero framer-motion) */}
+      {moreSheet.mounted && (
+        <div
+          key="ck-mobile-more-backdrop"
+          onClick={() => setMobileMoreOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 8500,
+            background: 'var(--ck-backdrop)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'flex-end',
+            opacity: moreSheet.visible ? 1 : 0,
+            transition: 'opacity 160ms ease',
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="More navigation options"
+            onClick={(e) => e.stopPropagation()}
             style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 8500,
-              background: 'var(--ck-backdrop)',
-              backdropFilter: 'blur(4px)',
-              display: 'flex',
-              alignItems: 'flex-end',
+              width: '100%',
+              maxHeight: '80vh',
+              overflowY: 'auto',
+              background: 'var(--ck-surface)',
+              borderTop: '1px solid var(--ck-border-strong)',
+              borderRadius: '20px 20px 0 0',
+              padding: '16px 16px calc(22px + env(safe-area-inset-bottom, 0px))',
+              boxShadow: 'var(--ck-shadow-lg)',
+              transform: moreSheet.visible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 100%, 0)',
+              transition: 'transform 200ms cubic-bezier(0.22, 0.8, 0.2, 1)',
+              willChange: 'transform',
             }}
           >
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label="More navigation options"
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ duration: 0.2, ease: [0.22, 0.8, 0.2, 1] }}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: '100%',
-                maxHeight: '80vh',
-                overflowY: 'auto',
-                background: 'var(--ck-surface)',
-                borderTop: '1px solid var(--ck-border-strong)',
-                borderRadius: '20px 20px 0 0',
-                padding: '16px 16px calc(22px + env(safe-area-inset-bottom, 0px))',
-                boxShadow: 'var(--ck-shadow-lg)',
-              }}
-            >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--ck-text)' }}>
@@ -2705,10 +2696,9 @@ export default function App() {
                   <LogOut size={14} /> Sign out
                 </button>
               </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </div>
+      )}
 
       {/* Created Order Banner */}
       {orderCreatedBanner && (
@@ -2842,11 +2832,13 @@ export default function App() {
           fallbackLabel="Deletion Reports"
           onReset={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
         >
-          <DeletionReportsModal
-            initialReport={activeDeletionReport}
-            canExportData={effectivePerms.canExportData}
-            onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
-          />
+          <Suspense fallback={null}>
+            <DeletionReportsModal
+              initialReport={activeDeletionReport}
+              canExportData={effectivePerms.canExportData}
+              onClose={() => { setDeletionModalOpen(false); setActiveDeletionReport(null); }}
+            />
+          </Suspense>
         </ErrorBoundary>
       )}
 
@@ -2966,32 +2958,38 @@ export default function App() {
       {/* Unified Settings Modal (Print/Prefs/Lock: all staff | Security: Admin-only | Maps API: Dev-only) */}
       {settingsModalOpen && (
         <ErrorBoundary fallbackLabel="Settings modal" onReset={closeSettingsModal}>
-          <ManagerSettingsModal
-            userUid={user?.uid || null}
-            userEmail={user?.email || ''}
-            isAdmin={isAdmin}
-            isDeveloper={isDeveloper}
-            theme={theme}
-            initialTab={settingsInitialTab}
-            onToggleTheme={toggleTheme}
-            onClose={closeSettingsModal}
-            onPasswordChanged={(msg) => {
-              setSettingsModalOpen(false);
-              handleForcedLogout(msg);
-            }}
-          />
+          <Suspense fallback={null}>
+            <ManagerSettingsModal
+              userUid={user?.uid || null}
+              userEmail={user?.email || ''}
+              isAdmin={isAdmin}
+              isDeveloper={isDeveloper}
+              theme={theme}
+              initialTab={settingsInitialTab}
+              onToggleTheme={toggleTheme}
+              onClose={closeSettingsModal}
+              onPasswordChanged={(msg) => {
+                setSettingsModalOpen(false);
+                handleForcedLogout(msg);
+              }}
+            />
+          </Suspense>
         </ErrorBoundary>
       )}
       {/* Help, Shortcuts & Logic Guide Drawer */}
-      <ErrorBoundary key={`guide-${logicGuideOpen ? 'open' : 'closed'}`} fallbackLabel="Help & Logic Guide" onReset={() => setLogicGuideOpen(false)}>
-        <ManagerLogicGuideDrawer
-          open={logicGuideOpen}
-          onClose={() => setLogicGuideOpen(false)}
-          initialGroup={tab === 'inventory' ? 'inventory' : tab}
-          initialMode={logicGuideMode}
-          isDeveloper={isDeveloper}
-        />
-      </ErrorBoundary>
+      {logicGuideOpen && (
+        <ErrorBoundary key={`guide-${logicGuideOpen ? 'open' : 'closed'}`} fallbackLabel="Help & Logic Guide" onReset={() => setLogicGuideOpen(false)}>
+          <Suspense fallback={null}>
+            <ManagerLogicGuideDrawer
+              open={logicGuideOpen}
+              onClose={() => setLogicGuideOpen(false)}
+              initialGroup={tab === 'inventory' ? 'inventory' : tab}
+              initialMode={logicGuideMode}
+              isDeveloper={isDeveloper}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* Global Uniform Order Details Drawer (portaled at z-index 9400) */}
       {globalOrderDetails && (

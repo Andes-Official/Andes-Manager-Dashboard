@@ -11,15 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  collection,
-  limit,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
-import {
   addManagerIssue,
-  db,
   maskPhone,
   subscribeManagerIssues,
   updateManagerIssue,
@@ -29,6 +21,11 @@ import { useOverlayEscape } from '../../lib/overlayStack';
 import { downloadCsvFile } from '../../lib/reportExport';
 import { formatIst24h, formatIstTime24h } from '../../lib/timeFormat';
 import { CockpitSkeleton, RollingNumber, SlidingTabs, StatusPill } from '../ui';
+import {
+  subscribeSharedComplaints,
+  subscribeSharedSalaryWorkers,
+  subscribeSharedWorkerShifts,
+} from '../../lib/liveCollections';
 import {
   logOutletActivity,
   toMillisSafe,
@@ -151,8 +148,9 @@ export default function OutletIssuesTeamTab({
     setView(section === 'team' ? 'team' : 'issues');
   }, [section]);
 
-  // Subscribe issues
+  // Subscribe issues ONLY when Issues view is active (uses shared ref-counted channels)
   useEffect(() => {
+    if (view !== 'issues') return undefined;
     setIssuesLoading(true);
     const unsubs = [
       subscribeManagerIssues(
@@ -162,50 +160,37 @@ export default function OutletIssuesTeamTab({
         },
         () => setIssuesLoading(false),
       ),
-      onSnapshot(
-        query(collection(db, 'normal_complaint'), limit(500)),
-        (snap) => {
-          const rows = snap.docs.map((d) => ({
-            id: d.id,
-            _source: 'normal_complaint',
-            ...d.data(),
-          }));
-          rows.sort((a, b) => {
-            const bm = toMillisSafe(b.createdAt) || toMillisSafe(b.updatedAt) || toMillisSafe(b.timestamp);
-            const am = toMillisSafe(a.createdAt) || toMillisSafe(a.updatedAt) || toMillisSafe(a.timestamp);
-            return bm - am;
-          });
-          setComplaints(rows);
+      subscribeSharedComplaints(
+        (rows) => {
+          setComplaints((rows || []).map((r) => ({ ...r, _source: 'normal_complaint' })));
         },
         () => {},
       ),
     ];
     return () => unsubs.forEach((fn) => fn?.());
-  }, []);
+  }, [view]);
 
-  // Subscribe team & shifts
+  // Subscribe team & shifts ONLY when Team view is active (uses shared ref-counted channels)
   useEffect(() => {
+    if (view !== 'team') return undefined;
     setTeamLoading(true);
     const today = todayIstDay();
     const unsubs = [
-      onSnapshot(
-        collection(db, 'salary_workers'),
-        (snap) => {
-          setWorkers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      subscribeSharedSalaryWorkers(
+        (rows) => {
+          setWorkers(rows || []);
           setTeamLoading(false);
         },
         () => setTeamLoading(false),
       ),
-      onSnapshot(
-        query(collection(db, 'worker_shifts'), where('date', '==', today)),
-        (snap) => {
-          setShifts(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        },
+      subscribeSharedWorkerShifts(
+        today,
+        (rows) => setShifts(rows || []),
         () => {},
       ),
     ];
     return () => unsubs.forEach((fn) => fn?.());
-  }, []);
+  }, [view]);
 
   const handleViewChange = (next) => {
     setView(next);

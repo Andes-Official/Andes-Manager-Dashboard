@@ -164,9 +164,25 @@ export function resolveBookedMs(order) {
   );
 }
 
-export function resolvePickupDay(order) {
+const FMT_SHORT_DATE = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: 'numeric',
+  month: 'short',
+});
+const FMT_SHORT_DATETIME = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: 'numeric',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+const SHORT_DAY_CACHE = new Map();
+const SHORT_DAY_CACHE_MAX = 512;
+
+export function resolvePickupDay(order, bookedMsOverride = undefined) {
   if (!order) return '';
-  const bookedMs = resolveBookedMs(order);
+  const bookedMs = bookedMsOverride === undefined ? resolveBookedMs(order) : bookedMsOverride;
   const fromSched = parseDateStringToDay(order.scheduledPickupDate, bookedMs);
   if (fromSched) return fromSched;
   const fromPickup = parseDateStringToDay(order.pickupDate, bookedMs);
@@ -178,9 +194,9 @@ export function resolvePickupDay(order) {
   return bookedMs ? msToIstDay(bookedMs) : '';
 }
 
-export function resolveDropDay(order) {
+export function resolveDropDay(order, bookedMsOverride = undefined) {
   if (!order) return '';
-  const bookedMs = resolveBookedMs(order);
+  const bookedMs = bookedMsOverride === undefined ? resolveBookedMs(order) : bookedMsOverride;
   const fromDrop = parseDateStringToDay(order.dropDate, bookedMs);
   if (fromDrop) return fromDrop;
   if (order.deliveryBy && typeof order.deliveryBy === 'object') {
@@ -193,8 +209,17 @@ export function resolveDropDay(order) {
   return '';
 }
 
+const ISO_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
 function diffIstDays(olderDay, newerDay) {
   if (!olderDay || !newerDay) return 0;
+  const mo = ISO_DAY_RE.exec(olderDay);
+  const mn = ISO_DAY_RE.exec(newerDay);
+  if (mo && mn) {
+    const a = Date.UTC(+mo[1], +mo[2] - 1, +mo[3]);
+    const b = Date.UTC(+mn[1], +mn[2] - 1, +mn[3]);
+    return Math.max(0, Math.round((b - a) / 86400e3));
+  }
   const a = Date.parse(`${olderDay}T12:00:00+05:30`);
   const b = Date.parse(`${newerDay}T12:00:00+05:30`);
   if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
@@ -352,13 +377,15 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
   const isBagArray = Array.isArray(optsOrBags);
   const bags = isBagArray ? optsOrBags : (Array.isArray(optsOrBags?.bags) ? optsOrBags.bags : []);
   const opts = isBagArray ? (maybeOpts || {}) : (optsOrBags || {});
-  const referenceDay = opts.referenceDay || todayIstDay();
   const nowMs = opts.nowMs ?? Date.now();
+  const todayRef = opts.todayRef || todayIstDay(nowMs);
+  const referenceDay = opts.referenceDay || todayRef;
 
-  const bookedMs = resolveBookedMs(order);
-  const pickupDay = resolvePickupDay(order);
-  const dropDay = resolveDropDay(order);
-  const phase = resolveOrderPhase(order);
+  const bookedMs = opts.bookedMs !== undefined ? opts.bookedMs : resolveBookedMs(order);
+  const pickupDay = resolvePickupDay(order, bookedMs);
+  const dropDay = resolveDropDay(order, bookedMs);
+  const phase = opts.phase || resolveOrderPhase(order);
+  const walkIn = isWalkInOrder(order);
 
   const base = {
     isDelayed: false,
@@ -366,7 +393,7 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
     isCustomerHold: false,
     isCustomerDelayed: false,
     isStuck: false,
-    isWalkIn: isWalkInOrder(order),
+    isWalkIn: walkIn,
     isPureWalkIn: isPureStoreWalkIn(order),
     phase,
     category: 'on_time',
@@ -389,9 +416,7 @@ export function classifyOrderDelay(order, optsOrBags = {}, maybeOpts = null) {
     return base;
   }
 
-  const walkIn = isWalkInOrder(order);
   const slaMs = tsValueToMs(order.slaDeadline);
-  const todayRef = todayIstDay(nowMs);
   const effectiveNowMs =
     referenceDay === todayRef ? nowMs : Date.parse(`${referenceDay}T12:00:00+05:30`);
   const slaHours = order.ultraFastDelivery ? 24 : 48;
@@ -592,27 +617,23 @@ export function compareDelayedOrders(a, b) {
 
 export function formatShortIstDate(dayStr) {
   if (!dayStr) return '—';
+  const hit = SHORT_DAY_CACHE.get(dayStr);
+  if (hit !== undefined) return hit;
   const d = new Date(`${dayStr}T12:00:00+05:30`);
   if (Number.isNaN(d.getTime())) return String(dayStr);
-  return d.toLocaleDateString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    day: 'numeric',
-    month: 'short',
-  });
+  const res = FMT_SHORT_DATE.format(d);
+  if (SHORT_DAY_CACHE.size >= SHORT_DAY_CACHE_MAX) {
+    SHORT_DAY_CACHE.delete(SHORT_DAY_CACHE.keys().next().value);
+  }
+  SHORT_DAY_CACHE.set(dayStr, res);
+  return res;
 }
 
 export function formatShortIstDateTime(ms) {
   if (!ms) return '—';
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  return FMT_SHORT_DATETIME.format(d);
 }
 
 export function evaluateStaleRackBag(bag, linkedOrder = null, { referenceDay = todayIstDay(), nowMs = Date.now() } = {}) {
@@ -713,13 +734,15 @@ export function summarizeLiveDelays(
   orders = [],
   { bagsByOrder = {}, referenceDay = todayIstDay(), nowMs = Date.now(), excludeTestOrders = true } = {},
 ) {
+  const todayRef = todayIstDay(nowMs);
   const classifiedOrders = [];
   for (const o of orders || []) {
     if (!o || o.deleted === true || o.isDeleted === true || o.archived === true) continue;
-    if (resolveOrderPhase(o) === 'terminal') continue;
+    const phase = resolveOrderPhase(o);
+    if (phase === 'terminal') continue;
     if (excludeTestOrders && isTestOrderLike(o)) continue;
     const bags = bagsByOrder[o.id] || [];
-    const delayInfo = classifyOrderDelay(o, { bags, referenceDay, nowMs });
+    const delayInfo = classifyOrderDelay(o, { bags, referenceDay, nowMs, phase, todayRef });
     classifiedOrders.push({ order: o, bags, delayInfo });
   }
 

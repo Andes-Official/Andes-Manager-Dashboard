@@ -319,14 +319,39 @@ export default function InventoryTab({ isViewer = false, isAdmin = false, isDeve
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
-  // Opening stock = latest prior logged remaining PER ITEM (so weekly updates never wipe siblings to 0).
+  // Opening stock = latest prior logged remaining PER ITEM (single-pass scan over newest-first logs).
   const openings = useMemo(() => {
     const out = {};
+    let remainingNeeded = 0;
     STOCK_SECTIONS.forEach((s) => {
       out[s.key] = {};
+      remainingNeeded += s.items.length;
+    });
+    for (let i = 0; i < logs.length && remainingNeeded > 0; i += 1) {
+      const l = logs[i];
+      if (l.id >= date) continue;
+      for (let si = 0; si < STOCK_SECTIONS.length; si += 1) {
+        const s = STOCK_SECTIONS[si];
+        const secBucket = out[s.key];
+        const srcSec = l[s.key];
+        if (!srcSec) continue;
+        for (let ii = 0; ii < s.items.length; ii += 1) {
+          const k = s.items[ii].key;
+          if (secBucket[k] !== undefined) continue;
+          const val = srcSec[k]?.remaining;
+          if (!isBlank(val)) {
+            secBucket[k] = num(val);
+            remainingNeeded -= 1;
+          }
+        }
+      }
+    }
+    STOCK_SECTIONS.forEach((s) => {
+      const secBucket = out[s.key];
       s.items.forEach((it) => {
-        const hitLog = logs.find((l) => l.id < date && !isBlank(l[s.key]?.[it.key]?.remaining));
-        out[s.key][it.key] = num(hitLog?.[s.key]?.[it.key]?.remaining ?? prevLog?.[s.key]?.[it.key]?.remaining);
+        if (secBucket[it.key] === undefined) {
+          secBucket[it.key] = num(prevLog?.[s.key]?.[it.key]?.remaining);
+        }
       });
     });
     return out;

@@ -83,8 +83,8 @@ export function buildRiderTasksMap(openOrders = []) {
   };
 
   for (const o of openOrders) {
-    const rid = getActiveRiderId(o);
-    const leg = getOrderActiveLeg(o);
+    if (!o || isTestOrderLike(o)) continue;
+    const { riderId: rid, leg } = resolveActiveLegAndRider(o);
     if (!rid || !leg) continue;
     const status = String(o?.rawStatus || o?.status || o?.zoneStatus || '').trim();
     const task = {
@@ -308,16 +308,25 @@ export function buildRiderRouteChronology({
   events.sort((a, b) => (a.tsMs || 0) - (b.tsMs || 0));
 
   const deduped = [];
-  for (const ev of events) {
-    const dup = deduped.some((prev) => {
-      if (prev.kind !== ev.kind) return false;
-      if (Math.abs((ev.tsMs || 0) - (prev.tsMs || 0)) > 60000) return false;
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
+    const evMs = ev.tsMs || 0;
+    let dup = false;
+    for (let j = deduped.length - 1; j >= 0; j -= 1) {
+      const prev = deduped[j];
+      const delta = evMs - (prev.tsMs || 0);
+      if (delta > 60000) break;
+      if (prev.kind !== ev.kind) continue;
       if (ev.kind === 'gps_ping' && prev.lat != null && ev.lat != null) {
-        return Math.abs((ev.tsMs || 0) - (prev.tsMs || 0)) < 30000 &&
-          haversineMeters(prev.lat, prev.lng, ev.lat, ev.lng) < 15;
+        if (delta < 30000 && haversineMeters(prev.lat, prev.lng, ev.lat, ev.lng) < 15) {
+          dup = true;
+          break;
+        }
+      } else if (prev.orderNumber === ev.orderNumber) {
+        dup = true;
+        break;
       }
-      return prev.orderNumber === ev.orderNumber;
-    });
+    }
     if (!dup) deduped.push(ev);
   }
 

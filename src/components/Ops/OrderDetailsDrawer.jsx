@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -96,6 +95,26 @@ function formatSourceLabel(leadSource, isWalkIn) {
   }
 }
 
+const FMT_TS_SAME_YEAR = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: 'numeric',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  hourCycle: 'h23',
+});
+const FMT_TS_WITH_YEAR = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+  hourCycle: 'h23',
+});
+
 function fmtTs(raw) {
   if (!raw) return '';
   let ms = 0;
@@ -110,16 +129,7 @@ function fmtTs(raw) {
   const d = new Date(ms);
   const curYear = Number(new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 4));
   const dYear = Number(new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 4));
-  return d.toLocaleString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    day: 'numeric',
-    month: 'short',
-    ...(dYear === curYear ? {} : { year: 'numeric' }),
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    hourCycle: 'h23',
-  });
+  return (dYear === curYear ? FMT_TS_SAME_YEAR : FMT_TS_WITH_YEAR).format(d);
 }
 
 function fmtShortTs(raw) {
@@ -408,52 +418,46 @@ export default function OrderDetailsDrawer({
   };
 
   return createPortal(
-    <AnimatePresence>
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Order details for ${orderNumber}`}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9400,
+        display: 'flex',
+        justifyContent: 'flex-end',
+      }}
+    >
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Order details for ${orderNumber}`}
+        onClick={onClose}
         style={{
-          position: 'fixed',
+          position: 'absolute',
           inset: 0,
-          zIndex: 9400,
+          background: 'var(--ck-backdrop)',
+          backdropFilter: 'blur(4px)',
+          animation: 'ckFadeIn 160ms ease',
+        }}
+      />
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          position: 'relative',
+          width: 'min(100vw, 860px)',
+          height: '100dvh',
+          minHeight: 0,
+          background: 'var(--ck-surface)',
+          borderLeft: '1px solid var(--ck-border-strong)',
+          boxShadow: 'var(--ck-shadow-lg)',
           display: 'flex',
-          justifyContent: 'flex-end',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          color: 'var(--ck-text)',
+          animation: 'ckDrawerSlideIn 220ms cubic-bezier(0.22, 0.8, 0.2, 1)',
+          willChange: 'transform',
         }}
       >
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          onClick={onClose}
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: 'var(--ck-backdrop)',
-            backdropFilter: 'blur(4px)',
-          }}
-        />
-        <motion.div
-          initial={{ x: '100%' }}
-          animate={{ x: 0 }}
-          exit={{ x: '100%' }}
-          transition={{ duration: 0.22, ease: [0.22, 0.8, 0.2, 1] }}
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: 'relative',
-            width: 'min(100vw, 860px)',
-            height: '100dvh',
-            minHeight: 0,
-            background: 'var(--ck-surface)',
-            borderLeft: '1px solid var(--ck-border-strong)',
-            boxShadow: 'var(--ck-shadow-lg)',
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            color: 'var(--ck-text)',
-          }}
-        >
           {/* Sticky Top Bar */}
           <header
             style={{
@@ -1177,9 +1181,8 @@ export default function OrderDetailsDrawer({
               )}
             </SectionCard>
           </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>,
+        </div>
+      </div>,
     document.body,
   );
 }

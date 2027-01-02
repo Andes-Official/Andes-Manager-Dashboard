@@ -225,27 +225,31 @@ export default function OutletOverviewIntake({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phoneInput]);
 
-  // Regenerate dynamic UPI QR when preview is open or amount changes
+  // Regenerate dynamic UPI QR when preview is open or amount changes (debounced 250ms on customerName)
   useEffect(() => {
     if (!upiQrOpen || effectiveAmount <= 0 || redeemPass) {
       setUpiQrUrl('');
+      setUpiQrLoading(false);
       return undefined;
     }
     let alive = true;
-    setUpiQrLoading(true);
-    const note = `${activeStore?.shortLabel || 'Bhugaon'} ${customerName.trim() || 'Walk-in'}`.slice(0, 40);
-    generateUpiQrDataUrl(effectiveAmount, note, 300)
-      .then((url) => {
-        if (alive) setUpiQrUrl(url);
-      })
-      .catch(() => {
-        if (alive) setUpiQrUrl('');
-      })
-      .finally(() => {
-        if (alive) setUpiQrLoading(false);
-      });
+    const timer = window.setTimeout(() => {
+      setUpiQrLoading(true);
+      const note = `${activeStore?.shortLabel || 'Bhugaon'} ${customerName.trim() || 'Walk-in'}`.slice(0, 40);
+      generateUpiQrDataUrl(effectiveAmount, note, 300)
+        .then((url) => {
+          if (alive) setUpiQrUrl(url);
+        })
+        .catch(() => {
+          if (alive) setUpiQrUrl('');
+        })
+        .finally(() => {
+          if (alive) setUpiQrLoading(false);
+        });
+    }, 250);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, [upiQrOpen, effectiveAmount, redeemPass, customerName, activeStore?.shortLabel]);
 

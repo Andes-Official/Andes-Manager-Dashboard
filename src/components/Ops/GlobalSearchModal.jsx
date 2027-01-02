@@ -90,6 +90,9 @@ export default function GlobalSearchModal({
   const inputRef = useRef(null);
   const listRef = useRef(null);
   const seqRef = useRef(0);
+  const lastNavByPointerRef = useRef(false);
+  const rowsRef = useRef({ b2cRows, b2bEntries });
+  useEffect(() => { rowsRef.current = { b2cRows, b2bEntries }; }, [b2cRows, b2bEntries]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -347,7 +350,7 @@ export default function GlobalSearchModal({
     setError('');
     const timer = window.setTimeout(async () => {
       try {
-        const res = await searchEverythingInManager(trimmed, { b2cRows, b2bEntries });
+        const res = await searchEverythingInManager(trimmed, rowsRef.current);
         if (seq !== seqRef.current) return;
         setResults(res);
         setLoading(false);
@@ -364,7 +367,7 @@ export default function GlobalSearchModal({
     }, 280);
 
     return () => window.clearTimeout(timer);
-  }, [open, trimmed, b2cRows, b2bEntries]);
+  }, [open, trimmed]);
 
   const counts = useMemo(() => ({
     commands: matchedCommands.length,
@@ -425,6 +428,10 @@ export default function GlobalSearchModal({
 
   useEffect(() => {
     if (!open) return;
+    if (lastNavByPointerRef.current) {
+      lastNavByPointerRef.current = false;
+      return;
+    }
     const el = listRef.current?.querySelector(`[data-gidx="${activeIndex}"]`);
     el?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex, open]);
@@ -638,7 +645,12 @@ export default function GlobalSearchModal({
                           key={cmd.id}
                           type="button"
                           data-gidx={idx}
-                          onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
+                          onMouseEnter={() => {
+                            if (idx !== undefined) {
+                              lastNavByPointerRef.current = true;
+                              setActiveIndex(idx);
+                            }
+                          }}
                           onClick={cmd.onSelect}
                           style={rowBtnStyle(isActive)}
                         >
@@ -696,7 +708,12 @@ export default function GlobalSearchModal({
                           key={cmd.id}
                           type="button"
                           data-gidx={idx}
-                          onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
+                          onMouseEnter={() => {
+                            if (idx !== undefined) {
+                              lastNavByPointerRef.current = true;
+                              setActiveIndex(idx);
+                            }
+                          }}
                           onClick={cmd.onSelect}
                           style={rowBtnStyle(isActive)}
                         >
@@ -749,7 +766,12 @@ export default function GlobalSearchModal({
                         <div
                           key={`go-${o.id}`}
                           data-gidx={idx}
-                          onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
+                          onMouseEnter={() => {
+                            if (idx !== undefined) {
+                              lastNavByPointerRef.current = true;
+                              setActiveIndex(idx);
+                            }
+                          }}
                           style={{ ...rowBtnStyle(isActive), padding: 0, overflow: 'hidden' }}
                         >
                           <button
@@ -834,7 +856,12 @@ export default function GlobalSearchModal({
                           key={key}
                           type="button"
                           data-gidx={idx}
-                          onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
+                          onMouseEnter={() => {
+                            if (idx !== undefined) {
+                              lastNavByPointerRef.current = true;
+                              setActiveIndex(idx);
+                            }
+                          }}
                           onClick={() => pickCustomer(c)}
                           style={rowBtnStyle(isActive)}
                         >
@@ -878,7 +905,12 @@ export default function GlobalSearchModal({
                           key={`gbag-${b.id}`}
                           type="button"
                           data-gidx={idx}
-                          onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
+                          onMouseEnter={() => {
+                            if (idx !== undefined) {
+                              lastNavByPointerRef.current = true;
+                              setActiveIndex(idx);
+                            }
+                          }}
                           onClick={() => pickBag(b)}
                           style={rowBtnStyle(isActive)}
                         >
@@ -910,7 +942,12 @@ export default function GlobalSearchModal({
                           key={`gr-${r.id}`}
                           type="button"
                           data-gidx={idx}
-                          onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
+                          onMouseEnter={() => {
+                            if (idx !== undefined) {
+                              lastNavByPointerRef.current = true;
+                              setActiveIndex(idx);
+                            }
+                          }}
                           onClick={() => pickRider(r)}
                           style={rowBtnStyle(isActive)}
                         >
@@ -942,7 +979,12 @@ export default function GlobalSearchModal({
                           key={`gb-${e.id}`}
                           type="button"
                           data-gidx={idx}
-                          onMouseEnter={() => idx !== undefined && setActiveIndex(idx)}
+                          onMouseEnter={() => {
+                            if (idx !== undefined) {
+                              lastNavByPointerRef.current = true;
+                              setActiveIndex(idx);
+                            }
+                          }}
                           onClick={() => pickB2b(e)}
                           style={rowBtnStyle(isActive)}
                         >

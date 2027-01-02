@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { collection, doc, getDocs, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
@@ -22,7 +22,6 @@ import {
   GOOGLE_DARK_MAP_STYLES,
   MAP_THEME_OPTIONS,
   applyLeafletEsriBasemap,
-  readIsDarkTheme,
   resolveEsriBasemap,
 } from '../../lib/mapThemes';
 import { directActivatedMatch, STORE_HQ } from '../../lib/puneAreas';
@@ -37,20 +36,34 @@ import { formatShortIstDate } from '../../lib/timeFormat';
 import { classifyOrderDelay } from '../../lib/delayClassification';
 import { WORKER_ROLE_LABELS } from '../../lib/orderBagDetails';
 import { isActiveDispatchRider } from '../../lib/walkIn';
+import {
+  subscribeSharedActiveHostelOrders,
+  subscribeSharedActiveOrders,
+  subscribeSharedRiderLiveLocations,
+  subscribeSharedRiders,
+  subscribeSharedSalaryWorkers,
+  subscribeSharedWorkerShifts,
+} from '../../lib/liveCollections';
+import { useConsoleTheme } from '../../lib/themeStore';
 import { RollingNumber } from '../ui';
 import TrackingStatusLegend from './TrackingStatusLegend';
 
-const CLOSED_QUERY_STATUSES = [
-  'delivered',
-  'Delivered',
-  'completed',
-  'Completed',
-  'cancelled',
-  'Cancelled',
-  'canceled',
-  'delivered_at_next_door',
-  'archived',
-];
+const RIDER_ORDERS_TTL_MS = 3 * 60 * 1000;
+const _riderOrdersCache = new Map(); // riderId -> { at, orders }
+
+export function clearLiveTeamMapCache() {
+  _riderOrdersCache.clear();
+}
+
+function readCachedRiderOrders(rid) {
+  const hit = _riderOrdersCache.get(rid);
+  if (!hit) return null;
+  if (Date.now() - hit.at >= RIDER_ORDERS_TTL_MS) {
+    _riderOrdersCache.delete(rid);
+    return null;
+  }
+  return hit.orders;
+}
 
 function yesterdayIst() {
   return new Date(Date.now() + 5.5 * 3600e3 - 86400e3).toISOString().slice(0, 10);
@@ -296,7 +309,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   const [historyRefreshTick, setHistoryRefreshTick] = useState(0);
   const [expandedTaskKeys, setExpandedTaskKeys] = useState(() => new Set());
   const [chronoNewestFirst, setChronoNewestFirst] = useState(false);
-  const [riderOrdersCache, setRiderOrdersCache] = useState(() => ({}));
+  const [riderOrdersVersion, setRiderOrdersVersion] = useState(0);
   const [loadingRiderOrdersId, setLoadingRiderOrdersId] = useState('');
   const [googleMapsApiKey, setGoogleMapsApiKey] = useState('');
   const isTodaySelected = selectedDate === todayIst();
@@ -307,17 +320,20 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
 
   const [entityFilter, setEntityFilter] = useState(initialEntityFilter);
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [showOffline, setShowOffline] = useState(true);
   const [focusedKey, setFocusedKey] = useState('');
   const [expandedTrailKey, setExpandedTrailKey] = useState('');
   const [mapTheme, setMapTheme] = useState('auto');
-  const [isDark, setIsDark] = useState(() => readIsDarkTheme());
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const tileLayersRef = useRef([]);
   const markersLayerRef = useRef(null);
+  const leafletTeamMarkersRef = useRef(new Map());
+  const leafletStaticRef = useRef(null);
+  const leafletTrailRef = useRef(null);
   const gmapContainerRef = useRef(null);
   const gmapInstanceRef = useRef(null);
   const gmapOverlaysRef = useRef([]);
@@ -333,17 +349,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   const resolvedGmapType = mapTheme === 'satellite' ? 'satellite' : 'roadmap';
   const activeEsriPreset = resolveEsriBasemap(mapTheme, isDark);
 
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
-    const sync = () => setIsDark(readIsDarkTheme());
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme'],
-    });
-    return () => observer.disconnect();
-  }, []);
+  const themeName = useConsoleTheme();
+  const isDark = themeName !== 'light';
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);
@@ -351,32 +358,24 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   }, []);
 
   useEffect(() => {
-    const unsubLive = onSnapshot(
-      collection(db, 'rider_live_locations'),
-      (snap) => setLiveRows(snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))),
+    const unsubLive = subscribeSharedRiderLiveLocations(
+      (rows) => setLiveRows(rows || []),
       () => {},
     );
-    const unsubRiders = onSnapshot(
-      collection(db, 'riders'),
-      (snap) => {
+    const unsubRiders = subscribeSharedRiders(
+      (payload) => setRidersMap(payload?.byId instanceof Map ? payload.byId : new Map()),
+      () => {},
+    );
+    const unsubWorkers = subscribeSharedSalaryWorkers(
+      (rows) => setWorkersList(rows || []),
+      () => {},
+    );
+    const unsubShifts = subscribeSharedWorkerShifts(
+      todayIst(),
+      (rows) => {
         const m = new Map();
-        for (const d of snap.docs) m.set(d.id, { id: d.id, ...(d.data() || {}) });
-        setRidersMap(m);
-      },
-      () => {},
-    );
-    const unsubWorkers = onSnapshot(
-      collection(db, 'salary_workers'),
-      (snap) => setWorkersList(snap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))),
-      () => {},
-    );
-    const unsubShifts = onSnapshot(
-      query(collection(db, 'worker_shifts'), where('date', '==', todayIst())),
-      (snap) => {
-        const m = new Map();
-        for (const d of snap.docs) {
-          const data = { id: d.id, ...(d.data() || {}) };
-          const wid = String(data.workerId || d.id.split('_')[0] || '');
+        for (const data of rows || []) {
+          const wid = String(data.workerId || String(data.id || '').split('_')[0] || '');
           if (wid) m.set(wid, data);
         }
         setTodayShiftsMap(m);
@@ -401,18 +400,16 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     const syncOpen = () => {
       setOpenOrders([...cartOrders, ...hostelOrders].filter((o) => getOrderActiveLeg(o) !== null));
     };
-    const unsubOpenOrders = onSnapshot(
-      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
-      (snap) => {
-        cartOrders = snap.docs.map((d) => ({ id: d.id, _collection: 'cartdetails', ...(d.data() || {}) }));
+    const unsubOpenOrders = subscribeSharedActiveOrders(
+      (rows) => {
+        cartOrders = (rows || []).map((d) => ({ ...d, _collection: 'cartdetails' }));
         syncOpen();
       },
       () => {},
     );
-    const unsubOpenHostels = onSnapshot(
-      query(collection(db, 'hostels_orders'), where('status', 'not-in', CLOSED_QUERY_STATUSES)),
-      (snap) => {
-        hostelOrders = snap.docs.map((d) => ({ id: d.id, _collection: 'hostels_orders', ...(d.data() || {}) }));
+    const unsubOpenHostels = subscribeSharedActiveHostelOrders(
+      (rows) => {
+        hostelOrders = (rows || []).map((d) => ({ ...d, _collection: 'hostels_orders' }));
         syncOpen();
       },
       () => {},
@@ -766,12 +763,13 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       if (!showOffline && item.lat == null) return false;
       if (!showOffline && item.statusBucket === 'offline') return false;
       if (!showOffline && item.statusBucket === 'off_shift' && item.lat == null) return false;
+      const q = deferredSearch.trim().toLowerCase();
       if (!q) return true;
       return [item.name, item.phone, item.roleLabel, item.activeOrderNumber, item.statusLabel].some((v) =>
         String(v || '').toLowerCase().includes(q),
       );
     });
-  }, [allTeam, entityFilter, search, showOffline]);
+  }, [allTeam, entityFilter, deferredSearch, showOffline]);
 
   const focusedItem = useMemo(() => {
     if (focusedKey) {
@@ -784,14 +782,14 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   useEffect(() => {
     if (!focusedItem || focusedItem.entityType !== 'rider') return undefined;
     const rid = focusedItem.id;
-    if (!rid || Object.prototype.hasOwnProperty.call(riderOrdersCache, rid)) return undefined;
+    if (!rid || readCachedRiderOrders(rid) !== null) return undefined;
     let alive = true;
     setLoadingRiderOrdersId(rid);
     const queryRiderCol = async (colName, field) => {
       try {
-        return await getDocs(query(collection(db, colName), where(field, '==', rid), orderBy('updatedAt', 'desc'), limit(120)));
+        return await getDocs(query(collection(db, colName), where(field, '==', rid), orderBy('updatedAt', 'desc'), limit(60)));
       } catch {
-        return getDocs(query(collection(db, colName), where(field, '==', rid), limit(120))).catch(() => ({ docs: [], forEach: () => {} }));
+        return getDocs(query(collection(db, colName), where(field, '==', rid), limit(60))).catch(() => ({ docs: [], forEach: () => {} }));
       }
     };
     Promise.all([
@@ -813,11 +811,13 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
             byId.set(o.id, o);
           }
         }
-        setRiderOrdersCache((prev) => ({ ...prev, [rid]: [...byId.values()] }));
+        _riderOrdersCache.set(rid, { at: Date.now(), orders: [...byId.values()] });
+        setRiderOrdersVersion((v) => v + 1);
       })
       .catch((err) => {
         if (alive) {
-          setRiderOrdersCache((prev) => ({ ...prev, [rid]: [] }));
+          _riderOrdersCache.set(rid, { at: Date.now(), orders: [] });
+          setRiderOrdersVersion((v) => v + 1);
           notify.error(err, { action: 'live_map.load_rider_orders', title: 'Could not load rider stops' });
         }
       })
@@ -825,20 +825,32 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         if (alive) setLoadingRiderOrdersId('');
       });
     return () => { alive = false; };
-  }, [focusedItem?.key, focusedItem?.id, riderOrdersCache, notify]);
+  }, [focusedItem?.key, focusedItem?.id, riderOrdersVersion, notify]);
 
   const focusedChronology = useMemo(() => {
     if (!focusedItem || focusedItem.entityType !== 'rider') return null;
+    const cached = readCachedRiderOrders(focusedItem.id) || [];
     return buildRiderRouteChronology({
       dateStr: selectedDate,
       gpsTrail: focusedItem.trail || [],
       shiftDoc: focusedItem.shiftDoc || null,
-      orders: riderOrdersCache[focusedItem.id] || [],
+      orders: cached,
       riderId: focusedItem.id,
       partialHistory: focusedItem.partialHistory || null,
       hq: STORE_HQ,
     });
-  }, [focusedItem, selectedDate, riderOrdersCache]);
+  }, [focusedItem, selectedDate, riderOrdersVersion]);
+
+  const focusedOrdersByNumber = useMemo(() => {
+    const map = new Map();
+    if (!focusedItem || focusedItem.entityType !== 'rider' || !focusedItem.id) return map;
+    const cached = readCachedRiderOrders(focusedItem.id) || [];
+    for (const ord of cached) {
+      const ordNum = String(ord?.globalOrderNumber ?? ord?.orderNumber ?? '').trim().replace(/^#/, '');
+      if (ordNum && !map.has(ordNum)) map.set(ordNum, ord);
+    }
+    return map;
+  }, [focusedItem, riderOrdersVersion]);
 
   const panMapToPoint = (lat, lng) => {
     if (lat == null || lng == null) return;
@@ -885,6 +897,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       window.clearTimeout(t);
       ro?.disconnect();
       tileLayersRef.current = [];
+      leafletTeamMarkersRef.current.clear();
+      leafletStaticRef.current = null;
+      leafletTrailRef.current = null;
       map.remove();
       mapInstanceRef.current = null;
       markersLayerRef.current = null;
@@ -941,31 +956,36 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   useEffect(() => {
     const layer = markersLayerRef.current;
     if (!layer) return;
-    layer.clearLayers();
 
-    // 200m Store HQ geofence ring
-    L.circle([STORE_HQ.lat, STORE_HQ.lng], {
-      radius: HQ_GEOFENCE_METERS,
-      color: '#2589f5',
-      weight: 1.5,
-      opacity: 0.72,
-      dashArray: '6 5',
-      fillColor: '#58a6ff',
-      fillOpacity: 0.1,
-    }).addTo(layer);
+    // Create HQ geofence + marker once per map lifecycle.
+    if (!leafletStaticRef.current) {
+      const staticGroup = L.layerGroup().addTo(layer);
+      L.circle([STORE_HQ.lat, STORE_HQ.lng], {
+        radius: HQ_GEOFENCE_METERS,
+        color: '#2589f5',
+        weight: 1.5,
+        opacity: 0.72,
+        dashArray: '6 5',
+        fillColor: '#58a6ff',
+        fillOpacity: 0.1,
+      }).addTo(staticGroup);
 
-    const hqIcon = L.divIcon({
-      className: 'andes-mgr-hq',
-      html: `<div style="background:#14161a;color:#58a6ff;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(0,0,0,.42);">HQ Store</div>`,
-      iconSize: [76, 24],
-      iconAnchor: [38, 12],
-    });
-    L.marker([STORE_HQ.lat, STORE_HQ.lng], { icon: hqIcon })
-      .bindTooltip('Andes Dark Store HQ (200m zone)')
-      .addTo(layer);
+      const hqIcon = L.divIcon({
+        className: 'andes-mgr-hq',
+        html: `<div style="background:#14161a;color:#58a6ff;padding:4px 9px;border-radius:999px;font-size:10.5px;font-weight:800;white-space:nowrap;border:2px solid #ffffff;box-shadow:0 4px 12px rgba(0,0,0,.42);">HQ Store</div>`,
+        iconSize: [76, 24],
+        iconAnchor: [38, 12],
+      });
+      L.marker([STORE_HQ.lat, STORE_HQ.lng], { icon: hqIcon })
+        .bindTooltip('Andes Dark Store HQ (200m zone)')
+        .addTo(staticGroup);
+      leafletStaticRef.current = staticGroup;
+    }
 
     const plotList = visibleList.filter((r) => r.lat != null && r.lng != null);
     const coordsByKey = spiderfyPoints(plotList);
+    const nextKeys = new Set();
+    const existingMarkers = leafletTeamMarkersRef.current;
 
     const pinColors = (item) => {
       if (item.statusBucket === 'in_transit') return { bg: '#7c3aed', badge: '#ede9fe' };
@@ -978,6 +998,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
     };
 
     for (const item of plotList) {
+      nextKeys.add(item.key);
       const [plotLat, plotLng] = coordsByKey.get(item.key) || [item.lat, item.lng];
       const isFocused = focusedItem?.key === item.key;
       const { bg, badge } = pinColors(item);
@@ -987,6 +1008,23 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
       const safeRole = escHtml(item.roleLabel);
       const safeStatus = escHtml(item.statusLabel);
       const safeOrderNum = escHtml(formatOrderRefDisplay(item.activeOrderNumber, item.activeOrderId) || 'Order');
+      const sig = `${bg}|${border}|${isFocused ? 1 : 0}|${item.name}|${item.statusLabel}|${item.dailyLoad || 0}|${riderDailyOrderCap}|${item.activeOrderNumber || ''}|${item.distFromHqM ?? ''}`;
+      const zIdx = isFocused ? 500 : item.isLive ? 250 : 100;
+      const prev = existingMarkers.get(item.key);
+
+      if (prev) {
+        if (prev.lat !== plotLat || prev.lng !== plotLng) {
+          prev.marker.setLatLng([plotLat, plotLng]);
+          prev.lat = plotLat;
+          prev.lng = plotLng;
+        }
+        if (prev.zIdx !== zIdx) {
+          prev.marker.setZIndexOffset(zIdx);
+          prev.zIdx = zIdx;
+        }
+        if (prev.sig === sig) continue;
+      }
+
       const icon = L.divIcon({
         className: 'andes-mgr-team-pin',
         html: `<div style="transform:translate(-50%,-50%) scale(${isFocused ? 1.1 : 1});display:flex;align-items:center;gap:4px;padding:3px 8px 3px 4px;border-radius:999px;background:${bg};color:#ffffff;font-size:10.5px;font-weight:800;white-space:nowrap;border:2.5px solid ${border};box-shadow:0 5px 14px rgba(0,0,0,.38);cursor:pointer;">
@@ -996,11 +1034,6 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
-      const marker = L.marker([plotLat, plotLng], {
-        icon,
-        zIndexOffset: isFocused ? 500 : item.isLive ? 250 : 100,
-      }).addTo(layer);
-      marker.on('click', () => setFocusedKey(item.key));
       const riderExtra = item.entityType === 'rider'
         ? `<div style="margin-top:3px;">Load: <strong>${item.dailyLoad || 0} / ${riderDailyOrderCap}</strong> (<strong>P:</strong> ${item.pickupCount || 0} · <strong>D:</strong> ${item.deliveryCount || 0})${item.checkInMs ? ` · In ${escHtml(fmtIstTime(item.checkInMs))}` : ''}</div>${item.activeOrderNumber ? `<div style="margin-top:2px;color:${item.activeLeg === 'delivery' ? '#6d28d9' : '#0284c7'};font-weight:700;">${item.activeLeg === 'delivery' ? 'DELIVERY' : 'PICKUP'}: #${safeOrderNum}</div>` : ''}${item.areas?.length ? `<div style="margin-top:2px;color:#52525b;">Areas: ${item.areas.map((a) => escHtml(a)).join(', ')}</div>` : ''}`
         : '';
@@ -1009,11 +1042,32 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         <div style="margin-top:2px;color:#0b74cc;font-weight:700;">${safeStatus}${item.distFromHqM != null ? ` · ${escHtml(fmtDist(item.distFromHqM))} from HQ` : ''}</div>
         ${riderExtra}
       </div>`;
-      marker.bindPopup(popupHtml);
-      marker.bindTooltip(
-        `${item.name} (${item.roleLabel}) · ${item.statusLabel}${item.entityType === 'rider' ? ` · ${item.dailyLoad || 0}/${riderDailyOrderCap} cap${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}` : ''}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}`,
-        { direction: 'top', offset: [0, -14] },
-      );
+      const tooltipText = `${item.name} (${item.roleLabel}) · ${item.statusLabel}${item.entityType === 'rider' ? ` · ${item.dailyLoad || 0}/${riderDailyOrderCap} cap${item.checkInMs ? ` · In ${fmtIstTime(item.checkInMs)}` : ''}` : ''}${item.distFromHqM != null ? ` · ${fmtDist(item.distFromHqM)} from HQ` : ''}`;
+
+      if (prev) {
+        prev.marker.setIcon(icon);
+        prev.marker.setPopupContent(popupHtml);
+        prev.marker.setTooltipContent(tooltipText);
+        prev.sig = sig;
+      } else {
+        const marker = L.marker([plotLat, plotLng], { icon, zIndexOffset: zIdx }).addTo(layer);
+        marker.on('click', () => setFocusedKey(item.key));
+        marker.bindPopup(popupHtml);
+        marker.bindTooltip(tooltipText, { direction: 'top', offset: [0, -14] });
+        existingMarkers.set(item.key, { marker, lat: plotLat, lng: plotLng, zIdx, sig });
+      }
+    }
+
+    for (const [k, entry] of existingMarkers.entries()) {
+      if (!nextKeys.has(k)) {
+        layer.removeLayer(entry.marker);
+        existingMarkers.delete(k);
+      }
+    }
+
+    if (leafletTrailRef.current) {
+      layer.removeLayer(leafletTrailRef.current);
+      leafletTrailRef.current = null;
     }
 
     const chronoPins =
@@ -1022,6 +1076,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         : (Array.isArray(focusedItem?.trail) ? focusedItem.trail.map((p) => ({ ...p, pinKind: 'ping', title: String(p.kind || 'ping').replaceAll('_', ' ') })) : []);
 
     if (chronoPins.length > 0) {
+      const trailGroup = L.layerGroup().addTo(layer);
       const trailColor = focusedItem.entityType === 'worker' ? '#0284c7' : '#2589f5';
       const coords = chronoPins.map((p) => [p.lat, p.lng]);
       if (coords.length >= 2) {
@@ -1030,7 +1085,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
           weight: 3.5,
           opacity: 0.86,
           dashArray: '6 6',
-        }).addTo(layer);
+        }).addTo(trailGroup);
       }
       chronoPins.forEach((p, idx) => {
         const pc = p.pinKind === 'pickup' ? '#0284c7' : p.pinKind === 'delivery' ? '#7c3aed' : p.pinKind === 'shift' || p.pinKind === 'hq' ? '#14161a' : trailColor;
@@ -1043,8 +1098,9 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
         });
         L.marker([p.lat, p.lng], { icon: dotIcon, zIndexOffset: p.pinKind === 'ping' ? 150 : 320 })
           .bindTooltip(`#${idx + 1} · ${fmtIstTime(Number(p.tsMs) || 0)} · ${p.title || 'ping'}${p.subtitle ? ` · ${p.subtitle}` : ''}`)
-          .addTo(layer);
+          .addTo(trailGroup);
       });
+      leafletTrailRef.current = trailGroup;
     }
   }, [visibleList, focusedItem, focusedChronology, useGoogleMaps, riderDailyOrderCap]);
 
@@ -1709,11 +1765,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                   setNowMs(Date.now());
                   if (!isTodaySelected) setHistoryRefreshTick((n) => n + 1);
                   if (focusedItem?.entityType === 'rider' && focusedItem.id) {
-                    setRiderOrdersCache((prev) => {
-                      const next = { ...prev };
-                      delete next[focusedItem.id];
-                      return next;
-                    });
+                    _riderOrdersCache.delete(focusedItem.id);
+                    setRiderOrdersVersion((v) => v + 1);
                   }
                 }}
                 className="ck-btn-secondary"
@@ -1914,10 +1967,7 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
                     const stepNo = chronoNewestFirst ? arr.length - idx : idx + 1;
                     const dotBg = ev.pinKind === 'pickup' ? '#0284c7' : ev.pinKind === 'delivery' ? '#7c3aed' : ev.pinKind === 'shift' || ev.pinKind === 'hq' ? '#14161a' : '#2589f5';
                     const matchedOrder = ev.orderNumber
-                      ? (riderOrdersCache[focusedItem.id] || []).find((ord) => {
-                          const num = String(ord?.globalOrderNumber ?? ord?.orderNumber ?? '').trim().replace(/^#/, '');
-                          return num && num === String(ev.orderNumber).replace(/^#/, '');
-                        })
+                      ? focusedOrdersByNumber.get(String(ev.orderNumber).replace(/^#/, '')) || null
                       : null;
                     return (
                       <div

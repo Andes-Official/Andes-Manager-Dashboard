@@ -467,6 +467,8 @@ function detectManualBackdatedCleanup(order, isDelivered, actualDeliveredDay, dr
   return isManualBackdatedCleanupOrder(order, isDelivered, actualDeliveredDay, dropDay, bookedDay);
 }
 
+const EMPTY_RIDER_INDEX = buildCanonicalRiderIndex([]);
+
 export function classifyOrderForDispatch(
   order,
   {
@@ -480,7 +482,8 @@ export function classifyOrderForDispatch(
 ) {
   if (isExcludedNoiseOrder(order)) return null;
 
-  const idx = riderIndex || buildCanonicalRiderIndex(riders || []);
+  const idx = riderIndex || (riders && riders.length > 0 ? buildCanonicalRiderIndex(riders) : EMPTY_RIDER_INDEX);
+  const todayRef = todayIstDay(nowMs);
   const rawPhase = resolveDispatchPhase(order);
   const rawStatus = String(order.status || order.zoneStatus || '').toLowerCase().trim();
   const isDelivered = isDeliveredOrderTruth(order, rawPhase);
@@ -494,11 +497,11 @@ export function classifyOrderForDispatch(
     || phase === 'processing'
     || phase === 'delivery';
 
-  const delayInfo = classifyOrderDelay(order, { bags, referenceDay, nowMs });
-  const isFutureView = referenceDay > todayIstDay(nowMs);
-  const isPastView = referenceDay < todayIstDay(nowMs);
-  const pickupDay = resolvePickupDay(order) || delayInfo.pickupDay || '';
-  const dropDay = resolveDropDay(order) || delayInfo.dropDay || '';
+  const delayInfo = classifyOrderDelay(order, { bags, referenceDay, nowMs, todayRef });
+  const isFutureView = referenceDay > todayRef;
+  const isPastView = referenceDay < todayRef;
+  const pickupDay = delayInfo.pickupDay || resolvePickupDay(order) || '';
+  const dropDay = delayInfo.dropDay || resolveDropDay(order) || '';
   const bookedDay = delayInfo.bookedMs ? msToIstDay(delayInfo.bookedMs) : '';
 
   const actualPickedUpMs = pickedUp && !walkInDropOff ? extractActualPickedUpMs(order) : 0;
@@ -835,10 +838,45 @@ export function buildRiderBreakdownRows(classifiedOrders = [], riders = [], { re
     }
   }
 
-  const refDay = referenceDay || classifiedOrders.find((c) => c?.delayInfo?.referenceDay)?.delayInfo?.referenceDay || todayIstDay();
-  const rawOrders = classifiedOrders.map((c) => c?.order).filter(Boolean);
+  const refDay = referenceDay || todayIstDay();
+  const partialOrdersByRiderKey = new Map();
+  const pushPartialOrder = (rawId, order) => {
+    const key = String(rawId || '').trim();
+    if (!key) return;
+    let bucket = partialOrdersByRiderKey.get(key);
+    if (!bucket) {
+      bucket = [];
+      partialOrdersByRiderKey.set(key, bucket);
+    }
+    bucket.push(order);
+  };
+  for (let i = 0; i < classifiedOrders.length; i += 1) {
+    const ord = classifiedOrders[i]?.order;
+    if (!ord) continue;
+    const pTrips = ord.partialDeliveries;
+    if (!Array.isArray(pTrips) || pTrips.length === 0) continue;
+    const seenKeys = new Set();
+    for (let j = 0; j < pTrips.length; j += 1) {
+      const t = pTrips[j];
+      const rid = String(t?.riderId || t?.deliveryRiderId || '').trim();
+      if (rid && !seenKeys.has(rid)) {
+        seenKeys.add(rid);
+        pushPartialOrder(rid, ord);
+      }
+    }
+    for (const fallbackId of [ord.deliveryRiderId, ord.riderId]) {
+      const fk = String(fallbackId || '').trim();
+      if (fk && !seenKeys.has(fk)) {
+        seenKeys.add(fk);
+        pushPartialOrder(fk, ord);
+      }
+    }
+  }
+  const EMPTY_PARTIAL_ORDERS = [];
   for (const r of index.list) {
-    const partialRes = collectRiderPartialTrips(r, rawOrders, { dateFrom: refDay, dateTo: refDay });
+    const bucketForRider = partialOrdersByRiderKey.get(r.id) || EMPTY_PARTIAL_ORDERS;
+    if (bucketForRider.length === 0 && !r.partialHistory) continue;
+    const partialRes = collectRiderPartialTrips(r, bucketForRider, { dateFrom: refDay, dateTo: refDay });
     if (partialRes.totalTrips > 0) {
       const row = ensureRow(r.id, r.name);
       // Track partial trips separately so deliveriesTodayDone matches KPI cards 1-to-1.
@@ -1102,12 +1140,15 @@ export function summarizeDispatch(
 ) {
   const qLower = String(search || '').trim().toLowerCase();
   const hasRiderFilter = riderFilter && riderFilter !== 'all';
+  const normalizedAreaFilter = (areaFilter && areaFilter !== 'all' && areaFilter !== 'no_area')
+    ? normalizeAreaKey(areaFilter)
+    : '';
 
   const baseFiltered = classifiedOrders.filter((item) => {
     if (!item) return false;
     if (areaFilter === 'no_area' && item.area) return false;
-    if (areaFilter && areaFilter !== 'all' && areaFilter !== 'no_area') {
-      if (normalizeAreaKey(item.area) !== normalizeAreaKey(areaFilter)) return false;
+    if (normalizedAreaFilter) {
+      if (normalizeAreaKey(item.area) !== normalizedAreaFilter) return false;
     }
     if (!matchesSearch(item, qLower)) return false;
     return true;

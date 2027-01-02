@@ -1,8 +1,8 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowDown, ArrowUp, X } from 'lucide-react';
 import { useOverlayEscape } from '../../lib/overlayStack';
+import { useAnimatedMount } from '../../hooks/useAnimatedMount';
 
 const MAX_W_MAP = {
   'max-w-sm': '384px',
@@ -37,6 +37,7 @@ export default function SlideOverDrawer({
   onPrev,
   onNext,
 }) {
+  const { mounted, visible } = useAnimatedMount(open, 220);
   useOverlayEscape(open, () => onClose?.());
 
   useEffect(() => {
@@ -57,84 +58,80 @@ export default function SlideOverDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onPrev, onNext]);
 
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || !mounted) return null;
 
   const maxWidth = resolveMaxWidth(widthClass);
 
   return createPortal(
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.div
-            key="ck-drawer-backdrop"
-            className="ck-overlay"
-            style={{ zIndex: zIndex - 1 }}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16, ease: [0.22, 0.8, 0.2, 1] }}
-            onClick={() => onClose?.()}
-          />
-          <motion.aside
-            key="ck-drawer-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-label={typeof title === 'string' ? title : 'Details drawer'}
-            className="ck-drawer"
-            style={{ maxWidth, zIndex }}
-            initial={{ x: '100%' }}
-            animate={{ x: 0 }}
-            exit={{ x: '100%' }}
-            transition={{ duration: 0.22, ease: [0.22, 0.8, 0.2, 1] }}
-          >
-            <div className="ck-drawer-head">
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <h2 className="ck-drawer-title">{title}</h2>
-                {subtitle && <div className="ck-drawer-subtitle">{subtitle}</div>}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                {headerActions}
-                {(onPrev || onNext) && (
-                  <div style={{ display: 'inline-flex', gap: 4 }}>
-                    <button
-                      type="button"
-                      className="ck-icon-btn"
-                      onClick={onPrev}
-                      disabled={!onPrev}
-                      title="Previous"
-                      aria-label="Previous item"
-                    >
-                      <ArrowUp size={15} />
-                    </button>
-                    <button
-                      type="button"
-                      className="ck-icon-btn"
-                      onClick={onNext}
-                      disabled={!onNext}
-                      title="Next"
-                      aria-label="Next item"
-                    >
-                      <ArrowDown size={15} />
-                    </button>
-                  </div>
-                )}
+    <>
+      <div
+        className="ck-overlay"
+        style={{
+          zIndex: zIndex - 1,
+          opacity: visible ? 1 : 0,
+          transition: 'opacity 160ms cubic-bezier(0.22, 0.8, 0.2, 1)',
+        }}
+        onClick={() => onClose?.()}
+      />
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : 'Details drawer'}
+        className="ck-drawer"
+        style={{
+          maxWidth,
+          zIndex,
+          transform: visible ? 'translate3d(0, 0, 0)' : 'translate3d(100%, 0, 0)',
+          transition: 'transform 220ms cubic-bezier(0.22, 0.8, 0.2, 1)',
+          willChange: 'transform',
+        }}
+      >
+        <div className="ck-drawer-head">
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <h2 className="ck-drawer-title">{title}</h2>
+            {subtitle && <div className="ck-drawer-subtitle">{subtitle}</div>}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {headerActions}
+            {(onPrev || onNext) && (
+              <div style={{ display: 'inline-flex', gap: 4 }}>
                 <button
                   type="button"
                   className="ck-icon-btn"
-                  onClick={() => onClose?.()}
-                  title="Close (Esc)"
-                  aria-label="Close drawer"
+                  onClick={onPrev}
+                  disabled={!onPrev}
+                  title="Previous"
+                  aria-label="Previous item"
                 >
-                  <X size={16} />
+                  <ArrowUp size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="ck-icon-btn"
+                  onClick={onNext}
+                  disabled={!onNext}
+                  title="Next"
+                  aria-label="Next item"
+                >
+                  <ArrowDown size={15} />
                 </button>
               </div>
-            </div>
-            <div className="ck-drawer-body">{children}</div>
-            {footer && <div className="ck-drawer-footer">{footer}</div>}
-          </motion.aside>
-        </>
-      )}
-    </AnimatePresence>,
+            )}
+            <button
+              type="button"
+              className="ck-icon-btn"
+              onClick={() => onClose?.()}
+              title="Close (Esc)"
+              aria-label="Close drawer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+        <div className="ck-drawer-body">{children}</div>
+        {footer && <div className="ck-drawer-footer">{footer}</div>}
+      </aside>
+    </>,
     document.body,
   );
 }

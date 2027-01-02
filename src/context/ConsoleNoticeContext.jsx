@@ -9,7 +9,8 @@ import React, {
 } from 'react';
 import { normalizeConsoleError } from '../lib/consoleErrors';
 
-const ConsoleNoticeContext = createContext(null);
+const ConsoleNoticeActionsContext = createContext(null);
+const ConsoleNoticeStateContext = createContext([]);
 const MAX_VISIBLE_NOTICES = 4;
 const DEDUPE_WINDOW_MS = 4000;
 
@@ -27,6 +28,10 @@ export function ConsoleNoticeProvider({ children, actorRole = '', actorEmail = '
   const [notices, setNotices] = useState([]);
   const timersRef = useRef(new Map());
   const dedupeRef = useRef(new Map());
+  const actorRef = useRef({ role: actorRole, email: actorEmail });
+  useEffect(() => {
+    actorRef.current = { role: actorRole, email: actorEmail };
+  }, [actorRole, actorEmail]);
 
   const dismiss = useCallback((id) => {
     const timer = timersRef.current.get(id);
@@ -66,8 +71,8 @@ export function ConsoleNoticeProvider({ children, actorRole = '', actorEmail = '
         stack: entry.stack || '',
         route: entry.route || (typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : ''),
         action: entry.action || '',
-        actorRole: entry.actorRole || actorRole,
-        actorEmail: entry.actorEmail || actorEmail,
+        actorRole: entry.actorRole || actorRef.current.role,
+        actorEmail: entry.actorEmail || actorRef.current.email,
         timestamp: entry.timestamp || new Date().toISOString(),
         diagnosticsJson: entry.diagnosticsJson || '',
         cta: entry.cta || null,
@@ -105,7 +110,7 @@ export function ConsoleNoticeProvider({ children, actorRole = '', actorEmail = '
 
       return id;
     },
-    [actorEmail, actorRole, dismiss],
+    [dismiss],
   );
 
   const notify = useMemo(() => {
@@ -132,8 +137,8 @@ export function ConsoleNoticeProvider({ children, actorRole = '', actorEmail = '
       warn: buildSimple('warn'),
       error: (err, ctx = {}) => {
         const normalized = normalizeConsoleError(err, {
-          actorRole,
-          actorEmail,
+          actorRole: actorRef.current.role,
+          actorEmail: actorRef.current.email,
           ...ctx,
         });
         return enqueue({
@@ -144,7 +149,7 @@ export function ConsoleNoticeProvider({ children, actorRole = '', actorEmail = '
       },
       push: enqueue,
     };
-  }, [actorEmail, actorRole, enqueue]);
+  }, [enqueue]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -181,15 +186,17 @@ export function ConsoleNoticeProvider({ children, actorRole = '', actorEmail = '
     };
   }, []);
 
-  const value = useMemo(
-    () => ({ notices, notify, dismiss, clearAll }),
-    [notices, notify, dismiss, clearAll],
+  const actions = useMemo(
+    () => ({ notify, dismiss, clearAll }),
+    [notify, dismiss, clearAll],
   );
 
   return (
-    <ConsoleNoticeContext.Provider value={value}>
-      {children}
-    </ConsoleNoticeContext.Provider>
+    <ConsoleNoticeActionsContext.Provider value={actions}>
+      <ConsoleNoticeStateContext.Provider value={notices}>
+        {children}
+      </ConsoleNoticeStateContext.Provider>
+    </ConsoleNoticeActionsContext.Provider>
   );
 }
 
@@ -201,15 +208,20 @@ const NOOP_NOTIFY = {
   push: () => null,
 };
 
+const EMPTY_NOTICES = [];
+
 export function useConsoleNotice() {
-  const ctx = useContext(ConsoleNoticeContext);
+  const ctx = useContext(ConsoleNoticeActionsContext);
   if (!ctx) {
     return {
-      notices: [],
       notify: NOOP_NOTIFY,
       dismiss: () => {},
       clearAll: () => {},
     };
   }
   return ctx;
+}
+
+export function useConsoleNoticeList() {
+  return useContext(ConsoleNoticeStateContext) || EMPTY_NOTICES;
 }

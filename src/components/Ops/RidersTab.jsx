@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  ExternalLink,
   Eye,
   Loader2,
   MapPin,
@@ -23,7 +22,7 @@ import {
   UserMinus,
   X,
 } from 'lucide-react';
-import { collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, query, runTransaction, serverTimestamp, setDoc, Timestamp, where } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, limit, query, runTransaction, serverTimestamp, setDoc, Timestamp, where } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { canCancelOrDeleteOrder, collectRiderPartialTrips, fmtInrPlain } from '../../lib/partialDelivery';
 import { isActiveDispatchRider } from '../../lib/walkIn';
@@ -53,8 +52,21 @@ import { extractActualDeliveredMs, extractActualPickedUpMs } from '../../lib/dis
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
-import { CockpitChart, MetricFormulaEye, RollingNumber } from '../ui';
-import TrackingStatusLegend from './TrackingStatusLegend';
+import {
+  subscribeSharedActiveHostelOrders,
+  subscribeSharedActiveOrders,
+  subscribeSharedRiderLiveLocations,
+  subscribeSharedRiders,
+} from '../../lib/liveCollections';
+import { MetricFormulaEye, RollingNumber } from '../ui';
+import CockpitChart from '../ui/CockpitChart';
+
+const DRAWER_TODAY_CACHE_TTL_MS = 2 * 60 * 1000;
+const _drawerTodayCache = new Map(); // dayKey -> { at, orders }
+
+export function clearRidersDrawerCache() {
+  _drawerTodayCache.clear();
+}
 
 const CLOSED_ORDER_STATUSES = new Set([
   'delivered',
@@ -374,6 +386,7 @@ export default function RidersTab({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [autoAssignConfigOn, setAutoAssignConfigOn] = useState(false);
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [filterMode, setFilterMode] = useState('all'); // all | on_duty | auto_on | no_region
   const [areaFilter, setAreaFilter] = useState('all'); // all | no_area | <canonical area>
   const [drawerRiderId, setDrawerRiderId] = useState('');
@@ -478,12 +491,9 @@ export default function RidersTab({
   const showRawPhone = Boolean(isAdmin || isDeveloper);
 
   useEffect(() => {
-    return onSnapshot(
-      query(collection(db, 'riders'), limit(300)),
-      (snap) => {
-        setRiders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-      },
-      (err) => setError(err?.message || 'Could not load riders.')
+    return subscribeSharedRiders(
+      (payload) => setRiders(payload?.riders || []),
+      (err) => setError(err?.message || 'Could not load riders.'),
     );
   }, []);
 
@@ -514,21 +524,19 @@ export default function RidersTab({
       setAllNonClosedOrders(nonClosed);
       setOpenOrders(nonClosed.filter((o) => getOrderLeg(o) !== null));
     };
-    const unsubCart = onSnapshot(
-      query(collection(db, 'cartdetails'), where('status', 'not-in', CLOSED_QUERY_STATUSES), limit(400)),
-      (snap) => {
-        cartList = snap.docs.map((d) => ({ id: d.id, _collection: 'cartdetails', ...(d.data() || {}) }));
+    const unsubCart = subscribeSharedActiveOrders(
+      (list) => {
+        cartList = (list || []).map((d) => ({ ...d, _collection: 'cartdetails' }));
         mergeAndSet();
       },
-      () => {}
+      () => {},
     );
-    const unsubHostels = onSnapshot(
-      query(collection(db, 'hostels_orders'), where('status', 'not-in', CLOSED_QUERY_STATUSES), limit(400)),
-      (snap) => {
-        hostelList = snap.docs.map((d) => ({ id: d.id, _collection: 'hostels_orders', ...(d.data() || {}) }));
+    const unsubHostels = subscribeSharedActiveHostelOrders(
+      (list) => {
+        hostelList = (list || []).map((d) => ({ ...d, _collection: 'hostels_orders' }));
         mergeAndSet();
       },
-      () => {}
+      () => {},
     );
     return () => {
       unsubShifts();
@@ -539,17 +547,16 @@ export default function RidersTab({
   }, []);
 
   useEffect(() => {
-    return onSnapshot(
-      query(collection(db, 'rider_live_locations'), limit(300)),
-      (snap) => {
+    return subscribeSharedRiderLiveLocations(
+      (rows) => {
         const next = {};
-        snap.docs.forEach((d) => {
-          const norm = normalizeLiveDoc(d.id, d.data());
+        (rows || []).forEach((d) => {
+          const norm = normalizeLiveDoc(d.id, d);
           if (norm) next[d.id] = norm;
         });
         setLiveLocationsMap(next);
       },
-      () => {}
+      () => {},
     );
   }, []);
 
@@ -687,26 +694,32 @@ export default function RidersTab({
         const hit = areas.some((a) => normalizeAreaKey(a) === normalizeAreaKey(areaFilter));
         if (!hit) return false;
       }
+      const q = deferredSearch.trim().toLowerCase();
       if (!q) return true;
       return [r.name, r.phone, r.email, r.riderType, r.linkedWorkerId, ...areas].some((v) =>
         String(v || '').toLowerCase().includes(q)
       );
     });
-  }, [dispatchRiders, ordersByRiderId, filterMode, areaFilter, search]);
+  }, [dispatchRiders, ordersByRiderId, filterMode, areaFilter, deferredSearch]);
 
   const drawerRider = useMemo(
     () => (drawerRiderId ? dispatchRiders.find((r) => r.id === drawerRiderId) || null : null),
     [drawerRiderId, dispatchRiders]
   );
 
-  // Direct Firestore search fallback inside Rider Profile Drawer (catches exact #3574 / historical orders)
+  // Direct Firestore fetch for today's rider orders with 2m module cache (prevents 800 reads per rider click)
   useEffect(() => {
     if (!drawerRider) {
       setDrawerTodayOrders([]);
       return undefined;
     }
-    let alive = true;
     const today = todayIst();
+    const cached = _drawerTodayCache.get(today);
+    if (cached && Date.now() - cached.at < DRAWER_TODAY_CACHE_TTL_MS) {
+      setDrawerTodayOrders(cached.orders);
+      return undefined;
+    }
+    let alive = true;
     const startMs = Date.parse(`${today}T00:00:00+05:30`);
     const endMs = startMs + 86400e3;
     const startTs = Timestamp.fromMillis(startMs);
@@ -723,7 +736,9 @@ export default function RidersTab({
           byId.set(docSnap.id, { id: docSnap.id, _collection: 'cartdetails', ...(docSnap.data() || {}) });
         });
       });
-      setDrawerTodayOrders([...byId.values()]);
+      const list = [...byId.values()];
+      _drawerTodayCache.set(today, { at: Date.now(), orders: list });
+      setDrawerTodayOrders(list);
     });
     return () => {
       alive = false;

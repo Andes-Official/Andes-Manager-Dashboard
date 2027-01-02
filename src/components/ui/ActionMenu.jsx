@@ -17,9 +17,13 @@ export default function ActionMenu({
   children,
 }) {
   const menuRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
   const [coords, setCoords] = useState({ top: 0, left: 0, maxHeight: 360, ready: false });
 
-  useOverlayEscape(open, () => onClose?.());
+  useOverlayEscape(open, () => onCloseRef.current?.());
 
   useLayoutEffect(() => {
     if (!open || typeof window === 'undefined') return undefined;
@@ -34,7 +38,7 @@ export default function ActionMenu({
 
       // Auto-close if trigger scrolled completely out of viewport
       if (r.bottom < 0 || r.top > window.innerHeight) {
-        onClose?.();
+        onCloseRef.current?.();
         return;
       }
 
@@ -77,18 +81,18 @@ export default function ActionMenu({
       window.removeEventListener('resize', computePos);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [open, anchorRef, align, minWidth, onClose]);
+  }, [open, anchorRef, align, minWidth]);
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return undefined;
     const onMouseDown = (e) => {
       if (menuRef.current?.contains(e.target)) return;
       if (anchorRef?.current?.contains(e.target)) return;
-      onClose?.();
+      onCloseRef.current?.();
     };
     document.addEventListener('mousedown', onMouseDown, true);
     return () => document.removeEventListener('mousedown', onMouseDown, true);
-  }, [open, anchorRef, onClose]);
+  }, [open, anchorRef]);
 
   useEffect(() => {
     if (!open) setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));

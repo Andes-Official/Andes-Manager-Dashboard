@@ -6,19 +6,17 @@ import { auth, db, maskPhone, searchOrdersInDatabase } from '../../firebase';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
 import { logManagerActivity } from '../../lib/staffActivityLog';
-import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, expandBagAliasSet, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, stripBagAliasesFromOrderDoc, WORKFLOW_LANES } from '../../lib/darkStore';
+import { BAG_STAGES, bagDisplayCode, bagIsInCirculation, canonicalServiceDisplay, effectiveOrderStatus, isBagReadyForDelivery, isShortCode, isTerminalOrderStatus, parseBagCode, recommendBagPlacement, stripBagAliasesFromOrderDoc, WORKFLOW_LANES } from '../../lib/darkStore';
 import { canCancelOrDeleteOrder, getOrderPartialMeta } from '../../lib/partialDelivery';
 import BagTimelinePanel from './BagTimelinePanel';
 import CustomerAvatar from '../Ops/CustomerAvatar';
 import {
   buildBagSyncFieldsFromOrder,
-  buildCompactServiceBreakdown,
   buildOrderLookupFormPatch,
   deriveBagStageAndStatusFromOrder,
   parseOrderContents,
   resolveOrderLinkedBags,
   SERVICE_BUCKETS,
-  washBucketFromHint,
 } from '../../lib/orderBagDetails';
 
 const BAG_STATUSES = [
@@ -181,6 +179,7 @@ export default function ManagerManualBagOrderModal({
   const startedOnBackdropRef = useRef(false);
   const targetBagInputRef = useRef(null);
   const targetOrderReqIdRef = useRef(0);
+  const linkedOrderReqIdRef = useRef(0);
   const [bagNotes, setBagNotes] = useState(() => (Array.isArray(activeBag?.bag_notes) ? activeBag.bag_notes : []));
   const [noteInput, setNoteInput] = useState('');
   const [sendingNote, setSendingNote] = useState(false);
@@ -781,11 +780,15 @@ export default function ManagerManualBagOrderModal({
 
   useEffect(() => {
     if (!linkedOrderOpen) return undefined;
+    const reqId = ++linkedOrderReqIdRef.current;
     const t = window.setTimeout(async () => {
       const hits = await searchMultiFieldOrders(form.current_order_id);
-      setLinkedOrderHits(hits);
+      if (linkedOrderReqIdRef.current === reqId) setLinkedOrderHits(hits);
     }, 220);
-    return () => window.clearTimeout(t);
+    return () => {
+      linkedOrderReqIdRef.current += 1;
+      window.clearTimeout(t);
+    };
   }, [form.current_order_id, linkedOrderOpen]);
 
   const resolveFreeBagObject = () => {

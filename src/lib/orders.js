@@ -258,14 +258,18 @@ const toDate = (v) => {
     const d = new Date(v._seconds * 1000 + Math.floor((Number(v._nanoseconds) || 0) / 1e6));
     return isNaN(d.getTime()) ? null : d;
   }
-  if ((typeof v === 'number' && Number.isFinite(v)) || /^\d{10,}$/.test(String(v).trim())) {
-    const n = Number(v);
-    const d = new Date(n < 10000000000 ? n * 1000 : n);
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    const d = new Date(v < 10000000000 ? v * 1000 : v);
     return isNaN(d.getTime()) ? null : d;
   }
   if (typeof v === 'string') {
     const trimmed = v.trim();
     if (!trimmed || /^\d{1,9}$/.test(trimmed)) return null;
+    if (/^\d{10,}$/.test(trimmed)) {
+      const n = Number(trimmed);
+      const d = new Date(n < 10000000000 ? n * 1000 : n);
+      return isNaN(d.getTime()) ? null : d;
+    }
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
       const d = new Date(`${trimmed}T12:00:00+05:30`);
       return isNaN(d.getTime()) ? null : d;
@@ -293,35 +297,37 @@ const toDate = (v) => {
  */
 export function pickupDay(o) {
   if (!o) return '';
-  // 1. scheduledPickupDate (e.g. advance bookings)
-  const sched = toDate(o.scheduledPickupDate);
-  if (sched) return istDay(sched);
+  // 1. scheduledPickupDate (e.g. advance bookings) — fast-path ISO/DMY strings before toDate()
   if (typeof o.scheduledPickupDate === 'string') {
     const trimmed = o.scheduledPickupDate.trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
     const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
     if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
   }
+  const sched = toDate(o.scheduledPickupDate);
+  if (sched) return istDay(sched);
 
   // 2. pickupDate
   if (o.pickupDate) {
-    const pd = String(o.pickupDate).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(pd)) return pd;
-    const dmy = pd.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
-    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    if (typeof o.pickupDate === 'string') {
+      const pd = o.pickupDate.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(pd)) return pd;
+      const dmy = pd.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+      if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    }
     const d = toDate(o.pickupDate);
     if (d) return istDay(d);
   }
 
   // 3. pickupTime
   const pt = o.pickupTime;
-  const ptDate = toDate(pt);
-  if (ptDate) return istDay(ptDate);
   if (typeof pt === 'string') {
     const trimmed = pt.trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
     const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
     if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const ptDate = toDate(pt);
+    if (ptDate) return istDay(ptDate);
     const m = trimmed.match(/\b(\d{1,2})\s+([A-Za-z]{3})/);
     const created = toDate(o.createdAt) || toDate(o.orderTimestamp) || toDate(o.updatedAt);
     if (m && MONTHS[m[2].toLowerCase()] !== undefined) {
@@ -330,6 +336,9 @@ export function pickupDay(o) {
       if (created && month < created.getMonth() - 6) year += 1;
       return `${year}-${String(month + 1).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
     }
+  } else {
+    const ptDate = toDate(pt);
+    if (ptDate) return istDay(ptDate);
   }
 
   // 4. date or orderDate
@@ -386,15 +395,15 @@ export function getDropDay(o) {
     if (d) return istDay(d);
   }
 
-  // 3. dropTime / deliveryTime / dropSlot
+  // 3. dropTime / deliveryTime / dropSlot — fast-path ISO/DMY strings before toDate()
   const dt = o.dropTime || o.deliveryTime || o.dropSlot;
-  const dtDate = toDate(dt);
-  if (dtDate) return istDay(dtDate);
   if (typeof dt === 'string') {
     const trimmed = dt.trim();
     if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
     const dmy = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
     if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const dtDate = toDate(dt);
+    if (dtDate) return istDay(dtDate);
     const m = trimmed.match(/\b(\d{1,2})\s+([A-Za-z]{3})/);
     const created = toDate(o.createdAt) || toDate(o.orderTimestamp) || toDate(o.updatedAt);
     if (m && MONTHS[m[2].toLowerCase()] !== undefined) {
@@ -403,6 +412,9 @@ export function getDropDay(o) {
       if (created && month < created.getMonth() - 6) year += 1;
       return `${year}-${String(month + 1).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
     }
+  } else {
+    const dtDate = toDate(dt);
+    if (dtDate) return istDay(dtDate);
   }
 
   return '';
@@ -1117,16 +1129,19 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
   const rider = riderLines(order, categories);
   const v = verification || {};
   const sig = linesSig(rider);
-  let status = v.status || (isCancelledOrder(order) ? 'cancelled' : 'pending');
+  const cancelled = isCancelledOrder(order);
+  const effStatus = effectiveOrderStatus(order);
+  let status = v.status || (cancelled ? 'cancelled' : 'pending');
   if (status === 'verified' && v.riderSig && v.riderSig !== sig) status = 'changed';
   const lines = Array.isArray(v.lines) && status !== 'changed' ? v.lines : rider;
   const leadSource = getOrderLeadSource(order);
   const pickup = pickupDay(order);
   const drop = getDropDay(order);
-  const delayedDays = getOrderDelay(order, referenceDay);
-  const isDelayed = delayedDays > 0;
-  const effStatus = effectiveOrderStatus(order);
   const isDelivered = isOrderDelivered(effStatus);
+  const delayedDays = (isOrderClosed(effStatus) || isWalkInOrder(order))
+    ? 0
+    : getOrderDelay(order, referenceDay);
+  const isDelayed = delayedDays > 0;
   const partialMeta = getOrderPartialMeta(order, { verification: v });
   const payment = getPaymentInfo(order, verification);
   const riderInfo = resolveOrderRiderDisplay(order);
@@ -1143,7 +1158,7 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
   );
 
   // Pickup -> store receipt: what the rider collected against what the store counted.
-  const pickedUp = hasBeenPickedUp(effStatus || order.status) && !isCancelledOrder(order);
+  const pickedUp = !cancelled && hasBeenPickedUp(effStatus || order.status);
   const pickedBags = pickedUp ? pickedBagCount(order) : 0;
   const receipt = v.storeReceipt && Number.isFinite(Number(v.storeReceipt.bags)) ? v.storeReceipt : null;
   const bagDiff = receipt && pickedBags > 0 ? Number(receipt.bags) - pickedBags : 0;
@@ -1175,7 +1190,7 @@ export function buildB2cRow(order, verification, categories, referenceDay = istD
 
   const weightPending =
     !isDelivered &&
-    !isCancelledOrder(order) &&
+    !cancelled &&
     kgTotal <= 0 &&
     (order?.breakdown?.weightPending === true ||
       (lines.some((l) => l.group === 'wash_fold' || l.group === 'wash_iron') &&
@@ -1904,6 +1919,17 @@ export function isPriorityOrder(orderOrRow) {
   return s === 'high' || s === 'true' || s === 'urgent' || s === '1';
 }
 
+const CLOSED_PRIORITY_STATUSES = new Set([
+  'delivered',
+  'completed',
+  'delivered_at_next_door',
+  'cancelled',
+  'canceled',
+  'archived',
+  'refunded',
+  'abandoned',
+]);
+
 export function isActivePriorityOrder(row) {
   if (!row || !isPriorityOrder(row)) return false;
   const o = row?.order || row;
@@ -1911,17 +1937,7 @@ export function isActivePriorityOrder(row) {
   if (isTestOrderLike(o) || row.status === 'cancelled' || isCancelledOrder(o) || row.isDelivered || o.isDelivered === true) return false;
   const rawSt = String(o.status || row.status || '').toLowerCase().trim();
   const rawZs = String(o.zoneStatus || '').toLowerCase().trim();
-  const closedStatuses = new Set([
-    'delivered',
-    'completed',
-    'delivered_at_next_door',
-    'cancelled',
-    'canceled',
-    'archived',
-    'refunded',
-    'abandoned',
-  ]);
-  if (closedStatuses.has(rawSt) || closedStatuses.has(rawZs)) return false;
+  if (CLOSED_PRIORITY_STATUSES.has(rawSt) || CLOSED_PRIORITY_STATUSES.has(rawZs)) return false;
   const pStage = row?.order ? classifyPipelineStage(row) : null;
   if (pStage === 'delivered') return false;
   return true;
@@ -2060,13 +2076,12 @@ export function isManualBackdatedCleanupOrder(order, isDelivered, actualDelivere
  * Never leaks yesterday's pending/picked-up orders into tomorrow via dropDay.
  * Delivered orders match strictly on actualDeliveredDayOf(row).
  */
-export function isRowInDateRange(row, range) {
+export function isRowInDateRange(row, range, todayRef = istDay(new Date())) {
   if (!range?.from || !range?.to) return true;
   const inRange = (d) => Boolean(d && d >= range.from && d <= range.to);
   const st = stageOf(row);
   if (st === 'delivered') return inRange(actualDeliveredDayOf(row));
   if (st === 'cancelled') return inRange(row.pickupDay);
-  const todayRef = istDay(new Date());
   if (range.from > todayRef && inRange(row.dropDay)) return true;
   if (st === 'placed') return inRange(row.pickupDay);
   return row.pickupDay ? inRange(row.pickupDay) : inRange(row.dropDay);
@@ -2077,8 +2092,10 @@ export function isRowInDateRange(row, range) {
  * Subscriptions, Pipeline counts, and Orders tab badge counts.
  */
 export function partitionRangeOrders(mappedRows = [], range = null) {
-  const inRangeRows = range?.from && range?.to
-    ? mappedRows.filter((r) => isRowInDateRange(r, range))
+  const todayRef = istDay(new Date());
+  const hasRange = Boolean(range?.from && range?.to);
+  const inRangeRows = hasRange
+    ? mappedRows.filter((r) => isRowInDateRange(r, range, todayRef))
     : [...mappedRows];
   const nonTest = inRangeRows.filter((r) => !isTestOrderLike(r));
   const isBackdatedCleanup = (r) => {
@@ -2088,13 +2105,23 @@ export function partitionRangeOrders(mappedRows = [], range = null) {
     const bDay = bDate ? istDay(bDate) : '';
     return isManualBackdatedCleanupOrder(o, true, actualDeliveredDayOf(r), r.dropDay, bDay);
   };
-  const walkInRows = nonTest.filter((r) => isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
-  const riderAllRows = nonTest.filter((r) => !isWalkInOrder(r.order || r) && !r.rewash?.isRewash);
-  const deliveredCleanupRows = riderAllRows.filter(isBackdatedCleanup);
-  const riderRows = riderAllRows.filter((r) => !isBackdatedCleanup(r));
+  const walkInRows = [];
+  const deliveredCleanupRows = [];
+  const riderRows = [];
+  for (let i = 0; i < nonTest.length; i += 1) {
+    const r = nonTest[i];
+    if (r.rewash?.isRewash) continue;
+    if (isWalkInOrder(r.order || r)) {
+      walkInRows.push(r);
+    } else if (isBackdatedCleanup(r)) {
+      deliveredCleanupRows.push(r);
+    } else {
+      riderRows.push(r);
+    }
+  }
   const subInRangeCheck = (r) => {
-    if (!range?.from || !range?.to) return true;
-    if (isRowInDateRange(r, range)) return true;
+    if (!hasRange) return true;
+    if (isRowInDateRange(r, range, todayRef)) return true;
     if (r.isDelivered) {
       const dd = actualDeliveredDayOf(r);
       return Boolean(dd && dd >= range.from && dd <= range.to);
@@ -2462,9 +2489,10 @@ export function b2cTotals(rows, range = null) {
     ), 0)
   );
 
+  const todayRef = istDay(new Date());
   const subInRangeCheck = (r) => {
     if (!hasRange) return true;
-    if (isRowInDateRange(r, range)) return true;
+    if (isRowInDateRange(r, range, todayRef)) return true;
     if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
     return false;
   };
@@ -2570,15 +2598,24 @@ export function receiptTotals(rows, range) {
   const awaiting = picked.filter((r) => !isAtStoreOrBeyond(r));
   const mismatched = picked.filter((r) => r.receipt && r.bagDiff !== 0);
   const missingBags = mismatched.reduce((t, r) => t + (r.bagDiff < 0 ? -r.bagDiff : 0), 0);
-  const deliveredAllInRange = riderLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
-  const deliveredCleanups = deliveredAllInRange.filter((r) => {
+  const todayRef = istDay(new Date());
+  const deliveredCleanups = [];
+  const delivered = [];
+  for (let i = 0; i < riderLive.length; i += 1) {
+    const r = riderLive[i];
+    if (!r.isDelivered) continue;
+    const dDay = actualDeliveredDayOf(r);
+    if (!inRange(dDay)) continue;
     const o = r.order || {};
     const bDate = toDate(o.createdAt || o.orderTimestamp);
     const bDay = bDate ? istDay(bDate) : '';
-    return isManualBackdatedCleanupOrder(o, true, actualDeliveredDayOf(r), r.dropDay, bDay);
-  });
-  const delivered = deliveredAllInRange.filter((r) => !deliveredCleanups.includes(r));
-  const walkInsInRange = walkInLive.filter((r) => isRowInDateRange(r, range));
+    if (isManualBackdatedCleanupOrder(o, true, dDay, r.dropDay, bDay)) {
+      deliveredCleanups.push(r);
+    } else {
+      delivered.push(r);
+    }
+  }
+  const walkInsInRange = walkInLive.filter((r) => isRowInDateRange(r, range, todayRef));
   const walkInsDelivered = walkInLive.filter((r) => r.isDelivered && inRange(actualDeliveredDayOf(r)));
   const paidRows = getCollectedPaymentRows(rows, range);
   const collectedCash = 0;
@@ -2588,7 +2625,7 @@ export function receiptTotals(rows, range) {
     if (isSubscriptionRow(r)) return false;
     if (!isConfirmedUnpaidDue(r)) return false;
     if (r.isDelivered) return inRange(actualDeliveredDayOf(r));
-    return isRowInDateRange(r, range);
+    return isRowInDateRange(r, range, todayRef);
   });
   const due = Math.round(dueRows.reduce((t, r) => {
     const meta = r.partialMeta || getOrderPartialMeta(r.order || {}, { verification: r.verification });

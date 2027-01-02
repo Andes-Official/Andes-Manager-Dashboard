@@ -11,6 +11,7 @@ import {
 } from '../lib/screenLock';
 import { auth, db } from '../firebase';
 import { logManagerActivity } from '../lib/staffActivityLog';
+import { setScreenLockedFlag } from '../lib/overlayStack';
 
 const ScreenLockContext = createContext(null);
 
@@ -22,7 +23,13 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
   const [isLocked, setIsLocked] = useState(() => Boolean(uid && readUserLockConfig(uid)?.locked));
   const [lockReason, setLockReason] = useState(() => (uid ? readUserLockConfig(uid)?.lockedReason || '' : ''));
   const idleTimerRef = useRef(null);
+  const lastActivityRef = useRef(Date.now());
   const prevUidRef = useRef(uid);
+
+  useEffect(() => {
+    setScreenLockedFlag(isLocked);
+    return () => setScreenLockedFlag(false);
+  }, [isLocked]);
 
   useEffect(() => {
     const prevUid = prevUidRef.current;
@@ -186,23 +193,36 @@ export function ScreenLockProvider({ children, user = null, isDeveloper = false,
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isEnabled, lockNow]);
 
-  // Inactivity auto-lock timer
+  // Inactivity auto-lock timer (zero timer churn on mousemove/scroll)
   useEffect(() => {
     if (!isEnabled || isLocked || !timeoutSeconds || timeoutSeconds <= 0 || typeof window === 'undefined') {
       return undefined;
     }
-    const resetTimer = () => {
+    const timeoutMs = timeoutSeconds * 1000;
+    lastActivityRef.current = Date.now();
+
+    const scheduleCheck = (delayMs) => {
       if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
       idleTimerRef.current = window.setTimeout(() => {
-        lockNow('inactivity');
-      }, timeoutSeconds * 1000);
+        const elapsed = Date.now() - lastActivityRef.current;
+        const remaining = timeoutMs - elapsed;
+        if (remaining <= 0) {
+          lockNow('inactivity');
+        } else {
+          scheduleCheck(remaining);
+        }
+      }, Math.max(250, delayMs));
+    };
+
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
     };
     const events = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'];
-    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
-    resetTimer();
+    events.forEach((ev) => window.addEventListener(ev, markActivity, { passive: true }));
+    scheduleCheck(timeoutMs);
     return () => {
       if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+      events.forEach((ev) => window.removeEventListener(ev, markActivity));
     };
   }, [isEnabled, isLocked, timeoutSeconds, lockNow]);
 

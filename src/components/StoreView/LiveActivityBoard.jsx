@@ -2,33 +2,24 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import {
-  AlertTriangle,
   Calendar,
   CheckCircle2,
-  Clock,
   Coffee,
   Download,
   ExternalLink,
   FileText,
-  Layers,
   MapPin,
   Navigation,
-  Package,
-  Phone,
   RotateCcw,
   Search,
-  Truck,
-  User,
-  UserCheck,
-  UserX,
   X,
 } from 'lucide-react';
 import { db, maskPhone } from '../../firebase';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { useOverlayEscape } from '../../lib/overlayStack';
-import { bagDisplayCode, effectiveOrderStatus, isTerminalOrderStatus, stageMeta } from '../../lib/darkStore';
+import { bagDisplayCode, effectiveOrderStatus, stageMeta } from '../../lib/darkStore';
 import { isActiveDispatchRider, isPureStoreWalkIn, isTestOrderLike } from '../../lib/walkIn';
 import { resolveActiveLegAndRider } from '../../lib/orders';
 import { classifyOrderDelay, todayIstDay } from '../../lib/delayClassification';
@@ -538,7 +529,7 @@ function getOrderCanonicalArea(order, bag = null) {
   );
 }
 
-export default function LiveActivityBoard({
+function LiveActivityBoardInner({
   workers = [],
   shifts = [],
   activityLogs = [],
@@ -585,7 +576,7 @@ export default function LiveActivityBoard({
     if (drawerTab !== 'history' || !selectedEntity || selectedEntity.type !== 'worker') return undefined;
     let alive = true;
     setLoadingWorkerHistory(true);
-    getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', selectedEntity.id)))
+    getDocs(query(collection(db, 'worker_shifts'), where('workerId', '==', selectedEntity.id), limit(60)))
       .then((snap) => {
         if (!alive) return;
         const rows = snap.docs
@@ -2610,3 +2601,6 @@ export default function LiveActivityBoard({
     </div>
   );
 }
+
+const LiveActivityBoard = React.memo(LiveActivityBoardInner);
+export default LiveActivityBoard;

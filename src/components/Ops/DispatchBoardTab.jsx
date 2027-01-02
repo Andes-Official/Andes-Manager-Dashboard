@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   doc,
   getDoc,
@@ -35,6 +35,8 @@ import { MetricFormulaEye, RollingNumber, SlideOverDrawer } from '../ui';
 import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { logManagerActivity } from '../../lib/staffActivityLog';
 import useDispatchData from '../../hooks/useDispatchData';
+import useMediaQuery from '../../hooks/useMediaQuery';
+import useRenderWindow from '../../hooks/useRenderWindow';
 import {
   buildCanonicalRiderIndex,
   classifyOrderForDispatch,
@@ -56,18 +58,7 @@ import { formatShortIstDate, formatShortIstDateTime, todayIstDay } from '../../l
 import { ALL_AREA_NAMES } from '../../lib/puneAreas';
 import { formatSlot24h } from '../../lib/timeFormat';
 import { EmptyState, fmtDay, Sheet, shiftDay } from './shared';
-import { AssignRiderSheet } from './B2CTab';
-
-function useViewportWidth() {
-  const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const onResize = () => setWidth(window.innerWidth);
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-  return width;
-}
+import { AssignRiderSheet } from './OrderActionSheets';
 
 function formatServicesInline(order, verification = null) {
   const out = [];
@@ -213,12 +204,12 @@ export default function DispatchBoardTab({
     openOrderInAllOrders,
   } = useOpsNavigation();
 
-  const vpWidth = useViewportWidth();
-  const isWideScoreboard = vpWidth >= 1120;
-  const isMobile = vpWidth < 768;
-  const isNarrowPhone = vpWidth < 460;
+  const isWideScoreboard = useMediaQuery('(min-width: 1120px)', true);
+  const isMobile = useMediaQuery('(max-width: 767px)', false);
+  const isNarrowPhone = useMediaQuery('(max-width: 459px)', false);
+  const isDesktopTable = useMediaQuery('(min-width: 900px)', true);
   const [userViewMode, setUserViewMode] = useState(null);
-  const viewMode = userViewMode ?? (vpWidth >= 900 ? 'table' : 'cards');
+  const viewMode = userViewMode ?? (isDesktopTable ? 'table' : 'cards');
 
   const istToday = todayIstDay();
   const [referenceDay, setReferenceDay] = useState(istToday);
@@ -228,6 +219,7 @@ export default function DispatchBoardTab({
   const [riderFilter, setRiderFilter] = useState(initialRiderId || 'all');
   const [areaFilter, setAreaFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [priorityOnly, setPriorityOnly] = useState(false);
   const [includeDoneToday, setIncludeDoneToday] = useState(true);
   const [groupByRider, setGroupByRider] = useState(false);
@@ -306,53 +298,60 @@ export default function DispatchBoardTab({
         riders,
         riderFilter,
         areaFilter,
-        search,
+        search: deferredSearch,
         includeDoneToday,
         referenceDay,
       }),
-    [classified, riders, riderFilter, areaFilter, search, includeDoneToday, referenceDay],
+    [classified, riders, riderFilter, areaFilter, deferredSearch, includeDoneToday, referenceDay],
   );
 
-  // Separate unfiltered breakdown for dropdown labels so rider totals always show accurately
+  // Reuse summary when unfiltered so we don't summarize twice per keystroke/snapshot.
+  const hasActiveNarrowing = Boolean((riderFilter && riderFilter !== 'all') || String(deferredSearch || '').trim());
   const dropdownSummary = useMemo(
-    () =>
-      summarizeDispatch(classified, {
-        riders,
-        riderFilter: 'all',
-        areaFilter,
-        search: '',
-        includeDoneToday,
-        referenceDay,
-      }),
-    [classified, riders, areaFilter, includeDoneToday, referenceDay],
+    () => (
+      !hasActiveNarrowing
+        ? summary
+        : summarizeDispatch(classified, {
+          riders,
+          riderFilter: 'all',
+          areaFilter,
+          search: '',
+          includeDoneToday,
+          referenceDay,
+        })
+    ),
+    [hasActiveNarrowing, summary, classified, riders, areaFilter, includeDoneToday, referenceDay],
   );
 
-  const priorityCount = useMemo(
-    () =>
-      filterDispatchItems(summary.baseFiltered, {
-        bucket: activeBucket,
-        subFilter,
-        riderFilter,
-        includeDoneToday,
-      }).filter((item) => isActivePriorityOrder(item.order)).length,
-    [summary.baseFiltered, activeBucket, subFilter, riderFilter, includeDoneToday],
-  );
-
-  const visibleItems = useMemo(() => {
-    const base = filterDispatchItems(summary.baseFiltered, {
+  const filteredBase = useMemo(
+    () => filterDispatchItems(summary.baseFiltered, {
       bucket: activeBucket,
       subFilter,
       riderFilter,
       includeDoneToday,
-    });
-    const narrowed = priorityOnly ? base.filter((item) => isActivePriorityOrder(item.order)) : base;
+    }),
+    [summary.baseFiltered, activeBucket, subFilter, riderFilter, includeDoneToday],
+  );
+
+  const priorityCount = useMemo(
+    () => filteredBase.filter((item) => isActivePriorityOrder(item.order)).length,
+    [filteredBase],
+  );
+
+  const visibleItems = useMemo(() => {
+    const narrowed = priorityOnly ? filteredBase.filter((item) => isActivePriorityOrder(item.order)) : filteredBase;
     return [...narrowed].sort((a, b) => {
       const ap = isActivePriorityOrder(a.order) ? 1 : 0;
       const bp = isActivePriorityOrder(b.order) ? 1 : 0;
       if (ap !== bp) return bp - ap;
       return 0;
     });
-  }, [summary.baseFiltered, activeBucket, subFilter, riderFilter, includeDoneToday, priorityOnly]);
+  }, [filteredBase, priorityOnly]);
+
+  const itemsWin = useRenderWindow(
+    visibleItems,
+    { initialCount: 60, step: 60, resetKey: `${referenceDay}|${activeBucket}|${subFilter}|${riderFilter}|${areaFilter}|${deferredSearch}|${priorityOnly}` },
+  );
 
   const groupedItems = useMemo(() => {
     if (!groupByRider) return [];
@@ -2082,7 +2081,7 @@ export default function DispatchBoardTab({
               </tr>
             </thead>
             <tbody>
-              {(groupByRider ? groupedItems : [{ key: '__flat__', label: '', items: visibleItems }]).map((grp) => (
+              {(groupByRider ? groupedItems : [{ key: '__flat__', label: '', items: itemsWin.visible }]).map((grp) => (
                 <React.Fragment key={grp.key}>
                   {groupByRider && (
                     <tr style={{ background: 'var(--ck-surface-2)' }}>
@@ -2346,7 +2345,7 @@ export default function DispatchBoardTab({
       ) : (
         /* Structured 3-Zone Utilitarian Cards View */
         <div style={{ display: 'flex', flexDirection: 'column', gap: groupByRider ? 14 : 10 }}>
-          {(groupByRider ? groupedItems : [{ key: '__flat__', label: '', items: visibleItems }]).map((grp) => (
+          {(groupByRider ? groupedItems : [{ key: '__flat__', label: '', items: itemsWin.visible }]).map((grp) => (
             <div key={grp.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {groupByRider && (
                 <div
@@ -2671,6 +2670,20 @@ export default function DispatchBoardTab({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {!groupByRider && itemsWin.hasMore && (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: '14px 0 4px' }}>
+          <div ref={itemsWin.sentinelRef} style={{ height: 1, width: '100%' }} aria-hidden="true" />
+          <button
+            type="button"
+            className="ck-btn-secondary"
+            onClick={itemsWin.showMore}
+            style={{ fontSize: 12, padding: '6px 14px' }}
+          >
+            Show more ({itemsWin.visible.length} of {itemsWin.total})
+          </button>
         </div>
       )}
 

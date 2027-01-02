@@ -1,31 +1,45 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 
-function usePrefersReducedMotion() {
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    setReduced(mq.matches);
-    const onChange = (e) => setReduced(e.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
-  }, []);
-  return reduced;
+// Shared prefers-reduced-motion subscription (1 listener total instead of N per card).
+let reducedMotionValue = false;
+let reducedMotionMql = null;
+const reducedMotionListeners = new Set();
+
+function ensureReducedMotionListener() {
+  if (reducedMotionMql || typeof window === 'undefined' || !window.matchMedia) return;
+  reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+  reducedMotionValue = Boolean(reducedMotionMql.matches);
+  const onChange = (e) => {
+    reducedMotionValue = Boolean(e.matches);
+    reducedMotionListeners.forEach((fn) => fn(reducedMotionValue));
+  };
+  reducedMotionMql.addEventListener?.('change', onChange);
+}
+
+// Cached Intl.NumberFormat instances (zero allocations during 60fps animation).
+const INR_FORMATTERS = new Map();
+const INT_FORMATTER = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+
+function getInrFormatter(decimals) {
+  let fmt = INR_FORMATTERS.get(decimals);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat('en-IN', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    INR_FORMATTERS.set(decimals, fmt);
+  }
+  return fmt;
 }
 
 function formatDisplay(num, { decimals = 0, formatINR = false } = {}) {
   const safe = Number.isFinite(num) ? num : 0;
-  if (formatINR) {
-    return safe.toLocaleString('en-IN', {
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    });
-  }
+  if (formatINR) return getInrFormatter(decimals).format(safe);
   if (decimals > 0) return safe.toFixed(decimals);
-  return Math.round(safe).toLocaleString('en-IN');
+  return INT_FORMATTER.format(Math.round(safe));
 }
 
-export default function RollingNumber({
+function RollingNumberInner({
   value,
   prefix = '',
   suffix = '',
@@ -36,46 +50,54 @@ export default function RollingNumber({
 }) {
   const numericTarget = Number(value);
   const safeTarget = Number.isFinite(numericTarget) ? numericTarget : 0;
-  const reduced = usePrefersReducedMotion();
-  const [display, setDisplay] = useState(safeTarget);
+  const spanRef = useRef(null);
   const currentRef = useRef(safeTarget);
   const rafRef = useRef(null);
 
   useEffect(() => {
+    ensureReducedMotionListener();
+    const el = spanRef.current;
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
+
+    const write = (val) => {
+      if (el) el.textContent = `${prefix}${formatDisplay(val, { decimals, formatINR })}${suffix}`;
+    };
+
     const startVal = currentRef.current;
-    if (reduced || Math.abs(safeTarget - startVal) < 0.0001) {
+    if (reducedMotionValue || Math.abs(safeTarget - startVal) < 0.0001) {
       currentRef.current = safeTarget;
-      setDisplay(safeTarget);
+      write(safeTarget);
       return undefined;
     }
 
     const startTime = performance.now();
     const tick = (now) => {
       const t = Math.min(1, (now - startTime) / durationMs);
-      // Cubic ease-out matching cockpit curve feel
       const eased = 1 - Math.pow(1 - t, 3);
       const next = startVal + (safeTarget - startVal) * eased;
       currentRef.current = next;
-      setDisplay(next);
+      write(next);
       if (t < 1) {
         rafRef.current = requestAnimationFrame(tick);
       } else {
         currentRef.current = safeTarget;
-        setDisplay(safeTarget);
+        write(safeTarget);
       }
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
-  }, [safeTarget, reduced, durationMs]);
+  }, [safeTarget, prefix, suffix, decimals, formatINR, durationMs]);
 
   return (
-    <span className={`tabular ${className}`.trim()}>
+    <span ref={spanRef} className={`tabular ${className}`.trim()}>
       {prefix}
-      {formatDisplay(display, { decimals, formatINR })}
+      {formatDisplay(safeTarget, { decimals, formatINR })}
       {suffix}
     </span>
   );
 }
+
+const RollingNumber = memo(RollingNumberInner);
+export default RollingNumber;

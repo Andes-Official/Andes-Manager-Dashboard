@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { arrayRemove, collection, doc, getDoc, getDocs, limit, query, serverTimestamp, writeBatch } from 'firebase/firestore';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import { arrayRemove, doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import {
   auth,
   cancelOrderAsManager,
@@ -12,22 +12,23 @@ import {
 } from '../../firebase';
 import { buildB2cRow } from '../../lib/orders';
 import { logManagerActivity } from '../../lib/staffActivityLog';
+import { lazyWithRetry } from '../../lib/lazyWithRetry';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import OrderDetailsDrawer from './OrderDetailsDrawer';
 import { CockpitSkeleton, SlideOverDrawer } from '../ui';
 import { ReasonSheet } from './shared';
-import {
-  AssignRiderSheet,
-  DelaySheet,
-  EditDetailsSheet,
-  EditPaymentSheet,
-  EditSheet,
-  PriorityConfirmSheet,
-  RescheduleSheet,
-  StatusSheet,
-  TestOrderConfirmSheet,
-  UpgradeSheet,
-} from './B2CTab';
+import { subscribeSharedRiders } from '../../lib/liveCollections';
+
+const AssignRiderSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.AssignRiderSheet })));
+const DelaySheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.DelaySheet })));
+const EditDetailsSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.EditDetailsSheet })));
+const EditPaymentSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.EditPaymentSheet })));
+const EditSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.EditSheet })));
+const PriorityConfirmSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.PriorityConfirmSheet })));
+const RescheduleSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.RescheduleSheet })));
+const StatusSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.StatusSheet })));
+const TestOrderConfirmSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.TestOrderConfirmSheet })));
+const UpgradeSheet = lazyWithRetry(() => import('./OrderActionSheets').then((m) => ({ default: m.UpgradeSheet })));
 
 /**
  * Single global live-updating Order Details drawer + action sheets.
@@ -79,21 +80,11 @@ export default function GlobalOrderDetailsHost({
     let alive = true;
     fetchServiceCategories().then((c) => { if (alive) setCategoriesMap(c || {}); }).catch(() => {});
     fetchPricesCatalog().then((p) => { if (alive) setPricesCatalog(p || {}); }).catch(() => {});
-    getDocs(query(collection(db, 'riders'), limit(200)))
-      .then((snap) => {
-        if (!alive) return;
-        const map = {};
-        snap.docs.forEach((d) => {
-          const data = d.data() || {};
-          const entry = { id: d.id, name: data.name || data.fullName || data.displayName || '' };
-          map[d.id] = entry;
-          if (data.uid) map[String(data.uid)] = entry;
-          if (data.riderId) map[String(data.riderId)] = entry;
-        });
-        setRidersByKey(map);
-      })
-      .catch(() => {});
-    return () => { alive = false; };
+    const unsubRiders = subscribeSharedRiders(
+      (payload) => { if (alive) setRidersByKey(payload?.byKey || {}); },
+      () => {},
+    );
+    return () => { alive = false; unsubRiders(); };
   }, []);
 
   useEffect(() => {
@@ -212,10 +203,13 @@ export default function GlobalOrderDetailsHost({
       ].map((x) => String(x).trim()).filter(Boolean))];
 
       const slotRmMap = new Map();
-      for (const bid of deliveredIds) {
-        if (bid.includes('/')) continue;
+      const validBids = deliveredIds.filter((bid) => !bid.includes('/'));
+      const bagSnaps = await Promise.all(
+        validBids.map((bid) => getDoc(doc(db, 'jute_bags', bid)).catch(() => null)),
+      );
+      validBids.forEach((bid, idx) => {
         const bagRef = doc(db, 'jute_bags', bid);
-        const snap = await getDoc(bagRef).catch(() => null);
+        const snap = bagSnaps[idx];
         const bData = snap?.exists() ? snap.data() : {};
         const aliases = [bid, bData?.short_code, bData?.pending_short_code]
           .map((x) => String(x || '').trim())
@@ -261,10 +255,14 @@ export default function GlobalOrderDetailsHost({
           updated_at: serverTimestamp(),
           updated_by: actorEmail,
         }, { merge: true });
-      }
-      for (const [sid, aliasSet] of slotRmMap.entries()) {
+      });
+      const slotEntries = [...slotRmMap.entries()];
+      const slotSnaps = await Promise.all(
+        slotEntries.map(([sid]) => getDoc(doc(db, 'dark_store_slots', sid)).catch(() => null)),
+      );
+      slotEntries.forEach(([sid, aliasSet], idx) => {
         const sRef = doc(db, 'dark_store_slots', sid);
-        const sSnap = await getDoc(sRef).catch(() => null);
+        const sSnap = slotSnaps[idx];
         if (sSnap?.exists()) {
           const cur = Array.isArray(sSnap.data()?.bagIds) ? sSnap.data().bagIds : [];
           const next = cur.filter((id) => !aliasSet.has(String(id || '').trim()));
@@ -279,7 +277,7 @@ export default function GlobalOrderDetailsHost({
             updatedAt: serverTimestamp(),
           }, { merge: true });
         }
-      }
+      });
       const walkInDue = Number(r.order?.amountDue || r.amountDue || 0);
       const walkInTotal = Number(r.order?.totalCost ?? r.order?.totalAmount ?? r.payment?.amount ?? 0);
       batch.set(doc(db, 'cartdetails', r.id), {
@@ -363,45 +361,47 @@ export default function GlobalOrderDetailsHost({
         }}
       />
 
-      {editing && (
-        <EditSheet
-          row={row}
-          pricesCatalog={pricesCatalog}
-          onClose={() => setEditing(null)}
-        />
-      )}
-      {upgrading && (
-        <UpgradeSheet
-          row={row}
-          editing={upgrading.upgrade}
-          pricesCatalog={pricesCatalog}
-          onClose={() => setUpgrading(null)}
-        />
-      )}
-      {editingPayment && (
-        <EditPaymentSheet row={row} onClose={() => setEditingPayment(null)} />
-      )}
-      {rescheduling && (
-        <RescheduleSheet row={row} onClose={() => setRescheduling(null)} />
-      )}
-      {changingStatus && (
-        <StatusSheet row={row} onClose={() => setChangingStatus(null)} />
-      )}
-      {assigning && (
-        <AssignRiderSheet row={row} onClose={() => setAssigning(null)} />
-      )}
-      {editingDetails && (
-        <EditDetailsSheet row={row} onClose={() => setEditingDetails(null)} />
-      )}
-      {delaying && (
-        <DelaySheet row={row} onClose={() => setDelaying(null)} />
-      )}
-      {togglingPriority && (
-        <PriorityConfirmSheet row={row} onClose={() => setTogglingPriority(null)} />
-      )}
-      {togglingTest && (
-        <TestOrderConfirmSheet row={row} onClose={() => setTogglingTest(null)} />
-      )}
+      <Suspense fallback={null}>
+        {editing && (
+          <EditSheet
+            row={row}
+            pricesCatalog={pricesCatalog}
+            onClose={() => setEditing(null)}
+          />
+        )}
+        {upgrading && (
+          <UpgradeSheet
+            row={row}
+            editing={upgrading.upgrade}
+            pricesCatalog={pricesCatalog}
+            onClose={() => setUpgrading(null)}
+          />
+        )}
+        {editingPayment && (
+          <EditPaymentSheet row={row} onClose={() => setEditingPayment(null)} />
+        )}
+        {rescheduling && (
+          <RescheduleSheet row={row} onClose={() => setRescheduling(null)} />
+        )}
+        {changingStatus && (
+          <StatusSheet row={row} onClose={() => setChangingStatus(null)} />
+        )}
+        {assigning && (
+          <AssignRiderSheet row={row} onClose={() => setAssigning(null)} />
+        )}
+        {editingDetails && (
+          <EditDetailsSheet row={row} onClose={() => setEditingDetails(null)} />
+        )}
+        {delaying && (
+          <DelaySheet row={row} onClose={() => setDelaying(null)} />
+        )}
+        {togglingPriority && (
+          <PriorityConfirmSheet row={row} onClose={() => setTogglingPriority(null)} />
+        )}
+        {togglingTest && (
+          <TestOrderConfirmSheet row={row} onClose={() => setTogglingTest(null)} />
+        )}
+      </Suspense>
       {cancelling && (
         <ReasonSheet
           title={`Cancel ${cancelling.customer}'s order`}
