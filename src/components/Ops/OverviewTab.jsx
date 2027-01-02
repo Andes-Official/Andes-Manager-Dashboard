@@ -55,6 +55,7 @@ function KpiCard({
   source,
   note,
   onClick,
+  loading = false,
 }) {
   const subColor =
     subTone === 'danger'
@@ -119,10 +120,10 @@ function KpiCard({
           lineHeight: 1.08,
         }}
       >
-        <RollingNumber value={value} prefix={prefix} suffix={suffix} formatINR={formatINR} />
+        <RollingNumber value={value} prefix={prefix} suffix={suffix} formatINR={formatINR} loading={loading} skeletonWidth={prefix ? '5ch' : '3ch'} />
       </div>
       <div className="tabular" style={{ fontSize: 11.5, fontWeight: 500, color: subColor }}>
-        {sub}
+        {loading ? <span className="ck-skeleton" style={{ display: 'inline-block', width: '68%', height: 11, borderRadius: 5 }} /> : sub}
       </div>
     </div>
   );
@@ -309,6 +310,7 @@ export default function OverviewTab({
   liveDelays = null,
   range,
   onGo,
+  loading = false,
   subscriptions = { amount: 0, count: 0, loaded: true },
   andesPass = { amount: 0, count: 0, loaded: true },
 }) {
@@ -739,7 +741,7 @@ export default function OverviewTab({
               ))}
             </div>
             <span className="tabular">
-              <strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{pipeline.total}</strong> in range
+              {loading ? <span className="ck-skeleton" style={{ display: 'inline-block', width: 52, height: 12, borderRadius: 4, verticalAlign: '-2px' }} /> : <><strong style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{pipeline.total}</strong> in range</>}
             </span>
             <span style={{ color: 'var(--ck-border-strong)' }}>·</span>
             <button
@@ -750,7 +752,7 @@ export default function OverviewTab({
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--ck-text-muted)', textDecoration: 'none' }}
             >
               <Store size={12} style={{ color: 'var(--ck-text-dim)' }} />
-              <strong className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{walkInCount}</strong> walk-in{walkInCount === 1 ? '' : 's'}
+              {loading ? <span className="ck-skeleton" style={{ display: 'inline-block', width: 42, height: 12, borderRadius: 4 }} /> : <><strong className="tabular" style={{ color: 'var(--ck-text)', fontWeight: 600 }}>{walkInCount}</strong> walk-in{walkInCount === 1 ? '' : 's'}</>}
             </button>
           </div>
         </div>
@@ -832,7 +834,7 @@ export default function OverviewTab({
                 </div>
                 <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 6 }}>
                   <span className="tabular" style={{ fontSize: 23, fontWeight: 700, lineHeight: 1.05, color: 'var(--ck-text)' }}>
-                    <RollingNumber value={stage.count} />
+                    <RollingNumber value={stage.count} loading={loading} skeletonWidth="2.6ch" />
                   </span>
                   <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--ck-accent-2)' }}>
                     Open →
@@ -854,6 +856,7 @@ export default function OverviewTab({
         }}
       >
         <KpiCard
+          loading={loading}
           icon={Truck}
           label="Pickups Completed"
           value={t.pickedUp}
@@ -866,6 +869,7 @@ export default function OverviewTab({
           onClick={() => onGo('b2c', null, 'pickedup')}
         />
         <KpiCard
+          loading={loading}
           icon={Package}
           label="Received at Store"
           value={t.received}
@@ -884,6 +888,7 @@ export default function OverviewTab({
           onClick={() => onGo('b2c', null, t.mismatched > 0 ? 'bagdiff' : t.awaiting > 0 ? 'awaiting' : 'all')}
         />
         <KpiCard
+          loading={loading}
           icon={Users}
           label="Deliveries Completed"
           value={t.delivered}
@@ -902,6 +907,7 @@ export default function OverviewTab({
           onClick={() => onGo('b2c', null, 'delivered')}
         />
         <KpiCard
+          loading={loading}
           icon={IndianRupee}
           label="UPI & Payments"
           value={t.collected}
@@ -1341,20 +1347,20 @@ export default function OverviewTab({
             <div>
               <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Workers on Floor</div>
               <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
-                {pulse.loaded ? <RollingNumber value={pulse.workersActive} /> : '…'}
+                <RollingNumber value={pulse.workersActive} loading={!pulse.loaded} skeletonWidth="2.5ch" />
               </div>
               <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 1 }}>
-                {pulse.loaded ? `of ${pulse.workersTotal} active staff` : 'Loading staff…'}
+                {pulse.loaded ? `of ${pulse.workersTotal} active staff` : <span className="ck-skeleton" style={{ display: 'inline-block', width: 76, height: 10, borderRadius: 4 }} />}
               </div>
             </div>
 
             <div>
               <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Riders on Duty</div>
               <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
-                {pulse.loaded ? <RollingNumber value={pulse.ridersOnDuty} /> : '…'}
+                <RollingNumber value={pulse.ridersOnDuty} loading={!pulse.loaded} skeletonWidth="2.5ch" />
               </div>
               <div style={{ fontSize: 11, color: 'var(--ck-text-dim)', marginTop: 1 }}>
-                {pulse.loaded ? `of ${pulse.ridersTotal} fleet riders` : 'Loading fleet…'}
+                {pulse.loaded ? `of ${pulse.ridersTotal} fleet riders` : <span className="ck-skeleton" style={{ display: 'inline-block', width: 72, height: 10, borderRadius: 4 }} />}
               </div>
             </div>
 
@@ -1369,7 +1375,7 @@ export default function OverviewTab({
                   marginTop: 2,
                 }}
               >
-                {footwearInRows.loading ? '…' : <RollingNumber value={footwearInRows.count} suffix=" active" />}
+                <RollingNumber value={footwearInRows.count} suffix=" active" loading={footwearInRows.loading} skeletonWidth="5ch" />
               </div>
               <div
                 style={{
@@ -1398,7 +1404,7 @@ export default function OverviewTab({
             >
               <div style={{ fontSize: 11, color: 'var(--ck-text-muted)', fontWeight: 500 }}>Store Walk-Ins</div>
               <div className="tabular" style={{ fontSize: 19, fontWeight: 700, color: 'var(--ck-text)', marginTop: 2 }}>
-                <RollingNumber value={walkInCount} />
+                <RollingNumber value={walkInCount} loading={loading} skeletonWidth="2.5ch" />
               </div>
               <div style={{ fontSize: 11, color: 'var(--ck-accent-2)', marginTop: 1 }}>
                 View Walk-Ins →

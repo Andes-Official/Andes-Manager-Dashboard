@@ -12,7 +12,7 @@ import {
   cancelOrderAsManager,
   maskPhone,
 } from '../../firebase';
-import { ActionMenu, MetricFormulaEye, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
+import { ActionMenu, CockpitSkeleton, MetricFormulaEye, RollingNumber, StatusPill, formatStatusLabel } from '../ui';
 import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import {
@@ -1134,7 +1134,7 @@ export default function AllOrdersTab({
                   {b.label}
                 </div>
                 <div className="tabular" style={{ fontSize: 21, fontWeight: 700, lineHeight: 1.25, color: active ? 'var(--ck-accent-2)' : b.color, marginTop: 4 }}>
-                  {dispatchFeed.loading ? '…' : <RollingNumber value={b.val} />}
+                  <RollingNumber value={b.val} loading={dispatchFeed.loading} skeletonWidth="2.8ch" />
                 </div>
                 <div className="tabular" style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--ck-text-muted)', marginTop: 2 }}>
                   {b.sub}
@@ -1194,7 +1194,7 @@ export default function AllOrdersTab({
                     color: active ? (isConflictTab ? 'var(--ck-danger)' : 'var(--ck-accent-2)') : 'var(--ck-text-muted)',
                   }}
                 >
-                  {loadingInitial ? '…' : (statusCounts[t.id] ?? 0)}
+                  {loadingInitial ? <span className="ck-skeleton" style={{ display: 'inline-block', width: 20, height: 11, borderRadius: 4 }} /> : (statusCounts[t.id] ?? 0)}
                 </span>
               </button>
             );
@@ -1648,10 +1648,7 @@ export default function AllOrdersTab({
       {loadError && <div className="form-error" style={{ marginBottom: 12 }}>{loadError}</div>}
 
       {loadingInitial && enrichedRows.length === 0 ? (
-        <div className="loading-state">
-          <Loader2 size={22} className="spin" />
-          <span>Loading live orders…</span>
-        </div>
+        <CockpitSkeleton variant="table" rows={7} />
       ) : dbLookup.loading && filteredRows.length === 0 ? (
         <div className="loading-state">
           <Loader2 size={22} className="spin" />

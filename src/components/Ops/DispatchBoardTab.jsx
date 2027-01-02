@@ -1288,7 +1288,7 @@ export default function DispatchBoardTab({
                   color: showDelayTint ? c.accentText : 'var(--ck-text)',
                 }}
               >
-                {loading ? '…' : <RollingNumber value={c.value} />}
+                <RollingNumber value={c.value} loading={loading} skeletonWidth="2.8ch" />
               </div>
               <div
                 className="tabular"

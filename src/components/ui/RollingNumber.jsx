@@ -47,6 +47,8 @@ function RollingNumberInner({
   formatINR = false,
   className = '',
   durationMs = 260,
+  loading = false,
+  skeletonWidth = '3.6ch',
 }) {
   const numericTarget = Number(value);
   const safeTarget = Number.isFinite(numericTarget) ? numericTarget : 0;
@@ -55,6 +57,7 @@ function RollingNumberInner({
   const rafRef = useRef(null);
 
   useEffect(() => {
+    if (loading) return undefined;
     ensureReducedMotionListener();
     const el = spanRef.current;
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -88,7 +91,24 @@ function RollingNumberInner({
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
-  }, [safeTarget, prefix, suffix, decimals, formatINR, durationMs]);
+  }, [loading, safeTarget, prefix, suffix, decimals, formatINR, durationMs]);
+
+  if (loading) {
+    return (
+      <span
+        className={`ck-skeleton ${className}`.trim()}
+        style={{
+          display: 'inline-block',
+          width: skeletonWidth,
+          height: '0.88em',
+          verticalAlign: '-0.12em',
+          borderRadius: 6,
+        }}
+        aria-busy="true"
+        aria-label="Loading"
+      />
+    );
+  }
 
   return (
     <span ref={spanRef} className={`tabular ${className}`.trim()}>

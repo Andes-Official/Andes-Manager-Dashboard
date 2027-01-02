@@ -696,7 +696,7 @@ export default function DelayedOnHoldTab({
             }}
           >
             <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--ck-text-muted)' }}>{c.label}</div>
-            <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: c.value > 0 ? c.color : 'var(--ck-text-dim)', marginTop: 4 }}><RollingNumber value={c.value} /></div>
+            <div className="tabular" style={{ fontSize: 22, fontWeight: 700, color: c.value > 0 ? c.color : 'var(--ck-text-dim)', marginTop: 4 }}><RollingNumber value={c.value} loading={loading} skeletonWidth="2.8ch" /></div>
           </button>
         ))}
       </div>

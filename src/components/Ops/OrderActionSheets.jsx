@@ -31,6 +31,8 @@ import {
 import { serverTimestamp } from 'firebase/firestore';
 import { auth } from '../../firebase';
 import { fmtInrPlain, getOrderPartialMeta, previewEditedTotalDue } from '../../lib/partialDelivery';
+import { analyzeOrderManualEditConsequences } from '../../lib/manualEditConsequences';
+import ManualEditConfirmModal from './ManualEditConfirmModal';
 import { fmtKg, Sheet } from './shared';
 
 const groupLabel = Object.fromEntries(SERVICE_GROUPS.map((g) => [g.id, g.label]));
@@ -106,9 +108,10 @@ export function EditPaymentSheet({ row, onClose }) {
   const [notes, setNotes] = useState(row.payment?.notes || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [pendingPayImpact, setPendingPayImpact] = useState(null);
   const editPreview = useMemo(() => previewEditedTotalDue(row.order, Number(amount), row.verification), [row.order, amount, row.verification]);
 
-  const handleSettleRemaining = async () => {
+  const executeSettleRemaining = async () => {
     setSaving(true);
     setError('');
     try {
@@ -126,13 +129,22 @@ export function EditPaymentSheet({ row, onClose }) {
     }
   };
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const handleSettleRemaining = () => {
+    const impact = analyzeOrderManualEditConsequences({
+      beforeOrder: row.order || {},
+      draft: {
+        settleDueOnly: true,
+        dueAmount: pMeta.amountDue,
+        paymentMethod: method,
+        paymentStatus: 'paid',
+      },
+      context: 'payment',
+    });
+    setPendingPayImpact({ action: 'settle', impact });
+  };
+
+  const executePaymentSubmit = async () => {
     const numericAmt = Number(amount);
-    if (!Number.isFinite(numericAmt) || numericAmt < 0) {
-      setError('Enter a valid non-negative amount.');
-      return;
-    }
     setSaving(true);
     setError('');
     try {
@@ -150,6 +162,35 @@ export function EditPaymentSheet({ row, onClose }) {
       setError(formatActionableError(err, 'Update payment'));
       setSaving(false);
     }
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    const numericAmt = Number(amount);
+    if (!Number.isFinite(numericAmt) || numericAmt < 0) {
+      setError('Enter a valid non-negative amount.');
+      return;
+    }
+    const settleOnly = status === 'paid' && pMeta.hasExplicitSplitDue && Math.abs(numericAmt - Number(row.payment?.amount ?? 0)) < 0.01;
+    const impact = analyzeOrderManualEditConsequences({
+      beforeOrder: row.order || {},
+      draft: {
+        paymentStatus: status,
+        paymentMethod: method,
+        ...(settleOnly
+          ? { settleDueOnly: true, dueAmount: pMeta.amountDue }
+          : {
+              totalCost: numericAmt,
+              manualAmountOverride: Math.abs(numericAmt - Number(row.payment?.amount ?? 0)) >= 0.01 ? true : undefined,
+            }),
+      },
+      context: 'payment',
+    });
+    if (impact.hasChanges) {
+      setPendingPayImpact({ action: 'submit', impact });
+      return;
+    }
+    executePaymentSubmit();
   };
 
   const METHODS = [
@@ -304,6 +345,18 @@ export function EditPaymentSheet({ row, onClose }) {
           {saving ? <Loader2 size={16} className="spin" /> : null} Save Payment Details
         </button>
       </form>
+      <ManualEditConfirmModal
+        open={Boolean(pendingPayImpact?.impact)}
+        impact={pendingPayImpact?.impact}
+        saving={saving}
+        onCancel={() => setPendingPayImpact(null)}
+        onConfirm={() => {
+          const action = pendingPayImpact?.action;
+          setPendingPayImpact(null);
+          if (action === 'settle') executeSettleRemaining();
+          else executePaymentSubmit();
+        }}
+      />
     </Sheet>
   );
 }
@@ -544,6 +597,14 @@ export function StatusSheet({ row, onClose }) {
   const [dueReason, setDueReason] = useState('');
   const dueState = useMemo(() => getManualDeliveryDueState(row?.order || {}, row?.verification), [row]);
   const needsPayGate = status === 'delivered' && dueState.requiresPaymentPrompt;
+  const statusImpact = useMemo(
+    () => (status ? analyzeOrderManualEditConsequences({
+      beforeOrder: row?.order || { status: current },
+      draft: { status, paymentStatus: needsPayGate && payOutcome && payOutcome !== 'still_due' ? 'paid' : undefined },
+      context: 'status',
+    }) : null),
+    [row?.order, current, status, needsPayGate, payOutcome],
+  );
 
   const executeSave = async () => {
     if (needsPayGate) {
@@ -607,7 +668,8 @@ export function StatusSheet({ row, onClose }) {
       );
       return;
     }
-    await executeSave();
+    setConfirmMsg(`Change status from "${statusLabel || 'pending'}" to "${status}"? Review the consequences below before confirming.`);
+    return;
   };
 
   const orderLabel = row.globalOrderNumber ? `#${row.globalOrderNumber}` : `#${String(row.id || '').slice(-6).toUpperCase()}`;
@@ -635,6 +697,15 @@ export function StatusSheet({ row, onClose }) {
       {confirmMsg && (
         <div style={{ marginBottom: 12, borderRadius: 12, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ck-warn)', lineHeight: 1.45 }}>{confirmMsg}</div>
+          {statusImpact?.consequences?.length > 0 && (
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 11.5, lineHeight: 1.45, color: 'var(--ck-text-muted)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {statusImpact.consequences.map((c, idx) => (
+                <li key={idx}>
+                  <strong style={{ color: c.tone === 'danger' ? 'var(--ck-danger)' : 'var(--ck-text)' }}>{c.title}:</strong> {c.detail}
+                </li>
+              ))}
+            </ul>
+          )}
           {needsPayGate && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 6 }}>
@@ -672,7 +743,7 @@ export function StatusSheet({ row, onClose }) {
               disabled={saving || (needsPayGate && (!payOutcome || (payOutcome === 'still_due' && dueReason.trim().length < 3)))}
               onClick={executeSave}
             >
-              {saving ? <Loader2 size={14} className="spin" /> : null} Confirm Change
+              {saving ? <Loader2 size={14} className="spin" /> : null} Confirm Manual Override
             </button>
           </div>
         </div>
@@ -699,11 +770,11 @@ export function EditDetailsSheet({ row, onClose }) {
   const [dropDate, setDropDate] = useState(safeRow?.dropDay || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [pendingDetailsImpact, setPendingDetailsImpact] = useState(null);
 
   if (!safeRow) return null;
 
-  const save = async (e) => {
-    e.preventDefault();
+  const executeDetailsSave = async () => {
     const patch = {};
     const parts = [];
     if (pickupDate && pickupDate !== safeRow.pickupDay) {
@@ -716,7 +787,6 @@ export function EditDetailsSheet({ row, onClose }) {
       patch.dropSlot = existingDropSlot;
       parts.push(`delivery ${safeRow.dropDay || '—'} → ${dropDate} (${existingDropSlot})`);
     }
-    if (!parts.length) { setError('Change pickup or delivery date.'); return; }
     setSaving(true); setError('');
     try {
       await editOrderDetails(safeRow.id, patch, `Edited: ${parts.join(', ')}`);
@@ -726,6 +796,21 @@ export function EditDetailsSheet({ row, onClose }) {
       setError(formatActionableError(err, 'Save changes'));
       setSaving(false);
     }
+  };
+
+  const save = (e) => {
+    e.preventDefault();
+    const changed = (pickupDate && pickupDate !== safeRow.pickupDay) || (dropDate && dropDate !== safeRow.dropDay);
+    if (!changed) { setError('Change pickup or delivery date.'); return; }
+    const impact = analyzeOrderManualEditConsequences({
+      beforeOrder: { pickupDate: safeRow.pickupDay || '', dropDate: safeRow.dropDay || '' },
+      draft: {
+        pickupDate: pickupDate || safeRow.pickupDay || '',
+        dropDate: dropDate || safeRow.dropDay || '',
+      },
+      context: 'schedule',
+    });
+    setPendingDetailsImpact(impact);
   };
 
   return (
@@ -760,6 +845,16 @@ export function EditDetailsSheet({ row, onClose }) {
           {saving ? <Loader2 size={16} className="spin" /> : null} Save changes
         </button>
       </form>
+      <ManualEditConfirmModal
+        open={Boolean(pendingDetailsImpact)}
+        impact={pendingDetailsImpact}
+        saving={saving}
+        onCancel={() => setPendingDetailsImpact(null)}
+        onConfirm={() => {
+          setPendingDetailsImpact(null);
+          executeDetailsSave();
+        }}
+      />
     </Sheet>
   );
 }
@@ -1204,6 +1299,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [unassigningRider, setUnassigningRider] = useState(false);
+  const [pendingEditImpact, setPendingEditImpact] = useState(null);
   const set = (i, field, value) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [field]: value } : l)));
   const changeServiceOptions = useMemo(() => {
     const seen = new Set();
@@ -1275,8 +1371,7 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
   ) / 100;
   const totalClothes = lines.reduce((s, l) => s + (Number(l.qty) || 0), 0);
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const executeItemsSave = async () => {
     const withNums = lines.map((l, idx) => {
       const pi = priceInfo.items?.[idx];
       const lineIsKg = pi ? Boolean(pi.isKg) : Boolean(l.isKg === true || l.group === 'wash_fold' || l.group === 'wash_iron');
@@ -1310,6 +1405,23 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
       if (onSaved) onSaved(row.id);
       onClose();
     } catch (err) { setError(err.message); setSaving(false); }
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    const isManualCustomTotal = customTotal !== '' && !Number.isNaN(Number(customTotal));
+    const impact = analyzeOrderManualEditConsequences({
+      beforeOrder: row.order || {},
+      draft: {
+        totalCost: finalPrice,
+        manualAmountOverride: isManualCustomTotal ? true : undefined,
+        weight: hasKgLines ? totalKg : undefined,
+        items: totalClothes,
+        itemsChanged: true,
+      },
+      context: 'items',
+    });
+    setPendingEditImpact(impact);
   };
 
   return (
@@ -1552,6 +1664,16 @@ export function EditSheet({ row, onClose, pricesCatalog = {}, onSaved }) {
           {saving ? <Loader2 size={16} className="spin" /> : null} Save Changes & Update Bill (₹{finalPrice})
         </button>
       </form>
+      <ManualEditConfirmModal
+        open={Boolean(pendingEditImpact)}
+        impact={pendingEditImpact}
+        saving={saving}
+        onCancel={() => setPendingEditImpact(null)}
+        onConfirm={() => {
+          setPendingEditImpact(null);
+          executeItemsSave();
+        }}
+      />
     </Sheet>
   );
 }

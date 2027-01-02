@@ -2147,6 +2147,7 @@ export default function App() {
                         liveDelays={liveDelays}
                         range={range}
                         onGo={go}
+                        loading={data.loading}
                         activeStore={activeStore}
                         permissions={effectivePerms}
                         isAdmin={isAdmin}

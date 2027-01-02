@@ -287,7 +287,7 @@ export default function SubscribersTab({ initialView = 'subscriptions', onViewCh
                 </span>
               </div>
               <div className="tabular" style={{ fontSize: 23, fontWeight: 700, color: 'var(--ck-text)', lineHeight: 1.15 }}>
-                <RollingNumber value={kpi.value} prefix={kpi.prefix || ''} formatINR={kpi.formatINR} />
+                <RollingNumber value={kpi.value} prefix={kpi.prefix || ''} formatINR={kpi.formatINR} loading={!data && refreshing} skeletonWidth={kpi.prefix ? '5ch' : '3ch'} />
               </div>
               <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>{kpi.sub}</div>
             </div>
