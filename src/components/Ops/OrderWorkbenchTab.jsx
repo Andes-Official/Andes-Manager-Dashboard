@@ -24,6 +24,7 @@ import {
   CheckCircle2,
   Copy,
   Edit3,
+  FileText,
   FlaskConical,
   IndianRupee,
   Loader2,
@@ -61,6 +62,7 @@ import { recordManagerDeletionReport } from '../../lib/deletionReports';
 import { ConfirmDeleteModal, MetricFormulaEye, StatusPill, formatStatusLabel } from '../ui';
 import ManualEditConfirmModal from './ManualEditConfirmModal';
 import { analyzeOrderManualEditConsequences } from '../../lib/manualEditConsequences';
+import { downloadCustomerBillPdf } from '../../lib/customerBillPdf';
 import { extractWorkbenchLines, serializeWorkbenchLines } from '../../lib/workbenchLines';
 import { getExplainerItem } from '../../lib/managerExplainers';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
@@ -502,6 +504,7 @@ export default function OrderWorkbenchTab({
   const [saveErr, setSaveErr] = useState('');
   const [toast, setToast] = useState('');
   const [copiedId, setCopiedId] = useState(false);
+  const [generatingBill, setGeneratingBill] = useState(false);
   const [deliveryPolicy, setDeliveryPolicy] = useState(null);
 
   const showToast = (msg) => {
@@ -2022,6 +2025,25 @@ export default function OrderWorkbenchTab({
               {orderForm.isTestOrder && <StatusPill tone="warn" size="xs" label="Test Order" />}
               {dirty && <span style={{ background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', color: 'var(--ck-warn)', borderRadius: 99, padding: '2px 9px', fontSize: 10, fontWeight: 900, textTransform: 'uppercase' }}>Unsaved Changes</span>}
             </div>
+            <button
+              type="button"
+              disabled={generatingBill}
+              onClick={async () => {
+                if (generatingBill || !orderDoc) return;
+                setGeneratingBill(true);
+                try {
+                  const res = await downloadCustomerBillPdf(orderDoc, { verification: verDoc });
+                  notify.success(`Bill PDF downloaded (${res?.filename || 'invoice.pdf'})`);
+                } catch (err) {
+                  notify.error(err, { title: 'Could not generate bill PDF', action: 'OrderWorkbenchTab.generateBill' });
+                } finally {
+                  setGeneratingBill(false);
+                }
+              }}
+              style={{ ...outlineBtn, ...(generatingBill ? { opacity: 0.6, cursor: 'wait' } : {}) }}
+            >
+              {generatingBill ? <Loader2 size={12} className="spin" /> : <FileText size={12} />} {generatingBill ? 'Generating…' : 'Generate Bill (PDF)'}
+            </button>
             <button type="button" onClick={() => hydrateFormsFromDocs(orderDoc, verDoc, linkedBagDocs, orderForm.collection)} style={outlineBtn}>
               <RefreshCw size={12} /> Reload Live DB
             </button>

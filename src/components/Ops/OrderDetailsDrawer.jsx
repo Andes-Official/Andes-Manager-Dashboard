@@ -10,6 +10,7 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  FileText,
   FlaskConical,
   Layers,
   MessageCircle,
@@ -52,6 +53,7 @@ import { formatSlot24h } from '../../lib/timeFormat';
 import { extractOrderCoordinates, resolveActivatedArea } from '../../lib/puneAreas';
 import { canCancelOrDeleteOrder, fmtInrPlain, getOrderPartialMeta } from '../../lib/partialDelivery';
 import { bagDisplayCode } from '../../lib/darkStore';
+import { downloadCustomerBillPdf } from '../../lib/customerBillPdf';
 import { fmtDay, fmtKg } from './shared';
 import { StatusPill, formatStatusLabel, ActionMenu } from '../ui';
 import { useOverlayEscape } from '../../lib/overlayStack';
@@ -295,12 +297,14 @@ export default function OrderDetailsDrawer({
   onOpenBag,
   onOpenOrderEditor,
   onTogglePriority,
+  onGenerateBill,
   showRawPhone = true,
   isAdmin = false,
   isDeveloper = false,
   isViewer = false,
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
+  const [generatingBill, setGeneratingBill] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
   const [planPanelOpen, setPlanPanelOpen] = useState(false);
@@ -655,6 +659,32 @@ export default function OrderDetailsDrawer({
                     zIndex={9860}
                     ariaLabel="More order actions"
                   >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ck-store-opt"
+                      disabled={generatingBill}
+                      onClick={async () => {
+                        setMoreOpen(false);
+                        if (generatingBill) return;
+                        setGeneratingBill(true);
+                        try {
+                          if (onGenerateBill) {
+                            await onGenerateBill(row);
+                          } else {
+                            await downloadCustomerBillPdf(row);
+                          }
+                        } catch (err) {
+                          console.error('Failed to generate customer bill PDF:', err);
+                        } finally {
+                          setGeneratingBill(false);
+                        }
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ck-accent-2)', fontWeight: 600 }}>
+                        <FileText size={13} /> {generatingBill ? 'Generating Bill…' : 'Generate Bill (PDF)'}
+                      </span>
+                    </button>
                     {!isViewer && onTogglePriority && (!closed || prioMeta.isPriority) && (
                       <button type="button" role="menuitem" className="ck-store-opt" onClick={() => { setMoreOpen(false); onTogglePriority(row); }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: prioMeta.isPriority ? 'var(--ck-warn)' : 'var(--ck-text)' }}>

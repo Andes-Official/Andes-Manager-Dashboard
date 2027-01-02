@@ -17,6 +17,7 @@ import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import OrderDetailsDrawer from './OrderDetailsDrawer';
 import ManualDeliveryPaymentModal from './ManualDeliveryPaymentModal';
 import { computeManualDeliveryPaymentPatch, getManualDeliveryDueState } from '../../lib/manualDeliveryPayment';
+import { downloadCustomerBillPdf } from '../../lib/customerBillPdf';
 import { CockpitSkeleton, SlideOverDrawer } from '../ui';
 import { ReasonSheet } from './shared';
 import { subscribeSharedRiders } from '../../lib/liveCollections';
@@ -377,6 +378,14 @@ export default function GlobalOrderDetailsHost({
         onOpenOrderEditor={(r) => {
           onClose?.();
           onOpenOrderEditor?.(r?.id || r);
+        }}
+        onGenerateBill={async (r) => {
+          try {
+            const res = await downloadCustomerBillPdf(r);
+            notify.success(`Bill PDF downloaded (${res?.filename || 'invoice.pdf'})`);
+          } catch (err) {
+            notify.error(err, { title: 'Could not generate bill PDF', action: 'GlobalOrderDetailsHost.generateBill' });
+          }
         }}
       />
 
