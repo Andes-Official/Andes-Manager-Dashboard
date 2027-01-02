@@ -5,6 +5,7 @@ import App from './App.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import { triggerSafeReload } from './lib/lazyWithRetry.js'
 import { initPwa } from './lib/pwa.js'
+import { prefetchInitialManagerTab } from './lib/tabPrefetch.js'
 
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault()
@@ -12,6 +13,7 @@ window.addEventListener('vite:preloadError', (event) => {
 })
 
 initPwa()
+prefetchInitialManagerTab()
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

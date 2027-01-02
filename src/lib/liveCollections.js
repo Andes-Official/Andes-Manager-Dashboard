@@ -23,6 +23,7 @@ export const CLOSED_QUERY_STATUSES = [
 ];
 
 const DEFAULT_GRACE_MS = 3 * 60 * 1000;
+const ERROR_RETRY_DELAYS_MS = [3000, 10000, 30000];
 const OUTLET_SHELF_SLOTS = Array.from({ length: 20 }, (_, i) => `S-${String(i + 1).padStart(2, '0')}`);
 
 let _db = null;
@@ -62,17 +63,28 @@ function docMs(value) {
  * - When all subscribers detach, the source stays warm for `graceMs` so hopping
  *   between tabs incurs zero teardown/resubscribe reads.
  */
-export function createSharedChannel(key, startFn, { graceMs = DEFAULT_GRACE_MS } = {}) {
+export function createSharedChannel(key, startFn, { graceMs = DEFAULT_GRACE_MS, retryDelaysMs = ERROR_RETRY_DELAYS_MS } = {}) {
   let refCount = 0;
   let value = undefined;
   let hasValue = false;
   let lastError = null;
   let unsub = null;
   let graceTimer = null;
+  let retryTimer = null;
+  let retryCount = 0;
   const dataListeners = new Set();
   const errListeners = new Set();
 
+  const clearRetry = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
   const stopSource = () => {
+    clearRetry();
+    retryCount = 0;
     if (graceTimer) {
       clearTimeout(graceTimer);
       graceTimer = null;
@@ -84,7 +96,22 @@ export function createSharedChannel(key, startFn, { graceMs = DEFAULT_GRACE_MS }
     }
   };
 
+  const scheduleRetry = () => {
+    clearRetry();
+    if (refCount <= 0 || retryCount >= retryDelaysMs.length) return;
+    const delay = retryDelaysMs[retryCount];
+    retryCount += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (refCount > 0 && !unsub) {
+        ensureStarted();
+      }
+    }, delay);
+  };
+
   const emit = (nextVal) => {
+    retryCount = 0;
+    clearRetry();
     value = nextVal;
     hasValue = true;
     lastError = null;
@@ -94,10 +121,21 @@ export function createSharedChannel(key, startFn, { graceMs = DEFAULT_GRACE_MS }
   };
 
   const emitError = (err) => {
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+    clearRetry();
+    if (unsub) {
+      const fn = unsub;
+      unsub = null;
+      try { fn(); } catch { /* ignore */ }
+    }
     lastError = err;
     for (const cb of [...errListeners]) {
       try { cb(err); } catch { /* ignore listener errors */ }
     }
+    scheduleRetry();
   };
 
   const ensureStarted = () => {
@@ -105,6 +143,7 @@ export function createSharedChannel(key, startFn, { graceMs = DEFAULT_GRACE_MS }
       clearTimeout(graceTimer);
       graceTimer = null;
     }
+    clearRetry();
     if (unsub) return;
     try {
       const maybeUnsub = startFn(emit, emitError);
@@ -120,6 +159,9 @@ export function createSharedChannel(key, startFn, { graceMs = DEFAULT_GRACE_MS }
     if (typeof onData === 'function') dataListeners.add(onData);
     if (typeof onError === 'function') errListeners.add(onError);
 
+    if (refCount === 1 && !unsub) {
+      retryCount = 0;
+    }
     ensureStarted();
 
     if (hasValue && typeof onData === 'function') {
@@ -135,14 +177,18 @@ export function createSharedChannel(key, startFn, { graceMs = DEFAULT_GRACE_MS }
       refCount = Math.max(0, refCount - 1);
       if (typeof onData === 'function') dataListeners.delete(onData);
       if (typeof onError === 'function') errListeners.delete(onError);
-      if (refCount === 0 && !graceTimer) {
-        if (graceMs <= 0) {
-          stopSource();
-        } else {
-          graceTimer = setTimeout(() => {
-            graceTimer = null;
-            if (refCount === 0) stopSource();
-          }, graceMs);
+      if (refCount === 0) {
+        clearRetry();
+        retryCount = 0;
+        if (!graceTimer) {
+          if (graceMs <= 0) {
+            stopSource();
+          } else {
+            graceTimer = setTimeout(() => {
+              graceTimer = null;
+              if (refCount === 0) stopSource();
+            }, graceMs);
+          }
         }
       }
     };
@@ -426,7 +472,7 @@ export function getSharedStoreConfig() {
 export function subscribeSharedComplaints(cb, onErr) {
   const ch = getOrCreateChannel('normal_complaint', (emit, emitErr) =>
     onSnapshot(
-      query(collection(getDb(), 'normal_complaint'), limit(500)),
+      query(collection(getDb(), 'normal_complaint'), limit(1000)),
       (snap) => {
         const list = snap.docs
           .map((d) => {

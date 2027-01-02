@@ -73,6 +73,10 @@ import {
   loadUnifiedSubscribers,
   readUnifiedSubscribersCache,
 } from './lib/subscribersCache';
+import {
+  clearPricesCatalogCache,
+  loadPricesCatalogSwr,
+} from './lib/pricesCatalogCache';
 import { calculateB2cPrice, cleanName as cleanOrderServiceName, isActiveDispatchRider, isPlaceholderPhone, istDay, pickupDay, resolveActiveLegAndRider } from './lib/orders';
 import { resolveActivatedArea } from './lib/puneAreas';
 
@@ -715,29 +719,50 @@ export const subscribeB2cArchive = (cb, onError, maxLimit = 150) => subscribeArc
 
 /* ---- service categories & price catalog (single unified SWR cache — 1 read instead of 2) ---- */
 
-const PRICES_CATALOG_CACHE_KEY = 'andes_mgr_prices_catalog_v1';
-const PRICES_CATALOG_TTL_MS = 4 * 60 * 60 * 1000;
 let _serviceCategoriesCache = null;
-let _pricesCatalogPromise = null;
 
-function readCachedPricesCatalog() {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(PRICES_CATALOG_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed?.data && typeof parsed.data === 'object' && Date.now() - (parsed.at || 0) < PRICES_CATALOG_TTL_MS) {
-      return parsed.data;
+async function fetchPricesFromFirestore() {
+  const snap = await getDocs(collection(db, 'prices'));
+  const map = {};
+  snap.docs.forEach((d) => {
+    const data = d.data();
+    const name = String(data.serviceName || '').trim().toLowerCase();
+    if (name) {
+      const status = String(data.status || '').toLowerCase();
+      const active = data.isActive !== false && status !== 'hidden' && status !== 'archived';
+      if (map[name]?.active && !active) return;
+      map[name] = {
+        name: data.serviceName,
+        category: data.category || '',
+        price: Number(data.rateByPiece ?? data.rateByPair ?? data.pricePerPiece ?? data.price ?? data.rate ?? 0),
+        pricePerKg: Number(data.rateByKg ?? data.originalRateByKg ?? data.pricePerKg ?? data.perKg ?? data.rate ?? data.price ?? 0),
+        unit: data.unit || data.unitName || '',
+        active,
+      };
+      if (Array.isArray(data.subServices)) {
+        data.subServices.forEach((sub) => {
+          if (!sub || typeof sub !== 'object') return;
+          const subName = String(sub.serviceName || sub.name || '').trim();
+          if (!subName) return;
+          const subStatus = String(sub.status || '').toLowerCase();
+          const subActive = active && sub.isActive !== false && subStatus !== 'hidden' && subStatus !== 'archived';
+          const entry = {
+            name: subName,
+            category: data.category || '',
+            price: Number(sub.rateByPiece ?? sub.rateByPair ?? sub.price ?? 0),
+            pricePerKg: Number(sub.rateByKg ?? sub.originalRateByKg ?? sub.pricePerKg ?? 0),
+            unit: sub.unit || data.unit || '',
+            active: subActive,
+          };
+          const qualKey = `${name} (${subName.toLowerCase()})`;
+          if (!(map[qualKey]?.active && !subActive)) map[qualKey] = entry;
+          const bareKey = subName.toLowerCase();
+          if (!(map[bareKey]?.active && !subActive)) map[bareKey] = entry;
+        });
+      }
     }
-  } catch { /* ignore */ }
-  return null;
-}
-
-function writeCachedPricesCatalog(map) {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(PRICES_CATALOG_CACHE_KEY, JSON.stringify({ at: Date.now(), data: map }));
-  } catch { /* ignore */ }
+  });
+  return map;
 }
 
 /** { 'kurta/kurti': 'Dry Cleaning', ... } derived from the single cached `prices` catalog fetch. */
@@ -754,63 +779,14 @@ export async function fetchServiceCategories() {
   return map;
 }
 
-/** Full price catalog with rates, categories and units for client-side price calculation (cached per session + 4h localStorage SWR). */
-export async function fetchPricesCatalog() {
-  if (!_pricesCatalogPromise) {
-    const cached = readCachedPricesCatalog();
-    if (cached) {
-      _pricesCatalogPromise = Promise.resolve(cached);
-      return _pricesCatalogPromise;
-    }
-    _pricesCatalogPromise = getDocs(collection(db, 'prices')).then((snap) => {
-      const map = {};
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        const name = String(data.serviceName || '').trim().toLowerCase();
-        if (name) {
-          const status = String(data.status || '').toLowerCase();
-          const active = data.isActive !== false && status !== 'hidden' && status !== 'archived';
-          if (map[name]?.active && !active) return;
-          map[name] = {
-            name: data.serviceName,
-            category: data.category || '',
-            price: Number(data.rateByPiece ?? data.rateByPair ?? data.pricePerPiece ?? data.price ?? data.rate ?? 0),
-            pricePerKg: Number(data.rateByKg ?? data.originalRateByKg ?? data.pricePerKg ?? data.perKg ?? data.rate ?? data.price ?? 0),
-            unit: data.unit || data.unitName || '',
-            active,
-          };
-          if (Array.isArray(data.subServices)) {
-            data.subServices.forEach((sub) => {
-              if (!sub || typeof sub !== 'object') return;
-              const subName = String(sub.serviceName || sub.name || '').trim();
-              if (!subName) return;
-              const subStatus = String(sub.status || '').toLowerCase();
-              const subActive = active && sub.isActive !== false && subStatus !== 'hidden' && subStatus !== 'archived';
-              const entry = {
-                name: subName,
-                category: data.category || '',
-                price: Number(sub.rateByPiece ?? sub.rateByPair ?? sub.price ?? 0),
-                pricePerKg: Number(sub.rateByKg ?? sub.originalRateByKg ?? sub.pricePerKg ?? 0),
-                unit: sub.unit || data.unit || '',
-                active: subActive,
-              };
-              const qualKey = `${name} (${subName.toLowerCase()})`;
-              if (!(map[qualKey]?.active && !subActive)) map[qualKey] = entry;
-              const bareKey = subName.toLowerCase();
-              if (!(map[bareKey]?.active && !subActive)) map[bareKey] = entry;
-            });
-          }
-        }
-      });
-      writeCachedPricesCatalog(map);
+/** Full price catalog with rates, categories and units (true SWR: 5m fresh, 4h max stale, cleared on logout). */
+export async function fetchPricesCatalog({ force = false } = {}) {
+  return loadPricesCatalogSwr(fetchPricesFromFirestore, {
+    force,
+    onRevalidated: () => {
       _serviceCategoriesCache = null;
-      return map;
-    }).catch((err) => {
-      _pricesCatalogPromise = null;
-      throw err;
-    });
-  }
-  return _pricesCatalogPromise;
+    },
+  });
 }
 
 /* ---- date helpers: day = 'YYYY-MM-DD' in India time ---- */
@@ -4323,6 +4299,8 @@ export function clearFirebaseSearchCaches() {
   _activeRidersFetchCache.list = null; _activeRidersFetchCache.at = 0; _activeRidersFetchCache.promise = null;
   subscribersSearchCache.list = null; subscribersSearchCache.ts = 0; subscribersSearchCache.promise = null;
   _deliveryPolicyCache = null; _deliveryPolicyFetchedAt = 0;
+  _serviceCategoriesCache = null;
+  clearPricesCatalogCache();
 }
 
 async function getRecentOrdersCache() {

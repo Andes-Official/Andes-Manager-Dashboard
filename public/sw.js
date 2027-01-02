@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'andes-manager-pwa-v2';
+const CACHE_VERSION = 'andes-manager-pwa-v3';
 const FONTS_CACHE = 'andes-manager-fonts-v1';
 const MAX_ASSET_CACHE_ENTRIES = 80;
 const OFFLINE_URL = '/offline.html';
@@ -25,6 +25,7 @@ self.addEventListener('activate', (event) => {
       self.registration.navigationPreload
         ? self.registration.navigationPreload.enable().catch(() => {})
         : Promise.resolve(),
+      caches.open(CACHE_VERSION).then(() => trimAssetCache(CACHE_VERSION, MAX_ASSET_CACHE_ENTRIES)),
       caches.keys().then((keys) => Promise.all(
         keys
           .filter((key) => key !== CACHE_VERSION && key !== FONTS_CACHE && key.startsWith('andes-manager-pwa-'))
@@ -55,20 +56,28 @@ function shouldBypass(url) {
   return false;
 }
 
-function isStaticAsset(pathname) {
-  if (pathname.startsWith('/assets/')) return true;
+function isHashedAsset(pathname) {
+  return pathname.startsWith('/assets/');
+}
+
+function isUnhashedStaticIcon(pathname) {
   return /^\/(pwa-.*\.png|apple-touch-icon\.png|favicon.*\.svg|andes-logo\.(?:png|svg))$/.test(pathname);
 }
 
-async function trimCache(cacheName, maxEntries) {
+async function trimAssetCache(cacheName, maxEntries) {
   try {
     const cache = await caches.open(cacheName);
     const keys = await cache.keys();
-    if (keys.length <= maxEntries) return;
-    const toDelete = keys.length - maxEntries;
-    for (let i = 0; i < toDelete; i += 1) {
-      await cache.delete(keys[i]);
-    }
+    const assetKeys = keys.filter((req) => {
+      try {
+        return new URL(req.url).pathname.startsWith('/assets/');
+      } catch {
+        return false;
+      }
+    });
+    if (assetKeys.length <= maxEntries) return;
+    const toDelete = assetKeys.slice(0, assetKeys.length - maxEntries);
+    await Promise.all(toDelete.map((req) => cache.delete(req)));
   } catch {
     // ignore cache eviction errors
   }
@@ -135,8 +144,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for immutable hashed assets and app icons.
-  if (isStaticAsset(url.pathname)) {
+  // Cache-first for immutable content-hashed assets (trim ONLY /assets/ entries).
+  if (isHashedAsset(url.pathname)) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
@@ -146,14 +155,31 @@ self.addEventListener('fetch', (event) => {
             caches.open(CACHE_VERSION)
               .then(async (cache) => {
                 await cache.put(req, copy);
-                if (url.pathname.startsWith('/assets/')) {
-                  trimCache(CACHE_VERSION, MAX_ASSET_CACHE_ENTRIES);
-                }
+                trimAssetCache(CACHE_VERSION, MAX_ASSET_CACHE_ENTRIES);
               })
               .catch(() => {});
           }
           return res;
         });
+      }),
+    );
+    return;
+  }
+
+  // Stale-while-revalidate for unhashed root icons/logos.
+  if (isUnhashedStaticIcon(url.pathname)) {
+    event.respondWith(
+      caches.open(CACHE_VERSION).then(async (cache) => {
+        const cached = await cache.match(req);
+        const networkPromise = fetch(req)
+          .then((res) => {
+            if (res && res.ok && res.type === 'basic') {
+              cache.put(req, res.clone()).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() => cached);
+        return cached || networkPromise;
       }),
     );
   }

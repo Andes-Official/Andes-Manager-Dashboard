@@ -341,6 +341,8 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   const gmapInfoWinRef = useRef(null);
   const lastCenteredKeyRef = useRef('');
 
+  const themeName = useConsoleTheme();
+  const isDark = themeName !== 'light';
   const effectiveGmapsKey = String(
     googleMapsApiKey || import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
   ).trim();
@@ -348,9 +350,6 @@ export default function LiveTeamMapTab({ initialEntityFilter = 'all', isAdmin = 
   const effectiveMapDark = mapTheme === 'dark' || (mapTheme === 'auto' && isDark);
   const resolvedGmapType = mapTheme === 'satellite' ? 'satellite' : 'roadmap';
   const activeEsriPreset = resolveEsriBasemap(mapTheme, isDark);
-
-  const themeName = useConsoleTheme();
-  const isDark = themeName !== 'light';
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 15000);

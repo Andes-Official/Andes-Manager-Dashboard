@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import {
   directActivatedMatch,
@@ -54,6 +57,14 @@ import {
   loadUnifiedSubscribers,
   readUnifiedSubscribersCache,
 } from '../subscribersCache.js';
+import {
+  clearPricesCatalogCache,
+  loadPricesCatalogSwr,
+  PRICES_CATALOG_CACHE_KEY,
+} from '../pricesCatalogCache.js';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const readRepoFile = (rel) => fs.readFileSync(path.resolve(repoRoot, rel), 'utf8');
 
 test('puneAreas: alias, Marathi Unicode, arterial tie-break, pincode, GPS, and phone non-match', () => {
   assert.equal(directActivatedMatch('Dahanukar Colony Kothrud'), 'Kothrud');
@@ -328,4 +339,130 @@ test('subscribersCache: full satisfies light, concurrent calls dedupe to 1 CF ca
 
   clearUnifiedSubscribersCache();
   assert.equal(readUnifiedSubscribersCache({ requireFull: false }), null);
+});
+
+test('liveCollections recovers cleanly after onSnapshot error', async () => {
+  clearAllLiveCollections();
+  let starts = 0;
+  let emitData = null;
+  let emitErr = null;
+  const ch = createSharedChannel(
+    'test_recovery',
+    (emit, onError) => {
+      starts += 1;
+      emitData = emit;
+      emitErr = onError;
+      return () => {};
+    },
+    { graceMs: 0, retryDelaysMs: [20, 40] },
+  );
+
+  const got = [];
+  const errs = [];
+  const unsub = ch.subscribe((v) => got.push(v), (e) => errs.push(e));
+  assert.equal(starts, 1);
+
+  emitErr(new Error('transient'));
+  assert.equal(errs.length, 1);
+  assert.equal(ch.isActive(), false);
+
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(starts, 2);
+  emitData({ recovered: true });
+  assert.deepEqual(got, [{ recovered: true }]);
+  assert.equal(ch.isActive(), true);
+
+  unsub();
+  clearAllLiveCollections();
+});
+
+test('pricesCatalogCache performs true SWR revalidation, respects TTL, and clears on logout', async () => {
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+  });
+
+  try {
+    clearPricesCatalogCache();
+    let calls = 0;
+    let revalidated = 0;
+    const t0 = 1_700_000_000_000;
+    const fetcher = async () => {
+      calls += 1;
+      return { shirt: { price: calls * 10 } };
+    };
+
+    const first = await loadPricesCatalogSwr(fetcher, {
+      now: t0,
+      nowFn: () => t0,
+      onRevalidated: () => { revalidated += 1; },
+    });
+    assert.deepEqual(first, { shirt: { price: 10 } });
+    assert.equal(calls, 1);
+    assert.equal(revalidated, 1);
+    assert.ok(store.has(PRICES_CATALOG_CACHE_KEY));
+
+    // Fresh hit within 5m revalidate window -> 0 fetches
+    const freshHit = await loadPricesCatalogSwr(fetcher, {
+      now: t0 + 60_000,
+      nowFn: () => t0 + 60_000,
+    });
+    assert.deepEqual(freshHit, { shirt: { price: 10 } });
+    assert.equal(calls, 1);
+
+    // Past 5m revalidateMs but within 4h ttlMs -> returns stale immediately & refreshes in background
+    const staleHit = await loadPricesCatalogSwr(fetcher, {
+      now: t0 + 6 * 60_000,
+      nowFn: () => t0 + 6 * 60_000,
+      onRevalidated: () => { revalidated += 1; },
+    });
+    assert.deepEqual(staleHit, { shirt: { price: 10 } });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(calls, 2);
+    assert.equal(revalidated, 2);
+
+    const updated = await loadPricesCatalogSwr(fetcher, {
+      now: t0 + 6 * 60_000 + 1000,
+      nowFn: () => t0 + 6 * 60_000 + 1000,
+    });
+    assert.deepEqual(updated, { shirt: { price: 20 } });
+
+    // Past 4h ttlMs -> blocking refresh
+    const expired = await loadPricesCatalogSwr(fetcher, {
+      now: t0 + 5 * 60 * 60_000,
+      nowFn: () => t0 + 5 * 60 * 60_000,
+    });
+    assert.deepEqual(expired, { shirt: { price: 30 } });
+    assert.equal(calls, 3);
+
+    clearPricesCatalogCache();
+    assert.equal(store.has(PRICES_CATALOG_CACHE_KEY), false);
+  } finally {
+    clearPricesCatalogCache();
+    if (origDesc) Object.defineProperty(globalThis, 'localStorage', origDesc);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('guardrails: LiveTeamMapTab declares isDark before use & sw.js trims only /assets/', () => {
+  const mapSrc = readRepoFile('src/components/Ops/LiveTeamMapTab.jsx');
+  const isDarkDeclIdx = mapSrc.indexOf("const isDark = themeName !== 'light'");
+  const effectiveMapDarkIdx = mapSrc.indexOf('const effectiveMapDark =');
+  const activeEsriIdx = mapSrc.indexOf('const activeEsriPreset = resolveEsriBasemap(mapTheme, isDark)');
+  assert.ok(isDarkDeclIdx > -1, 'isDark declaration missing');
+  assert.ok(effectiveMapDarkIdx > isDarkDeclIdx, 'effectiveMapDark used before isDark declaration');
+  assert.ok(activeEsriIdx > isDarkDeclIdx, 'activeEsriPreset used before isDark declaration');
+
+  const swSrc = readRepoFile('public/sw.js');
+  assert.match(swSrc, /andes-manager-pwa-v3/);
+  assert.match(swSrc, /pathname\.startsWith\('\/assets\/'\)/);
+  assert.match(swSrc, /trimAssetCache/);
+  assert.doesNotMatch(swSrc, /function trimCache\(/);
+  assert.match(swSrc, /isUnhashedStaticIcon/);
 });

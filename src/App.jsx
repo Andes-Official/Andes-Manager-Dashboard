@@ -30,6 +30,7 @@ import useLiveDelayData from './hooks/useLiveDelayData';
 import { useAnimatedMount } from './hooks/useAnimatedMount';
 import { clearAllLiveCollections } from './lib/liveCollections';
 import { clearUnifiedSubscribersCache } from './lib/subscribersCache';
+import { MANAGER_TAB_IMPORTERS, scheduleIdleManagerPrefetch } from './lib/tabPrefetch';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill, ActionMenu } from './components/ui';
 import { hasOpenOverlays, isScreenLocked, useOverlayEscape } from './lib/overlayStack';
 import {
@@ -55,32 +56,32 @@ import {
 } from './firebase';
 
 // Lazy-load heavy tabs, charts, modals, and motion-powered lock screen so initial boot stays tiny.
-const OverviewTab = lazyWithRetry(() => import('./components/Ops/OverviewTab'));
+const OverviewTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.overview);
 const DeletionReportsModal = lazyWithRetry(() => import('./components/Ops/DeletionReportsModal'));
 const ManagerSettingsModal = lazyWithRetry(() => import('./components/ManagerSettingsModal'));
 const ManagerLogicGuideDrawer = lazyWithRetry(() => import('./components/Ops/ManagerLogicGuideDrawer'));
 const ScreenLockOverlay = lazyWithRetry(() => import('./components/ScreenLockOverlay'));
-const StoreViewHub = lazyWithRetry(() => import('./components/StoreView/StoreViewHub'));
+const StoreViewHub = lazyWithRetry(MANAGER_TAB_IMPORTERS.floor);
 const CameraQrScannerModal = lazyWithRetry(() => import('./components/StoreView/CameraQrScannerModal'));
 const CreateWalkInOrderSheet = lazyWithRetry(() => import('./components/Ops/CreateWalkInOrderSheet'));
 const InventoryTab = lazyWithRetry(() => import('./components/Inventory/InventoryTab'));
-const B2CTab = lazyWithRetry(() => import('./components/Ops/B2CTab'));
-const AllOrdersTab = lazyWithRetry(() => import('./components/Ops/AllOrdersTab'));
-const DispatchBoardTab = lazyWithRetry(() => import('./components/Ops/DispatchBoardTab'));
+const B2CTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.b2c);
+const AllOrdersTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.all_orders);
+const DispatchBoardTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.dispatch);
 const OrderWorkbenchTab = lazyWithRetry(() => import('./components/Ops/OrderWorkbenchTab'));
-const DelayedOnHoldTab = lazyWithRetry(() => import('./components/Ops/DelayedOnHoldTab'));
+const DelayedOnHoldTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.delays);
 const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
-const B2BTab = lazyWithRetry(() => import('./components/Ops/B2BTab'));
-const IssuesTab = lazyWithRetry(() => import('./components/Issues/IssuesTab'));
+const B2BTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.b2b);
+const IssuesTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.issues);
 const RidersTab = lazyWithRetry(() => import('./components/Ops/RidersTab'));
-const LiveTeamMapTab = lazyWithRetry(() => import('./components/Ops/LiveTeamMapTab'));
+const LiveTeamMapTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.live_map);
 const ArchiveTab = lazyWithRetry(() => import('./components/Ops/ArchiveTab'));
 const GlobalSearchModal = lazyWithRetry(() => import('./components/Ops/GlobalSearchModal'));
 const GlobalOrderDetailsHost = lazyWithRetry(() => import('./components/Ops/GlobalOrderDetailsHost'));
 const CustomerDrawer = lazyWithRetry(() => import('./components/Ops/CustomerDrawer'));
 
 // Outlet modules (Wave 2 Subagent B3 replaces stubs with full screens)
-const OutletOverviewIntake = lazyWithRetry(() => import('./components/Outlet/OutletOverviewIntake'));
+const OutletOverviewIntake = lazyWithRetry(MANAGER_TAB_IMPORTERS.outlet_overview);
 const OutletOrdersTab = lazyWithRetry(() => import('./components/Outlet/OutletOrdersTab'));
 const OutletTransfersTab = lazyWithRetry(() => import('./components/Outlet/OutletTransfersTab'));
 const OutletPickupShelfTab = lazyWithRetry(() => import('./components/Outlet/OutletPickupShelfTab'));
@@ -1109,6 +1110,12 @@ export default function App() {
   useEffect(() => (needProperties ? subscribeB2bProperties(setProperties) : undefined), [needProperties]);
 
   /* subscription & Andes Pass purchases via unified cache, gated to overview / orders */
+  useEffect(() => {
+    if (canUseApp && !isOutlet) {
+      scheduleIdleManagerPrefetch(tab);
+    }
+  }, [canUseApp, isOutlet, tab]);
+
   const needSubsLight = canUseApp && !isOutlet && (tab === 'overview' || tab === 'orders');
   useEffect(() => {
     if (!needSubsLight) return undefined;
