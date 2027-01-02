@@ -1364,7 +1364,7 @@ export default function App() {
       }
       if (tab === 'orders') {
         if (ordersSub && ordersSub !== 'all') sp.set('sub', ordersSub);
-        if (ordersSub === 'sub_orders' && b2cStage && b2cStage !== 'sub-placed') sp.set('stage', b2cStage);
+        if (ordersSub === 'sub_orders' && b2cStage && b2cStage !== 'sub-all') sp.set('stage', b2cStage);
         if (b2cFilter && b2cFilter !== 'all') sp.set('filter', b2cFilter);
       } else if (tab === 'delays_issues' && delaysSub !== 'delays') {
         sp.set('sub', delaysSub);
@@ -1653,7 +1653,7 @@ export default function App() {
     if (nextSub === 'placed' || nextSub === 'pickedup' || nextSub === 'delivered') {
       setB2cStage(nextSub);
     } else if (nextSub === 'sub_orders') {
-      setB2cStage((prev) => (prev.startsWith('sub-') ? prev : 'sub-placed'));
+      setB2cStage((prev) => (prev.startsWith('sub-') ? prev : 'sub-all'));
     }
   };
 
@@ -2071,12 +2071,15 @@ export default function App() {
                         />
                         {ordersSub === 'sub_orders' && (
                           <SlidingTabs
-                            tabs={B2C_STAGES.map((s) => ({
-                              id: `sub-${s.id}`,
-                              label: s.label,
-                              count: subStageCounts[s.id],
-                            }))}
-                            activeId={b2cStage.startsWith('sub-') ? b2cStage : 'sub-placed'}
+                            tabs={[
+                              { id: 'sub-all', label: 'All', count: subActiveCount },
+                              ...B2C_STAGES.map((s) => ({
+                                id: `sub-${s.id}`,
+                                label: s.label,
+                                count: subStageCounts[s.id],
+                              })),
+                            ]}
+                            activeId={b2cStage.startsWith('sub-') ? b2cStage : 'sub-all'}
                             onChange={(s) => { setB2cStage(s); setFocusId(null); }}
                             layoutId="orders-sub-stage-tabs"
                           />
@@ -2251,7 +2254,7 @@ export default function App() {
                           focusId={focusId}
                           range={range}
                           initialFilter={b2cFilter}
-                          stage={ordersSub === 'sub_orders' ? (b2cStage.startsWith('sub-') ? b2cStage.slice(4) : 'placed') : ordersSub}
+                          stage={ordersSub === 'sub_orders' ? (b2cStage.startsWith('sub-') ? b2cStage.slice(4) : 'all') : ordersSub}
                           onStageChange={(s) => {
                             if (ordersSub === 'sub_orders') setB2cStage(`sub-${s}`);
                             else {
