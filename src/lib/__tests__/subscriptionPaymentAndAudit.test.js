@@ -253,7 +253,7 @@ test('Shaurya Phade #3775 regression: manual_rack_inspection blames Manager, fix
   }
 });
 
-test('humanizeAuditSummary strips raw JSON blobs and camelCase fields', () => {
+test('humanizeAuditSummary strips raw JSON blobs, truncated Unicode diffs, and camelCase fields', () => {
   const out = humanizeAuditSummary(
     'zoneStatus updated · Service Breakdown (— -> {"dry_clean":{"kg":0,"qty":0},"wash_fold":{"kg":3.5,"qty":8}}) · manual_rack_inspection',
   );
@@ -261,6 +261,62 @@ test('humanizeAuditSummary strips raw JSON blobs and camelCase fields', () => {
   assert.match(out, /Wash & Fold 3\.5 kg, 8 pcs/i);
   assert.match(out, /Manual rack release/i);
   assert.match(out, /Zone status/i);
+
+  const trunc = humanizeAuditSummary(
+    'Edited #3775: Service Breakdown (— → {"dry_clean":updated,"only_iron":{"kg":…)',
+  );
+  assert.doesNotMatch(trunc, /\{|\}|"only_iron"/);
+  assert.match(trunc, /Service breakdown updated/i);
+
+  const perKg = humanizeAuditSummary(
+    'Edited #3775: Per-Kg Details (— → {"Wash & Fold":{"count":19,"weight":6.5}}), Weight (kg) (— → 6.5)',
+  );
+  assert.doesNotMatch(perKg, /\{|\}/);
+  assert.match(perKg, /Per-kg details: Wash & Fold 6\.5 kg, 19 pcs/i);
+});
+
+test('timeline transitions Status (order picked up → reached laundry facility) and hides raw 28-char UIDs', () => {
+  const row = {
+    id: 'shaurya_uid_test',
+    globalOrderNumber: '3775',
+    isDelivered: true,
+    orderStatus: 'delivered',
+    order: {
+      createdAt: 1798500000000,
+      pickedUpAt: 1798503600000,
+      deliveredAt: 1798600000000,
+      deliveredMarkedBy: 'Prathmesh Birajdar',
+      deliveredReason: 'manual_rack_inspection',
+      pickupRiderId: 'jDUhVNatnVX0wIFZDyeAtW9Hdjf1',
+      pickupRiderName: 'Neeraj Kanojiya',
+    },
+  };
+  const bagEvents = [
+    { id: 'bg1', event: 'marked_delivered_from_rack', bag_code: '3KCY', actor_id: 'Of1v4eR95FPRZ6PUENIoYDwPlHp2', timestamp: 1798600001000 },
+    { id: 'bg2', event: 'dropped_at_store', bag_code: '3KCY', actor_id: 'jDUhVNatnVX0wIFZDyeAtW9Hdjf1', timestamp: 1798507000000 },
+    { id: 'bg3', event: 'delivery_rack_corrected', bag_code: '3KCY', actor_id: 'gPb4aPN4SLhXlq0alCostLd6C0h2', timestamp: 1798510000000 },
+  ];
+  const staffEvents = [
+    {
+      id: 'st_store',
+      action: 'order_edited',
+      details: 'Edited #3775: Status (order picked up → reached laundry facility)',
+      byName: 'Neeraj Kanojiya',
+      byRole: 'rider',
+      atMs: 1798507200000,
+    },
+  ];
+  const tl = buildOrderActivityTimeline(row, { bagEvents, staffEvents });
+  const atStoreEv = tl.find((e) => e.id === 'staff_st_store');
+  assert.equal(atStoreEv?.statusAtEvent, 'At Store');
+  assert.equal(atStoreEv?.statusTransition, 'Picked Up → At Store');
+
+  const delBag = tl.find((e) => e.id === 'bag_bg1');
+  assert.equal(delBag?.actorLabel, 'Prathmesh Birajdar');
+  const dropBag = tl.find((e) => e.id === 'bag_bg2');
+  assert.equal(dropBag?.actorLabel, 'Neeraj Kanojiya');
+  const corrBag = tl.find((e) => e.id === 'bag_bg3');
+  assert.equal(corrBag?.actorLabel, 'Store floor');
 });
 
 test('manual delivery payment gate enforces unpaid confirmation and always stamps lastEditedBy*', () => {

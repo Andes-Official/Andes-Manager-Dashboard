@@ -257,10 +257,12 @@ function formatPieceQuotaSummary(piecesObj) {
   const parts = [];
   for (const [k, v] of Object.entries(piecesObj)) {
     const n = Number(v);
+    const rawLbl = cleanServiceName(k);
+    const lbl = rawLbl ? `${rawLbl.charAt(0).toUpperCase()}${rawLbl.slice(1)}` : k;
     if (Number.isFinite(n) && n >= 0 && n < 9000) {
-      parts.push(`${cleanServiceName(k)}: ${n}`);
+      parts.push(`${lbl}: ${n}`);
     } else if (n >= 9000) {
-      parts.push(`${cleanServiceName(k)}: Unlimited`);
+      parts.push(`${lbl}: Unlimited`);
     }
   }
   return parts.join(' · ');

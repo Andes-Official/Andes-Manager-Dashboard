@@ -3316,8 +3316,24 @@ export function humanizeAuditSummary(rawText) {
   const txt = String(rawText || '').trim();
   if (!txt) return '';
   let out = txt;
-  // Replace `Service Breakdown (... -> {...})` or raw JSON object blobs
-  out = out.replace(/Service Breakdown\s*\([^)]*->\s*(\{[^}]*(?:\{[^}]*\}[^}]*)*\})\)/gi, (_, jsonStr) => {
+  // Clean up Per-Kg Details JSON blobs (ASCII `->` or Unicode `→`, complete or truncated)
+  out = out.replace(/Per-Kg Details\s*\([^)]*(?:->|→)\s*(\{[^)]*)\)/gi, (_, jsonStr) => {
+    try {
+      const parsed = JSON.parse(jsonStr);
+      const parts = Object.entries(parsed || {})
+        .filter(([, v]) => v && typeof v === 'object' && (num(v.weight ?? v.kg) > 0 || num(v.count ?? v.qty) > 0))
+        .map(([k, v]) => {
+          const wt = num(v.weight ?? v.kg);
+          const cnt = num(v.count ?? v.qty);
+          return `${cleanServiceName(k)} ${[wt > 0 ? `${Math.round(wt * 100) / 100} kg` : '', cnt > 0 ? `${cnt} pcs` : ''].filter(Boolean).join(', ')}`.trim();
+        });
+      return parts.length ? `Per-kg details: ${parts.join(' · ')}` : 'Per-kg details updated';
+    } catch {
+      return 'Per-kg details updated';
+    }
+  });
+  // Replace `Service Breakdown (... -> / → {...})` including backend-truncated `…` JSON blobs
+  out = out.replace(/Service Breakdown\s*\([^)]*(?:->|→)\s*(\{[^)]*)\)/gi, (_, jsonStr) => {
     try {
       const parsed = JSON.parse(jsonStr);
       const parts = [];
@@ -3336,15 +3352,15 @@ export function humanizeAuditSummary(rawText) {
       return 'Service breakdown updated';
     }
   });
-  // Generic inline JSON object fallback so raw braces never pollute the Activity Log
-  out = out.replace(/\{[^{}]*"(?:dry_clean|wash_fold|wash_iron|iron|shoes|kg|qty)"[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/gi, (blob) => {
+  // Generic inline JSON object fallback (complete or truncated with `…`) so raw braces never leak
+  out = out.replace(/\{[^{}]*"(?:dry_clean|only_iron|wash_fold|wash_iron|iron|shoes|kg|qty|count|weight)"[^)]*/gi, (blob) => {
     try {
       const parsed = JSON.parse(blob);
       const parts = Object.entries(parsed || {})
-        .filter(([, v]) => v && (typeof v === 'object' ? (num(v.kg) > 0 || num(v.qty) > 0) : num(v) > 0))
+        .filter(([, v]) => v && (typeof v === 'object' ? (num(v.kg ?? v.weight) > 0 || num(v.qty ?? v.count) > 0) : num(v) > 0))
         .map(([k, v]) => {
           if (typeof v === 'object') {
-            return `${cleanServiceName(k)} ${[num(v.kg) > 0 ? `${v.kg}kg` : '', num(v.qty) > 0 ? `${v.qty}pcs` : ''].filter(Boolean).join(' ')}`.trim();
+            return `${cleanServiceName(k)} ${[num(v.kg ?? v.weight) > 0 ? `${v.kg ?? v.weight}kg` : '', num(v.qty ?? v.count) > 0 ? `${v.qty ?? v.count}pcs` : ''].filter(Boolean).join(' ')}`.trim();
           }
           return `${cleanServiceName(k)}: ${v}`;
         });
@@ -3353,6 +3369,10 @@ export function humanizeAuditSummary(rawText) {
       return 'updated';
     }
   });
+  // Catch any remaining truncated Service Breakdown / Per-Kg Details ending with `…` or `)`
+  out = out.replace(/Service Breakdown\s*\([^)]*$/gi, 'Service breakdown updated');
+  out = out.replace(/Service Breakdown\s*\(\s*[—-]\s*(?:->|→)\s*updated\s*\)?/gi, 'Service breakdown updated');
+  out = out.replace(/Per-Kg Details\s*\([^)]*$/gi, 'Per-kg details updated');
   const keyReplacements = [
     [/\bzoneStatus\b/g, 'Zone status'],
     [/\bjuteBagsDelivered\b/g, 'Bags delivered flag'],
@@ -3369,7 +3389,9 @@ export function humanizeAuditSummary(rawText) {
   ];
   for (const [re, rep] of keyReplacements) out = out.replace(re, rep);
   // Collapse noisy array diffs like `[a,b] -> []`
-  out = out.replace(/\s*\(—\s*->\s*\[\s*\]\)/g, ' (none)');
+  out = out.replace(/\s*\(—\s*(?:->|→)\s*\[\s*\]\)/g, ' (none)');
+  // Strip any leftover unmatched JSON truncation markers
+  out = out.replace(/\{\s*"[^"]+"\s*:[^)]*…/g, 'updated');
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
@@ -3500,6 +3522,18 @@ export function buildOrderBagLifecycleSummary(row, bagEvents = []) {
 function inferStatusFromTimelineEvent(ev, currentStatus) {
   const t = String(ev?.title || '').toLowerCase();
   const d = String(ev?.detail || '').toLowerCase();
+  const diffMatch = d.match(/\bstatus\s*\([^)]*(?:->|→)\s*([^)]+)\)/);
+  if (diffMatch) {
+    const target = diffMatch[1].trim();
+    if (/cancel/.test(target)) return 'Cancelled';
+    if (/delivered/.test(target)) return 'Delivered';
+    if (/out for delivery/.test(target)) return 'Out for Delivery';
+    if (/ready for delivery|ready/.test(target)) return 'Ready';
+    if (/processing|washing|ironing/.test(target)) return 'Processing';
+    if (/reached laundry|reached store/.test(target)) return 'At Store';
+    if (/order picked up|picked up/.test(target)) return 'Picked Up';
+    if (/pickup partner on the way|on the way/.test(target)) return 'Pickup En Route';
+  }
   if (/order cancelled|cancelled \(/.test(t)) return 'Cancelled';
   if (/^order delivered$|marked delivered|delivered_from_rack|delivered at next door/.test(t) || /status set to "?delivered"?/.test(d)) return 'Delivered';
   if (/part delivery trip/.test(t)) return 'Part Delivered';
@@ -3696,8 +3730,27 @@ export function buildOrderActivityTimeline(row, extra = {}) {
       ? `${ev.previous_slot_id} → ${ev.slot_id}`
       : (ev?.slot_id ? `Rack ${ev.slot_id}` : '');
     const code = String(ev?.bag_code || ev?.short_code || ev?.bag_id || '').trim().toUpperCase();
-    const who = String(ev?.worker_name || ev?.actor_id || ev?.by || '').trim();
+    const rawWho = String(ev?.worker_name || ev?.actor_name || ev?.actor_id || ev?.by || '').trim();
+    const looksLikeUid = /^[A-Za-z0-9_-]{20,}$/.test(rawWho) && !rawWho.includes('@');
     const lowEv = evName.toLowerCase();
+    let actorRole = ev?.rider_id ? 'Rider' : (/marked_delivered|manual_rack/.test(lowEv) ? 'Manager' : 'Staff');
+    let actorLabel = rawWho || 'Store floor';
+    if (looksLikeUid) {
+      if (lowEv.includes('marked_delivered') && manualDeliveryActor) {
+        actorRole = /admin|dev/i.test(String(o.deliveredMarkedByRole || '')) ? 'Admin' : 'Manager';
+        actorLabel = manualDeliveryActor;
+      } else if (o.pickupRiderId && rawWho === o.pickupRiderId && o.pickupRiderName) {
+        actorRole = 'Rider';
+        actorLabel = String(o.pickupRiderName).trim();
+      } else if (o.deliveryRiderId && rawWho === o.deliveryRiderId && o.deliveryRiderName) {
+        actorRole = 'Rider';
+        actorLabel = String(o.deliveryRiderName).trim();
+      } else {
+        actorLabel = 'Store floor';
+      }
+    } else if (rawWho.length > 28) {
+      actorLabel = 'Store floor';
+    }
     const isRemoval = /unassign|release|detach|free|clear|remove|marked_delivered|delivered|conflict_bag_reassigned/.test(lowEv);
     const isAdd = /assign|attach|scan|receive|bind|add/.test(lowEv) && !isRemoval;
     const bagDelta = code ? (isRemoval ? { remove: [code] } : (isAdd ? { add: [code] } : null)) : null;
@@ -3706,8 +3759,8 @@ export function buildOrderActivityTimeline(row, extra = {}) {
       atMs: anyTsToMs(ev?.timestamp || ev?.at),
       title: `${cleanServiceName(evName)}${code ? ` · ${code}` : ''}`,
       detail: [move, ev?.cloth_count ? `${ev.cloth_count} pcs` : '', ev?.reason ? String(ev.reason) : ''].filter(Boolean).join(' · '),
-      actorRole: ev?.rider_id ? 'Rider' : (/marked_delivered|manual_rack/.test(lowEv) ? 'Manager' : 'Staff'),
-      actorLabel: who && who.length <= 28 ? who : 'Store floor',
+      actorRole,
+      actorLabel,
       tone: /delivered/.test(lowEv) ? 'ok' : (isRemoval ? 'warn' : 'neutral'),
       bagDelta,
     });
