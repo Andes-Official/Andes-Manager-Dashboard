@@ -29,15 +29,12 @@ import { clearDispatchDayCache } from './hooks/useDispatchData';
 import useLiveDelayData from './hooks/useLiveDelayData';
 import { useAnimatedMount } from './hooks/useAnimatedMount';
 import { clearAllLiveCollections } from './lib/liveCollections';
-import { clearUnifiedSubscribersCache } from './lib/subscribersCache';
 import { MANAGER_TAB_IMPORTERS, scheduleIdleManagerPrefetch } from './lib/tabPrefetch';
 import { CockpitSkeleton, SlideOverDrawer, SlidingTabs, StatusPill, ActionMenu } from './components/ui';
 import { hasOpenOverlays, isScreenLocked, useOverlayEscape } from './lib/overlayStack';
 import {
   DEFAULT_STORES,
   firebaseConfig,
-  fetchSubscribersAndPasses,
-  readCachedSubscribersAndPasses,
   clearFirebaseSearchCaches,
   subscribeStores,
   subscribeHostels,
@@ -70,7 +67,6 @@ const AllOrdersTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.all_orders);
 const DispatchBoardTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.dispatch);
 const OrderWorkbenchTab = lazyWithRetry(() => import('./components/Ops/OrderWorkbenchTab'));
 const DelayedOnHoldTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.delays);
-const SubscribersTab = lazyWithRetry(() => import('./components/Ops/SubscribersTab'));
 const B2BTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.b2b);
 const IssuesTab = lazyWithRetry(MANAGER_TAB_IMPORTERS.issues);
 const RidersTab = lazyWithRetry(() => import('./components/Ops/RidersTab'));
@@ -254,9 +250,9 @@ function parseUrlState() {
     const filterParam = sp.get('filter') || 'all';
 
     let tab = fallback.tab;
-    let ordersSub = ['placed', 'pickedup', 'delivered', 'walkins', 'collected', 'sub_orders', 'subscribers'].includes(rawSub) ? rawSub : 'all';
-    const rawView = sp.get('view') || '';
-    const subscribersView = rawView === 'andes_pass' ? 'andes_pass' : 'subscriptions';
+    let ordersSub = ['placed', 'pickedup', 'delivered', 'walkins', 'collected', 'sub_orders'].includes(rawSub)
+      ? rawSub
+      : (rawSub === 'subscribers' ? 'sub_orders' : 'all');
     let delaysSub = rawSub === 'issues' ? 'issues' : 'delays';
     let teamSub = TEAM_SUB_IDS.has(rawSub) ? rawSub : 'live_board';
     let sv = FLOOR_SECTION_IDS.has(rawSv) ? rawSv : 'floor';
@@ -281,8 +277,7 @@ function parseUrlState() {
       ordersSub = 'all';
     } else if (rawTab === 'b2c') {
       tab = 'orders';
-      if (stageParam === 'subscribers') ordersSub = 'subscribers';
-      else if (stageParam.startsWith('sub-')) ordersSub = 'sub_orders';
+      if (stageParam === 'subscribers' || stageParam.startsWith('sub-')) ordersSub = 'sub_orders';
       else if (stageParam === 'pickedup' || stageParam === 'delivered') ordersSub = stageParam;
       else ordersSub = 'placed';
     } else if (rawTab === 'order_editor') {
@@ -318,7 +313,6 @@ function parseUrlState() {
       stage: stageParam,
       filter: filterParam,
       orderId: rawOrder,
-      subscribersView,
     };
   } catch {
     return fallback;
@@ -797,8 +791,6 @@ export default function App() {
   const [b2cFilter, setB2cFilter] = useState(initialUrl.filter);
   const [b2cStage, setB2cStage] = useState(initialUrl.stage);
   const [b2cSearch, setB2cSearch] = useState('');
-  const [subsLight, setSubsLight] = useState(() => readCachedSubscribersAndPasses()?.data ?? null);
-  const [subscribersTabView, setSubscribersTabView] = useState(initialUrl.subscribersView || 'subscriptions');
   const [cameraScannerOpen, setCameraScannerOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState('print');
   const [adding, setAdding] = useState(false);
@@ -838,11 +830,9 @@ export default function App() {
     clearAllLiveCollections();
     clearDispatchDayCache();
     clearFirebaseSearchCaches();
-    clearUnifiedSubscribersCache();
     import('./components/Ops/CustomerDrawer').then((m) => m.clearCustomerDrawerCaches?.()).catch(() => {});
     import('./components/Ops/LiveTeamMapTab').then((m) => m.clearLiveTeamMapCache?.()).catch(() => {});
     import('./components/Ops/RidersTab').then((m) => m.clearRidersDrawerCache?.()).catch(() => {});
-    setSubsLight(null);
   };
 
   const closeAllDrawers = useCallback(() => {
@@ -982,7 +972,7 @@ export default function App() {
   const needsRangeData = canUseApp && !isOutlet && (
     tab === 'overview'
     || tab === 'b2b'
-    || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers')
+    || (tab === 'orders' && ordersSub !== 'all')
   );
   const needB2bRange = tab === 'overview' || tab === 'b2b';
   const data = useRangeData(range, needsRangeData, { needB2b: needB2bRange });
@@ -1109,32 +1099,12 @@ export default function App() {
   useEffect(() => (needHostels ? subscribeHostels(setHostels) : undefined), [needHostels]);
   useEffect(() => (needProperties ? subscribeB2bProperties(setProperties) : undefined), [needProperties]);
 
-  /* subscription & Andes Pass purchases via unified cache, gated to overview / orders */
+  /* Prefetch sibling tab chunks when idle */
   useEffect(() => {
     if (canUseApp && !isOutlet) {
       scheduleIdleManagerPrefetch(tab);
     }
   }, [canUseApp, isOutlet, tab]);
-
-  const needSubsLight = canUseApp && !isOutlet && (tab === 'overview' || tab === 'orders');
-  useEffect(() => {
-    if (!needSubsLight) return undefined;
-    const hit = readCachedSubscribersAndPasses();
-    if (hit?.data) {
-      setSubsLight(hit.data);
-      return undefined;
-    }
-    let alive = true;
-    fetchSubscribersAndPasses({ light: true })
-      .then((res) => {
-        if (alive) setSubsLight(res);
-      })
-      .catch((err) => {
-        console.error(err);
-        if (alive) setSubsLight((prev) => prev ?? { subscribers: [], passHolders: [] });
-      });
-    return () => { alive = false; };
-  }, [needSubsLight]);
 
   /* Navigation helper (supports legacy tab names from child components like OverviewTab) */
   const go = useCallback((rawTarget, id = null, filter = 'all') => {
@@ -1214,17 +1184,9 @@ export default function App() {
       setFocusId(id);
       return;
     }
-    if (rawTarget === 'subscribers') {
+    if (rawTarget === 'subscribers' || rawTarget === 'subscribers_pass' || rawTarget === 'sub_orders') {
       setTab('orders');
-      setOrdersSub('subscribers');
-      setSubscribersTabView('subscriptions');
-      setFocusId(id);
-      return;
-    }
-    if (rawTarget === 'subscribers_pass') {
-      setTab('orders');
-      setOrdersSub('subscribers');
-      setSubscribersTabView('andes_pass');
+      setOrdersSub('sub_orders');
       setFocusId(id);
       return;
     }
@@ -1403,7 +1365,6 @@ export default function App() {
       if (tab === 'orders') {
         if (ordersSub && ordersSub !== 'all') sp.set('sub', ordersSub);
         if (ordersSub === 'sub_orders' && b2cStage && b2cStage !== 'sub-placed') sp.set('stage', b2cStage);
-        if (ordersSub === 'subscribers' && subscribersTabView === 'andes_pass') sp.set('view', 'andes_pass');
         if (b2cFilter && b2cFilter !== 'all') sp.set('filter', b2cFilter);
       } else if (tab === 'delays_issues' && delaysSub !== 'delays') {
         sp.set('sub', delaysSub);
@@ -1420,7 +1381,7 @@ export default function App() {
     } catch {
       // ignore URL sync errors
     }
-  }, [canUseApp, activeStore?.id, tab, ordersSub, delaysSub, teamSub, svSection, svRack, range?.from, range?.to, b2cStage, b2cFilter, subscribersTabView, orderEditorOpen, workbenchOrderId]);
+  }, [canUseApp, activeStore?.id, tab, ordersSub, delaysSub, teamSub, svSection, svRack, range?.from, range?.to, b2cStage, b2cFilter, orderEditorOpen, workbenchOrderId]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -1433,7 +1394,6 @@ export default function App() {
       walkins: 'Walk-Ins',
       collected: 'Collected',
       sub_orders: 'Subscriptions',
-      subscribers: subscribersTabView === 'andes_pass' ? 'Andes Pass' : 'Subscribers',
     };
     const teamLabels = {
       live_board: 'Live Activity',
@@ -1468,7 +1428,7 @@ export default function App() {
                       ? 'B2B'
                       : (DARK_STORE_TABS.find((t) => t.id === tab)?.label || OUTLET_TABS.find((t) => t.id === tab)?.label || 'Operations');
     document.title = `${prefix}${pageName} · Andes Manager`;
-  }, [tab, ordersSub, subscribersTabView, svSection, delaysSub, teamSub, canSeeDeletionReports, deletionModalOpen, activeDeletionReport, settingsModalOpen]);
+  }, [tab, ordersSub, svSection, delaysSub, teamSub, canSeeDeletionReports, deletionModalOpen, activeDeletionReport, settingsModalOpen]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -1477,7 +1437,6 @@ export default function App() {
       if (canSwitchStores && next.storeParam) setSelectedStoreId(next.storeParam);
       setTab(next.tab);
       setOrdersSub(next.ordersSub);
-      setSubscribersTabView(next.subscribersView || 'subscriptions');
       setDelaysSub(next.delaysSub);
       setTeamSub(next.teamSub);
       setSvSection(next.sv);
@@ -1565,27 +1524,6 @@ export default function App() {
 
   const { riderRows, walkInRows, subRows, stageCounts, walkInActiveCount, subActiveCount, subStageCounts } = data.partition;
 
-  const subsList = useMemo(() => (Array.isArray(subsLight?.subscribers) ? subsLight.subscribers : []), [subsLight]);
-  const passList = useMemo(() => (Array.isArray(subsLight?.passHolders) ? subsLight.passHolders : []), [subsLight]);
-
-  const subscriptionRevenue = useMemo(() => {
-    const isPerks = (x) => {
-      const kind = String(x?.planKind || '').trim().toLowerCase();
-      const pid = String(x?.planId || '').trim().toLowerCase();
-      const lbl = String(x?.planLabel || '').trim().toLowerCase();
-      if (kind === 'perks') return true;
-      if (pid.includes('premium_pass')) return false;
-      return pid.includes('andes_pass') || lbl.includes('andes pass') || lbl.includes('andes_pass');
-    };
-    const inRange = subsList.filter((s) => !s.isInternal && !isPerks(s) && s.startMs && istDay(s.startMs) >= range.from && istDay(s.startMs) <= range.to);
-    return { amount: Math.round(inRange.reduce((t, s) => t + (Number(s.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
-  }, [subsList, subsLight, range.from, range.to]);
-
-  const andesPassRevenue = useMemo(() => {
-    const inRange = passList.filter((p) => !p.isInternal && !p.inheritedFromEmployeeBenefit && !p.revoked && p.startMs && istDay(p.startMs) >= range.from && istDay(p.startMs) <= range.to);
-    return { amount: Math.round(inRange.reduce((t, p) => t + (Number(p.amount) || 0), 0)), count: inRange.length, loaded: subsLight !== null };
-  }, [passList, subsLight, range.from, range.to]);
-
   const hasOrderCounts = needsRangeData || data.allMappedRows.length > 0;
   const ordersTabs = useMemo(() => [
     { id: 'all', label: 'All Orders' },
@@ -1594,8 +1532,7 @@ export default function App() {
     { id: 'delivered', label: 'Delivered', count: hasOrderCounts ? stageCounts.delivered : undefined },
     { id: 'walkins', label: 'Walk-Ins', count: hasOrderCounts ? walkInActiveCount : undefined },
     { id: 'sub_orders', label: 'Subscriptions', count: hasOrderCounts ? subActiveCount : undefined },
-    { id: 'subscribers', label: 'Subscribers & Pass', count: subsLight ? subsList.filter((s) => !s.isInternal).length + passList.filter((p) => !p.isInternal).length : undefined },
-  ], [hasOrderCounts, stageCounts.placed, stageCounts.pickedup, stageCounts.delivered, walkInActiveCount, subActiveCount, subsLight, subsList, passList]);
+  ], [hasOrderCounts, stageCounts.placed, stageCounts.pickedup, stageCounts.delivered, walkInActiveCount, subActiveCount]);
 
   if (user === undefined || (user && !accessState.checked)) {
     return (
@@ -1703,7 +1640,7 @@ export default function App() {
 
   const navTabs = isOutlet ? OUTLET_TABS : DARK_STORE_TABS;
   const current = navTabs.find((t) => t.id === tab) || navTabs[0];
-  const isDayTab = !isOutlet && (tab === 'overview' || tab === 'b2b' || (tab === 'orders' && ordersSub !== 'all' && ordersSub !== 'subscribers'));
+  const isDayTab = !isOutlet && (tab === 'overview' || tab === 'b2b' || (tab === 'orders' && ordersSub !== 'all'));
   const showStoreViewHub = !isOutlet && (tab === 'floor' || (tab === 'team_live' && teamSub !== 'riders' && teamSub !== 'live_map'));
   const activeStoreViewSection = tab === 'floor'
     ? (FLOOR_SECTION_IDS.has(svSection) ? svSection : 'floor')
@@ -2145,7 +2082,7 @@ export default function App() {
                           />
                         )}
                       </div>
-                      {ordersSub !== 'all' && ordersSub !== 'subscribers' && (
+                      {ordersSub !== 'all' && (
                         <B2cSearchBar
                           value={b2cSearch}
                           onChange={setB2cSearch}
@@ -2210,8 +2147,6 @@ export default function App() {
                         liveDelays={liveDelays}
                         range={range}
                         onGo={go}
-                        subscriptions={subscriptionRevenue}
-                        andesPass={andesPassRevenue}
                         activeStore={activeStore}
                         permissions={effectivePerms}
                         isAdmin={isAdmin}
@@ -2232,15 +2167,6 @@ export default function App() {
                           isDeveloper={isDeveloper}
                           isViewer={isViewer}
                           deepLinkOrderId={workbenchOrderId}
-                        />
-                      ) : ordersSub === 'subscribers' ? (
-                        <SubscribersTab
-                          initialView={subscribersTabView}
-                          onViewChange={setSubscribersTabView}
-                          activeStore={activeStore}
-                          permissions={effectivePerms}
-                          isAdmin={isAdmin}
-                          isDeveloper={isDeveloper}
                         />
                       ) : ordersSub === 'collected' ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -2909,8 +2835,7 @@ export default function App() {
               if (nextTab === 'orders' && nextSub) {
                 setTab('orders');
                 if (nextSub.startsWith('subscribers:')) {
-                  setOrdersSub('subscribers');
-                  setSubscribersTabView(nextSub.split(':')[1] || 'subscriptions');
+                  handleOrdersSubChange('sub_orders');
                 } else {
                   handleOrdersSubChange(nextSub);
                 }
@@ -3026,6 +2951,8 @@ export default function App() {
             <CustomerDrawer
               customer={globalCustomer}
               categories={data.categories}
+              isAdmin={isAdmin}
+              isDeveloper={isDeveloper}
               onClose={() => setGlobalCustomer(null)}
             />
           </Suspense>

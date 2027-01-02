@@ -15,6 +15,8 @@ import { logManagerActivity } from '../../lib/staffActivityLog';
 import { lazyWithRetry } from '../../lib/lazyWithRetry';
 import { useConsoleNotice } from '../../context/ConsoleNoticeContext';
 import OrderDetailsDrawer from './OrderDetailsDrawer';
+import ManualDeliveryPaymentModal from './ManualDeliveryPaymentModal';
+import { computeManualDeliveryPaymentPatch, getManualDeliveryDueState } from '../../lib/manualDeliveryPayment';
 import { CockpitSkeleton, SlideOverDrawer } from '../ui';
 import { ReasonSheet } from './shared';
 import { subscribeSharedRiders } from '../../lib/liveCollections';
@@ -64,6 +66,7 @@ export default function GlobalOrderDetailsHost({
 
   const [verifying, setVerifying] = useState(false);
   const [collectingWalkIn, setCollectingWalkIn] = useState(false);
+  const [walkInPayModal, setWalkInPayModal] = useState(null); // { row, dueState }
   const [editing, setEditing] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
   const [upgrading, setUpgrading] = useState(null);
@@ -187,11 +190,14 @@ export default function GlobalOrderDetailsHost({
     }
   };
 
-  const handleMarkWalkInCollected = async (r) => {
+  const executeMarkWalkInCollected = async (r, paymentChoice = null) => {
     if (isViewer || collectingWalkIn || !r?.id) return;
     setCollectingWalkIn(true);
     try {
       const actorEmail = auth.currentUser?.email || 'manager';
+      const actorName = auth.currentUser?.displayName || actorEmail;
+      const actorUid = auth.currentUser?.uid || '';
+      const actorRole = isDeveloper ? 'developer' : isAdmin ? 'admin' : 'manager';
       const batch = writeBatch(db);
       const rawBags = Array.isArray(r.order?.bags) ? r.order.bags : [];
       const deliveredIds = [...new Set([
@@ -278,12 +284,19 @@ export default function GlobalOrderDetailsHost({
           }, { merge: true });
         }
       });
-      const walkInDue = Number(r.order?.amountDue || r.amountDue || 0);
-      const walkInTotal = Number(r.order?.totalCost ?? r.order?.totalAmount ?? r.payment?.amount ?? 0);
+      const payPatch = computeManualDeliveryPaymentPatch(
+        r.order || {},
+        paymentChoice || {},
+        { email: actorEmail, name: actorName, uid: actorUid, role: actorRole },
+        { source: 'manager_dashboard', timestampFactory: () => serverTimestamp() },
+      );
       batch.set(doc(db, 'cartdetails', r.id), {
         status: 'delivered',
         zoneStatus: 'delivered',
         deliveredAt: serverTimestamp(),
+        deliveredMarkedAt: serverTimestamp(),
+        deliveryCompletedAt: serverTimestamp(),
+        deliveredReason: 'walkin_collected',
         updatedAt: serverTimestamp(),
         deliveredBy: actorEmail,
         juteBagIds: [],
@@ -293,27 +306,31 @@ export default function GlobalOrderDetailsHost({
         partialDeliveryReady: false,
         bags: [],
         ...(deliveredIds.length > 0 ? { deliveredJuteBagIds: deliveredIds } : {}),
-        ...(walkInDue > 0 ? {
-          paymentStatus: 'completed',
-          paymentDoneOnDelivery: true,
-          isPaid: true,
-          amountPaid: Math.round(walkInTotal * 100) / 100,
-          amountDue: 0,
-          ...(r.order?.partialBill && typeof r.order.partialBill === 'object' ? { 'partialBill.laterPaidAt': serverTimestamp() } : {}),
-        } : {}),
+        ...payPatch,
       }, { merge: true });
       await batch.commit();
       logManagerActivity(db, auth, {
         action: 'walkin_collected',
-        details: `Marked walk-in order #${r.globalOrderNumber || r.id.slice(-6)} collected`,
-        metadata: { orderId: r.id },
+        details: `Marked walk-in order #${r.globalOrderNumber || r.id.slice(-6)} collected${paymentChoice?.outcome ? ` · Payment: ${paymentChoice.outcome}${paymentChoice.dueReason ? ` (${paymentChoice.dueReason})` : ''}` : ''}`,
+        metadata: { orderId: r.id, paymentOutcome: paymentChoice?.outcome || null },
       });
+      setWalkInPayModal(null);
       notify.success('Walk-in marked collected');
     } catch (err) {
       notify.error(err, { title: 'Could not mark walk-in collected', action: 'GlobalOrderDetailsHost.walkInCollected' });
     } finally {
       setCollectingWalkIn(false);
     }
+  };
+
+  const handleMarkWalkInCollected = async (r) => {
+    if (isViewer || collectingWalkIn || !r?.id) return;
+    const dueState = getManualDeliveryDueState(r.order || {}, r.verification);
+    if (dueState.requiresPaymentPrompt) {
+      setWalkInPayModal({ row: r, dueState });
+      return;
+    }
+    await executeMarkWalkInCollected(r, null);
   };
 
   return (
@@ -325,6 +342,8 @@ export default function GlobalOrderDetailsHost({
         staffEvents={auditEvents.staffEvents}
         loadingAudit={loadingAudit}
         showRawPhone={showRawPhone}
+        isAdmin={isAdmin}
+        isDeveloper={isDeveloper}
         isViewer={isViewer}
         onClose={onClose}
         onVerify={handleVerify}
@@ -410,6 +429,18 @@ export default function GlobalOrderDetailsHost({
           onConfirm={(reason) => cancelOrderAsManager(cancelling.id, reason, 'cartdetails', { isAdmin, isDeveloper })}
         />
       )}
+      <ManualDeliveryPaymentModal
+        open={Boolean(walkInPayModal)}
+        orderLabel={`#${walkInPayModal?.row?.globalOrderNumber || String(walkInPayModal?.row?.id || '').slice(-6).toUpperCase()}`}
+        customerName={walkInPayModal?.row?.customer || ''}
+        dueState={walkInPayModal?.dueState || null}
+        defaultOutcome="upi"
+        submitting={collectingWalkIn}
+        title="Confirm walk-in payment before marking collected"
+        confirmLabel="Confirm & Mark Collected"
+        onClose={() => setWalkInPayModal(null)}
+        onConfirm={(choice) => executeMarkWalkInCollected(walkInPayModal.row, choice)}
+      />
     </>
   );
 }

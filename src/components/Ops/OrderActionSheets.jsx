@@ -21,6 +21,15 @@ import {
 import { CANONICAL_SLOT_24H } from '../../lib/timeFormat';
 import { directActivatedMatch, extractOrderCoordinates, normalizeAreaKey, resolveActivatedArea } from '../../lib/puneAreas';
 import { formatActionableError } from '../../lib/errorGuidance';
+import {
+  DELIVERY_PAYMENT_OUTCOMES,
+  STILL_DUE_REASON_PRESETS,
+  computeManualDeliveryPaymentPatch,
+  getManualDeliveryDueState,
+  validateManualDeliveryPaymentChoice,
+} from '../../lib/manualDeliveryPayment';
+import { serverTimestamp } from 'firebase/firestore';
+import { auth } from '../../firebase';
 import { fmtInrPlain, getOrderPartialMeta, previewEditedTotalDue } from '../../lib/partialDelivery';
 import { fmtKg, Sheet } from './shared';
 
@@ -531,25 +540,51 @@ export function StatusSheet({ row, onClose }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [confirmMsg, setConfirmMsg] = useState('');
+  const [payOutcome, setPayOutcome] = useState('');
+  const [dueReason, setDueReason] = useState('');
+  const dueState = useMemo(() => getManualDeliveryDueState(row?.order || {}, row?.verification), [row]);
+  const needsPayGate = status === 'delivered' && dueState.requiresPaymentPrompt;
 
   const executeSave = async () => {
+    if (needsPayGate) {
+      const check = validateManualDeliveryPaymentChoice({ outcome: payOutcome, dueReason }, dueState);
+      if (!check.ok) {
+        setError(check.error);
+        return;
+      }
+    }
     setConfirmMsg('');
     setSaving(true); setError('');
     try {
-      await changeOrderStatus(row.id, status, reason.trim());
-      if (status === 'delivered' && !row.payment?.isPaid) {
-        const pMeta = getOrderPartialMeta(row.order, { verification: row.verification });
-        const safeMethod = row.payment?.method && !['pending', 'unpaid', 'none'].includes(String(row.payment.method).toLowerCase())
-          ? row.payment.method
-          : 'upi';
-        await updateB2cPayment(row.id, {
-          status: 'paid',
-          method: safeMethod,
-          ...(pMeta.hasExplicitSplitDue
-            ? { settleDueOnly: true, notes: `Settled remaining ₹${fmtInrPlain(pMeta.amountDue)} on delivery` }
-            : { amount: row.payment?.amount ?? 0, notes: row.payment?.notes || 'Auto-marked paid on delivery' }),
-        });
+      const curEmail = auth?.currentUser?.email || 'manager';
+      const curName = auth?.currentUser?.displayName || curEmail;
+      const curUid = auth?.currentUser?.uid || '';
+      let extraMeta = null;
+      if (status === 'delivered') {
+        const orderPatch = needsPayGate
+          ? computeManualDeliveryPaymentPatch(
+              row.order || {},
+              { outcome: payOutcome, dueReason: dueReason.trim() },
+              { email: curEmail, name: curName, uid: curUid, role: 'manager' },
+              { source: 'manager_dashboard', timestampFactory: () => serverTimestamp() },
+            )
+          : computeManualDeliveryPaymentPatch(
+              row.order || {},
+              {},
+              { email: curEmail, name: curName, uid: curUid, role: 'manager' },
+              { source: 'manager_dashboard', timestampFactory: () => serverTimestamp() },
+            );
+        const outcomeInfo = DELIVERY_PAYMENT_OUTCOMES.find((o) => o.id === payOutcome);
+        extraMeta = {
+          deliveredReason: 'manual_status_change',
+          orderPatch,
+          paymentOutcome: payOutcome || undefined,
+          paymentOutcomeLabel: outcomeInfo
+            ? (payOutcome === 'still_due' ? `${outcomeInfo.label} (${dueReason.trim()})` : outcomeInfo.label)
+            : undefined,
+        };
       }
+      await changeOrderStatus(row.id, status, reason.trim(), extraMeta);
       onClose();
     } catch (err) {
       console.error(err);
@@ -565,7 +600,11 @@ export function StatusSheet({ row, onClose }) {
       return;
     }
     if (status === 'delivered') {
-      setConfirmMsg('Mark this order as delivered? It will be finished, payment will be marked as paid, and the rider is told it was completed.');
+      setConfirmMsg(
+        needsPayGate
+          ? `Payment of ₹${dueState.due.toLocaleString('en-IN')} is still unpaid. Confirm how payment was handled before marking this order delivered.`
+          : 'Mark this order as delivered? The rider is told it was completed.',
+      );
       return;
     }
     await executeSave();
@@ -582,7 +621,7 @@ export function StatusSheet({ row, onClose }) {
       </div>
       <div className="form-row">
         <label className="form-label">New status</label>
-        <select className="form-input" value={status} onChange={(e) => { setStatus(e.target.value); setConfirmMsg(''); }}>
+        <select className="form-input" value={status} onChange={(e) => { setStatus(e.target.value); setConfirmMsg(''); setPayOutcome(''); setDueReason(''); setError(''); }}>
           <option value="">Select a status</option>
           {MANUAL_STATUSES.map((s) => (
             <option key={s} value={s} disabled={s === current}>{s}{s === current ? ' (current)' : ''}</option>
@@ -594,11 +633,45 @@ export function StatusSheet({ row, onClose }) {
         <input className="form-input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Rider app was stuck" />
       </div>
       {confirmMsg && (
-        <div style={{ marginBottom: 12, borderRadius: 12, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ marginBottom: 12, borderRadius: 12, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ck-warn)', lineHeight: 1.45 }}>{confirmMsg}</div>
+          {needsPayGate && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 6 }}>
+                {DELIVERY_PAYMENT_OUTCOMES.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => { setPayOutcome(opt.id); setError(''); }}
+                    className={payOutcome === opt.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                    style={{ fontSize: 11.5, padding: '6px 9px', justifyContent: 'flex-start' }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {payOutcome === 'still_due' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {STILL_DUE_REASON_PRESETS.map((p) => (
+                      <button key={p} type="button" onClick={() => setDueReason(p)} className={dueReason === p ? 'ck-btn-primary' : 'ck-btn-secondary'} style={{ fontSize: 10.5, padding: '3px 8px', borderRadius: 999 }}>
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                  <input className="form-input" value={dueReason} onChange={(e) => setDueReason(e.target.value)} placeholder="Why is this order delivered unpaid? (required)" />
+                </div>
+              )}
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="ck-btn-secondary" disabled={saving} onClick={() => setConfirmMsg('')}>Back</button>
-            <button type="button" className="ck-btn-primary" disabled={saving} onClick={executeSave}>
+            <button
+              type="button"
+              className="ck-btn-primary"
+              disabled={saving || (needsPayGate && (!payOutcome || (payOutcome === 'still_due' && dueReason.trim().length < 3)))}
+              onClick={executeSave}
+            >
               {saving ? <Loader2 size={14} className="spin" /> : null} Confirm Change
             </button>
           </div>

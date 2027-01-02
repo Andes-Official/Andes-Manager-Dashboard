@@ -34,6 +34,8 @@ import { useOpsNavigation } from '../../context/OpsNavigationContext';
 import { MetricFormulaEye, RollingNumber, SlideOverDrawer } from '../ui';
 import VoiceSearchButton from '../ui/VoiceSearchButton';
 import { logManagerActivity } from '../../lib/staffActivityLog';
+import ManualDeliveryPaymentModal from './ManualDeliveryPaymentModal';
+import { computeManualDeliveryPaymentPatch, getManualDeliveryDueState } from '../../lib/manualDeliveryPayment';
 import useDispatchData from '../../hooks/useDispatchData';
 import useMediaQuery from '../../hooks/useMediaQuery';
 import useRenderWindow from '../../hooks/useRenderWindow';
@@ -403,7 +405,7 @@ export default function DispatchBoardTab({
     }
   };
 
-  const executeMarkWalkInCollected = async (item) => {
+  const executeMarkWalkInCollected = async (item, paymentChoice = null) => {
     if (!item?.id || busyActionId) return;
     setBusyActionId(item.id);
     try {
@@ -459,15 +461,15 @@ export default function DispatchBoardTab({
         }
       }
       const pm = getOrderPartialMeta(item.order, { liveBags: boundBags });
-      const settleTotal = pm.total > 0 ? pm.total : 0;
-      const shouldSettleDue = pm.amountDue > 0 || !pm.isFullyPaid;
-      const nextPartialBill = pm.partialBill
-        ? {
-            ...pm.partialBill,
-            laterAmount: 0,
-            ...(shouldSettleDue ? { laterPaidAt: serverTimestamp() } : {}),
-          }
-        : null;
+      const actorName = auth.currentUser?.displayName || actorEmail;
+      const actorUid = auth.currentUser?.uid || '';
+      const actorRole = isDeveloper ? 'developer' : isAdmin ? 'admin' : 'manager';
+      const payPatch = computeManualDeliveryPaymentPatch(
+        item.order || {},
+        paymentChoice || {},
+        { email: actorEmail, name: actorName, uid: actorUid, role: actorRole },
+        { source: 'manager_dashboard', timestampFactory: () => serverTimestamp() },
+      );
       batch.set(doc(db, 'cartdetails', item.id), {
         status: 'delivered',
         zoneStatus: 'delivered',
@@ -475,6 +477,7 @@ export default function DispatchBoardTab({
         deliveryCompletedAt: serverTimestamp(),
         deliveredMarkedAt: serverTimestamp(),
         completedAt: serverTimestamp(),
+        deliveredReason: 'store_walkin_pickup',
         deliverySource: 'store_walkin_pickup',
         juteBagsDelivered: true,
         juteBagsDeliveredAt: serverTimestamp(),
@@ -485,24 +488,15 @@ export default function DispatchBoardTab({
         readyBagIds: [],
         partialDeliveryReady: false,
         bags: [],
-        ...(shouldSettleDue ? {
-          paymentStatus: 'completed',
-          isPaid: true,
-          paymentDoneOnDelivery: true,
-          ...(settleTotal > 0 ? { amountPaid: settleTotal } : {}),
-          amountDue: 0,
-          remainingDueAmount: 0,
-        } : {}),
-        ...(nextPartialBill ? { partialBill: nextPartialBill } : {}),
         lastUpdatedByManager: actorEmail,
         updatedAt: serverTimestamp(),
-        updatedBy: actorEmail,
+        ...payPatch,
       }, { merge: true });
       await batch.commit();
       logManagerActivity(db, auth, {
         action: 'walkin_marked_collected',
-        details: `Marked store walk-in ${item.orderNumber} (${item.customerName}) collected; freed ${boundBags.length} bag(s)${pm.amountDue > 0 ? `; settled remaining ₹${fmtInrPlain(pm.amountDue)}` : ''}`,
-        metadata: { orderId: item.id, freedBags: boundBags.map((b) => b.id), settledDue: pm.amountDue },
+        details: `Marked store walk-in ${item.orderNumber} (${item.customerName}) collected; freed ${boundBags.length} bag(s)${paymentChoice?.outcome ? ` · Payment: ${paymentChoice.outcome}` : ''}`,
+        metadata: { orderId: item.id, freedBags: boundBags.map((b) => b.id), settledDue: pm.amountDue, paymentOutcome: paymentChoice?.outcome || null },
       });
       setConfirmAction(null);
       notify.success('Walk-in marked collected', {
@@ -2954,7 +2948,22 @@ export default function DispatchBoardTab({
       </SlideOverDrawer>
 
       {/* Styled In-App Confirmation Modal (portaled Sheet) */}
-      {confirmAction && (
+      {confirmAction?.kind === 'walkin_collect' && getManualDeliveryDueState(confirmAction.item?.order || {}).requiresPaymentPrompt ? (
+        <ManualDeliveryPaymentModal
+          open={true}
+          orderLabel={confirmAction.item.orderNumber || ''}
+          customerName={confirmAction.item.customerName || ''}
+          dueState={getManualDeliveryDueState(confirmAction.item.order || {})}
+          defaultOutcome="upi"
+          submitting={Boolean(busyActionId)}
+          title="Confirm walk-in payment before marking collected"
+          confirmLabel="Confirm & Mark Collected"
+          onClose={() => setConfirmAction(null)}
+          onConfirm={(choice) => executeMarkWalkInCollected(confirmAction.item, choice)}
+        />
+      ) : null}
+
+      {confirmAction && !(confirmAction.kind === 'walkin_collect' && getManualDeliveryDueState(confirmAction.item?.order || {}).requiresPaymentPrompt) && (
         <Sheet
           title={confirmAction.kind === 'walkin_collect' ? 'Confirm Walk-In Collection' : 'Free Still-Bound Bags'}
           onClose={() => !busyActionId && setConfirmAction(null)}

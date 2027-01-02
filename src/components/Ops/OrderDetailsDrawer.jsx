@@ -26,11 +26,13 @@ import {
 } from 'lucide-react';
 import {
   buildOrderActivityTimeline,
+  buildOrderBagLifecycleSummary,
   classifyPipelineStage,
   cleanServiceName,
   computeCanonicalOrderBill,
   formatInrSigned,
   formatPieces,
+  getCanonicalPaymentPill,
   getPriorityMeta,
   isPlaceholderPhone,
   isPureStoreWalkIn,
@@ -42,6 +44,8 @@ import {
   resolveOrderRiderDisplay,
   SERVICE_GROUPS,
 } from '../../lib/orders';
+import { fetchUserProfile } from '../../firebase';
+import { buildAdminSubscriberUrl } from '../../lib/portalEnv';
 import { classifyOrderDelay } from '../../lib/delayClassification';
 import { formatDispatchSchedule } from '../../lib/dispatchTracker';
 import { formatSlot24h } from '../../lib/timeFormat';
@@ -227,6 +231,41 @@ function KvRow({ k, v, mono = false, last = false }) {
   );
 }
 
+const drawerProfileCache = new Map();
+
+function formatPlanDateShort(raw) {
+  if (!raw) return '—';
+  let ms = 0;
+  if (typeof raw?.toMillis === 'function') {
+    try { ms = raw.toMillis(); } catch { ms = 0; }
+  } else if (typeof raw?.toDate === 'function') {
+    try { ms = raw.toDate().getTime(); } catch { ms = 0; }
+  } else if (typeof raw?.seconds === 'number') ms = raw.seconds * 1000;
+  else if (typeof raw === 'number') ms = raw < 1e12 ? raw * 1000 : raw;
+  else ms = Date.parse(raw);
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  return new Date(ms).toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatPieceQuotaSummary(piecesObj) {
+  if (!piecesObj || typeof piecesObj !== 'object') return '';
+  const parts = [];
+  for (const [k, v] of Object.entries(piecesObj)) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n >= 0 && n < 9000) {
+      parts.push(`${cleanServiceName(k)}: ${n}`);
+    } else if (n >= 9000) {
+      parts.push(`${cleanServiceName(k)}: Unlimited`);
+    }
+  }
+  return parts.join(' · ');
+}
+
 export default function OrderDetailsDrawer({
   row,
   ridersByKey = null,
@@ -255,17 +294,23 @@ export default function OrderDetailsDrawer({
   onOpenOrderEditor,
   onTogglePriority,
   showRawPhone = true,
+  isAdmin = false,
+  isDeveloper = false,
   isViewer = false,
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [copiedPayId, setCopiedPayId] = useState(false);
+  const [planPanelOpen, setPlanPanelOpen] = useState(false);
+  const [memberProfile, setMemberProfile] = useState(null);
+  const [memberProfileLoading, setMemberProfileLoading] = useState(false);
   const moreBtnRef = useRef(null);
   const copyTimerRef = useRef(null);
   const copyPayTimerRef = useRef(null);
 
   useEffect(() => {
     setMoreOpen(false);
+    setPlanPanelOpen(false);
   }, [row?.id]);
 
   useEffect(() => () => {
@@ -279,6 +324,44 @@ export default function OrderDetailsDrawer({
     () => (row ? buildOrderActivityTimeline(row, { bagEvents, staffEvents }) : []),
     [row, bagEvents, staffEvents],
   );
+  const bagLifecycle = useMemo(
+    () => (row ? buildOrderBagLifecycleSummary(row, bagEvents) : { totalEverAssigned: 0, activeCount: 0, releasedCount: 0, activeBags: [], releasedBags: [], bags: [] }),
+    [row, bagEvents],
+  );
+
+  const memberUid = String(row?.order?.userId || row?.order?.uid || '').trim();
+  const shouldFetchMember = Boolean(
+    row && memberUid && (isSubscriptionRow(row) || row.order?.passApplied || row.order?.andesPassApplied || row.order?.passPlanId || planPanelOpen),
+  );
+  useEffect(() => {
+    if (!shouldFetchMember) {
+      setMemberProfile(null);
+      setMemberProfileLoading(false);
+      return undefined;
+    }
+    const cached = drawerProfileCache.get(memberUid);
+    if (cached) {
+      setMemberProfile(cached);
+      setMemberProfileLoading(false);
+      return undefined;
+    }
+    let alive = true;
+    setMemberProfileLoading(true);
+    fetchUserProfile(memberUid)
+      .then((res) => {
+        if (!alive) return;
+        const prof = res?.profile || null;
+        if (prof) drawerProfileCache.set(memberUid, prof);
+        setMemberProfile(prof);
+      })
+      .catch(() => {
+        if (alive) setMemberProfile(null);
+      })
+      .finally(() => {
+        if (alive) setMemberProfileLoading(false);
+      });
+    return () => { alive = false; };
+  }, [shouldFetchMember, memberUid]);
 
   if (typeof document === 'undefined' || !row) return null;
 
@@ -286,13 +369,17 @@ export default function OrderDetailsDrawer({
   const orderNumber = resolveOrderNumberDisplay(order);
   const isWalkIn = isWalkInOrder(order);
   const isPureWalkIn = isPureStoreWalkIn(order);
-  const isSub = isSubscriptionRow(row);
-  const hasPass = Boolean(order.passApplied || order.andesPassApplied || order.passPlanId);
+  const bill = computeCanonicalOrderBill(row);
+  const cov = bill.coverage;
+  const isEmpBenefit = Boolean(cov?.isEmployeeBenefit || memberProfile?.isEmployeeBenefit);
+  const isSub = Boolean(cov?.hasSubscription || isSubscriptionRow(row));
+  const hasPass = Boolean(cov?.hasAndesPass || memberProfile?.passActive);
+  const canSeeAdminBacklink = Boolean(isAdmin || isDeveloper);
+  const payPill = getCanonicalPaymentPill(row);
   const prioMeta = getPriorityMeta(row);
   const cancelAttr = resolveCancellationAttribution(order, row.verification);
   const closed = row.isDelivered || isClosedOrder(row.orderStatus) || row.status === 'cancelled' || cancelAttr.isCancelled;
   const delayInfo = classifyOrderDelay(order);
-  const bill = computeCanonicalOrderBill(row);
   const partialMeta = row.partialMeta || getOrderPartialMeta(order, { verification: row.verification });
   const cancelGuard = canCancelOrDeleteOrder(order);
   const riderDisplay = resolveOrderRiderDisplay(order, ridersByKey);
@@ -396,15 +483,7 @@ export default function OrderDetailsDrawer({
 
   const paymentBadgeLabel = cancelAttr.isCancelled
     ? (bill.isPaid && bill.total > 0 ? 'Cancelled · Paid' : 'Cancelled · No charge')
-    : bill.isPlanCovered
-      ? 'Plan covered'
-      : bill.weightPending
-        ? 'Weight pending'
-        : bill.total <= 0
-          ? (bill.discount + bill.walletUsed > 0 ? 'Discounted (₹0)' : '₹0')
-          : bill.isPaid
-            ? `${methodLabel} paid`
-            : `${methodLabel} due · ₹${bill.due.toLocaleString('en-IN')}`;
+    : payPill.label;
 
   const stepSubtext = (idx) => {
     if (idx === 0) return fmtShortTs(order.createdAt || order.orderTimestamp) || fmtDay(row.pickupDay) || '—';
@@ -531,7 +610,11 @@ export default function OrderDetailsDrawer({
                     />
                   )}
                   {isWalkIn && <StatusPill tone="neutral" size="xs" label="Walk-in" />}
-                  {isSub && <StatusPill tone="violet" size="xs" label="Subscription" />}
+                  {isEmpBenefit ? (
+                    <StatusPill tone="blue" size="xs" label="Employee Benefit" />
+                  ) : isSub ? (
+                    <StatusPill tone="violet" size="xs" label="Subscription" />
+                  ) : null}
                   {hasPass && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
                   {isTestOrderLike(row) && <StatusPill tone="warn" size="xs" label="Test Order" />}
                 </div>
@@ -815,6 +898,45 @@ export default function OrderDetailsDrawer({
                       {formatPieces(row.clothes || 0)} · {row.kg > 0 ? fmtKg(row.kg) : (bill.weightPending ? 'Not weighed yet' : '—')}
                     </span>
                   </div>
+                  {Array.isArray(bill.extraServicesItems) && bill.extraServicesItems.length > 0 && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        paddingTop: 8,
+                        borderTop: '1px dashed var(--ck-border-strong)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                      }}
+                    >
+                      <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ck-warn)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                        Additional / Rider-added items
+                      </div>
+                      {bill.extraServicesItems.map((ex, i) => (
+                        <div
+                          key={`${ex.rawName}-${i}`}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            fontSize: 12,
+                          }}
+                        >
+                          <span style={{ color: 'var(--ck-text)' }}>
+                            <strong>{ex.name}</strong>
+                            {!ex.isIronOrDryClean && (
+                              <span style={{ marginLeft: 6, fontSize: 10.5, color: 'var(--ck-warn)', fontWeight: 600 }}>Outside plan</span>
+                            )}
+                          </span>
+                          <span className="tabular" style={{ color: 'var(--ck-text-dim)', whiteSpace: 'nowrap' }}>
+                            {ex.kg > 0 ? `${fmtKg(ex.kg)} · ` : ''}{formatPieces(ex.qty)}
+                            {ex.amount > 0 ? <strong style={{ marginLeft: 8, color: 'var(--ck-text)' }}>₹{ex.amount.toLocaleString('en-IN')}</strong> : null}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </SectionCard>
 
                 {/* Bill & Payment */}
@@ -830,21 +952,175 @@ export default function OrderDetailsDrawer({
                     ? 'Wash price updates automatically once weighed at store. UPI payments only.'
                     : 'UPI payments only.'}
                 >
-                  <KvRow k="Items" v={bill.weightPending && bill.itemsSubtotal <= 0 ? 'Weight pending' : `₹${bill.itemsSubtotal.toLocaleString('en-IN')}`} />
-                  <KvRow k="Delivery" v={bill.deliveryFee <= 0 ? 'Free' : `₹${bill.deliveryFee.toLocaleString('en-IN')}`} />
+                  <KvRow k="Items (catalog)" v={bill.weightPending && bill.itemsSubtotal <= 0 ? 'Weight pending' : `₹${bill.itemsSubtotal.toLocaleString('en-IN')}`} />
+                  {bill.planDiscount > 0 && (
+                    <KvRow
+                      k={isEmpBenefit ? 'Employee Benefit cover' : 'Plan covered'}
+                      v={<span style={{ color: isEmpBenefit ? 'var(--ck-accent-2)' : 'var(--ck-violet)', fontWeight: 600 }}>{formatInrSigned(-bill.planDiscount)}</span>}
+                    />
+                  )}
+                  {bill.passDiscount > 0 && (
+                    <KvRow
+                      k="Andes Pass discount"
+                      v={<span style={{ color: 'var(--ck-accent-2)', fontWeight: 600 }}>{formatInrSigned(-bill.passDiscount)}</span>}
+                    />
+                  )}
+                  <KvRow
+                    k="Delivery"
+                    v={
+                      <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 1 }}>
+                        <span>{bill.deliveryFee <= 0 ? 'Free' : `₹${bill.deliveryFee.toLocaleString('en-IN')}`}</span>
+                        {bill.deliveryFeeReason && (isSub || hasPass || bill.deliveryFee > 0) && (
+                          <span style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--ck-text-muted)', maxWidth: 260, textAlign: 'right', lineHeight: 1.3 }}>
+                            {bill.deliveryFeeReason}
+                          </span>
+                        )}
+                      </span>
+                    }
+                  />
                   {bill.convenienceFee > 0 && <KvRow k="Convenience fee" v={`₹${bill.convenienceFee.toLocaleString('en-IN')}`} />}
-                  {bill.discount > 0 && <KvRow k="Discount" v={formatInrSigned(-bill.discount)} />}
+                  {bill.discount > 0 && bill.discount > (bill.planDiscount + bill.passDiscount) && (
+                    <KvRow k="Other discount" v={formatInrSigned(-(bill.discount - bill.planDiscount - bill.passDiscount))} />
+                  )}
                   {bill.walletUsed > 0 && <KvRow k="Wallet used" v={formatInrSigned(-bill.walletUsed)} />}
-                  <KvRow k="Total" v={<strong style={{ fontSize: 13.5 }}>{bill.isPlanCovered ? 'Plan covered' : (bill.weightPending && bill.total <= 0 ? 'Pending' : `₹${bill.total.toLocaleString('en-IN')}`)}</strong>} />
+                  <KvRow
+                    k="Total"
+                    v={
+                      <strong style={{ fontSize: 13.5 }}>
+                        {isEmpBenefit && bill.total <= 0
+                          ? 'Employee Benefit (₹0)'
+                          : bill.isPlanCovered
+                            ? 'Plan covered (₹0)'
+                            : (bill.weightPending && bill.total <= 0 ? 'Pending' : `₹${bill.total.toLocaleString('en-IN')}`)}
+                      </strong>
+                    }
+                  />
                   <KvRow k="Paid" v={`₹${bill.paid.toLocaleString('en-IN')}`} />
                   {partialMeta.hasExplicitSplitDue && (
                     <KvRow k="Balance due" v={<strong style={{ color: 'var(--ck-warn)' }}>₹{fmtInrPlain(partialMeta.amountDue)}</strong>} />
                   )}
                   <KvRow
                     k="Status"
-                    last={!row.payment?.paymentId && !bill.hasSubtotalMismatch}
-                    v={<StatusPill tone={bill.isPaid || bill.isPlanCovered ? 'ok' : 'warn'} size="xs" label={partialMeta.hasExplicitSplitDue ? partialMeta.moneySplitLabel : paymentBadgeLabel} />}
+                    last={!row.payment?.paymentId && !bill.hasSubtotalMismatch && !bill.dueReason && !hasPass && !isSub}
+                    v={
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {(isSub || isEmpBenefit || hasPass) ? (
+                          <button
+                            type="button"
+                            onClick={() => setPlanPanelOpen((v) => !v)}
+                            style={{ border: 'none', background: 'none', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                            title="Click to inspect plan / pass details & usage"
+                          >
+                            <StatusPill tone={isEmpBenefit && bill.due <= 0 ? 'blue' : (bill.isPaid || bill.isPlanCovered ? 'ok' : 'warn')} size="xs" label={partialMeta.hasExplicitSplitDue ? partialMeta.moneySplitLabel : paymentBadgeLabel} />
+                            {hasPass && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
+                          </button>
+                        ) : (
+                          <StatusPill tone={bill.isPaid || bill.isPlanCovered ? 'ok' : 'warn'} size="xs" label={partialMeta.hasExplicitSplitDue ? partialMeta.moneySplitLabel : paymentBadgeLabel} />
+                        )}
+                      </span>
+                    }
                   />
+                  {(isSub || isEmpBenefit || hasPass) && (
+                    <div style={{ marginTop: 4 }}>
+                      <button
+                        type="button"
+                        onClick={() => setPlanPanelOpen((v) => !v)}
+                        className="ck-link-btn"
+                        style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }}
+                      >
+                        {planPanelOpen ? 'Hide plan & pass details ↑' : 'Inspect plan & pass usage on this order ↓'}
+                      </button>
+                      {planPanelOpen && (
+                        <div
+                          style={{
+                            marginTop: 7,
+                            padding: '10px 11px',
+                            borderRadius: 10,
+                            border: '1px solid var(--ck-accent-border)',
+                            background: 'var(--ck-surface)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 6,
+                            fontSize: 11.8,
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <strong style={{ color: 'var(--ck-text)' }}>
+                              {isEmpBenefit
+                                ? 'Employee Benefit (Internal Staff Perk)'
+                                : (memberProfile?.subscriptionPlanLabel || cov?.planLabel || (hasPass ? 'Andes Pass' : 'Subscription'))}
+                            </strong>
+                            <StatusPill
+                              tone={isEmpBenefit ? 'blue' : (memberProfile?.subscriptionActive || memberProfile?.passActive ? 'ok' : 'neutral')}
+                              size="xs"
+                              label={isEmpBenefit ? 'Ongoing' : (memberProfile?.subscriptionActive || memberProfile?.passActive ? 'Active' : (memberProfileLoading ? 'Checking…' : 'Check status'))}
+                            />
+                          </div>
+                          {memberProfile?.subscriptionStartDate || memberProfile?.subscriptionExpiryDate ? (
+                            <div className="tabular" style={{ color: 'var(--ck-text-dim)' }}>
+                              Validity: <strong>{formatPlanDateShort(memberProfile.subscriptionStartDate)}</strong> → <strong>{formatPlanDateShort(memberProfile.subscriptionExpiryDate)}</strong>
+                            </div>
+                          ) : null}
+                          {memberProfile?.subscriptionPlanKg > 0 && memberProfile.subscriptionPlanKg < 9000 && (
+                            <div className="tabular" style={{ color: 'var(--ck-text-dim)' }}>
+                              Weight quota: <strong>{memberProfile.subscriptionUsedKg || 0} kg</strong> used of <strong>{memberProfile.subscriptionPlanKg} kg</strong>
+                            </div>
+                          )}
+                          {formatPieceQuotaSummary(cov?.piecesLeft || memberProfile?.subscriptionPlanPieces) && (
+                            <div className="tabular" style={{ color: 'var(--ck-text-dim)' }}>
+                              {cov?.piecesLeft ? 'Pieces left after order: ' : 'Plan pieces quota: '}
+                              <strong>{formatPieceQuotaSummary(cov?.piecesLeft || memberProfile?.subscriptionPlanPieces)}</strong>
+                            </div>
+                          )}
+                          {hasPass && (
+                            <div style={{ color: 'var(--ck-accent-2)', fontWeight: 500 }}>
+                              Andes Pass perks: Free delivery on orders ≥₹{memberProfile?.passFreeDeliveryThreshold || 149} · ₹{memberProfile?.passSteamIronPrice || 10} steam iron
+                              {memberProfile?.passExpiryDate ? ` · Valid till ${formatPlanDateShort(memberProfile.passExpiryDate)}` : ''}
+                            </div>
+                          )}
+                          {cov?.dueReason && (
+                            <div style={{ color: 'var(--ck-warn)', background: 'var(--ck-warn-soft)', border: '1px solid var(--ck-warn-border)', borderRadius: 7, padding: '6px 8px', lineHeight: 1.4 }}>
+                              <strong>Why ₹{bill.due.toLocaleString('en-IN')} is due:</strong> {cov.dueReason}
+                            </div>
+                          )}
+                          {order.deliveredUnpaidConfirmed && order.deliveredUnpaidReason && (
+                            <div style={{ color: 'var(--ck-warn)', fontWeight: 600 }}>
+                              Confirmed delivered unpaid: {order.deliveredUnpaidReason}
+                            </div>
+                          )}
+                          {canSeeAdminBacklink && (
+                            <a
+                              href={buildAdminSubscriberUrl({
+                                uid: memberUid,
+                                phone: rawPhone,
+                                name: row.customer,
+                                isPass: hasPass && !isSub,
+                              })}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{
+                                marginTop: 2,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                fontSize: 11.5,
+                                fontWeight: 600,
+                                color: 'var(--ck-accent-2)',
+                                textDecoration: 'none',
+                              }}
+                            >
+                              View purchase, spend &amp; usage in Admin Portal <ExternalLink size={11} />
+                            </a>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {bill.dueReason && !planPanelOpen && (
+                    <div style={{ fontSize: 11.5, color: 'var(--ck-warn)', paddingTop: 4, lineHeight: 1.4 }}>
+                      {bill.dueReason}
+                    </div>
+                  )}
                   {partialMeta.hadPartialDeliveries && (
                     <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--ck-border)', display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text)' }}>
@@ -947,7 +1223,7 @@ export default function OrderDetailsDrawer({
                     <div>
                       <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--ck-text)' }}>{row.customer || '—'}</div>
                       <div style={{ fontSize: 11.5, color: 'var(--ck-text-muted)', marginTop: 1 }}>
-                        {isSub ? 'Monthly Subscription' : hasPass ? 'Andes Pass' : isWalkIn ? 'Walk-In Customer' : 'Regular Customer'}
+                        {isEmpBenefit ? 'Employee Benefit' : isSub ? 'Monthly Subscription' : hasPass ? 'Andes Pass' : isWalkIn ? 'Walk-In Customer' : 'Regular Customer'}
                       </div>
                     </div>
 
@@ -1103,6 +1379,61 @@ export default function OrderDetailsDrawer({
               icon={Clock}
               action={loadingAudit ? <span style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>Syncing history…</span> : null}
             >
+              {/* Single-place Bag Lifecycle Summary */}
+              {bagLifecycle.totalEverAssigned > 0 && (
+                <div
+                  style={{
+                    marginBottom: 8,
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: '1px solid var(--ck-border-strong)',
+                    background: 'var(--ck-surface)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 7,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 700, color: 'var(--ck-text)' }}>
+                      <Package size={13} style={{ color: 'var(--ck-accent-2)' }} /> Bag Lifecycle Summary
+                    </span>
+                    <div className="tabular" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                      <StatusPill tone="neutral" size="xs" label={`Ever assigned: ${bagLifecycle.totalEverAssigned}`} />
+                      <StatusPill tone={bagLifecycle.activeCount > 0 ? 'blue' : 'ok'} size="xs" label={`Active: ${bagLifecycle.activeCount}`} />
+                      <StatusPill tone="ok" size="xs" label={`Released / Delivered: ${bagLifecycle.releasedCount}`} />
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {bagLifecycle.bags.map((b) => (
+                      <button
+                        key={b.code}
+                        type="button"
+                        onClick={() => onOpenBag?.(b.code)}
+                        title={b.releaseReason ? `${b.code} · ${b.releaseReason}${b.actor ? ` by ${b.actor}` : ''}` : `Bag ${b.code}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                          border: `1px solid ${b.status === 'active' ? 'var(--ck-accent-border)' : 'var(--ck-border-strong)'}`,
+                          background: b.status === 'active' ? 'var(--ck-accent-soft)' : 'var(--ck-surface-2)',
+                          color: b.status === 'active' ? 'var(--ck-accent-2)' : 'var(--ck-text-dim)',
+                          fontSize: 11,
+                          fontFamily: 'ui-monospace, monospace',
+                          cursor: onOpenBag ? 'pointer' : 'default',
+                        }}
+                      >
+                        <strong>{b.code}</strong>
+                        <span style={{ fontFamily: 'var(--ck-font)', fontSize: 10.5 }}>
+                          {b.status === 'active' ? (b.slot ? `Rack ${b.slot}` : 'Active') : (b.status === 'delivered' ? 'Delivered' : 'Released')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {timeline.length === 0 ? (
                 <div style={{ fontSize: 12.5, color: 'var(--ck-text-muted)', padding: '6px 0' }}>
                   No activity logged yet.
@@ -1138,7 +1469,7 @@ export default function OrderDetailsDrawer({
                           alignItems: 'flex-start',
                           justifyContent: 'space-between',
                           gap: 12,
-                          padding: '7px 0',
+                          padding: '8px 0',
                           borderBottom: '1px solid var(--ck-border)',
                           flexWrap: 'wrap',
                         }}
@@ -1147,7 +1478,7 @@ export default function OrderDetailsDrawer({
                           style={{
                             position: 'absolute',
                             left: -14,
-                            top: 12,
+                            top: 13,
                             width: 7,
                             height: 7,
                             borderRadius: 999,
@@ -1155,8 +1486,8 @@ export default function OrderDetailsDrawer({
                             border: '2px solid var(--ck-surface-2)',
                           }}
                         />
-                        <div style={{ minWidth: 0, flex: '1 1 260px', display: 'flex', flexDirection: 'column', gap: 2 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                        <div style={{ minWidth: 0, flex: '1 1 260px', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span style={{ fontSize: 12.5, fontWeight: 600, color: ev.tone === 'danger' ? 'var(--ck-danger)' : 'var(--ck-text)' }}>
                               {ev.title}
                             </span>
@@ -1170,6 +1501,20 @@ export default function OrderDetailsDrawer({
                               {ev.detail}
                             </div>
                           )}
+                          <div className="tabular" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 1 }}>
+                            {ev.statusTransition ? (
+                              <StatusPill tone="blue" size="xs" label={ev.statusTransition} />
+                            ) : ev.statusAtEvent ? (
+                              <StatusPill tone="neutral" size="xs" label={`Status: ${ev.statusAtEvent}`} />
+                            ) : null}
+                            <StatusPill
+                              tone={ev.activeBagsCount > 0 ? 'neutral' : 'ok'}
+                              size="xs"
+                              label={ev.activeBagsCount > 0
+                                ? `${ev.activeBagsCount} bag${ev.activeBagsCount === 1 ? '' : 's'} active`
+                                : '0 bags left'}
+                            />
+                          </div>
                         </div>
                         <span className="tabular" style={{ fontSize: 11, color: 'var(--ck-text-muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
                           {ev.atMs > 0 ? fmtTs(ev.atMs) : 'Timestamp n/a'}

@@ -43,6 +43,9 @@ import {
 import { buildCanonicalRiderIndex } from '../../lib/dispatchTracker';
 import { resolveOrderRiderDisplay } from '../../lib/orders';
 import { canCancelOrDeleteOrder } from '../../lib/partialDelivery';
+import ManualDeliveryPaymentModal from './ManualDeliveryPaymentModal';
+import { computeManualDeliveryPaymentPatch, getManualDeliveryDueState } from '../../lib/manualDeliveryPayment';
+import { auth } from '../../firebase';
 import { isPureStoreWalkIn } from '../../lib/walkIn';
 import useLiveDelayData from '../../hooks/useLiveDelayData';
 import { formatActionableError } from '../../lib/errorGuidance';
@@ -228,6 +231,7 @@ export default function DelayedOnHoldTab({
   const deferredSearch = useDeferredValue(search);
   const [viewMode, setViewMode] = useState('cards'); // 'cards' | 'table'
   const [openDispMenuId, setOpenDispMenuId] = useState(null);
+  const [deliveryPayModal, setDeliveryPayModal] = useState(null); // { order, phase, dueState }
   const dispAnchorRefs = useRef(new Map());
   const toastTimerRef = useRef(null);
   const [busyId, setBusyId] = useState('');
@@ -407,10 +411,18 @@ export default function DelayedOnHoldTab({
     }
   };
 
-  const applyDisposition = async (order, action, phase = 'delivery') => {
+  const applyDisposition = async (order, action, phase = 'delivery', paymentChoice = null) => {
     if (isViewer) return;
     const oid = String(order.id || '').trim();
     if (!oid || busyId) return;
+    if (action === 'mark_delivered' && !paymentChoice) {
+      const dueState = getManualDeliveryDueState(order);
+      if (dueState.requiresPaymentPrompt) {
+        setConfirmModal(null);
+        setDeliveryPayModal({ order, phase, dueState });
+        return;
+      }
+    }
     const bags = bagsByOrder[oid] || [];
     const label = orderLabel(order);
     setBusyId(oid);
@@ -418,6 +430,16 @@ export default function DelayedOnHoldTab({
     try {
       const now = serverTimestamp();
       if (action === 'mark_delivered') {
+        const actorEmail = auth.currentUser?.email || actorName || 'manager';
+        const actorDisp = auth.currentUser?.displayName || actorName || actorEmail;
+        const actorUid = auth.currentUser?.uid || '';
+        const actorRole = isDeveloper ? 'developer' : isAdmin ? 'admin' : 'manager';
+        const payPatch = computeManualDeliveryPaymentPatch(
+          order,
+          paymentChoice || {},
+          { email: actorEmail, name: actorDisp, uid: actorUid, role: actorRole },
+          { source: 'manager_dashboard', timestampFactory: () => now },
+        );
         const batch = writeBatch(db);
         const affectedSlots = new Map();
         for (const b of bags) {
@@ -462,15 +484,19 @@ export default function DelayedOnHoldTab({
           status: 'delivered',
           zoneStatus: 'delivered',
           deliveredAt: now,
+          deliveredMarkedAt: now,
+          deliveryCompletedAt: now,
+          deliveredReason: 'manual_delay_disposition',
           completedAt: now,
           juteBagsDelivered: true,
           juteBagIds: [],
           readyBagIds: [],
           bags: [],
           updatedAt: now,
-          updatedBy: actorName,
+          ...payPatch,
         }, { merge: true });
         await batch.commit();
+        setDeliveryPayModal(null);
       } else if (action === 'cancel_order') {
         const guard = canCancelOrDeleteOrder(order);
         if (!guard.allowed) {
@@ -1397,6 +1423,16 @@ export default function DelayedOnHoldTab({
           onClose={() => setAssigningOrder(null)}
         />
       )}
+
+      <ManualDeliveryPaymentModal
+        open={Boolean(deliveryPayModal)}
+        orderLabel={deliveryPayModal ? orderLabel(deliveryPayModal.order) : ''}
+        customerName={deliveryPayModal?.order?.userName || deliveryPayModal?.order?.customerName || ''}
+        dueState={deliveryPayModal?.dueState || null}
+        submitting={Boolean(deliveryPayModal && busyId === deliveryPayModal.order?.id)}
+        onClose={() => setDeliveryPayModal(null)}
+        onConfirm={(choice) => applyDisposition(deliveryPayModal.order, 'mark_delivered', deliveryPayModal.phase, choice)}
+      />
     </div>
   );
 }

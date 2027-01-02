@@ -21,6 +21,7 @@ import {
   cleanServiceName,
   formatCompactStage,
   formatPieces,
+  getCanonicalPaymentPill,
   getPriorityMeta,
   isActivePriorityOrder,
   isRowInDateRange,
@@ -310,35 +311,7 @@ function channelStyle(leadSource) {
 }
 
 function getPaymentPill(row) {
-  const isCanc = row?.status === 'cancelled' || isCancelledOrder(row?.order || {});
-  if (isCanc) {
-    return {
-      tone: 'danger',
-      label: row?.payment?.isPaid && Number(row?.payment?.amount || 0) > 0 ? 'Cancelled · Paid' : 'Cancelled',
-    };
-  }
-  if (row?.weightPending) {
-    return { tone: 'warn', label: 'Weight pending' };
-  }
-  const isSub = isSubscriptionRow(row);
-  const amt = Math.round(Number(row?.payment?.amount ?? 0));
-  if (isSub && amt <= 0) {
-    return { tone: 'violet', label: 'Plan Covered' };
-  }
-  if (row?.partialMeta?.hasExplicitSplitDue && row.partialMeta.amountDue > 0) {
-    return { tone: 'warn', label: row.partialMeta.moneySplitLabel };
-  }
-  const statusRaw = String(row?.payment?.status || '').toLowerCase();
-  const methodLabel = row?.payment?.methodLabel || 'UPI';
-  if (statusRaw === 'failed') {
-    return { tone: 'danger', label: 'Payment Failed' };
-  }
-  if (row?.payment?.isPaid || statusRaw === 'paid') {
-    if (amt <= 0) return { tone: 'ok', label: '₹0 Covered' };
-    return { tone: 'ok', label: `${methodLabel} Paid` };
-  }
-  if (amt <= 0) return { tone: 'neutral', label: '₹0' };
-  return { tone: 'warn', label: `${methodLabel} Due ₹${amt.toLocaleString('en-IN')}` };
+  return getCanonicalPaymentPill(row);
 }
 
 export default function AllOrdersTab({
@@ -1928,12 +1901,19 @@ export default function AllOrdersTab({
                                 : `₹${amtVal.toLocaleString('en-IN')}`}
                           </td>
 
-                          <td style={{ whiteSpace: 'nowrap' }}>
+                          <td style={{ whiteSpace: 'nowrap' }} title={payPill.tooltip || undefined}>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                               <StatusPill tone={payPill.tone} size="xs" label={payPill.label} />
-                              {row._hasPass && <StatusPill tone="blue" size="xs" label="Pass" />}
-                              {isSubscriptionRow(row) && amtVal > 0 && (
-                                <StatusPill tone="violet" size="xs" label="Plan" />
+                              {payPill.planChip && (
+                                <StatusPill tone={payPill.planChip.tone} size="xs" label={payPill.planChip.label} />
+                              )}
+                              {(payPill.passBadge || row._hasPass) && (
+                                <StatusPill
+                                  tone="blue"
+                                  size="xs"
+                                  label="Andes Pass"
+                                  title={payPill.passBadge?.detail || 'Free delivery ≥₹149 · ₹10 steam iron'}
+                                />
                               )}
                             </div>
                           </td>

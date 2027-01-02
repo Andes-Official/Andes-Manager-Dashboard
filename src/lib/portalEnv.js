@@ -11,6 +11,22 @@ export function getPortalEnvironment(hostname) {
   return isPortalPreviewHost(hostname) ? "preview" : "production";
 }
 
+export function getAdminPortalOrigin(hostname) {
+  return isPortalPreviewHost(hostname)
+    ? "https://preview.admin.andes.co.in"
+    : "https://admin.andes.co.in";
+}
+
+export function buildAdminSubscriberUrl({ uid = "", phone = "", name = "", isPass = false } = {}, hostname) {
+  const origin = getAdminPortalOrigin(hostname);
+  const customerKey = String(uid || phone || name || "").trim();
+  const q = customerKey ? `&customer=${encodeURIComponent(customerKey)}` : "";
+  if (isPass) {
+    return `${origin}/admin/analytics?tab=memberships${q}`;
+  }
+  return `${origin}/admin/subscriptions?section=subscribers${q}`;
+}
+
 export function applyPreviewHeadMeta(baseTitle = "Andes Manager") {
   if (typeof document === "undefined" || !isPortalPreviewHost()) return;
   const current = String(document.title || baseTitle || "").trim();

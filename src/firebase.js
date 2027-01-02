@@ -1706,14 +1706,35 @@ export const MANUAL_STATUSES = [
 ];
 
 /** Sets the order's status by hand (managerUpdateOrderStatus). Marking it delivered also finishes it. */
-export async function changeOrderStatus(orderId, status, reason = '') {
+export async function changeOrderStatus(orderId, status, reason = '', extraMeta = null) {
   await httpsCallable(functions, 'managerUpdateOrderStatus')({ orderId, status, reason });
+  const isDelivered = String(status || '').toLowerCase().trim() === 'delivered';
+  const curEmail = auth.currentUser?.email || actor();
+  const curName = auth.currentUser?.displayName || curEmail;
+  const curUid = auth.currentUser?.uid || '';
+  if (isDelivered) {
+    const deliveredPatch = {
+      lastEditedBy: curEmail,
+      lastEditedByName: curName,
+      lastEditedByRole: extraMeta?.actorRole || 'manager',
+      lastEditedVia: 'manager_dashboard',
+      lastEditedAt: serverTimestamp(),
+      deliveredMarkedBy: curName,
+      deliveredMarkedByEmail: curEmail,
+      deliveredMarkedByUid: curUid,
+      deliveredReason: extraMeta?.deliveredReason || 'manual_status_change',
+      updatedAt: serverTimestamp(),
+      ...(extraMeta?.orderPatch && typeof extraMeta.orderPatch === 'object' ? extraMeta.orderPatch : {}),
+    };
+    await setDoc(doc(db, 'cartdetails', orderId), deliveredPatch, { merge: true }).catch(() => {});
+  }
+  const outcomeSuffix = extraMeta?.paymentOutcomeLabel ? ` · Payment: ${extraMeta.paymentOutcomeLabel}` : '';
   await setDoc(doc(verCol, orderId), {
-    history: arrayUnion(historyEntry('status_change', `Status set to "${status}"${reason ? ` — ${reason}` : ''}`)),
+    history: arrayUnion(historyEntry('status_change', `Status set to "${status}"${reason ? ` — ${reason}` : ''}${outcomeSuffix}`)),
     updatedAt: serverTimestamp(),
     updatedBy: actor(),
   }, { merge: true });
-  logMgrStaffActivity('order_status_changed', `Set order ${orderId} status to "${status}"${reason ? ` · ${reason}` : ''}`, '', { orderId, status, reason });
+  logMgrStaffActivity('order_status_changed', `Set order ${orderId} status to "${status}"${reason ? ` · ${reason}` : ''}${outcomeSuffix}`, '', { orderId, status, reason, ...(extraMeta?.paymentOutcome ? { paymentOutcome: extraMeta.paymentOutcome } : {}) });
 }
 
 import { formatAssignError } from './lib/errorGuidance';
@@ -4219,17 +4240,37 @@ export async function fetchUserProfile(userId) {
         society: String(u.society || u.hostel || u.hostelName || '').trim(),
         room: String(u.room || u.roomNo || u.flatNo || '').trim(),
         subscriptionActive: Boolean(u.subscriptionActive),
+        subscriptionRevoked: Boolean(u.subscriptionRevoked),
         subscriptionPlan: plan,
         subscriptionPlanId: String(u.subscriptionPlanId || plan?.planId || plan?.id || '').trim(),
         subscriptionPlanLabel: String(plan?.label || plan?.name || u.subscriptionPlanLabel || '').trim(),
         subscriptionPlanKind: String(plan?.kind || '').trim(),
         subscriptionPlanKg: plan?.kg ?? u.subscriptionPlanKg ?? null,
         subscriptionPlanPieces: plan?.pieces ?? u.subscriptionPlanPieces ?? null,
+        subscriptionUsedPieces: u.subscriptionUsedPieces || u.subscriptionPiecesUsed || null,
+        subscriptionUsedPickups: Number(u.subscriptionUsedPickups ?? u.subscriptionPickupsUsed ?? 0) || 0,
+        subscriptionFreePickups: Number(plan?.freePickups ?? plan?.freeDeliveries ?? u.subscriptionFreePickups ?? 0) || 0,
         subscriptionAmount: Number(u.subscriptionAmount ?? plan?.price ?? 0) || 0,
         subscriptionStartDate: u.subscriptionStartDate || null,
         subscriptionExpiryDate: u.subscriptionExpiryDate || u.subscriptionExpiry || null,
         subscriptionUsedKg: Number(u.subscriptionUsedKg) || 0,
         subscriptionGrantNote: String(u.subscriptionGrantNote || '').trim(),
+        isEmployeeBenefit: Boolean(
+          u.isEmployeeBenefit
+          || u.subscriptionPlanId === 'soc_employee_benefit'
+          || String(u.subscriptionPlanId || '').toLowerCase().startsWith('emp_')
+          || plan?.isEmployeeBenefit
+          || plan?.unlimited,
+        ),
+        passActive: Boolean(u.passActive) && !u.passRevoked,
+        passRevoked: Boolean(u.passRevoked),
+        passPlanId: String(u.passPlanId || u.andesPass?.planId || '').trim(),
+        passLabel: String(u.passLabel || u.andesPass?.label || (u.passActive ? 'Andes Pass' : '')).trim(),
+        passStartDate: u.passStartDate || u.andesPass?.startDate || null,
+        passExpiryDate: u.passExpiryDate || u.andesPass?.expiryDate || null,
+        passFreeDeliveryThreshold: Number(u.passFreeDeliveryThreshold ?? u.andesPass?.freeDeliveryThreshold ?? 149) || 149,
+        passSteamIronPrice: Number(u.passSteamIronPrice ?? u.andesPass?.steamIronPrice ?? 10) || 10,
+        passInheritedFromEmployeeBenefit: Boolean(u.passInheritedFromEmployeeBenefit || u.andesPass?.inheritedFromEmployeeBenefit),
       },
       error: null,
     };

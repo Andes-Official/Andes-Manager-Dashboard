@@ -27,6 +27,13 @@ import { httpsCallable } from 'firebase/functions';
 import { canCancelOrDeleteOrder, collectRiderPartialTrips, fmtInrPlain } from '../../lib/partialDelivery';
 import { isActiveDispatchRider } from '../../lib/walkIn';
 import {
+  DELIVERY_PAYMENT_OUTCOMES,
+  STILL_DUE_REASON_PRESETS,
+  computeManualDeliveryPaymentPatch,
+  getManualDeliveryDueState,
+  validateManualDeliveryPaymentChoice,
+} from '../../lib/manualDeliveryPayment';
+import {
   adminMassReassignRider,
   adminReAutoAssignAll,
   adminUpdateRiderShift,
@@ -870,13 +877,47 @@ export default function RidersTab({
 
   const handleConfirmOrderStatus = async () => {
     if (!statusTarget?.order?.id || !statusTarget?.nextStatus || statusBusy) return;
+    const isDeliv = String(statusTarget.nextStatus).toLowerCase() === 'delivered';
+    const dueState = isDeliv ? getManualDeliveryDueState(statusTarget.order) : null;
+    if (isDeliv && dueState?.requiresPaymentPrompt) {
+      const check = validateManualDeliveryPaymentChoice(
+        { outcome: statusTarget.payOutcome || '', dueReason: statusTarget.dueReason || '' },
+        dueState,
+      );
+      if (!check.ok) {
+        setError(check.error);
+        return;
+      }
+    }
     setStatusBusy(true);
     setError('');
     try {
+      const curEmail = auth.currentUser?.email || 'manager';
+      const curName = auth.currentUser?.displayName || curEmail;
+      const curUid = auth.currentUser?.uid || '';
+      let extraMeta = null;
+      if (isDeliv) {
+        const orderPatch = computeManualDeliveryPaymentPatch(
+          statusTarget.order,
+          dueState?.requiresPaymentPrompt ? { outcome: statusTarget.payOutcome, dueReason: statusTarget.dueReason } : {},
+          { email: curEmail, name: curName, uid: curUid, role: isDeveloper ? 'developer' : isAdmin ? 'admin' : 'manager' },
+          { source: 'manager_dashboard', timestampFactory: () => serverTimestamp() },
+        );
+        const outcomeInfo = DELIVERY_PAYMENT_OUTCOMES.find((o) => o.id === statusTarget.payOutcome);
+        extraMeta = {
+          deliveredReason: 'manual_status_change',
+          orderPatch,
+          paymentOutcome: statusTarget.payOutcome || undefined,
+          paymentOutcomeLabel: outcomeInfo
+            ? (statusTarget.payOutcome === 'still_due' ? `${outcomeInfo.label} (${String(statusTarget.dueReason || '').trim()})` : outcomeInfo.label)
+            : undefined,
+        };
+      }
       await changeOrderStatus(
         statusTarget.order.id,
         statusTarget.nextStatus,
-        statusTarget.reason?.trim() || 'Updated from Riders drawer'
+        statusTarget.reason?.trim() || 'Updated from Riders drawer',
+        extraMeta,
       );
       flashNotice(`Order #${statusTarget.order.globalOrderNumber || statusTarget.order.id.slice(-6)} status set to "${statusTarget.nextStatus}".`);
       setStatusTarget(null);
@@ -3119,49 +3160,103 @@ export default function RidersTab({
       )}
 
       {/* Change Status Modal */}
-      {statusTarget && portalNode(
-        <div
-          className="ck-modal-wrap"
-          style={{ zIndex: 9620 }}
-          onClick={() => !statusBusy && setStatusTarget(null)}
-        >
-          <div className="ck-overlay" />
-          <div className="ck-modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', color: 'var(--ck-text)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 14 }}>
-                Change Status · #{statusTarget.order.globalOrderNumber || statusTarget.order.id.slice(-6).toUpperCase()}
-              </strong>
-              <button type="button" onClick={() => !statusBusy && setStatusTarget(null)} className="ck-icon-btn">
-                <X size={16} />
-              </button>
-            </div>
-            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12.5 }}>
-              <select
-                className="ck-input"
-                value={statusTarget.nextStatus}
-                onChange={(e) => setStatusTarget((p) => ({ ...p, nextStatus: e.target.value }))}
-              >
-                {MANUAL_STATUSES.map((st) => (
-                  <option key={st} value={st}>{st}</option>
-                ))}
-              </select>
-              <input
-                className="ck-input"
-                type="text"
-                value={statusTarget.reason}
-                onChange={(e) => setStatusTarget((p) => ({ ...p, reason: e.target.value }))}
-                placeholder="Note (optional)"
-              />
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="ck-btn-secondary" disabled={statusBusy} onClick={() => setStatusTarget(null)}>Cancel</button>
-                <button type="button" className="ck-btn-primary" disabled={statusBusy} onClick={handleConfirmOrderStatus}>
-                  {statusBusy ? 'Updating…' : 'Update Status'}
+      {statusTarget && portalNode((() => {
+        const isDeliv = String(statusTarget.nextStatus || '').toLowerCase() === 'delivered';
+        const dueState = isDeliv ? getManualDeliveryDueState(statusTarget.order) : null;
+        const needsPayGate = Boolean(isDeliv && dueState?.requiresPaymentPrompt);
+        return (
+          <div
+            className="ck-modal-wrap"
+            style={{ zIndex: 9620 }}
+            onClick={() => !statusBusy && setStatusTarget(null)}
+          >
+            <div className="ck-overlay" />
+            <div className="ck-modal-card" style={{ maxWidth: 480 }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ padding: '14px 18px', background: 'var(--ck-surface-2)', borderBottom: '1px solid var(--ck-border)', color: 'var(--ck-text)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 14 }}>
+                  Change Status · #{statusTarget.order.globalOrderNumber || statusTarget.order.id.slice(-6).toUpperCase()}
+                </strong>
+                <button type="button" onClick={() => !statusBusy && setStatusTarget(null)} className="ck-icon-btn">
+                  <X size={16} />
                 </button>
+              </div>
+              <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12.5 }}>
+                <select
+                  className="ck-input"
+                  value={statusTarget.nextStatus}
+                  onChange={(e) => setStatusTarget((p) => ({ ...p, nextStatus: e.target.value, payOutcome: '', dueReason: '' }))}
+                >
+                  {MANUAL_STATUSES.map((st) => (
+                    <option key={st} value={st}>{st}</option>
+                  ))}
+                </select>
+                <input
+                  className="ck-input"
+                  type="text"
+                  value={statusTarget.reason}
+                  onChange={(e) => setStatusTarget((p) => ({ ...p, reason: e.target.value }))}
+                  placeholder="Note (optional)"
+                />
+                {needsPayGate && (
+                  <div style={{ borderRadius: 10, border: '1px solid var(--ck-warn-border)', background: 'var(--ck-warn-soft)', padding: 11, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ck-warn)' }}>
+                      ₹{dueState.due.toLocaleString('en-IN')} is still unpaid. Confirm how payment was handled:
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 6 }}>
+                      {DELIVERY_PAYMENT_OUTCOMES.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setStatusTarget((p) => ({ ...p, payOutcome: opt.id }))}
+                          className={statusTarget.payOutcome === opt.id ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                          style={{ fontSize: 11.5, padding: '6px 9px', justifyContent: 'flex-start' }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {statusTarget.payOutcome === 'still_due' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                          {STILL_DUE_REASON_PRESETS.map((pr) => (
+                            <button
+                              key={pr}
+                              type="button"
+                              onClick={() => setStatusTarget((p) => ({ ...p, dueReason: pr }))}
+                              className={statusTarget.dueReason === pr ? 'ck-btn-primary' : 'ck-btn-secondary'}
+                              style={{ fontSize: 10.5, padding: '3px 8px', borderRadius: 999 }}
+                            >
+                              {pr}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          className="ck-input"
+                          type="text"
+                          value={statusTarget.dueReason || ''}
+                          onChange={(e) => setStatusTarget((p) => ({ ...p, dueReason: e.target.value }))}
+                          placeholder="Reason for delivering unpaid (required)"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button type="button" className="ck-btn-secondary" disabled={statusBusy} onClick={() => setStatusTarget(null)}>Cancel</button>
+                  <button
+                    type="button"
+                    className="ck-btn-primary"
+                    disabled={statusBusy || (needsPayGate && (!statusTarget.payOutcome || (statusTarget.payOutcome === 'still_due' && String(statusTarget.dueReason || '').trim().length < 3)))}
+                    onClick={handleConfirmOrderStatus}
+                  >
+                    {statusBusy ? 'Updating…' : 'Update Status'}
+                  </button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })())}
 
       {/* Restricted 2-Step Cancel Order Modal */}
       {cancelTarget && portalNode(

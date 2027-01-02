@@ -1873,6 +1873,395 @@ export function calculateB2bBatchRevenue(entry, countOnDate = 1, { ignoreManual 
   return Math.round(total);
 }
 
+/** True when an order is covered under the internal Employee Benefit perk (distinct from paid customer plans). */
+export function isEmployeeBenefitOrder(rowOrOrder) {
+  const o = rowOrOrder?.order || rowOrOrder || {};
+  const pid = String(
+    o.subscriptionCover?.planId
+    || o.breakdown?.subscription?.planId
+    || o.subscriptionPlanId
+    || o.planId
+    || '',
+  ).trim().toLowerCase();
+  const label = String(
+    o.subscriptionCover?.label
+    || o.breakdown?.subscription?.label
+    || o.subscriptionPlanLabel
+    || o.planLabel
+    || '',
+  ).trim();
+  return Boolean(
+    o.isEmployeeBenefit === true
+    || o.employeeBenefit === true
+    || o.isUnlimitedBenefit === true
+    || o.subscriptionCover?.isEmployeeBenefit === true
+    || o.subscriptionCover?.employeeBenefit === true
+    || o.subscriptionCover?.unlimited === true
+    || o.breakdown?.subscription?.employeeBenefit === true
+    || o.breakdown?.subscription?.isEmployeeBenefit === true
+    || o.breakdown?.subscription?.unlimited === true
+    || pid === 'soc_employee_benefit'
+    || pid.startsWith('emp_')
+    || /employee\s*benefit/i.test(label),
+  );
+}
+
+/** True when an order doc carries any Andes Pass flag or benefit, even if stacked with a subscription. */
+export function hasAndesPassSignal(rowOrOrder) {
+  const o = rowOrOrder?.order || rowOrOrder || {};
+  return Boolean(
+    o.passApplied
+    || o.andesPassApplied
+    || o.hasAndesPass
+    || o.passActive
+    || o.freeDeliveryByPass
+    || o.deliveryFeeWaivedByPass
+    || o.passPlanId
+    || o.passTier
+    || num(o.passSteamIroningDiscount) > 0
+    || num(o.passDiscount) > 0
+    || num(o.andesPassDiscount) > 0,
+  );
+}
+
+function formatPlanIdHuman(rawId) {
+  const s = String(rawId || '').trim();
+  if (!s) return '';
+  if (s.toLowerCase() === 'soc_employee_benefit' || s.toLowerCase().startsWith('emp_')) return 'Employee Benefit';
+  if (s.toLowerCase().includes('soc_andes_pass')) return 'Legacy Andes Plan (Iron + Dry Clean)';
+  if (s.toLowerCase() === 'plan_premium_sub_999') return 'Premium Subscription';
+  if (s.toLowerCase() === 'plan_plus_sub_499') return 'Plus Subscription';
+  if (s.toLowerCase() === 'plan_starter_pass') return 'Starter Pass';
+  return s
+    .replace(/^(plan_|soc_|stu_)/i, '')
+    .replace(/_m[a-z0-9]{7,}$/i, '')
+    .replace(/_/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Extracts rider-added or post-booking `extraServices` entries so managers see 100%
+ * of items (e.g. uncovered Door Mat added by rider after booking).
+ */
+export function extractExtraServicesSummary(order) {
+  const o = order?.order || order || {};
+  const raw = o.extraServices;
+  if (!raw) return [];
+  const items = [];
+  const pushOne = (entry, fallbackName = '') => {
+    if (!entry || typeof entry !== 'object') return;
+    const rawName = String(entry.name || entry.serviceName || entry.service || entry.item || fallbackName || '').trim();
+    if (!rawName) return;
+    const qty = Math.max(0, num(entry.qty ?? entry.quantity ?? entry.count ?? entry.pieces ?? 1));
+    const kg = Math.max(0, num(entry.kg ?? entry.weight));
+    const unitPrice = Math.max(0, num(entry.price ?? entry.rate ?? entry.unitPrice));
+    const totalPrice = Math.max(0, num(entry.amount ?? entry.total ?? entry.totalCost ?? (unitPrice > 0 ? unitPrice * (kg > 0 ? kg : qty || 1) : 0)));
+    const addedAtMs = anyTsToMs(entry.addedAt ?? entry.timestamp ?? entry.createdAt ?? entry.at);
+    items.push({
+      name: cleanServiceName(rawName),
+      rawName,
+      qty: qty || 1,
+      kg,
+      unitPrice: Math.round(unitPrice),
+      amount: Math.round(totalPrice),
+      addedAtMs,
+      addedBy: String(entry.addedBy || entry.by || '').trim(),
+      isIronOrDryClean: /iron|dry[_\s-]*clean/i.test(rawName),
+    });
+  };
+  if (Array.isArray(raw)) {
+    raw.forEach((entry) => pushOne(entry));
+  } else if (typeof raw === 'object') {
+    Object.entries(raw).forEach(([k, v]) => {
+      if (v && typeof v === 'object') pushOne(v, k);
+      else if (num(v) > 0) pushOne({ name: k, qty: num(v) }, k);
+    });
+  }
+  return items;
+}
+
+/**
+ * Classifies an order's subscription / employee benefit / Andes Pass coverage
+ * and produces human-readable reasons for any remaining due or delivery fee.
+ */
+export function classifyOrderCoverage(row, overrides = {}) {
+  const o = row?.order || row || {};
+  const isEmp = isEmployeeBenefitOrder(o);
+  const subCoverObj = o.subscriptionCover && typeof o.subscriptionCover === 'object' ? o.subscriptionCover : null;
+  const bdSubObj = o.breakdown?.subscription && typeof o.breakdown.subscription === 'object' ? o.breakdown.subscription : null;
+
+  const isPlanApplied = Boolean(
+    isEmp
+    || o.usesSubscription === true
+    || o.source === 'subscription_form'
+    || String(o.type || '').toLowerCase() === 'subscription'
+    || num(subCoverObj?.discount) > 0
+    || num(subCoverObj?.covered) > 0
+    || num(bdSubObj?.discount) > 0
+    || num(o.subscriptionDiscount) > 0,
+  );
+  const hasSubscription = Boolean(
+    isPlanApplied
+    || o.subscriptionOrder === true
+    || o.isSubscriptionOrder === true
+    || subCoverObj
+    || bdSubObj,
+  );
+  const hasAndesPass = hasAndesPassSignal(o);
+  const extraServices = extractExtraServicesSummary(o);
+
+  const planId = String(subCoverObj?.planId || bdSubObj?.planId || o.subscriptionPlanId || o.planId || '').trim();
+  const planLabel = isEmp
+    ? 'Employee Benefit'
+    : String(subCoverObj?.label || bdSubObj?.label || o.subscriptionPlanLabel || '').trim()
+      || formatPlanIdHuman(planId)
+      || (hasSubscription ? 'Monthly Subscription' : '');
+
+  const bdItemsSubtotal = Math.round(num(o?.breakdown?.perKg?.subtotal) + num(o?.breakdown?.perPiece?.subtotal));
+  const rawCoveredDiscount = Math.round(Math.max(
+    num(subCoverObj?.discount),
+    num(bdSubObj?.discount),
+    num(o.subscriptionDiscount),
+  ));
+  const passDiscount = Math.round(Math.max(
+    num(o.passSteamIroningDiscount),
+    num(o.passDiscount),
+    num(o.andesPassDiscount),
+  ));
+
+  const deliveryFee = Math.round(Math.max(num(o.deliveryFee), num(o.deliveryCharge)));
+  const totalAmountField = num(o.totalAmount);
+  const totalCostField = num(o.totalCost ?? o.total ?? o.payableAmount ?? o.breakdown?.total ?? row?.payment?.amount ?? 0);
+  const effectiveTotal = Math.round(Math.max(
+    0,
+    totalAmountField > 0 && totalCostField > 0 && totalAmountField === deliveryFee
+      ? totalAmountField
+      : (num(o.totalCost) > 0 ? num(o.totalCost) : totalCostField),
+  ));
+  const due = Math.round(
+    overrides.due !== undefined
+      ? num(overrides.due)
+      : (row?.payment?.isPaid ? 0 : Math.max(0, num(row?.amountDue ?? o.amountDue ?? effectiveTotal))),
+  );
+  const itemsSubtotal = Math.round(overrides.itemsSubtotal !== undefined ? num(overrides.itemsSubtotal) : bdItemsSubtotal);
+
+  // Detect stale breakdown vs post-booking rider extraServices (e.g. Geetanjali #3788)
+  const calcAtMs = anyTsToMs(o?.breakdown?.calculatedAt);
+  const hasPostCalcExtras = extraServices.length > 0 && (calcAtMs <= 0 || extraServices.some((x) => x.addedAtMs > calcAtMs));
+  const uncoveredExtras = extraServices.filter((x) => !x.isIronOrDryClean || x.amount > 0);
+  const extraServicesSum = extraServices.reduce((s, x) => s + x.amount, 0);
+
+  // Compute implied covered discount when plan zeroed item prices (e.g. Haresh #3769 or Aryan #283169)
+  const coveredDiscount = rawCoveredDiscount > 0
+    ? rawCoveredDiscount
+    : ((isEmp || isPlanApplied) && itemsSubtotal > 0 && effectiveTotal <= deliveryFee
+      ? itemsSubtotal
+      : 0);
+
+  let dueReason = '';
+  let deliveryFeeReason = '';
+
+  if (deliveryFee > 0) {
+    if (hasSubscription && !hasAndesPass) {
+      deliveryFeeReason = `₹${deliveryFee} delivery fee applies (plan is not an active Andes Pass free-delivery tier, or free deliveries / ₹300 threshold not met).`;
+    } else if (hasAndesPass && itemsSubtotal > 0 && itemsSubtotal < 149) {
+      deliveryFeeReason = `₹${deliveryFee} delivery fee applies because order subtotal (₹${itemsSubtotal}) is below the ₹149 Andes Pass free-delivery minimum.`;
+    } else if (itemsSubtotal > 0 && itemsSubtotal < 300) {
+      deliveryFeeReason = `₹${deliveryFee} delivery fee applies (below ₹300 free-delivery threshold).`;
+    } else {
+      deliveryFeeReason = `₹${deliveryFee} delivery fee applied on this order.`;
+    }
+  } else if (hasAndesPass) {
+    deliveryFeeReason = 'Free delivery via Andes Pass (₹149+ order perk).';
+  } else if (isEmp) {
+    deliveryFeeReason = 'Free delivery (Employee Benefit).';
+  } else if (isPlanApplied) {
+    deliveryFeeReason = 'Free delivery under subscription plan.';
+  }
+
+  if (due > 0 && hasSubscription) {
+    const isDeliveryOnly = deliveryFee > 0 && (Math.abs(effectiveTotal - deliveryFee) <= 2 || Math.abs(due - deliveryFee) <= 2 || (totalAmountField === deliveryFee && totalAmountField > 0));
+    if (isDeliveryOnly) {
+      dueReason = `Items covered under plan; ₹${deliveryFee} delivery fee applies because this order/plan fell outside free-delivery eligibility.`;
+    } else if (hasPostCalcExtras && uncoveredExtras.length > 0) {
+      const names = uncoveredExtras.slice(0, 2).map((x) => `${x.name}${x.amount > 0 ? ` (₹${x.amount})` : ''}`).join(', ');
+      dueReason = `Rider added ${names} after initial booking. Items outside the plan quota were billed separately.`;
+    } else if (!isPlanApplied && o.subscriptionOrder === true) {
+      dueReason = 'Customer holds a subscription, but plan cover was not applied when this order was billed (regular rates charged). Verify quota & eligible services before collecting.';
+    } else if (coveredDiscount > 0) {
+      dueReason = `Plan covered ₹${coveredDiscount.toLocaleString('en-IN')}; remaining ₹${due.toLocaleString('en-IN')} is for uncovered items, over-quota pieces, or delivery fee.`;
+    } else if (extraServicesSum > 0) {
+      dueReason = `Includes rider-added extra items (₹${extraServicesSum.toLocaleString('en-IN')}) outside plan cover.`;
+    } else {
+      dueReason = `Subscription order has ₹${due.toLocaleString('en-IN')} due (uncovered items, quota limit, or delivery fee).`;
+    }
+  }
+
+  const kind = isEmp && due <= 0
+    ? 'employee_benefit'
+    : (isPlanApplied && due <= 0)
+      ? 'plan_covered'
+      : (hasSubscription && due > 0)
+        ? (isPlanApplied ? 'plan_partial' : 'subscriber_regular')
+        : hasAndesPass
+          ? 'pass'
+          : 'regular';
+
+  const piecesLeft = subCoverObj?.piecesLeft || bdSubObj?.piecesLeft || null;
+
+  return {
+    kind,
+    isEmployeeBenefit: isEmp,
+    hasSubscription,
+    isPlanApplied,
+    hasAndesPass,
+    planId,
+    planLabel,
+    coveredDiscount,
+    passDiscount,
+    piecesLeft,
+    deliveryFee,
+    dueReason,
+    deliveryFeeReason,
+    extraServices,
+    hasPostCalcExtras,
+    passBadge: hasAndesPass
+      ? { label: 'Andes Pass', detail: 'Free delivery ≥₹149 · ₹10 steam iron' }
+      : null,
+  };
+}
+
+/**
+ * Single canonical payment & coverage pill used across All Orders, B2C cards,
+ * Order Details Drawer, and Customer Drawer.
+ */
+export function getCanonicalPaymentPill(row) {
+  const isCanc = row?.status === 'cancelled' || isCancelledOrder(row?.order || {});
+  const cov = classifyOrderCoverage(row);
+  const amt = Math.round(Number(row?.payment?.amount ?? 0));
+  const methodLabel = row?.payment?.methodLabel || 'UPI';
+  if (isCanc) {
+    return {
+      tone: 'danger',
+      label: row?.payment?.isPaid && amt > 0 ? 'Cancelled · Paid' : 'Cancelled',
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: null,
+      tooltip: '',
+    };
+  }
+  if (row?.weightPending) {
+    return {
+      tone: 'warn',
+      label: 'Weight pending',
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: cov.isEmployeeBenefit ? { tone: 'blue', label: 'Employee Benefit' } : (cov.hasSubscription ? { tone: 'violet', label: 'Plan' } : null),
+      tooltip: cov.dueReason || cov.deliveryFeeReason || '',
+    };
+  }
+  if (cov.isEmployeeBenefit && amt <= 0) {
+    return {
+      tone: 'blue',
+      label: 'Employee Benefit',
+      badgeSub: 'Staff perk · ₹0',
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: null,
+      tooltip: 'Covered under internal Andes Employee Benefit (not a paid customer subscription).',
+    };
+  }
+  if (cov.isPlanApplied && amt <= 0 && !row?.partialMeta?.hasExplicitSplitDue) {
+    return {
+      tone: 'violet',
+      label: 'Plan Covered',
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: null,
+      tooltip: cov.coveredDiscount > 0 ? `Plan covered ₹${cov.coveredDiscount.toLocaleString('en-IN')}` : 'Covered by monthly subscription plan.',
+    };
+  }
+  if (row?.partialMeta?.hasExplicitSplitDue && row.partialMeta.amountDue > 0) {
+    return {
+      tone: 'warn',
+      label: row.partialMeta.moneySplitLabel,
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: cov.isEmployeeBenefit
+        ? { tone: 'blue', label: 'Employee Benefit' }
+        : cov.hasSubscription
+          ? { tone: 'violet', label: cov.isPlanApplied ? 'Plan' : 'Sub' }
+          : null,
+      tooltip: cov.dueReason || '',
+    };
+  }
+  const statusRaw = String(row?.payment?.status || '').toLowerCase();
+  if (statusRaw === 'failed') {
+    return {
+      tone: 'danger',
+      label: 'Payment Failed',
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: cov.hasSubscription ? { tone: 'violet', label: 'Plan' } : null,
+      tooltip: cov.dueReason || '',
+    };
+  }
+  if (row?.payment?.isPaid || statusRaw === 'paid') {
+    if (amt <= 0) {
+      return {
+        tone: cov.isEmployeeBenefit ? 'blue' : 'ok',
+        label: cov.isEmployeeBenefit ? 'Employee Benefit' : '₹0 Covered',
+        coverage: cov,
+        passBadge: cov.passBadge,
+        planChip: null,
+        tooltip: cov.dueReason || cov.deliveryFeeReason || '',
+      };
+    }
+    return {
+      tone: 'ok',
+      label: `${methodLabel} Paid`,
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: cov.isEmployeeBenefit
+        ? { tone: 'blue', label: 'Employee Benefit' }
+        : cov.hasSubscription
+          ? { tone: 'violet', label: cov.isPlanApplied ? 'Plan' : 'Sub' }
+          : null,
+      tooltip: cov.deliveryFeeReason || '',
+    };
+  }
+  if (amt <= 0) {
+    return {
+      tone: 'neutral',
+      label: '₹0',
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: null,
+      tooltip: '',
+    };
+  }
+  if (cov.hasSubscription) {
+    const prefix = cov.isEmployeeBenefit ? 'Employee · Due' : (cov.isPlanApplied ? 'Plan + Due' : 'Sub · Due');
+    return {
+      tone: 'warn',
+      label: `${prefix} ₹${amt.toLocaleString('en-IN')}`,
+      coverage: cov,
+      passBadge: cov.passBadge,
+      planChip: null,
+      tooltip: cov.dueReason || '',
+    };
+  }
+  return {
+    tone: 'warn',
+    label: `${methodLabel} Due ₹${amt.toLocaleString('en-IN')}`,
+    coverage: cov,
+    passBadge: cov.passBadge,
+    planChip: null,
+    tooltip: cov.deliveryFeeReason || '',
+  };
+}
+
 /** An order that belongs to a subscription customer's plan (not a regular paid order). */
 export function isSubscriptionRow(r) {
   const o = r?.order || {};
@@ -2309,6 +2698,7 @@ export function computeCanonicalOrderBill(row) {
     partialMetaRaw.hadPartialDeliveries ||
     num(o?.amountPaid) > 0 ||
     num(o?.manualPaidAmount) > 0;
+  const isEmployeeBenefit = isEmployeeBenefitOrder(o);
   const isPlanCovered = isSubscriptionRow(row) && !hasRealPaymentEvidence && num(o?.totalCost ?? row?.payment?.amount ?? 0) <= 0;
   const total = hasManualZero
     ? 0
@@ -2327,8 +2717,17 @@ export function computeCanonicalOrderBill(row) {
     : (partialMeta.hasExplicitSplitDue
       ? Math.max(0, Math.round(partialMeta.amountDue))
       : Math.max(0, total - paid));
+  const coverage = classifyOrderCoverage(row, { due, itemsSubtotal });
+  const extraServicesSum = coverage.extraServices.reduce((s, x) => s + x.amount, 0);
+  const explainedByPlanOrExtras =
+    Boolean(
+      coverage.isEmployeeBenefit
+      || (coverage.hasSubscription && (coverage.coveredDiscount > 0 || (deliveryFee > 0 && Math.abs(total - deliveryFee) <= 2) || (coverage.hasPostCalcExtras && extraServicesSum > 0)))
+      || (coverage.hasPostCalcExtras && Math.abs(extraServicesSum - total) <= 2),
+    );
   const hasSubtotalMismatch =
     !weightPending &&
+    !explainedByPlanOrExtras &&
     itemsSubtotal > 0 &&
     rawCanonical > 0 &&
     Math.abs(itemsSubtotal - total) > 2 &&
@@ -2339,6 +2738,8 @@ export function computeCanonicalOrderBill(row) {
     deliveryFee,
     convenienceFee,
     discount,
+    planDiscount: coverage.coveredDiscount,
+    passDiscount: coverage.passDiscount,
     walletUsed,
     total,
     paid,
@@ -2352,6 +2753,11 @@ export function computeCanonicalOrderBill(row) {
     weightPending,
     hasUnweighedKg,
     isPlanCovered,
+    isEmployeeBenefit,
+    coverage,
+    extraServicesItems: coverage.extraServices,
+    deliveryFeeReason: coverage.deliveryFeeReason,
+    dueReason: coverage.dueReason,
     hasSubtotalMismatch,
   };
 }
@@ -2903,9 +3309,230 @@ export function resolveCancellationAttribution(order = null, verification = null
 }
 
 /**
+ * Turns raw backend audit JSON diffs (e.g. Service Breakdown JSON blobs or camelCase keys)
+ * into plain human-readable text.
+ */
+export function humanizeAuditSummary(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return '';
+  let out = txt;
+  // Replace `Service Breakdown (... -> {...})` or raw JSON object blobs
+  out = out.replace(/Service Breakdown\s*\([^)]*->\s*(\{[^}]*(?:\{[^}]*\}[^}]*)*\})\)/gi, (_, jsonStr) => {
+    try {
+      const parsed = JSON.parse(jsonStr);
+      const parts = [];
+      for (const [k, v] of Object.entries(parsed || {})) {
+        if (!v || typeof v !== 'object') continue;
+        const kg = num(v.kg);
+        const qty = num(v.qty ?? v.count ?? v.pieces);
+        if (kg > 0 || qty > 0) {
+          const label = cleanServiceName(k);
+          const detail = [kg > 0 ? `${Math.round(kg * 100) / 100} kg` : '', qty > 0 ? `${qty} pc${qty === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+          parts.push(`${label} ${detail}`);
+        }
+      }
+      return parts.length ? `Service breakdown updated: ${parts.join(' · ')}` : 'Service breakdown updated';
+    } catch {
+      return 'Service breakdown updated';
+    }
+  });
+  // Generic inline JSON object fallback so raw braces never pollute the Activity Log
+  out = out.replace(/\{[^{}]*"(?:dry_clean|wash_fold|wash_iron|iron|shoes|kg|qty)"[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/gi, (blob) => {
+    try {
+      const parsed = JSON.parse(blob);
+      const parts = Object.entries(parsed || {})
+        .filter(([, v]) => v && (typeof v === 'object' ? (num(v.kg) > 0 || num(v.qty) > 0) : num(v) > 0))
+        .map(([k, v]) => {
+          if (typeof v === 'object') {
+            return `${cleanServiceName(k)} ${[num(v.kg) > 0 ? `${v.kg}kg` : '', num(v.qty) > 0 ? `${v.qty}pcs` : ''].filter(Boolean).join(' ')}`.trim();
+          }
+          return `${cleanServiceName(k)}: ${v}`;
+        });
+      return parts.length ? parts.join(', ') : 'updated';
+    } catch {
+      return 'updated';
+    }
+  });
+  const keyReplacements = [
+    [/\bzoneStatus\b/g, 'Zone status'],
+    [/\bjuteBagsDelivered\b/g, 'Bags delivered flag'],
+    [/\bdeliveredJuteBagIds\b/g, 'Delivered bags'],
+    [/\bpendingJuteBagIds\b/g, 'Pending bags'],
+    [/\breadyBagIds\b/g, 'Ready bags'],
+    [/\bmanual_rack_inspection\b/g, 'Manual rack release (Floor & Bags)'],
+    [/\bconflict_bag_reassigned\b/g, 'Bag conflict reassigned'],
+    [/\bmanager_dashboard\b/g, 'Manager Dashboard'],
+    [/\badmin_portal\b/g, 'Admin Portal'],
+    [/\bpaymentDoneOnDelivery\b/g, 'Paid on delivery'],
+    [/\bpaymentStatus\b/g, 'Payment status'],
+    [/\bamountDue\b/g, 'Amount due'],
+  ];
+  for (const [re, rep] of keyReplacements) out = out.replace(re, rep);
+  // Collapse noisy array diffs like `[a,b] -> []`
+  out = out.replace(/\s*\(—\s*->\s*\[\s*\]\)/g, ' (none)');
+  return out.replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * Produces a single-place bag lifecycle summary for an order:
+ * total unique bags ever assigned, currently active bags (with rack slots), and released/delivered bags.
+ */
+export function buildOrderBagLifecycleSummary(row, bagEvents = []) {
+  const o = row?.order || row || {};
+  const isClosed = Boolean(row?.isDelivered || isOrderClosed(o.status) || isOrderClosed(o.zoneStatus) || isCancelledOrder(o));
+  const map = new Map();
+
+  const normCode = (raw) => String(raw || '').trim().toUpperCase();
+  const ensure = (rawCode) => {
+    const code = normCode(rawCode);
+    if (!code || code === 'NULL' || code === 'UNDEFINED') return null;
+    if (!map.has(code)) {
+      map.set(code, {
+        code,
+        status: 'active',
+        slot: '',
+        assignedAtMs: 0,
+        releasedAtMs: 0,
+        releaseReason: '',
+        actor: '',
+        eventsCount: 0,
+      });
+    }
+    return map.get(code);
+  };
+
+  const activeSet = new Set();
+  const orderBagEntries = Array.isArray(o.bags) ? o.bags : [];
+  orderBagEntries.forEach((b) => {
+    const code = normCode(typeof b === 'string' ? b : (b?.short_code || b?.bagCode || b?.bag_code || b?.bagId || b?.bag_id || b?.id));
+    if (!code) return;
+    const item = ensure(code);
+    if (b && typeof b === 'object' && (b.slot_id || b.slotId)) {
+      item.slot = normCode(b.slot_id || b.slotId);
+    }
+    if (!isClosed) activeSet.add(code);
+  });
+  (Array.isArray(o.juteBagIds) ? o.juteBagIds : []).forEach((id) => {
+    const item = ensure(id);
+    if (item && !isClosed) activeSet.add(item.code);
+  });
+  (Array.isArray(o.readyBagIds) ? o.readyBagIds : []).forEach((id) => {
+    const item = ensure(id);
+    if (item && !isClosed) activeSet.add(item.code);
+  });
+  (Array.isArray(o.pendingJuteBagIds) ? o.pendingJuteBagIds : []).forEach((id) => {
+    const item = ensure(id);
+    if (item && !isClosed) activeSet.add(item.code);
+  });
+  (Array.isArray(o.deliveryJuteBagIds) ? o.deliveryJuteBagIds : []).forEach((id) => {
+    const item = ensure(id);
+    if (item && !isClosed) activeSet.add(item.code);
+  });
+  (Array.isArray(o.receivedJuteBagIds) ? o.receivedJuteBagIds : []).forEach((id) => {
+    ensure(id);
+  });
+  (Array.isArray(o.deliveredJuteBagIds) ? o.deliveredJuteBagIds : []).forEach((id) => {
+    const item = ensure(id);
+    if (item) {
+      item.status = 'delivered';
+      if (!item.releaseReason) item.releaseReason = o.deliveredReason === 'manual_rack_inspection' ? 'Manual rack release' : 'Delivered';
+      if (!item.actor && o.deliveredMarkedBy) item.actor = String(o.deliveredMarkedBy);
+      const dMs = anyTsToMs(o.deliveredAt || o.deliveredMarkedAt || o.completedAt);
+      if (dMs > 0) item.releasedAtMs = Math.max(item.releasedAtMs, dMs);
+    }
+  });
+
+  // Walk bag assignment history chronologically
+  const sortedBagEvents = [...(bagEvents || [])].sort(
+    (a, b) => anyTsToMs(a?.timestamp || a?.at) - anyTsToMs(b?.timestamp || b?.at),
+  );
+  sortedBagEvents.forEach((ev) => {
+    const code = normCode(ev?.bag_code || ev?.short_code || ev?.bag_id);
+    if (!code) return;
+    const item = ensure(code);
+    if (!item) return;
+    item.eventsCount += 1;
+    const ts = anyTsToMs(ev?.timestamp || ev?.at);
+    const evName = String(ev?.event || ev?.action || '').toLowerCase();
+    const who = String(ev?.worker_name || ev?.actor_name || ev?.by || '').trim();
+    if (ev?.slot_id) item.slot = normCode(ev.slot_id);
+    if (/assign|attach|scan|receive|pickup|pick_up|place|bind|add/.test(evName) && !/unassign|release|detach|free|clear|remove|deliver/.test(evName)) {
+      if (!item.assignedAtMs && ts > 0) item.assignedAtMs = ts;
+      if (ts >= item.releasedAtMs && !isClosed && !activeSet.has(code)) {
+        item.status = 'active';
+      }
+    } else if (/unassign|release|detach|free|clear|remove|conflict_bag_reassigned|marked_delivered|delivered/.test(evName)) {
+      if (ts > 0) item.releasedAtMs = Math.max(item.releasedAtMs, ts);
+      item.status = /deliver/.test(evName) ? 'delivered' : 'released';
+      item.releaseReason = humanizeAuditSummary(ev?.reason || evName.replace(/_/g, ' '));
+      if (who) item.actor = who;
+      activeSet.delete(code);
+    }
+  });
+
+  const allBags = [...map.values()].map((item) => {
+    if (activeSet.has(item.code) && !isClosed) {
+      return { ...item, status: 'active' };
+    }
+    if (isClosed && item.status === 'active') {
+      return {
+        ...item,
+        status: isCancelledOrder(o) ? 'released' : 'delivered',
+        releaseReason: item.releaseReason || (isCancelledOrder(o) ? 'Order cancelled' : (o.deliveredReason === 'manual_rack_inspection' ? 'Manual rack release' : 'Delivered')),
+      };
+    }
+    return item;
+  });
+
+  const activeBags = allBags.filter((b) => b.status === 'active');
+  const releasedBags = allBags.filter((b) => b.status !== 'active');
+
+  return {
+    totalEverAssigned: allBags.length,
+    activeCount: activeBags.length,
+    releasedCount: releasedBags.length,
+    activeBags,
+    releasedBags,
+    bags: allBags,
+  };
+}
+
+function inferStatusFromTimelineEvent(ev, currentStatus) {
+  const t = String(ev?.title || '').toLowerCase();
+  const d = String(ev?.detail || '').toLowerCase();
+  if (/order cancelled|cancelled \(/.test(t)) return 'Cancelled';
+  if (/^order delivered$|marked delivered|delivered_from_rack|delivered at next door/.test(t) || /status set to "?delivered"?/.test(d)) return 'Delivered';
+  if (/part delivery trip/.test(t)) return 'Part Delivered';
+  if (/out for delivery/.test(t) || /status set to "?out for delivery"?/.test(d)) return 'Out for Delivery';
+  if (/ready for delivery|order ready/.test(t) || /status set to "?ready for delivery"?/.test(d)) return 'Ready';
+  if (/processing|washing|ironing/.test(t) || /status set to "?processing"?/.test(d)) return 'Processing';
+  if (/received at dark store|reached laundry|reached store/.test(t) || /status set to "?reached laundry/.test(d)) return 'At Store';
+  if (/order picked up/.test(t) || /status set to "?order picked up"?/.test(d)) return 'Picked Up';
+  if (/order placed|walk-in order created/.test(t)) return 'Placed';
+  return currentStatus || 'Placed';
+}
+
+function extractBagCodesFromText(text) {
+  const out = [];
+  const re = /\b([A-Z]{2,4}[A-Z0-9]{1,4})\b/g;
+  const src = String(text || '').toUpperCase();
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const tok = m[1];
+    if (/^(UPI|COD|IST|PDF|CSV|B2B|B2C|MOV|SLA|OTP|UID|API|AND|THE|FOR|NOT|WAS|HAS|ARE|ALL|NEW|DUE|LOW|OFF|DAY|MIN|MAX|YES|NOW)$/.test(tok)) continue;
+    if (tok.length === 4 || /^BAG/.test(tok)) out.push(tok);
+  }
+  return out;
+}
+
+/**
  * Merges order lifecycle milestones, verification/edit history, contact attempts,
  * bag_assignment_history events, staff activity entries, and cancellation attribution
- * into a single chronological audit trail (newest first).
+ * into a single chronological audit trail (newest first), enriched with:
+ * - human-readable summaries (zero raw JSON blobs)
+ * - accurate manual delivery actor attribution (never blaming stale riders for manager rack releases)
+ * - running order status & transition (`Ready → Delivered`)
+ * - running remaining/active bags snapshot at each event
  */
 export function buildOrderActivityTimeline(row, extra = {}) {
   const { bagEvents = [], staffEvents = [] } = extra || {};
@@ -2914,11 +3541,43 @@ export function buildOrderActivityTimeline(row, extra = {}) {
   const events = [];
   const seen = new Set();
 
-  const pushEvent = ({ id, atMs, title, detail = '', actorRole = 'System', actorLabel = '', tone = 'neutral' }) => {
+  // Pre-index manager/staff manual delivery events to fix stale-rider audit logs colliding within ±15s
+  const staffDeliveryEvents = (staffEvents || []).filter((ev) => {
+    const a = `${ev?.action || ''} ${ev?.details || ''}`.toLowerCase();
+    return /delivered|rack_inspection|marked_delivered|walkin_collected|walkin_marked_collected/.test(a);
+  }).map((ev) => ({
+    atMs: anyTsToMs(ev?.atMs || ev?.timestamp || ev?.createdAt),
+    actorLabel: String(ev?.byName || ev?.by || 'Store manager').trim(),
+    actorRole: /admin|dev/i.test(String(ev?.byRole || '')) ? 'Admin' : 'Manager',
+    action: String(ev?.action || ''),
+    details: String(ev?.details || ''),
+  }));
+
+  const manualDeliveryActor = String(
+    o.deliveredMarkedByName || o.deliveredMarkedBy || o.deliveredBy || '',
+  ).trim();
+  const isManualDelivery = Boolean(
+    o.deliveredReason === 'manual_rack_inspection'
+    || o.deliveredReason === 'conflict_bag_reassigned'
+    || o.deliveredReason === 'manual_status_change'
+    || (manualDeliveryActor && !/rider/i.test(String(o.deliveredMarkedByRole || ''))),
+  );
+
+  const pushEvent = ({
+    id,
+    atMs,
+    title,
+    detail = '',
+    actorRole = 'System',
+    actorLabel = '',
+    tone = 'neutral',
+    bagDelta = null, // { add?: string[], remove?: string[], clearAll?: boolean }
+  }) => {
     const cleanTitle = String(title || '').trim();
     if (!cleanTitle) return;
     const msNum = Number(atMs) || 0;
-    const normDetail = String(detail || '').trim().toLowerCase();
+    const cleanDetail = humanizeAuditSummary(detail);
+    const normDetail = cleanDetail.toLowerCase();
     const bucketKey = msNum > 0
       ? `${Math.floor(msNum / 5000)}|${cleanTitle.toLowerCase()}|${normDetail}`
       : `noidx|${id || events.length}|${cleanTitle.toLowerCase()}|${normDetail}`;
@@ -2928,10 +3587,11 @@ export function buildOrderActivityTimeline(row, extra = {}) {
       id: id || `${events.length}_${bucketKey}`,
       atMs: msNum,
       title: cleanTitle,
-      detail: String(detail || '').trim(),
+      detail: cleanDetail,
       actorRole,
       actorLabel: String(actorLabel || '').trim(),
       tone,
+      bagDelta,
     });
   };
 
@@ -3035,38 +3695,72 @@ export function buildOrderActivityTimeline(row, extra = {}) {
     const move = ev?.previous_slot_id && ev?.slot_id
       ? `${ev.previous_slot_id} → ${ev.slot_id}`
       : (ev?.slot_id ? `Rack ${ev.slot_id}` : '');
-    const code = String(ev?.bag_code || ev?.bag_id || '').trim();
+    const code = String(ev?.bag_code || ev?.short_code || ev?.bag_id || '').trim().toUpperCase();
     const who = String(ev?.worker_name || ev?.actor_id || ev?.by || '').trim();
+    const lowEv = evName.toLowerCase();
+    const isRemoval = /unassign|release|detach|free|clear|remove|marked_delivered|delivered|conflict_bag_reassigned/.test(lowEv);
+    const isAdd = /assign|attach|scan|receive|bind|add/.test(lowEv) && !isRemoval;
+    const bagDelta = code ? (isRemoval ? { remove: [code] } : (isAdd ? { add: [code] } : null)) : null;
     pushEvent({
       id: `bag_${ev?.id || idx}`,
       atMs: anyTsToMs(ev?.timestamp || ev?.at),
       title: `${cleanServiceName(evName)}${code ? ` · ${code}` : ''}`,
-      detail: [move, ev?.cloth_count ? `${ev.cloth_count} pcs` : ''].filter(Boolean).join(' · '),
-      actorRole: ev?.rider_id ? 'Rider' : 'Staff',
-      actorLabel: who && who.length <= 24 ? who : 'Store floor',
-      tone: 'neutral',
+      detail: [move, ev?.cloth_count ? `${ev.cloth_count} pcs` : '', ev?.reason ? String(ev.reason) : ''].filter(Boolean).join(' · '),
+      actorRole: ev?.rider_id ? 'Rider' : (/marked_delivered|manual_rack/.test(lowEv) ? 'Manager' : 'Staff'),
+      actorLabel: who && who.length <= 28 ? who : 'Store floor',
+      tone: /delivered/.test(lowEv) ? 'ok' : (isRemoval ? 'warn' : 'neutral'),
+      bagDelta,
     });
   });
 
-  // 7. Staff activity entries
+  // 7. Staff activity entries (with stale-rider collision fix!)
   (staffEvents || []).forEach((ev, idx) => {
+    const atMs = anyTsToMs(ev?.atMs || ev?.timestamp || ev?.createdAt);
+    const rawAction = String(ev?.action || 'Activity');
+    const rawDetail = String(ev?.details || '');
     const roleRaw = String(ev?.byRole || '').toLowerCase();
-    const actorRole = roleRaw === 'admin' || roleRaw === 'developer' ? 'Admin' : roleRaw === 'rider' ? 'Rider' : 'Manager';
+    let actorRole = roleRaw === 'admin' || roleRaw === 'developer' ? 'Admin' : roleRaw === 'rider' ? 'Rider' : 'Manager';
+    let actorLabel = String(ev?.byName || ev?.by || actorRole).trim();
+
+    // Fix stale rider attribution on order_edited when a manager marked delivered within ±15s
+    const isOrderEdited = /order[_\s]*edited/i.test(rawAction);
+    const mentionsDelivered = /delivered/i.test(rawDetail);
+    if (isOrderEdited && actorRole === 'Rider') {
+      const collidingStaff = staffDeliveryEvents.find(
+        (se) => se.atMs > 0 && atMs > 0 && Math.abs(se.atMs - atMs) <= 15000 && !/order[_\s]*edited/i.test(se.action),
+      );
+      if (collidingStaff) {
+        // Re-attribute to real manager actor or drop exact duplicate status line
+        if (mentionsDelivered) return;
+        actorRole = collidingStaff.actorRole;
+        actorLabel = collidingStaff.actorLabel;
+      } else if (mentionsDelivered && isManualDelivery && manualDeliveryActor) {
+        actorRole = /admin/i.test(String(o.deliveredMarkedByRole || '')) ? 'Admin' : 'Manager';
+        actorLabel = manualDeliveryActor;
+      }
+    }
+
+    const bagDelta = /delivered|rack_inspection|marked_delivered|walkin_collected|cancel/i.test(`${rawAction} ${rawDetail}`)
+      ? { clearAll: true }
+      : null;
+
     pushEvent({
       id: `staff_${ev?.id || idx}`,
-      atMs: anyTsToMs(ev?.atMs || ev?.timestamp || ev?.createdAt),
-      title: cleanServiceName(ev?.action || 'Activity'),
-      detail: String(ev?.details || ''),
+      atMs,
+      title: cleanServiceName(rawAction),
+      detail: rawDetail,
       actorRole,
-      actorLabel: String(ev?.byName || ev?.by || actorRole),
-      tone: /cancel/i.test(String(ev?.action || '')) ? 'danger' : 'neutral',
+      actorLabel,
+      tone: /cancel/i.test(rawAction) ? 'danger' : (/delivered/i.test(rawAction) ? 'ok' : 'neutral'),
+      bagDelta,
     });
   });
 
   // 7b. Part delivery trips
   const partialMeta = getOrderPartialMeta(o, { verification: v });
   partialMeta.trips.forEach((trip) => {
-    const bagTxt = trip.bagIds.length ? trip.bagIds.join(', ') : `${trip.bags.length} bag(s)`;
+    const bagCodesTrip = trip.bagIds.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean);
+    const bagTxt = bagCodesTrip.length ? bagCodesTrip.join(', ') : `${trip.bags.length} bag(s)`;
     const payTxt = trip.amountPaid > 0 || trip.amountLeft > 0
       ? `Paid ₹${fmtInrPlain(trip.amountPaid)} · Left ₹${fmtInrPlain(trip.amountLeft)}`
       : '';
@@ -3078,34 +3772,56 @@ export function buildOrderActivityTimeline(row, extra = {}) {
       actorRole: 'Rider',
       actorLabel: trip.riderId && trip.riderId.length <= 20 ? trip.riderId : 'Delivery rider',
       tone: 'warn',
+      bagDelta: bagCodesTrip.length ? { remove: bagCodesTrip } : null,
     });
   });
 
   // 8. Payment recorded
-  const paidMs = anyTsToMs(o.paidAt || o.paymentUpdatedAt || v.payment?.updatedAt || v.payment?.at);
+  const paidMs = anyTsToMs(o.paidAt || o.paymentUpdatedAt || o.paymentCollectedAt || v.payment?.updatedAt || v.payment?.at);
   if (paidMs > 0 && row?.payment?.isPaid) {
     pushEvent({
       id: 'milestone_paid',
       atMs: paidMs,
       title: `Payment recorded · ₹${Math.round(num(row.payment.amount)).toLocaleString('en-IN')}`,
-      detail: `${row.payment.methodLabel || 'UPI'}${row.payment.paymentId ? ` · ${row.payment.paymentId}` : ''}`,
-      actorRole: o.paymentUpdatedBy ? 'Manager' : 'System',
-      actorLabel: String(o.paymentUpdatedBy || 'Payment gateway'),
+      detail: `${row.payment.methodLabel || 'UPI'}${row.payment.paymentId ? ` · ${row.payment.paymentId}` : ''}${o.paymentResolutionNote ? ` · ${o.paymentResolutionNote}` : ''}`,
+      actorRole: (o.paymentCollectedBy || o.paymentUpdatedBy) ? 'Manager' : 'System',
+      actorLabel: String(o.paymentCollectedByName || o.paymentCollectedBy || o.paymentUpdatedBy || 'Payment gateway'),
       tone: 'ok',
     });
   }
 
-  // 9. Delivered OR Cancelled
-  const deliveredMs = anyTsToMs(o.deliveredAt || o.completedAt || o.actualDeliveredAt);
+  // 9. Delivered OR Cancelled (accurate manual staff attribution!)
+  const deliveredMs = anyTsToMs(o.deliveredAt || o.deliveredMarkedAt || o.completedAt || o.actualDeliveredAt);
   if (row?.isDelivered || deliveredMs > 0) {
+    const paymentNote = o.deliveredUnpaidConfirmed
+      ? `Delivered unpaid: ${o.deliveredUnpaidReason || 'Pay later'}`
+      : (o.paymentResolutionNote ? String(o.paymentResolutionNote) : '');
+    let delRole = walkIn ? 'Staff' : 'Rider';
+    let delActor = walkIn ? 'Store counter' : String(o.deliveryRiderName || o.riderName || 'Delivery rider');
+    let delDetail = o.deliveryRiderName ? `Delivered by ${o.deliveryRiderName}` : (walkIn ? 'Collected at store' : '');
+    if (isManualDelivery) {
+      delRole = /admin|dev/i.test(String(o.deliveredMarkedByRole || '')) ? 'Admin' : 'Manager';
+      delActor = manualDeliveryActor || 'Store staff';
+      const reasonTxt = o.deliveredReason === 'manual_rack_inspection'
+        ? 'Manually marked delivered from Floor & Bags rack release'
+        : o.deliveredReason === 'conflict_bag_reassigned'
+          ? 'Marked delivered after bag conflict reassignment'
+          : o.deliveredReason === 'manual_status_change'
+            ? 'Manually set to Delivered'
+            : `Manually marked delivered${o.deliveredReason ? ` (${o.deliveredReason})` : ''}`;
+      delDetail = [reasonTxt, paymentNote].filter(Boolean).join(' · ');
+    } else if (paymentNote) {
+      delDetail = [delDetail, paymentNote].filter(Boolean).join(' · ');
+    }
     pushEvent({
       id: 'milestone_delivered',
       atMs: deliveredMs,
       title: 'Order delivered',
-      detail: o.deliveryRiderName ? `Delivered by ${o.deliveryRiderName}` : (walkIn ? 'Collected at store' : ''),
-      actorRole: walkIn ? 'Staff' : 'Rider',
-      actorLabel: walkIn ? 'Store counter' : String(o.deliveryRiderName || o.riderName || 'Delivery rider'),
-      tone: 'ok',
+      detail: delDetail,
+      actorRole: delRole,
+      actorLabel: delActor,
+      tone: o.deliveredUnpaidConfirmed ? 'warn' : 'ok',
+      bagDelta: { clearAll: true },
     });
   }
 
@@ -3127,8 +3843,46 @@ export function buildOrderActivityTimeline(row, extra = {}) {
       actorRole: roleMap[cancelAttr.actorType] || 'System',
       actorLabel: cancelAttr.actorDisplay,
       tone: 'danger',
+      bagDelta: { clearAll: true },
     });
   }
 
-  return events.sort((a, b) => (b.atMs || 0) - (a.atMs || 0));
+  // Forward chronological pass to attach status-at-event, statusTransition, and remaining bags snapshot
+  const asc = [...events].sort((a, b) => (a.atMs || 0) - (b.atMs || 0));
+  let runningStatus = 'Placed';
+  const runningBags = new Set();
+
+  const annotatedAsc = asc.map((ev) => {
+    const prevStatus = runningStatus;
+    const nextStatus = inferStatusFromTimelineEvent(ev, prevStatus);
+    runningStatus = nextStatus;
+
+    if (ev.bagDelta?.clearAll) {
+      runningBags.clear();
+    } else {
+      (ev.bagDelta?.add || []).forEach((c) => runningBags.add(c));
+      (ev.bagDelta?.remove || []).forEach((c) => runningBags.delete(c));
+      if (!ev.bagDelta && /bag/i.test(ev.title)) {
+        const codes = extractBagCodesFromText(`${ev.title} ${ev.detail}`);
+        if (/unassign|release|remove|free|clear/i.test(ev.title)) {
+          codes.forEach((c) => runningBags.delete(c));
+        } else if (/assign|attach|scan|receive/i.test(ev.title)) {
+          codes.forEach((c) => runningBags.add(c));
+        }
+      }
+    }
+
+    const { bagDelta: _unused, ...rest } = ev;
+    void _unused;
+    return {
+      ...rest,
+      statusAtEvent: nextStatus,
+      statusTransition: prevStatus !== nextStatus ? `${prevStatus} → ${nextStatus}` : null,
+      activeBagsCount: runningBags.size,
+      activeBagCodes: [...runningBags],
+    };
+  });
+
+  // Return newest first for Activity Log display
+  return annotatedAsc.sort((a, b) => (b.atMs || 0) - (a.atMs || 0));
 }

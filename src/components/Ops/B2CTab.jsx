@@ -18,7 +18,7 @@ import { formatSlot24h } from '../../lib/timeFormat';
 import { ALL_AREA_NAMES, normalizeAreaKey } from '../../lib/puneAreas';
 import { formatActionableError } from '../../lib/errorGuidance';
 import { getOrderPartialMeta } from '../../lib/partialDelivery';
-import { buildB2cRow, SERVICE_GROUPS, LEAD_SOURCE_TYPES, isSubscriptionRow, isTestOrderLike, stageOf, isWalkInOrder, isPureStoreWalkIn } from '../../lib/orders';
+import { buildB2cRow, getCanonicalPaymentPill, SERVICE_GROUPS, LEAD_SOURCE_TYPES, isSubscriptionRow, isTestOrderLike, stageOf, isWalkInOrder, isPureStoreWalkIn } from '../../lib/orders';
 import { buildB2cSearchIndex, matchB2cRow, tokenizeQuery, splitHighlightParts } from '../../lib/b2cSearch';
 export { isSubscriptionRow, stageOf };
 import {
@@ -168,32 +168,27 @@ export const OrderRow = React.memo(function OrderRow({ row, highlight, isJustEdi
         : statusLower.includes('pending')
           ? 'ck-dot-amber'
           : 'ck-dot-blue';
-  const isSubRow = isSubscriptionRow(row);
+  const payPill = getCanonicalPaymentPill(row);
   const payAmt = Math.round(Number(row.payment?.amount || 0));
-  const hasAndesPass = Boolean(row.order?.andesPassApplied || row.order?.passApplied || row.order?.passPlanId);
+  const hasAndesPass = Boolean(payPill.passBadge || row.order?.andesPassApplied || row.order?.passApplied || row.order?.passPlanId);
   const rowPartial = row.partialMeta || getOrderPartialMeta(row.order, { verification: row.verification });
-  const isPlanCovered = isSubRow && payAmt <= 0;
-  const payDotClass = isPlanCovered
-    ? 'ck-dot-violet'
-    : rowPartial.hasExplicitSplitDue
-      ? 'ck-dot-amber'
-      : row.payment.status === 'paid'
-        ? 'ck-dot-ok'
-        : row.payment.status === 'failed'
-          ? 'ck-dot-rose'
-          : 'ck-dot-amber';
+  const isPlanCovered = payPill.coverage?.kind === 'plan_covered';
+  const isEmpBenefit = payPill.coverage?.isEmployeeBenefit && payAmt <= 0;
+  const payDotClass = isEmpBenefit
+    ? 'ck-dot-blue'
+    : isPlanCovered
+      ? 'ck-dot-violet'
+      : rowPartial.hasExplicitSplitDue
+        ? 'ck-dot-amber'
+        : row.payment.status === 'paid'
+          ? 'ck-dot-ok'
+          : row.payment.status === 'failed'
+            ? 'ck-dot-rose'
+            : 'ck-dot-amber';
   const isCancRow = row.status === 'cancelled' || isCancelledOrder(row.order || {});
   const payLabel = isCancRow
     ? (row.payment.status === 'paid' && payAmt > 0 ? 'Cancelled · Paid' : 'Cancelled · No charge')
-    : isPlanCovered
-      ? 'Plan Covered'
-      : rowPartial.hasExplicitSplitDue
-        ? rowPartial.moneySplitLabel
-        : row.payment.status === 'paid'
-          ? (payAmt > 0 ? `${row.payment.methodLabel || 'UPI'} Paid` : 'Plan Covered')
-          : row.payment.status === 'failed'
-            ? 'Payment Failed'
-            : (payAmt > 0 ? `${row.payment.methodLabel || 'UPI'} Due ₹${payAmt.toLocaleString('en-IN')}` : '₹0');
+    : payPill.label;
 
   const handleOpenCustomer = () => {
     const payload = {
@@ -244,17 +239,21 @@ export const OrderRow = React.memo(function OrderRow({ row, highlight, isJustEdi
     const methodLabel = row.payment?.methodLabel || 'UPI';
     const moneyText = isCancRow
       ? (bill.isPaid && bill.total > 0 ? `Cancelled · ₹${bill.total.toLocaleString('en-IN')} paid` : 'Cancelled · No charge')
-      : bill.isPlanCovered
-        ? 'Plan covered'
-        : bill.weightPending
-          ? 'Weight pending'
-          : bill.hasExplicitSplitDue
-            ? bill.moneySplitLabel
-            : bill.total <= 0
-              ? (bill.discount + bill.walletUsed > 0 ? 'Discounted (₹0)' : '₹0')
-              : bill.isPaid
-                ? `₹${bill.total.toLocaleString('en-IN')} · ${methodLabel} paid`
-                : `₹${bill.due.toLocaleString('en-IN')} · ${methodLabel} due`;
+      : isEmpBenefit
+        ? 'Employee Benefit'
+        : bill.isPlanCovered
+          ? 'Plan covered'
+          : bill.weightPending
+            ? 'Weight pending'
+            : bill.hasExplicitSplitDue
+              ? bill.moneySplitLabel
+              : bill.total <= 0
+                ? (bill.discount + bill.walletUsed > 0 ? 'Discounted (₹0)' : '₹0')
+                : bill.isPaid
+                  ? `₹${bill.total.toLocaleString('en-IN')} · ${methodLabel} paid${hasAndesPass ? ' · Andes Pass' : ''}`
+                  : payPill.coverage?.hasSubscription
+                    ? `${payPill.label}${hasAndesPass ? ' · Andes Pass' : ''}`
+                    : `₹${bill.due.toLocaleString('en-IN')} · ${methodLabel} due${hasAndesPass ? ' · Andes Pass' : ''}`;
     const cardStatusLabel = isCancRow
       ? 'Cancelled'
       : row.isDelivered

@@ -1,6 +1,12 @@
 import React, { Suspense, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { logManagerActivity } from '../../lib/staffActivityLog';
+import ManualDeliveryPaymentModal from '../Ops/ManualDeliveryPaymentModal';
+import {
+  computeManualDeliveryPaymentPatch,
+  getManualDeliveryDueState,
+  DELIVERY_PAYMENT_OUTCOMES,
+} from '../../lib/manualDeliveryPayment';
 import {
   addDoc,
   arrayRemove,
@@ -455,6 +461,7 @@ export default function StoreViewHub({
     orders: false,
     shifts: false,
   }));
+  const [rackDeliveryPayModal, setRackDeliveryPayModal] = useState(null); // { bag, order, orderId, orderLabel, colName, dueState, submitting }
   const [complaints, setComplaints] = useState([]);
   const [complaintsLoaded, setComplaintsLoaded] = useState(false);
   const [showAllComplaints, setShowAllComplaints] = useState(false);
@@ -1874,12 +1881,41 @@ export default function StoreViewHub({
     }
   };
 
-  const handleMarkOrderDelivered = async (bag, { skipConfirm = false } = {}) => {
+  const handleMarkOrderDelivered = async (bag, { skipConfirm = false, paymentChoice = null, prefetchedOrder = null } = {}) => {
     if (!canEditOrdersBags || !bag?.id) return;
     const orderId = String(bag.current_order_id || bag.conflict_order_id || '').trim();
     const orderLabel = bag.order_global_number || bag.order_number || bag.conflict_order_number || orderId;
     const bagCode = bagDisplayCode(bag);
-    if (!skipConfirm) {
+    if (!skipConfirm && !paymentChoice) {
+      // Check payment due BEFORE showing a blind confirmation dialog!
+      let orderDoc = prefetchedOrder || (orderId ? (ordersByIdMap?.get(orderId) || null) : null);
+      let resolvedCol = String(bag.current_collection || 'cartdetails').trim() || 'cartdetails';
+      if (orderId && !orderDoc) {
+        const cols = Array.from(new Set([resolvedCol, 'cartdetails', 'hostels_orders']));
+        for (const colName of cols) {
+          const oSnap = await getDoc(doc(db, colName, orderId)).catch(() => null);
+          if (oSnap && oSnap.exists()) {
+            orderDoc = { id: oSnap.id, ...oSnap.data() };
+            resolvedCol = colName;
+            break;
+          }
+        }
+      }
+      if (orderId && orderDoc) {
+        const dueState = getManualDeliveryDueState(orderDoc);
+        if (dueState.requiresPaymentPrompt) {
+          setRackDeliveryPayModal({
+            bag,
+            order: orderDoc,
+            orderId,
+            orderLabel: `#${orderLabel}`,
+            colName: resolvedCol,
+            dueState,
+            submitting: false,
+          });
+          return;
+        }
+      }
       setActionModal({
         kind: 'confirm',
         title: orderId ? `Mark Order #${orderLabel} Delivered?` : `Release Bag ${bagCode}?`,
@@ -1888,13 +1924,18 @@ export default function StoreViewHub({
           : `Release bag ${bagCode} as Unassigned (Marked Delivered) and prompt for Crate 1 (CR1) or Crate 2 (CR2)?`,
         confirmLabel: 'Mark Delivered & Release',
         tone: 'blue',
-        onConfirm: () => handleMarkOrderDelivered(bag, { skipConfirm: true }),
+        onConfirm: () => handleMarkOrderDelivered(bag, { skipConfirm: true, prefetchedOrder: orderDoc }),
       });
       return;
     }
-    const actor = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
+    const actorEmail = auth.currentUser?.email || auth.currentUser?.displayName || 'manager';
+    const actorName = auth.currentUser?.displayName || actorEmail;
     const actorUid = auth.currentUser?.uid || '';
+    const actorRole = isDeveloper ? 'developer' : isAdmin ? 'admin' : 'manager';
     try {
+      if (paymentChoice) {
+        setRackDeliveryPayModal((prev) => (prev ? { ...prev, submitting: true } : prev));
+      }
       const linkedOrderBags = orderId
         ? bags.filter(
             (b) =>
@@ -1923,6 +1964,12 @@ export default function StoreViewHub({
             const nextBags = Array.isArray(od.bags)
               ? od.bags.filter((entry) => !aliasSet.has(String(entry?.bagId || entry?.bag_id || '').trim().toUpperCase()))
               : [];
+            const payPatch = computeManualDeliveryPaymentPatch(
+              od,
+              paymentChoice || {},
+              { email: actorEmail, name: actorName, uid: actorUid, role: actorRole },
+              { source: 'manager_dashboard', timestampFactory: () => serverTimestamp() },
+            );
             batch.set(
               doc(db, colName, orderId),
               {
@@ -1931,8 +1978,6 @@ export default function StoreViewHub({
                 deliveredAt: serverTimestamp(),
                 deliveredMarkedAt: serverTimestamp(),
                 deliveryCompletedAt: serverTimestamp(),
-                deliveredMarkedBy: actor,
-                deliveredMarkedByUid: actorUid,
                 deliveredReason: 'manual_rack_inspection',
                 juteBagsDelivered: true,
                 juteBagsDeliveredAt: serverTimestamp(),
@@ -1945,6 +1990,7 @@ export default function StoreViewHub({
                 conflictFlag: false,
                 conflictStatus: 'resolved',
                 updatedAt: serverTimestamp(),
+                ...payPatch,
               },
               { merge: true },
             );
@@ -2008,8 +2054,9 @@ export default function StoreViewHub({
         previous_order_id: orderId || null,
         order_number: orderLabel ? String(orderLabel) : null,
         previous_slot_id: bag.slot_id || null,
-        by: actor,
-        actor_id: actor,
+        by: actorEmail,
+        actor_id: actorEmail,
+        actor_name: actorName,
         portal: 'manager',
         timestamp: serverTimestamp(),
       }).catch(() => {});
@@ -6644,10 +6691,36 @@ export default function StoreViewHub({
         <Suspense fallback={null}>
           <CustomerDrawer
             customer={drawerRow}
+            isAdmin={isAdmin}
+            isDeveloper={isDeveloper}
             onClose={() => setDrawerRow(null)}
           />
         </Suspense>
       )}
+
+      <ManualDeliveryPaymentModal
+        open={Boolean(rackDeliveryPayModal)}
+        orderLabel={rackDeliveryPayModal?.orderLabel || ''}
+        customerName={rackDeliveryPayModal?.order?.userName || rackDeliveryPayModal?.order?.customerName || ''}
+        dueState={rackDeliveryPayModal?.dueState || null}
+        submitting={Boolean(rackDeliveryPayModal?.submitting)}
+        title={rackDeliveryPayModal ? `Confirm payment before marking ${rackDeliveryPayModal.orderLabel} Delivered` : ''}
+        description={rackDeliveryPayModal ? `Releasing bag ${bagDisplayCode(rackDeliveryPayModal.bag)} will mark ${rackDeliveryPayModal.orderLabel} as DELIVERED. Confirm how ₹${rackDeliveryPayModal.dueState.due.toLocaleString('en-IN')} was handled first.` : ''}
+        confirmLabel="Confirm & Mark Delivered"
+        onClose={() => setRackDeliveryPayModal(null)}
+        onConfirm={async (choice) => {
+          const cur = rackDeliveryPayModal;
+          if (!cur) return;
+          const labelInfo = DELIVERY_PAYMENT_OUTCOMES.find((o) => o.id === choice.outcome);
+          await handleMarkOrderDelivered(cur.bag, { skipConfirm: true, paymentChoice: choice, prefetchedOrder: cur.order });
+          logManagerActivity(db, auth, {
+            action: 'rack_delivery_payment_confirmed',
+            details: `Confirmed payment (${labelInfo?.label || choice.outcome}${choice.dueReason ? `: ${choice.dueReason}` : ''}) while manually marking ${cur.orderLabel} delivered`,
+            metadata: { orderId: cur.orderId, paymentOutcome: choice.outcome, dueReason: choice.dueReason || '' },
+          });
+          setRackDeliveryPayModal(null);
+        }}
+      />
 
       <ConfirmDeleteModal
         open={Boolean(confirmStoreAction?.kind === 'delete_bag' && canDeleteBags)}

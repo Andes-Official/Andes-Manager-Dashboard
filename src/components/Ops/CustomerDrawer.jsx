@@ -15,6 +15,7 @@ import {
   Copy,
   CreditCard,
   Edit3,
+  ExternalLink,
   Loader2,
   MapPin,
   MessageCircle,
@@ -34,7 +35,8 @@ import {
   fetchUserProfile,
 } from '../../firebase';
 import { useOpsNavigation } from '../../context/OpsNavigationContext';
-import { buildB2cRow, isCancelledOrder, isPlaceholderPhone, isTestOrderLike, num, SERVICE_GROUPS } from '../../lib/orders';
+import { buildB2cRow, cleanServiceName, getCanonicalPaymentPill, isCancelledOrder, isPlaceholderPhone, isTestOrderLike, num, SERVICE_GROUPS } from '../../lib/orders';
+import { buildAdminSubscriberUrl } from '../../lib/portalEnv';
 import { fmtDay, fmtKg } from './shared';
 import { SlidingTabs, StatusPill } from '../ui';
 import CustomerAvatar, { clearAvatarPhotoCache, seedAvatarPhotoCache } from './CustomerAvatar';
@@ -169,8 +171,9 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
     window.setTimeout(() => setCopiedPayId(false), 1800);
   };
 
-  const payTone = row.payment.status === 'paid' ? 'ok' : row.payment.status === 'failed' ? 'danger' : 'warn';
-  const payLabel = row.payment.status === 'paid' ? 'Paid' : row.payment.status === 'failed' ? 'Failed' : 'Due';
+  const payPill = getCanonicalPaymentPill(row);
+  const payTone = payPill.tone;
+  const payLabel = payPill.label;
 
   return (
     <div
@@ -221,7 +224,8 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
             <span>{row.kg > 0 ? fmtKg(row.kg) : '—'}</span>
             <span>·</span>
             <span>{row.clothes} pcs</span>
-            <StatusPill tone={payTone} size="xs" label={`${payLabel} · ${row.payment.methodLabel}`} />
+            <StatusPill tone={payTone} size="xs" label={payLabel} />
+            {payPill.passBadge && <StatusPill tone="blue" size="xs" label="Andes Pass" />}
           </div>
 
           {orderAddr && (
@@ -418,7 +422,7 @@ function DrawerOrderItem({ order, categories, showOrderCustomer = false }) {
   );
 }
 
-export default function CustomerDrawer({ customer, categories = {}, onClose }) {
+export default function CustomerDrawer({ customer, categories = {}, isAdmin = false, isDeveloper = false, onClose }) {
   const uid = String(customer?.userId || '').trim();
   const phone = String(customer?.phone || '').trim();
   const isPlaceholder = !uid && isPlaceholderPhone(phone);
@@ -640,14 +644,17 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
     const expMs = typeof expiryTs?.toMillis === 'function' ? expiryTs.toMillis() : expiryTs ? Date.parse(expiryTs) : null;
     const startTs = p.subscriptionStartDate;
     const stMs = typeof startTs?.toMillis === 'function' ? startTs.toMillis() : startTs ? Date.parse(startTs) : null;
-    const active = Boolean(p.subscriptionActive) && (!expMs || Number.isNaN(expMs) || expMs > Date.now());
+    const active = Boolean(p.subscriptionActive) && !p.subscriptionRevoked && (!expMs || Number.isNaN(expMs) || expMs > Date.now());
     return {
       planKind: p.subscriptionPlanKind,
       planPieces: p.subscriptionPlanPieces,
+      usedPieces: p.subscriptionUsedPieces,
       planKg: p.subscriptionPlanKg,
+      freePickups: p.subscriptionFreePickups,
+      usedPickups: p.subscriptionUsedPickups,
       planId: p.subscriptionPlanId,
-      planLabel: p.subscriptionPlanLabel,
-      amount: p.subscriptionAmount,
+      planLabel: p.isEmployeeBenefit ? 'Employee Benefit' : p.subscriptionPlanLabel,
+      isEmployeeBenefit: Boolean(p.isEmployeeBenefit),
       startMs: Number.isNaN(stMs) ? null : stMs,
       expiryMs: Number.isNaN(expMs) ? null : expMs,
       active,
@@ -655,9 +662,27 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
       note: p.subscriptionGrantNote,
       society: p.society,
       room: p.room,
-      ordersCount: ordersState.orders.filter((o) => o.subscriptionOrder === true && !isCancelledOrder(o)).length,
+      ordersCount: ordersState.orders.filter((o) => (o.subscriptionOrder === true || o.usesSubscription === true) && !isCancelledOrder(o)).length,
     };
   }, [customer?.subscription, profileState.profile, ordersState.orders]);
+
+  const passInfo = useMemo(() => {
+    const p = profileState.profile;
+    if (!p || !p.passActive) return null;
+    const expiryTs = p.passExpiryDate;
+    const expMs = typeof expiryTs?.toMillis === 'function' ? expiryTs.toMillis() : expiryTs ? Date.parse(expiryTs) : null;
+    const active = Boolean(p.passActive) && (!expMs || Number.isNaN(expMs) || expMs > Date.now());
+    if (!active) return null;
+    return {
+      label: p.passLabel || 'Andes Pass',
+      expiryMs: Number.isNaN(expMs) ? null : expMs,
+      freeDeliveryThreshold: p.passFreeDeliveryThreshold || 149,
+      steamIronPrice: p.passSteamIronPrice || 10,
+      inherited: Boolean(p.passInheritedFromEmployeeBenefit),
+    };
+  }, [profileState.profile]);
+
+  const canSeeAdminBacklink = Boolean(isAdmin || isDeveloper);
 
   if (!customer || typeof document === 'undefined') return null;
 
@@ -868,26 +893,82 @@ export default function CustomerDrawer({ customer, categories = {}, onClose }) {
                 marginTop: 10,
                 padding: '9px 12px',
                 borderRadius: 10,
-                border: `1px solid ${subInfo.active ? 'var(--ck-accent-border)' : 'var(--ck-border)'}`,
-                background: subInfo.active ? 'var(--ck-accent-soft)' : 'var(--ck-surface)',
+                border: `1px solid ${subInfo.active ? (subInfo.isEmployeeBenefit ? 'var(--ck-accent-border)' : 'var(--ck-violet-border)') : 'var(--ck-border)'}`,
+                background: subInfo.active ? (subInfo.isEmployeeBenefit ? 'var(--ck-accent-soft)' : 'var(--ck-violet-soft)') : 'var(--ck-surface)',
                 fontSize: 11.5,
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
-                  <Award size={13} style={{ color: 'var(--ck-accent-2)' }} />
+                  <Award size={13} style={{ color: subInfo.isEmployeeBenefit ? 'var(--ck-accent-2)' : 'var(--ck-violet)' }} />
                   {subInfo.planLabel
-                    || (subInfo.planKind === 'pieces' && subInfo.planPieces ? `${subInfo.planPieces} pieces` : subInfo.planKg ? `${subInfo.planKg} kg Plan` : subInfo.planId || 'Subscription')}
-                  {subInfo.amount > 0 ? ` · ₹${Number(subInfo.amount).toLocaleString('en-IN')}` : ''}
+                    || (subInfo.planPieces && typeof subInfo.planPieces === 'object'
+                      ? Object.entries(subInfo.planPieces).filter(([, v]) => Number(v) > 0 && Number(v) < 9000).map(([k, v]) => `${cleanServiceName(k)} ${v}`).join(' + ')
+                      : subInfo.planKg ? `${subInfo.planKg} kg Plan` : subInfo.planId || 'Subscription')}
                 </span>
-                <StatusPill tone={subInfo.active ? 'ok' : 'neutral'} size="xs" label={subInfo.active ? 'Active' : 'Expired'} />
+                <StatusPill
+                  tone={subInfo.active ? (subInfo.isEmployeeBenefit ? 'blue' : 'ok') : 'neutral'}
+                  size="xs"
+                  label={subInfo.isEmployeeBenefit ? 'Employee Benefit' : (subInfo.active ? 'Active' : 'Expired')}
+                />
               </div>
               <div className="tabular" style={{ marginTop: 4, color: 'var(--ck-text-dim)', display: 'flex', flexWrap: 'wrap', gap: 8, fontSize: 11 }}>
                 <span>Start {fmtTimestamp(subInfo.startMs)}</span>
                 <span>·</span>
-                <span>Exp {fmtTimestamp(subInfo.expiryMs)}</span>
-                {Number(subInfo.usedKg) > 0 && <span>· Used {subInfo.usedKg} kg</span>}
+                <span>Exp {subInfo.isEmployeeBenefit ? 'Ongoing' : fmtTimestamp(subInfo.expiryMs)}</span>
+                {Number(subInfo.usedKg) > 0 && <span>· Used {subInfo.usedKg} kg{subInfo.planKg && subInfo.planKg < 9000 ? ` / ${subInfo.planKg} kg` : ''}</span>}
+                <span>· {subInfo.ordersCount || 0} plan order{subInfo.ordersCount === 1 ? '' : 's'}</span>
               </div>
+              {subInfo.planPieces && typeof subInfo.planPieces === 'object' && !subInfo.isEmployeeBenefit && (
+                <div className="tabular" style={{ marginTop: 4, color: 'var(--ck-text-muted)', fontSize: 10.8 }}>
+                  Quota: {Object.entries(subInfo.planPieces).filter(([, v]) => Number(v) > 0 && Number(v) < 9000).map(([k, v]) => `${cleanServiceName(k)} ${v} pcs`).join(' · ')}
+                </div>
+              )}
+              {canSeeAdminBacklink && (
+                <a
+                  href={buildAdminSubscriberUrl({ uid, phone: displayPhone, name: customer?.name || '' })}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ marginTop: 6, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }}
+                >
+                  View purchase, spend &amp; usage in Admin Portal <ExternalLink size={10.5} />
+                </a>
+              )}
+            </div>
+          )}
+
+          {passInfo && (
+            <div
+              style={{
+                marginTop: 8,
+                padding: '8px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--ck-accent-border)',
+                background: 'var(--ck-accent-soft)',
+                fontSize: 11.5,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: 'var(--ck-text)' }}>
+                  <Sparkles size={13} style={{ color: 'var(--ck-accent-2)' }} />
+                  {passInfo.label}
+                </span>
+                <StatusPill tone="blue" size="xs" label={passInfo.inherited ? 'Via Employee' : 'Active'} />
+              </div>
+              <div className="tabular" style={{ marginTop: 3, color: 'var(--ck-text-dim)', fontSize: 11 }}>
+                Free delivery ≥₹{passInfo.freeDeliveryThreshold} · ₹{passInfo.steamIronPrice} steam iron
+                {passInfo.expiryMs ? ` · Valid till ${fmtTimestamp(passInfo.expiryMs)}` : ''}
+              </div>
+              {canSeeAdminBacklink && !subInfo && (
+                <a
+                  href={buildAdminSubscriberUrl({ uid, phone: displayPhone, name: customer?.name || '', isPass: true })}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ marginTop: 5, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: 'var(--ck-accent-2)', textDecoration: 'none' }}
+                >
+                  View pass details in Admin Portal <ExternalLink size={10.5} />
+                </a>
+              )}
             </div>
           )}
 

@@ -187,20 +187,13 @@ function ChannelThroughputChart({ metric, b2cVal, b2bVal, subVal, passVal, theme
     const tooltipBorder = isLight ? 'rgba(17, 19, 24, 0.14)' : 'rgba(255, 255, 255, 0.14)';
 
     const isRevenue = metric === 'revenue';
-    const categories = isRevenue
-      ? ['Andes Pass', 'Subscriptions', 'B2B Batches', 'B2C Retail']
-      : ['B2B Batches', 'B2C Retail'];
-    const values = isRevenue
-      ? [
-        { value: Math.max(0, passVal), itemStyle: { color: '#38bdf8' }, target: 'subscribers_pass' },
-        { value: Math.max(0, subVal), itemStyle: { color: '#a78bfa' }, target: 'subscribers' },
-        { value: Math.max(0, b2bVal), itemStyle: { color: '#58a6ff' }, target: 'b2b' },
-        { value: Math.max(0, b2cVal), itemStyle: { color: '#2589f5' }, target: 'all_orders' },
-      ]
-      : [
-        { value: Math.max(0, b2bVal), itemStyle: { color: '#58a6ff' }, target: 'b2b' },
-        { value: Math.max(0, b2cVal), itemStyle: { color: '#2589f5' }, target: 'all_orders' },
-      ];
+    const categories = ['B2B Batches', 'B2C Retail'];
+    const values = [
+      { value: Math.max(0, b2bVal), itemStyle: { color: '#58a6ff' }, target: 'b2b' },
+      { value: Math.max(0, b2cVal), itemStyle: { color: '#2589f5' }, target: 'all_orders' },
+    ];
+    void subVal;
+    void passVal;
 
     const fmtVal = (v) => (
       isRevenue
@@ -360,7 +353,12 @@ export default function OverviewTab({
   const b2bRevenue = Number(b2bSum.totalRevenue) || 0;
   const overallKg = Math.round((b2bKg + b2cRetailKg + subKg + passKg) * 100) / 100;
   const overallClothes = b2bClothes + b2cRetailClothes + subClothes + passClothes;
-  const overallRevenue = b2bRevenue + b2cOrderRevenue + subRevenue + passRevenue;
+  // Managers see operational order revenue only; plan/pass purchase revenue lives in Admin Portal.
+  const overallRevenue = b2bRevenue + b2cOrderRevenue;
+  void subRevenue;
+  void passRevenue;
+  void subscriptions;
+  void andesPass;
 
   const activePriorityCount = useMemo(() => {
     const src = liveDelays?.orders?.length ? liveDelays.orders : (rows || []);
@@ -1078,9 +1076,9 @@ export default function OverviewTab({
               </h2>
               <MetricFormulaEye
                 title="Channel Breakdown"
-                formula="Combined = B2C Retail + B2B Batches + Subscriptions + Andes Pass"
-                source="b2cTotals, b2bTotals, subscriptions, andesPass"
-                note="Monthly laundry plans (Subscriptions) and perks passes (Andes Pass) are tracked separately by their exact purchase date."
+                formula="Combined = B2C Retail + B2B Batches (Operational)"
+                source="b2cTotals, b2bTotals"
+                note="Subscription & Andes Pass purchase revenue is restricted to the Admin Portal. Managers see operational order counts and throughput only."
               />
             </div>
 
@@ -1180,44 +1178,40 @@ export default function OverviewTab({
                     ₹{b2bRevenue.toLocaleString('en-IN')}
                   </td>
                 </tr>
-                <tr onClick={() => onGo('subscribers')} style={{ cursor: 'pointer' }}>
+                <tr onClick={() => onGo('sub_orders')} style={{ cursor: 'pointer' }}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <IndianRupee size={13.5} style={{ color: 'var(--ck-violet)', flexShrink: 0 }} />
                       <div>
-                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Subscriptions</div>
+                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Subscription Orders</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
-                          {subscriptions.loaded
-                            ? `${subscriptions.count} plan${subscriptions.count === 1 ? '' : 's'} started · ${subOrderCount} order${subOrderCount === 1 ? '' : 's'}`
-                            : 'Loading…'}
+                          {`${subOrderCount} order${subOrderCount === 1 ? '' : 's'} · Plan revenue in Admin`}
                         </div>
                       </div>
                     </div>
                   </td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(subKg)}</td>
                   <td className="tabular" style={{ textAlign: 'right' }}>{subClothes.toLocaleString('en-IN')}</td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
-                    {subscriptions.loaded ? `₹${subRevenue.toLocaleString('en-IN')}` : '…'}
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500, color: 'var(--ck-text-muted)', fontSize: 11.5 }}>
+                    Admin only
                   </td>
                 </tr>
-                <tr onClick={() => onGo('subscribers_pass')} style={{ cursor: 'pointer' }}>
+                <tr onClick={() => onGo('sub_orders')} style={{ cursor: 'pointer' }}>
                   <td>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <IndianRupee size={13.5} style={{ color: '#38bdf8', flexShrink: 0 }} />
                       <div>
-                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Andes Pass</div>
+                        <div style={{ fontWeight: 600, color: 'var(--ck-text)' }}>Andes Pass Orders</div>
                         <div style={{ fontSize: 11, color: 'var(--ck-text-muted)' }}>
-                          {andesPass.loaded
-                            ? `${andesPass.count} pass${andesPass.count === 1 ? '' : 'es'} started · ${passOrderCount} order${passOrderCount === 1 ? '' : 's'}`
-                            : 'Loading…'}
+                          {`${passOrderCount} order${passOrderCount === 1 ? '' : 's'} · Pass revenue in Admin`}
                         </div>
                       </div>
                     </div>
                   </td>
                   <td className="tabular" style={{ textAlign: 'right', fontWeight: 500 }}>{fmtKg(passKg)}</td>
                   <td className="tabular" style={{ textAlign: 'right' }}>{passClothes.toLocaleString('en-IN')}</td>
-                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 600 }}>
-                    {andesPass.loaded ? `₹${passRevenue.toLocaleString('en-IN')}` : '…'}
+                  <td className="tabular" style={{ textAlign: 'right', fontWeight: 500, color: 'var(--ck-text-muted)', fontSize: 11.5 }}>
+                    Admin only
                   </td>
                 </tr>
                 <tr style={{ background: 'var(--ck-surface-2)' }}>
